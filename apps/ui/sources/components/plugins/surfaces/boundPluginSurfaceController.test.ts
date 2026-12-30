@@ -8,6 +8,8 @@ import {
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { manifest as documentPreviewsManifest } from '@happier-dev/plugins-document-previews/manifest';
+import { PluginUiRendererV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import {
@@ -27,6 +29,8 @@ import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoard
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
     replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { resolveNegotiatedPluginSurfaceHostApiMethods } from '@/components/plugins/hostApi/negotiatedMethods';
+import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -276,6 +280,42 @@ it.each([['the person\'s own', true], ['the Machine\'s', false]] as const)('admi
     onTestFinished(() => controller.dispose());
     const answer = await controller.hostApi.handleRequest(request('executeAction', { action: 'settings/read', input: {} }));
     expect(JSON.stringify(answer).includes('host_api_method_unavailable:executeAction')).toBe(!admitted);
+    // The App's own button for the same Action follows the same decision: it is drawn and it answers a press.
+    const events: PluginUiActionControlEventV1[] = [];
+    const bound = await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'save',
+        action: 'settings/read', presentation: { title: 'Save' } }), {
+        actionControlSubscription: { retain: () => {}, publish: event => { events.push(event); } } });
+    expect(JSON.stringify(bound).includes('host_api_method_unavailable:actionControl')).toBe(!admitted);
+    const drawn = controller.actionControls!.getSnapshot();
+    expect(drawn).toHaveLength(admitted ? 1 : 0);
+    expect(controller.actionControls!.getSnapshot()).toBe(drawn);
+    void controller.actionControls!.press('save');
+    expect(events.map(event => event.kind)).toEqual(admitted ? ['prepare'] : []);
+});
+
+it('admits a personal Account write without a daemon on a Can-use mount and refuses other writes', async () => {
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+    const hostAccountOrigin = { ...CURRENT_ACCOUNT_LIFETIME.scope, custodyId: 'acme.browser:account',
+        sourceCustody: { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/browser' } } };
+    const resolveContributedAction: NonNullable<BoundPluginSurfaceFacts['resolveContributedAction']> = identity => identity.localId === 'settings/update' ? {
+        id: identity.localId, pluginId: identity.pluginId, occurrenceId: hostAccountOrigin.custodyId, available: true, title: 'Update settings',
+        scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
+        execution: { target: 'account' as const, account: { artifactId: 'runtime', exportName: 'activate' } },
+        hostAccountOrigin,
+    } : resolveDaemonTargetAction(identity);
+    const facts = { ...FACTS, daemonInteractionEnabled: false, resolveContributedAction };
+    const ownPage = createBoundPluginSurfaceController({ facts });
+    const foreignPage = createBoundPluginSurfaceController({ facts: { ...facts, rendererKind: 'hostedWeb' } });
+    onTestFinished(() => { ownPage.dispose(); foreignPage.dispose(); });
+    const accountWrite = request('admitAction', { action: 'settings/update', input: { enabled: true } });
+    const machineWrite = request('admitAction', { action: 'refresh-index', input: {} });
+    const refused = { code: 'unavailable', diagnostics: ['host_api_method_unavailable:admitAction'] };
+
+    await expect(Promise.resolve(foreignPage.hostApi.handleRequest(accountWrite))).resolves.toMatchObject(refused);
+    await expect(Promise.resolve(ownPage.hostApi.handleRequest(machineWrite))).resolves.toMatchObject(refused);
+    await expect(Promise.resolve(ownPage.hostApi.handleRequest(accountWrite))).resolves.toEqual({ admitted: true });
 });
 
 it('runs and applies through a Can-use mount, including inline commits and typed refusals', async () => {
@@ -301,6 +341,14 @@ it('runs and applies through a Can-use mount, including inline commits and typed
             errorCode: 'machine_manage_required', httpStatus: null } } as const;
     const reviewed = { target, operation: 'edits.apply', relation: { schema: 'public', name: 'dbw_f3' },
         changes: [{ kind: 'insert', values: [{ column: 'id', value: { kind: 'default' } }] }] };
+    const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
+    installDisconnectedServerSocketBoundary();
+    const accountId = CURRENT_ACCOUNT_LIFETIME.scope.accountId;
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://workbench-guest-home.test',
+        accountId, request: createHomeHubArtifactHttpBoundary(accountId).request });
+    onTestFinished(connection.dispose);
+    const accountLifetime = { ...CURRENT_ACCOUNT_LIFETIME, scope: { serverId: connection.home.id, accountId } };
     let revoked = false;
     const effects: string[] = [];
     const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
@@ -318,9 +366,9 @@ it('runs and applies through a Can-use mount, including inline commits and typed
     }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
     const execute = createFrontDoorActionExecute(executor);
     async function exercise(editor: boolean) {
-        storage.setState({ machineListByServerId: { [FACTS.serverId]: editor ? [shared] : owned } });
+        storage.setState({ machineListByServerId: { [connection.home.id]: editor ? [shared] : owned } });
         const controller = createBoundPluginSurfaceController({
-            facts: { ...FACTS, pluginId: run.pluginId, executionOrigin: {
+            facts: { ...FACTS, serverId: connection.home.id, accountLifetime, pluginId: run.pluginId, executionOrigin: {
                 ...FACTS.executionOrigin, materializationRef: { ...FACTS.executionOrigin.materializationRef, pluginId: run.pluginId },
             }, resolveContributedAction: identity => ({
                 ...resolveDaemonTargetAction(identity), occurrenceId: FACTS.occurrenceId,
@@ -376,7 +424,16 @@ it('runs and applies through a Can-use mount, including inline commits and typed
         } finally { controller.dispose(); }
     }
     await exercise(false);
-    await exercise(true);
+    const appReview = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        const answer = config.props?.onAnswer;
+        if (typeof answer !== 'function') throw new Error('Expected the App approval review');
+        queueMicrotask(() => answer(true));
+        return 'database-review';
+    });
+    try {
+        await exercise(true);
+        expect(appReview).toHaveBeenCalledTimes(2);
+    } finally { appReview.mockRestore(); }
     expect(effects).toEqual([run.localId, apply.localId, run.localId, apply.localId, run.localId]);
 });
 
@@ -1768,6 +1825,32 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('settles an omitted cross-plugin Action while the mounted Machine remains reachable and pending', async () => {
+        const executeContributedAction = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>(
+            async () => ({ supported: true, result: { ok: true, result: null } }));
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS,
+            daemonReachable: true,
+            isDaemonConnectionPending: () => true,
+            resolveContributedAction: identity => identity.pluginId === FACTS.pluginId ? resolveDaemonTargetAction(identity) : null,
+        }, binding: { executeContributedAction } });
+        try {
+            let settled = false;
+            const read = Promise.resolve(controller.hostApi.handleRequest(request('executeAction', {
+                action: { pluginId: 'acme.social', localId: 'list-scheduled' }, input: {},
+            })));
+            void read.then(() => { settled = true; });
+            await act(async () => {});
+            expect(settled).toBe(true);
+            await expect(read).resolves.toEqual({
+                code: 'unavailable',
+                diagnostics: ['plugin_surface_action_projection_unavailable'],
+            });
+            controller.hostApi.notifyConnectionSettled?.();
+            expect(executeContributedAction).not.toHaveBeenCalled();
+        } finally { controller.dispose(); }
+    });
+
     it('runs a parked missing Action once its projection arrives while the Machine is still connecting', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: false,
             access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })] } });
@@ -1825,6 +1908,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_client_action_unavailable'],
+            message: expect.any(String),
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
@@ -2000,14 +2084,14 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     it('offers an agent edit to the Session that made it and reverses it through the surface\'s own Action', async () => {
         const publication = { publish: vi.fn((_enrichment: CurrentUiContextMountedEnrichment | null) => true),
             clear: vi.fn(), restore: vi.fn(), dispose: vi.fn() };
-        // Only a person who manages this Machine may run the surface's Actions.
-        storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: true,
-            access: { role: 'manage', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } })] } });
         let settlement: unknown = { ok: true, result: { frameRevision: 6 } };
         let lostReply = false;
         const executeContributedAction = vi.fn(async (_machineId: string, _request: unknown) => lostReply
             ? { supported: false as const, reason: 'outcomeUnknown' as const } : { supported: true as const, result: settlement });
-        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: {
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity),
+                approvalScope: 'environment', confirmationWhen: { presentUserUi: false } }),
+        }, binding: {
             createMountedHostApiHandlers: () => ({ handlers: {}, currentUiContext: publication }),
             executeContributedAction: executeContributedAction as never,
         } });
@@ -2037,29 +2121,50 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await expect(offer.redo()).resolves.toBe('unavailable');
         expect(executeContributedAction).not.toHaveBeenCalled();
         await expect(offer.undo()).resolves.toBe('done');
-        expect(executeContributedAction).toHaveBeenCalledExactlyOnceWith('machine_1', expect.objectContaining({
-            qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui' }));
+        expect.soft(executeContributedAction.mock.calls[0]?.[1], 'Undo uses the active page’s present-person admission')
+            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui', mountedHostedUiAction: true });
         expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
         // The undone edit still belongs to the Session that made it.
-        expect((await publish({ ...agentEdit, state: 'undone' })).agentEdit).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
-        await publish(agentEdit);
+        const redoInput = { ...input, expectedFrameRevision: 6 };
+        const undone = (await publish({ ...agentEdit, state: 'undone', input: redoInput })).agentEdit!;
+        expect(undone).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
+        await expect(offer.redo()).resolves.toBe('done');
+        expect.soft(executeContributedAction.mock.calls[1]?.[1], 'Redo uses the active page’s present-person admission')
+            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input: redoInput, executionSurface: 'ui', mountedHostedUiAction: true });
+        // Keep the original callback as the Side Chat notice does. A later canvas edit
+        // has the same Action and title but a different, currently valid inverse.
+        const newer = (await publish({ ...agentEdit, input: { ...input, expectedFrameRevision: 7 } })).agentEdit!;
+        await expect(newer.undo()).resolves.toBe('done');
+        const undoneNewer = (await publish({ ...agentEdit, state: 'undone',
+            input: { ...input, expectedFrameRevision: 8 } })).agentEdit!;
+        const beforeStaleRedo = executeContributedAction.mock.calls.length;
+        await expect.soft(offer.redo()).resolves.toBe('stale');
+        expect.soft(executeContributedAction).toHaveBeenCalledTimes(beforeStaleRedo);
+        await expect(undoneNewer.redo()).resolves.toBe('done');
+        const current = (await publish(agentEdit)).agentEdit!;
 
         // The Action is the one judge of a newer change; its other refusals keep their own words.
         settlement = { ok: false, code: 'version_mismatch', message: 'The Design work changed.' };
-        await expect(offer.undo()).resolves.toBe('stale');
+        await expect(current.undo()).resolves.toBe('stale');
         settlement = { ok: false, code: 'design_layer_locked', message: 'Design layer "Logo" is locked.' };
-        await expect(offer.undo()).resolves.toEqual({ refused: 'Design layer "Logo" is locked.' });
+        await expect(current.undo()).resolves.toEqual({ refused: 'Design layer "Logo" is locked.' });
         // A lost reply may have saved the Undo, so it never reads as "nothing changed".
         lostReply = true;
-        await expect(offer.undo()).resolves.toEqual({ refused: t('ui.pluginUi.actionNoAnswer') });
+        await expect(current.undo()).resolves.toEqual({ refused: t('ui.pluginUi.actionNoAnswer') });
         lostReply = false;
         settlement = { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'layers-edit' } };
         const deliveries = delivered.mock.calls.length;
-        await expect(offer.undo()).resolves.toBe('approvalRequested');
+        await expect(current.undo()).resolves.toBe('approvalRequested');
         expect(delivered).toHaveBeenCalledTimes(deliveries);
         // Voice and other callers without a Session own no Side Chat, so their edit is offered in none.
         mounted.onActionResult!(event, null);
         expect((await publish({ ...agentEdit, title: '1 layer changed' })).agentEdit).toBeUndefined();
+        mounted.onActionResult!(event, 'chat-b');
+        const observed = (await publish({ ...agentEdit, observedSessionId: 'chat-a' })).agentEdit!;
+        expect(observed.sessionId).toBe('chat-a');
+        settlement = { ok: true, result: { frameRevision: 6 } };
+        await expect(observed.undo()).resolves.toBe('done');
+        expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
         controller.dispose();
         await expect(offer.undo()).resolves.not.toBe('done');
     });
@@ -3117,7 +3222,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(wrongTarget.installedMethods).toContain('selectActionInput');
     });
 
-    it.each(['ready', 'late'] as const)('keeps the mounted Channels caller binding while its %s provider form consumes only host-resolved Connected Account options', async (delivery) => {
+    it.each(['ready', 'late', 'refresh'] as const)('keeps the mounted Channels caller binding while its %s provider form consumes only host-resolved Connected Account options', async (delivery) => {
         const account = {
             service: { pluginId: 'happier.channel.discord', localId: 'discord-bot' },
             accountId: 'account-discord-a',
@@ -3220,6 +3325,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 inputSchema: {
                     type: 'object', additionalProperties: false, required: ['credentialRef'],
                     properties: {
+                        label: { type: 'string' },
                         credentialRef: {
                             type: 'object', additionalProperties: false, required: ['service', 'accountId'],
                             properties: {
@@ -3261,15 +3367,31 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 ? { pluginProjectionById: null, targetedContributions: null, machineId: null,
                     executionOrigin: null, daemonOccurrenceId: null }
                 : { pluginProjectionById, targetedContributions };
-            let machineReady = delivery === 'ready';
-            const controller = createBoundPluginSurfaceController({
+            let machineReady = delivery !== 'late';
+            const binding = { executeContributedAction: executeContributedAction as never };
+            const publication = createPluginActionInputSelectionFactsPublication();
+            const refreshInput = { pluginProjectionById, targetedContributions };
+            const mounted = delivery === 'refresh' ? await renderHook(
+                (snapshot: typeof refreshInput) => useBoundPluginSurfaceController({
+                    facts: {
+                        ...channelsFacts, ...snapshot, machineDisplayName: 'Development Mac',
+                        actionInputSelectionFactsKey: publication.publish({
+                            ...snapshot, targetPluginId: channelsFacts.pluginId,
+                        }),
+                    },
+                    binding,
+                }),
+                { initialProps: refreshInput },
+            ) : null;
+            if (mounted) onTestFinished(() => mounted.unmount());
+            const controller = mounted?.getCurrent() ?? createBoundPluginSurfaceController({
                 facts: {
                     ...channelsFacts,
                     machineDisplayName: 'Development Mac',
                     readActionInputFacts: () => currentSelection,
                     isDaemonInteractionEnabled: () => machineReady,
                 },
-                binding: { executeContributedAction: executeContributedAction as never },
+                binding,
             });
             const channelsRequest = (method: string, payload?: unknown) => ({
                 version: 1 as const,
@@ -3297,6 +3419,44 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             const selecting = controller.hostApi.handleRequest(channelsRequest('selectActionInput', { operation }));
             await vi.waitFor(() => expect(form).toBeDefined());
             form!.replaceInput({ credentialRef: account });
+            if (mounted) {
+                form!.replaceInput({ credentialRef: account, label: 'My draft channel' });
+                const candidate = pluginProjectionById[operation.action.pluginId]!;
+                await mounted.rerender({
+                    targetedContributions,
+                    pluginProjectionById: {
+                        [candidate.pluginId]: { ...candidate, generation: 13, generationLabel: '13' },
+                    },
+                });
+                expect(hide).not.toHaveBeenCalled();
+                expect(form!.getInput()).toEqual({ credentialRef: account, label: 'My draft channel' });
+
+                const replacementOccurrence = 'discord-generation-b';
+                const replacementContributor = { ...operation.contributor, occurrenceId: replacementOccurrence };
+                await mounted.rerender({
+                    targetedContributions: {
+                        ...targetedContributions,
+                        points: [{ pointId: operation.point.pointId, protocols: [{
+                            protocol: operation.point.protocol,
+                            contributions: [{
+                                contributor: replacementContributor,
+                                protocol: operation.point.protocol,
+                                operations: [{ ...operation, contributor: replacementContributor }],
+                                surfaces: [],
+                            }],
+                        }] }],
+                    },
+                    pluginProjectionById: {
+                        [candidate.pluginId]: {
+                            ...candidate, generation: 14, generationLabel: '14', immutableGenerationId: replacementOccurrence,
+                            actions: candidate.actions.map(action => ({ ...action, occurrenceId: replacementOccurrence })),
+                        },
+                    },
+                });
+                expect(hide).toHaveBeenCalledWith('channels-provider-setup-form');
+                expect(await selecting).toMatchObject({ code: 'stale_surface' });
+                return;
+            }
             await form!.submit();
 
             const selection = PluginUiSelectActionInputResultV1Schema.parse(await selecting);
@@ -4349,7 +4509,165 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         )).resolves.toEqual({ applied: true });
     });
 
-    it('builds mounted semantic handlers from the controller lifetime and never invokes that factory for a file viewer', () => {
+    it('uses the declared composer and Action owners for a mounted workspace-file viewer', async () => {
+        const kind = 'workspaceFile' as const;
+        const composerRef = { kind: 'session' as const, sessionId: 'session-1' };
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, openableContentRequiredHostMethods: ['activeComposer', 'executeAction', 'writeClipboard', 'readClipboard'] },
+            binding: {
+                openableContent: {
+                    ref: { kind, handle: `${kind}_opaque` },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+                createMountedHostApiHandlers: () => ({ handlers: { activeComposer: () => composerRef, readComposer: () => null } }),
+                executeContributedAction: async () => ({
+                    supported: true,
+                    result: { ok: true as const, result: { applied: true } },
+                }),
+            },
+        });
+
+        onTestFinished(() => viewer.dispose());
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('activeComposer', {})))).resolves.toEqual(composerRef);
+        await expect(viewer.dispatchAction({ pluginId: FACTS.pluginId, localId: 'save' }, null)).resolves.toEqual({ applied: true });
+        // The page is only opened where all it declares is offered.
+        expect(viewer.hostApi.admissionMethods).toContain('writeClipboard');
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('writeClipboard', {})))).resolves.toMatchObject({
+            diagnostics: ['plugin_surface_clipboard_write_payload_invalid'],
+        });
+        for (const method of ['readComposer', 'readClipboard', 'downloadFile', 'pickWorkspaceFile'] as const) {
+            await expect(Promise.resolve(viewer.hostApi.handleRequest(request(method, {})))).resolves.toEqual({
+                code: 'unsupported_method',
+                diagnostics: [`host_api_method_not_installed:${method}`],
+            });
+        }
+    });
+
+    it('validates the hosted File head and delivers presses only to the mounted page', async () => {
+        const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
+        const fileHead = createPluginSurfaceHostedFileHead();
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb' },
+            binding: {
+                fileHead,
+                openableContent: {
+                    ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect(viewer.installedMethods).toEqual(expect.arrayContaining(['setHead', 'onHeadPress']));
+        const head = { mode: 'view', edit: true, find: true };
+        await viewer.hostApi.handleRequest(request('setHead', { head }));
+        await viewer.hostApi.handleRequest(request('setHead', { head: { ...head, menu: [{ id: 'preview', label: { html: '<b>Preview</b>' } }] } }));
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'unknown' } }));
+        expect(fileHead.read()).toEqual(head);
+
+        const publish = vi.fn();
+        const retain = vi.fn<(release: () => void) => void>();
+        await viewer.hostApi.handleRequest(request('onHeadPress', {}), { headPressSubscription: { publish, retain } });
+        fileHead.press({ press: 'edit' });
+        expect(publish.mock.calls).toEqual([[{ press: 'edit' }]]);
+        const release = retain.mock.lastCall?.[0];
+        expect(release).toBeTypeOf('function');
+        release?.();
+        expect(fileHead.read()).toBeNull();
+        fileHead.press({ press: 'find' });
+        expect(publish).toHaveBeenCalledTimes(1);
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'editing', unsaved: true } }));
+        viewer.dispose();
+        expect(fileHead.read()).toBeNull();
+    });
+
+    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer)).flatMap(renderer => renderer.kind === 'hostedWeb'
+        ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
+            view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
+            requiredHostMethods: renderer.requiredHostMethods ?? null,
+        })) : []),
+    )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, openableContentRequiredHostMethods: requiredHostMethods },
+            binding: {
+                openableContent: {
+                    ref: { kind, handle: `${kind}_opaque` },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                    watch: () => () => undefined,
+                },
+                // What the composer beside the page brings; everything else has to come from the page's own host.
+                createMountedHostApiHandlers: () => ({ handlers: {
+                    activeComposer: () => null, readComposer: () => null, applyComposer: () => null, focusComposer: () => null,
+                    updateEntityDragDrop: () => null,
+                } }),
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+
+        expect(resolvePluginUiRendererTechnicalAdmission({
+            requiredHostMethods, structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
+            resolveSourceAdmission: () => 'page',
+        })).toEqual({ kind: 'available', sourceAdmission: 'page' });
+    });
+
+    it('keeps a file viewer supplied by another person within its existing read scope', async () => {
+        const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+            access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+        const ref = { kind: 'workspaceFile' as const, handle: 'opened_file' };
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: ['activeComposer'] },
+            binding: {
+                openableContent: {
+                    ref,
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+                createMountedHostApiHandlers: () => ({ handlers: {
+                    activeComposer: () => ({ kind: 'session' as const, sessionId: 'my-composer' }),
+                } }),
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect(viewer.hostApi.admissionMethods).toContain('statOpenableContent');
+        expect(await viewer.hostApi.handleRequest(request('activeComposer', {}))).toEqual({
+            code: 'unsupported_method', diagnostics: ['host_api_method_not_installed:activeComposer'],
+        });
+        expect(viewer.hostApi.admissionMethods).not.toContain('activeComposer');
+    });
+
+    it('uses the checkout picker for a mounted workspace-file viewer that declares it', async () => {
+        const kind = 'workspaceFile' as const;
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('viewer-picker');
+        onTestFinished(() => show.mockRestore());
+        const viewer = createBoundPluginSurfaceController({
+            facts: {
+                ...FACTS,
+                surfaceTarget: { kind: 'project', projectKey: 'project-a', checkout: {
+                    id: 'checkout-b', serverId: FACTS.serverId, machineId: 'checkout-machine',
+                    rootPath: '/work/repo', createdAtMs: 1,
+                } },
+                openableContentRequiredHostMethods: ['pickWorkspaceFile'],
+            },
+            binding: { openableContent: {
+                ref: { kind, handle: `${kind}_opaque` },
+                stat: async () => ({ status: 'unsupported' as const }),
+                read: async () => ({ status: 'unsupported' as const }),
+            } },
+        });
+        onTestFinished(() => viewer.dispose());
+        const pending = viewer.hostApi.handleRequest(request('pickWorkspaceFile', {}));
+        expect(show.mock.lastCall?.[0]?.props).toMatchObject({
+            machineId: 'checkout-machine', rootDirectoryPath: '/work/repo', allowMachineChange: false,
+        });
+        const resolve = show.mock.lastCall?.[0]?.props?.onResolve;
+        if (typeof resolve === 'function') resolve('/work/repo/another.png');
+        await expect(pending).resolves.toEqual({ kind: 'picked', relativePath: 'another.png' });
+    });
+
+    it('builds mounted semantic handlers from the controller lifetime and never invokes that factory for an opaque viewer without semantic methods', () => {
         const dispose = vi.fn();
         const buildMountedHandlers = vi.fn((input: Readonly<{ isCurrent: () => boolean }>) => {
             expect(input.isCurrent()).toBe(true);

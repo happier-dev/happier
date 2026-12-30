@@ -8,7 +8,6 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { hashSessionOrganizationKey } from "./hashKeys";
 import {
-    fetchSessionFolderAssignmentsForSessions,
     fetchSessionOrganizationSnapshot,
     fetchSessionTagAssignmentsForAdmittedSessionsInTx,
 } from "./organizationQueries";
@@ -137,58 +136,6 @@ describe("Session organization batch reads", () => {
         expect(result.get(sessionIds[525]!)).toEqual([tagA.id]);
         expect(result.get(sessionIds[1_049]!)).toEqual([tagB.id]);
     });
-
-    it("returns folder assignments only for readable Sessions across a large batch", async () => {
-        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const foreign = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const sessionIds = Array.from({ length: 1_050 }, (_, i) => `sess-fld-${String(i).padStart(4, "0")}`);
-        const foreignSessionId = "sess-fld-foreign";
-        await db.session.createMany({
-            data: [
-                ...sessionIds.map(id => ({
-                    id,
-                    accountId: owner.id,
-                    tag: `f-${id}`,
-                    metadata: "{}",
-                    agentState: null,
-                })),
-                {
-                    id: foreignSessionId,
-                    accountId: foreign.id,
-                    tag: `f-${foreignSessionId}`,
-                    metadata: "{}",
-                    agentState: null,
-                },
-            ],
-        });
-        const folder = await db.sessionOrganizationFolder.create({
-            data: {
-                accountId: owner.id,
-                folderKey: "work",
-                folderHash: hashSessionOrganizationKey("work"),
-                parentHash: "",
-            },
-        });
-        await db.sessionFolderAssignment.createMany({
-            data: [
-                { accountId: owner.id, sessionId: sessionIds[0]!, folderId: folder.id },
-                { accountId: owner.id, sessionId: sessionIds[1_049]!, folderId: folder.id },
-                { accountId: owner.id, sessionId: foreignSessionId, folderId: folder.id },
-            ],
-        });
-
-        const rows = await fetchSessionFolderAssignmentsForSessions({
-            accountId: owner.id,
-            sessionIds: [...sessionIds, foreignSessionId],
-            authentication,
-        });
-
-        expect(rows).toEqual([
-            { sessionId: sessionIds[0]!, folderId: folder.id },
-            { sessionId: sessionIds[1_049]!, folderId: folder.id },
-        ]);
-    });
-
 
     it.each(["folder", "tag"] as const)("combines a full Session and %s selector without duplicating assignments", async (kind) => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });

@@ -55,6 +55,11 @@ it('skips unmeasured token operands while preserving unknown-only categories and
     expect(normalizeLegacyUsageTokens({ input: 12, output: 0 })).toEqual({ ...unknown, input: 12, output: 0 });
 });
 
+it('reads the reasoning part of a released report from the name its Agents stored', () => {
+    expect(normalizeLegacyUsageTokens({ input: 12, output: 5, thought: 7, total: 24 })).toMatchObject({ output: 5, reasoning: 7, total: 24 });
+    expect(normalizeLegacyUsageTokens({ reasoning: 3, thought: 7 }).reasoning).toBe(3);
+});
+
 it('skips unmeasured money without fabricating a zero price fact', () => {
     const unknown = { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD', costSource: 'none' as const };
     const measured = { ...unknown, reportedUsd: 0.1, costSource: 'provider_reported' as const };

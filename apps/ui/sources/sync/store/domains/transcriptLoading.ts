@@ -26,6 +26,7 @@ export type SessionTranscriptLoadIssue =
             | 'request_failed';
         httpStatus?: number;
         causeCode?: string;
+        retryable?: boolean;
     }>
     | Readonly<{
         kind: 'source_discontinuity';
@@ -157,7 +158,8 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                         || (issue.kind === 'read_failed'
                             && current.errorCode === issue.errorCode
                             && current.httpStatus === issue.httpStatus
-                            && current.causeCode === issue.causeCode))
+                            && current.causeCode === issue.causeCode
+                            && current.retryable === issue.retryable))
                 ) {
                     return state;
                 }

@@ -210,7 +210,7 @@ export function useBrowserSurfaceHostFeed(
     const machineId = normalizeId(input.machineId);
     const serverId = normalizeId(input.serverId);
 
-    const liveLauncherState = useLocalServiceLauncherStateController({
+    const launcherController = useLocalServiceLauncherStateController({
         machineId,
         serverId,
         sessionId: input.sessionId,
@@ -219,10 +219,10 @@ export function useBrowserSurfaceHostFeed(
         enabled: input.enabled !== false && input.launcherEnabled !== false && input.launcherState === undefined,
         snapshotClient: input.launcherSnapshotClient,
         nowMs: input.nowMs,
-    }).state;
+    });
     const launcherState = input.launcherState !== undefined
         ? input.launcherState
-        : liveLauncherState;
+        : launcherController.state;
     // A live read that has not answered yet is loading, even before its store has marked the request started.
     const launcherReadPending = input.launcherState === undefined && Boolean(machineId)
         && input.enabled !== false && input.launcherEnabled !== false
@@ -241,17 +241,19 @@ export function useBrowserSurfaceHostFeed(
     const localServicePreviewState = input.localServicePreviewState !== undefined
         ? input.localServicePreviewState
             : previewController.state;
-    const onRefreshLaunchpad = previewController.refresh;
+    const refreshLauncher = launcherController.refresh;
+    const refreshPreview = previewController.refresh;
     const pluginLocale = getPreferredLanguage();
     const localizePluginText = usePluginLocalizedTextResolver({
             projection: input.pluginUiProjection,
             locale: pluginLocale,
     });
 
-    const feed = React.useMemo<BrowserSurfaceHostFeedAssembly>(() => buildBrowserLaunchpadModel({
+    const feed = React.useMemo(() => buildBrowserLaunchpadModel({
         recents,
         launcherSnapshot: snapshotFromLocalServiceLauncherState(launcherState),
-        launcherRefresh: { status: launcherRefreshStatus, error: launcherRefreshError },
+        launcherRefresh: { status: launcherRefreshStatus, error: launcherRefreshError, onRefresh: refreshLauncher },
+        onRefreshPreview: refreshPreview,
         localServicePreviewState,
         pluginBrowserProjection: input.pluginBrowserProjection,
         localizePluginText,
@@ -269,11 +271,13 @@ export function useBrowserSurfaceHostFeed(
         launcherState,
         launcherRefreshStatus,
         launcherRefreshError,
+        refreshLauncher,
+        refreshPreview,
         localServicePreviewState,
         platform,
     ]);
 
-    return { feed, onRefreshLaunchpad, localServicePreviewState, localServicePreviewServerId: serverId };
+    return { feed, onRefreshLaunchpad: feed.onRefresh, localServicePreviewState, localServicePreviewServerId: serverId };
 }
 
 /** Browser identity/retention bootstrap; feed assembly remains shared with retained Details leaves. */

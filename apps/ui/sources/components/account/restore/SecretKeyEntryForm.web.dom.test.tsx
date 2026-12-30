@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 
@@ -121,9 +122,10 @@ it('uses a password input with autocomplete disabled until the user explicitly r
 });
 
 it.each([
+    { name: 'raw', key: encodeBase64(new Uint8Array(32).fill(251), 'base64url'), raw: true },
     { name: 'original', key: formatRecoveryKey(new Uint8Array(32).fill(7)) },
     { name: 'replaced', key: formatRecoveryKey(new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)) },
-])('draws the $name key in the groups its saved copy prints, masked and shown', async ({ key }) => {
+])('draws the $name key in the groups its saved copy prints, masked and shown', async ({ key, raw }) => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -138,11 +140,16 @@ it.each([
         });
         const drawnGroups = () => [...input.parentElement!.firstElementChild!.children]
             .flatMap(row => [...row.children].map(group => group.textContent ?? ''));
-        const savedGroups = key.split(/[:-]/u);
-        expect(drawnGroups().map(group => group.length)).toEqual(savedGroups.map(group => group.length));
+        const savedGroups = raw ? key.match(/.{1,5}/gu)! : key.split(/[:-]/u);
+        const expectedGroups = raw
+            ? [...savedGroups.slice(0, -1), savedGroups.at(-1)!.padEnd(5, '·'), '·····', '··']
+            : savedGroups;
+        expect(drawnGroups().join('')).toBe(expectedGroups.join('').replace(/[^·]/gu, '•'));
+        expect(drawnGroups().map(group => group.length)).toEqual(expectedGroups.map(group => group.length));
         expect(drawnGroups().join('')).not.toMatch(/[A-Z0-9]/u);
         await act(async () => { container.querySelector<HTMLElement>('[data-testid="restore-manual-secret-reveal"]')!.click(); });
-        expect(drawnGroups()).toEqual(savedGroups);
+        expect(drawnGroups()).toEqual(expectedGroups);
+        expect(input.value).toBe(key);
     } finally {
         await act(async () => { root.unmount(); });
         container.remove();
@@ -181,6 +188,28 @@ it.each([
         const grid = input.parentElement!.firstElementChild!;
         expect(grid.children.length).toBe(rows);
         expect(Math.max(...[...grid.children].map((row) => row.children.length))).toBeLessThanOrEqual(4);
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+    }
+});
+
+it('says that the sign-in did not finish when a failure names no cause', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => {
+            root.render(<SecretKeyEntryForm submitTitle="Continue" onSubmit={async () => ({ kind: 'failed', error: new Error('unexpected') })} />);
+        });
+        const input = container.querySelector<HTMLInputElement>('[data-testid="restore-manual-secret-input"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, formatRecoveryKey(new Uint8Array(32).fill(7)));
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="restore-manual-submit"]')!.click(); });
+        await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent)
+            .toBe(t('settingsAccount.accountServiceOAuth.errors.notFinished.title')));
     } finally {
         await act(async () => { root.unmount(); });
         container.remove();

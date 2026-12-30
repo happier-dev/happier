@@ -1,9 +1,15 @@
 import { lstat, open } from 'node:fs/promises';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
   createExternalSessionCandidateMetadataMatcher,
+  ExternalSessionActivityPageBudgetError,
+  isAgentExternalSessionsResultWithinByteBudget,
+  pageExternalSessionCandidatesByActivity,
+  parseExternalSessionActivityPosition,
+  type ExternalSessionActivityPosition,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createExternalSessionContentSearchControl,
@@ -55,7 +61,7 @@ export async function discoverCursorCandidates(root: CursorNativeSource, signal:
   ]);
   const entries: Entry[] = [...inventory.files.map(file => ({ path: file.path, file })),
     ...stores.conversations.map(store => ({ path: store.storePath, store }))];
-  return entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  return entries;
 }
 
 export async function resolveCursorCandidateHint(root: CursorNativeSource, id: string, cli: boolean, path: string, metadataPath?: string): Promise<Entry | null> {
@@ -108,10 +114,94 @@ export async function readCursorCandidateDisplay(entry: Entry) {
   }
 }
 
+function cursorCandidatePage(candidates: AgentExternalSessionCandidate[], nextCursor: string | null, target: string, partial: boolean) {
+  return { ok: true as const, value: {
+    candidates, nextCursor,
+    ...(target === 'content' ? { contentCoverage: partial || nextCursor ? 'partial' as const : 'complete' as const } : {}),
+    ...(target !== 'logFacts' && (partial || nextCursor) ? { searchIncomplete: true } : {}),
+  } };
+}
+
+function cursorFileCandidate(
+  file: CursorNativeFile,
+  metadata: Awaited<ReturnType<typeof readCursorMetadata>>,
+  updatedAtMs: number,
+): AgentExternalSessionCandidate {
+  return { remoteSessionId: file.id, title: metadata.title ?? file.id,
+    ...(metadata.cwd === undefined ? {} : { cwd: metadata.cwd }),
+    ...(metadata.createdAtMs === undefined ? {} : { createdAtMs: metadata.createdAtMs }),
+    updatedAtMs };
+}
+
+async function listCursorCandidatesByActivity(
+  root: CursorNativeSource,
+  request: AgentExternalSessionsListCandidatesRequest,
+  query: string,
+  target: string,
+): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
+  let after: ExternalSessionActivityPosition | null = null;
+  let partial = false;
+  if (request.cursor) {
+    try {
+      const cursor: unknown = JSON.parse(Buffer.from(request.cursor, 'base64url').toString());
+      if (isRecord(cursor) && cursor.v === 1 && cursor.kind === 'cursorCandidatesByActivity'
+        && cursor.homeDir === root.homeDir && cursor.query === query && cursor.target === target) {
+        after = parseExternalSessionActivityPosition(cursor.after);
+        partial = cursor.incomplete === true;
+      }
+    } catch { /* Invalid continuation. */ }
+    if (!after) return { ok: false, code: 'invalid_request', message: 'Cursor continuation does not match this source/query.' };
+  }
+  const continuation = (next: ExternalSessionActivityPosition | null) => next && encodeCursor({
+    v: 1, kind: 'cursorCandidatesByActivity', homeDir: root.homeDir, target, query, after: next, incomplete: partial,
+  });
+  const inventory = await discoverCursorCandidates(root, request.signal, false);
+  const entries = (await mapWithConcurrency(inventory, CURSOR_IO_CONCURRENCY, async (entry) => {
+    request.signal.throwIfAborted();
+    const facts = await readCursorCandidateLog(entry);
+    // Paths distinguish CLI and JSONL rows that share the same native ID.
+    return facts && { entry, remoteSessionId: entry.path, updatedAtMs: facts.mtimeMs };
+  })).filter((row) => row !== null);
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'locale');
+  const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
+    (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
+  );
+  try {
+    const page = await pageExternalSessionCandidatesByActivity({
+      entries, after, limit: request.maxItems, signal: request.signal, scanDeadlineAtMs: request.scanDeadlineAtMs,
+      readRows: (rows) => mapWithConcurrency(rows, CURSOR_IO_CONCURRENCY, async ({ entry, updatedAtMs }) => {
+        let candidate: AgentExternalSessionCandidate | null;
+        if (entry.file) {
+          const metadata = await readCursorMetadata(entry.file);
+          if (!metadata.supported) { partial = true; return null; }
+          candidate = cursorFileCandidate(entry.file, metadata, updatedAtMs);
+        } else {
+          candidate = await readCursorCliStoreCandidate(entry.store, request, updatedAtMs);
+        }
+        return candidate && matchesMetadata(candidate.title, candidate.cwd, candidate.remoteSessionId) ? candidate : null;
+      }),
+      fitsAppend: (candidates, proposed, next) => {
+        if (request.maxSerializedBytes === undefined) return true;
+        const envelopeBytes = Buffer.byteLength(JSON.stringify(cursorCandidatePage([], continuation(next), target, partial)), 'utf8');
+        return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+      },
+    });
+    const result = cursorCandidatePage(page.candidates, continuation(page.next), target, partial);
+    if (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) return result;
+    return createAgentExternalSessionsProducerOverflowFailure('Cursor candidate result byte budget cannot fit the page envelope.');
+  } catch (error) {
+    if (!(error instanceof ExternalSessionActivityPageBudgetError)) throw error;
+    return createAgentExternalSessionsProducerOverflowFailure('Cursor candidate cannot fit the caller result budget.');
+  }
+}
+
 const STOP_CONTENT_SCAN = Symbol('STOP_CONTENT_SCAN');
 
 export async function listCursorNativeCandidates(root: CursorNativeSource, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
   const query = request.searchTerm ?? ''; const target = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
+  if (!request.logFacts && (target !== 'content' || !query)) {
+    return listCursorCandidatesByActivity(root, request, query, target);
+  }
   const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query, 'locale');
   const previous = request.cursor ? decode(request.cursor) : null;
   if (request.cursor && (!previous || previous.homeDir !== root.homeDir || previous.query !== query || previous.target !== target)) {
@@ -122,109 +212,57 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
   if (scan.current && !entries.some(entry => entry.file?.path === scan.current!.path)) return { ok: false, code: 'source_invalid' };
   const candidates: AgentExternalSessionCandidate[] = [];
   let partial = scan.incomplete === true; let unfinished = false;
-  const result = (more: boolean): AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult> => ({ ok: true, value: {
-    candidates, nextCursor: more ? encodeCursor(scan) : null,
-    ...(target === 'content' ? { contentCoverage: partial || more ? 'partial' : 'complete' } : {}),
-    ...(!request.logFacts && (partial || more) ? { searchIncomplete: true } : {}),
-  } });
+  const continuation = (more: boolean) => more ? encodeCursor(scan) : null;
+  const result = (more: boolean) => cursorCandidatePage(candidates, continuation(more), target, partial);
   const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
     (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
   );
   const fitsWithProposed = (proposed: AgentExternalSessionCandidate, more: boolean): boolean => {
     if (request.maxSerializedBytes === undefined) return true;
-    const envelopeBytes = Buffer.byteLength(JSON.stringify({
-      ok: true,
-      value: {
-        candidates: [],
-        nextCursor: more ? encodeCursor(scan) : null,
-        ...(target === 'content' ? { contentCoverage: partial || more ? 'partial' : 'complete' } : {}),
-        ...(!request.logFacts && (partial || more) ? { searchIncomplete: true } : {}),
-      },
-    }), 'utf8');
+    const envelopeBytes = Buffer.byteLength(JSON.stringify(cursorCandidatePage([], continuation(more), target, partial)), 'utf8');
     return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
   };
   const control = createExternalSessionContentSearchControl({ signal: request.signal,
     deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
 
-  const remainingEntries = entries.filter((entry) => entry.path > scan.after);
-  if (target !== 'content' || !query) {
-    // Metadata browse/search: batch reads with bounded concurrency (cap 16)
-    // while preserving exact sorted path order, deadlines, and cursor rollback.
+  const remainingEntries = entries.filter((entry) => entry.path > scan.after)
+    .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  if (request.logFacts) {
     let cursorIndex = 0;
     while (cursorIndex < remainingEntries.length) {
       request.signal.throwIfAborted();
-      if (candidates.length >= request.maxItems) { unfinished = true; break; }
-      if (request.scanDeadlineAtMs !== undefined && Date.now() >= request.scanDeadlineAtMs) { unfinished = true; break; }
-      const batchSize = Math.min(
-        CURSOR_IO_CONCURRENCY,
-        remainingEntries.length - cursorIndex,
-        query ? CURSOR_IO_CONCURRENCY : Math.max(1, request.maxItems - candidates.length),
-      );
+      if (candidates.length >= request.maxItems) return result(true);
+      if (request.scanDeadlineAtMs !== undefined && Date.now() >= request.scanDeadlineAtMs) return result(true);
+      const batchSize = Math.min(CURSOR_IO_CONCURRENCY, query ? CURSOR_IO_CONCURRENCY : request.maxItems - candidates.length);
       const batch = remainingEntries.slice(cursorIndex, cursorIndex + batchSize);
-      const inspected = await Promise.all(batch.map(async (entry) => {
-        if (request.logFacts) {
-          const facts = await readCursorCandidateLog(entry);
-          const candidate: AgentExternalSessionCandidate | null = facts ? {
-            remoteSessionId: entry.store?.id ?? entry.file!.id, updatedAtMs: facts.mtimeMs,
-            ...(entry.store ? { linkData: CURSOR_CLI_LINK_DATA } : {}),
-            logFacts: {
-              primaryPath: facts.primaryPath, sizeBytes: facts.sizeBytes,
-              segments: facts.segments.map(({ path, sizeBytes }) => ({ path, sizeBytes })),
-              ...(entry.file?.metadataPath ? { relatedPaths: [entry.file.metadataPath] } : {}),
-            },
-          } : null;
-          return { kind: 'facts' as const, entry, candidate };
-        }
-        if (entry.store) {
-          const stored = await readCursorCliStoreCandidate(entry.store, request);
-          return { kind: 'store' as const, entry, candidate: stored };
-        }
-        const file = entry.file!;
-        const [metadata, info] = await Promise.all([readCursorMetadata(file), lstat(file.path)]);
-        if (!metadata.supported) return { kind: 'unsupported' as const, entry };
-        const candidate: AgentExternalSessionCandidate = {
-          remoteSessionId: file.id,
-          title: metadata.title ?? file.id,
-          ...(metadata.cwd === undefined ? {} : { cwd: metadata.cwd }),
-          ...(metadata.createdAtMs === undefined ? {} : { createdAtMs: metadata.createdAtMs }),
-          updatedAtMs: metadata.updatedAtMs ?? info.mtimeMs,
-        };
-        return { kind: 'file' as const, entry, candidate };
-      }));
-      let stopped = false;
-      for (const item of inspected) {
-        if (candidates.length >= request.maxItems) { unfinished = true; stopped = true; break; }
+      const facts = await Promise.all(batch.map(entry => readCursorCandidateLog(entry)));
+      for (let index = 0; index < batch.length; index += 1) {
+        if (candidates.length >= request.maxItems) return result(true);
+        const entry = batch[index]!;
+        const log = facts[index];
         const previousAfter = scan.after;
-        if (item.kind === 'unsupported') {
-          partial = true;
-          scan.after = item.entry.path;
-          delete scan.current;
-          continue;
-        }
-        const candidate = item.candidate;
-        if (!candidate) {
-          scan.after = item.entry.path;
-          continue;
-        }
-        if (!matchesMetadata(candidate.title, candidate.cwd, candidate.remoteSessionId)) {
-          scan.after = item.entry.path;
-          continue;
-        }
-        scan.after = item.entry.path;
-        delete scan.current;
+        scan.after = entry.path;
+        if (!log) continue;
+        const candidate: AgentExternalSessionCandidate = {
+          remoteSessionId: entry.store?.id ?? entry.file!.id, updatedAtMs: log.mtimeMs,
+          ...(entry.store ? { linkData: CURSOR_CLI_LINK_DATA } : {}),
+          logFacts: {
+            primaryPath: log.primaryPath, sizeBytes: log.sizeBytes,
+            segments: log.segments.map(({ path, sizeBytes }) => ({ path, sizeBytes })),
+            ...(entry.file?.metadataPath ? { relatedPaths: [entry.file.metadataPath] } : {}),
+          },
+        };
+        if (!matchesMetadata(undefined, undefined, candidate.remoteSessionId)) continue;
         if (!fitsWithProposed(candidate, true)) {
           if (!candidates.length) return createAgentExternalSessionsProducerOverflowFailure('Cursor candidate cannot fit the caller result budget.');
           scan.after = previousAfter;
-          unfinished = true;
-          stopped = true;
-          break;
+          return result(true);
         }
         candidates.push(candidate);
       }
-      if (stopped) break;
       cursorIndex += batch.length;
     }
-    return result(unfinished);
+    return result(false);
   }
 
   for (const entry of remainingEntries) {
@@ -234,7 +272,7 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
     if (entry.store) {
       scan.after = entry.path;
       // Store conversations are listed by metadata; their bodies are not content-searched yet.
-      partial = true;
+      partial = scan.incomplete = true;
       continue;
     }
     const file = entry.file!;
@@ -242,11 +280,8 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
     // gets one indivisible row on resume, preventing equal-budget starvation.
     if (!scan.current && request.scanDeadlineAtMs !== undefined && Date.now() >= request.scanDeadlineAtMs) { unfinished = true; break; }
     const [metadata, info] = await Promise.all([readCursorMetadata(file), lstat(file.path)]);
-    const candidate: AgentExternalSessionCandidate = { remoteSessionId: file.id, title: metadata.title ?? file.id,
-      ...(metadata.cwd === undefined ? {} : { cwd: metadata.cwd }),
-      ...(metadata.createdAtMs === undefined ? {} : { createdAtMs: metadata.createdAtMs }),
-      updatedAtMs: metadata.updatedAtMs ?? info.mtimeMs };
-    if (!metadata.supported) { partial = true; scan.after = file.path; delete scan.current; continue; }
+    if (!metadata.supported) { partial = scan.incomplete = true; scan.after = file.path; delete scan.current; continue; }
+    const candidate = cursorFileCandidate(file, metadata, metadata.updatedAtMs ?? info.mtimeMs);
     if (!scan.current) scan.current = { path: file.path, position: 0, ordinal: 0,
       witness: await cursorFileWitness(file.path, undefined, request.signal) };
     const progress = scan.current;
@@ -347,9 +382,12 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
  * unrecognised store still lists as a row so its open reports the typed
  * unsupported-format failure instead of the row silently vanishing.
  */
-async function readCursorCliStoreCandidate(store: CursorCliStoreConversation, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionCandidate | null> {
+async function readCursorCliStoreCandidate(
+  store: CursorCliStoreConversation,
+  request: AgentExternalSessionsListCandidatesRequest,
+  updatedAtMs: number,
+): Promise<AgentExternalSessionCandidate | null> {
   const linkData = CURSOR_CLI_LINK_DATA;
-  const updatedAtMs = await storeUpdatedAtMs(store);
   try {
     const { head, state } = await readCursorCliStoreHead(store, request.readCandidateIndexState?.({ remoteSessionId: store.id, linkData }));
     if (head.subagentOf !== null) return null;
@@ -360,13 +398,4 @@ async function readCursorCliStoreCandidate(store: CursorCliStoreConversation, re
     if (!(error instanceof CursorCliStoreFormatError)) throw error;
     return { remoteSessionId: store.id, title: store.id, updatedAtMs, linkData };
   }
-}
-
-async function storeUpdatedAtMs(store: CursorCliStoreConversation): Promise<number> {
-  // An empty WAL (one a reader created) is not a Cursor write.
-  const times = await Promise.all([store.storePath, `${store.storePath}-wal`].map(async (path) => {
-    try { const info = await lstat(path); return info.size > 0 ? info.mtimeMs : 0; }
-    catch (error) { if (isRecord(error) && error.code === 'ENOENT') return 0; throw error; }
-  }));
-  return Math.max(...times);
 }

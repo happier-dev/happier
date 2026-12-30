@@ -1,3 +1,4 @@
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -773,6 +774,44 @@ describe('classification-aware account settings history restore', () => {
         } });
     });
 
+    it('restores encrypted and plain revisions into a plain Account with historical key custody', async () => {
+        const encrypted = sealAccountScopedBlobCiphertext({
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, kind: 'account_settings',
+            material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
+            payload: { sessionTmuxSessionName: 'encrypted period', sessionNonSteerableSendPrompt: 'ask' },
+            randomBytes: mocks.getRandomBytes,
+        });
+        let current = { version: 7, content: { t: 'plain', v: {
+            sessionTmuxSessionName: 'current', sessionNonSteerableSendPrompt: 'off',
+        } } };
+        mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/account/encryption') return jsonResponse({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return jsonResponse({ mode: 'plain', version: 2,
+                settingsVersion: current.version, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null });
+            if (path === '/v2/account/settings/history/3') return jsonResponse({ version: 3,
+                content: { t: 'encrypted', c: encrypted }, createdAt: '2026-01-01T00:00:00.000Z' });
+            if (path === '/v2/account/settings/history/6') return jsonResponse({ version: 6,
+                content: { t: 'plain', v: { sessionTmuxSessionName: 'plain period', sessionNonSteerableSendPrompt: 'on' } },
+                createdAt: '2026-01-02T00:00:00.000Z' });
+            if (path === '/v2/account/settings' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body));
+                expect(body.expectedVersion).toBe(current.version);
+                current = { version: current.version + 1, content: body.content };
+                return jsonResponse({ success: true, version: current.version });
+            }
+            if (path === '/v2/account/settings') return jsonResponse(current);
+            throw new Error(`Unexpected request ${path}`);
+        });
+        for (const [historyVersion, expectedSettingsVersion, sessionTmuxSessionName, sessionNonSteerableSendPrompt] of [
+            [3, 7, 'encrypted period', 'off'], [6, 8, 'plain period', 'on'],
+        ] as const) {
+            await expect(restoreAccountSettingsFromHistorySnapshot({ credentials, settingsScope: SETTINGS_SCOPE,
+                resolveEncryption: async () => null, historyVersion, expectedSettingsVersion,
+            })).resolves.toMatchObject({ status: 'applied', settingsVersion: expectedSettingsVersion + 1 });
+            expect(current.content).toMatchObject({ t: 'plain', v: { sessionTmuxSessionName, sessionNonSteerableSendPrompt } });
+        }
+    });
+
     it('merges the recorded snapshot into the latest baseline under current classification and CASes it in plain mode', async () => {
         mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account/encryption/currentness') return currentnessResponse('plain');
@@ -899,12 +938,14 @@ describe('classification-aware account settings history restore', () => {
                 });
             }
             if (path === '/v2/account/settings' && init?.method === 'POST') {
-                return jsonResponse({
+                const response = jsonResponse({
                     success: false,
                     error: 'version-mismatch',
                     currentVersion: 9,
                     currentContent: { t: 'plain', v: LATEST_BASELINE },
                 });
+                response.headers.set(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, 'current');
+                return response;
             }
             throw new Error(`Unexpected settings request: ${path} ${String(init?.method)}`);
         });
@@ -919,6 +960,7 @@ describe('classification-aware account settings history restore', () => {
 
         expect(mocks.serverFetch.mock.calls.filter(([, init]) => init?.method === 'POST'))
             .toHaveLength(1);
+        expect(mocks.storageState.applySettingsForScope.mock.lastCall?.slice(2, 4)).toEqual([9, 'current']);
     });
 
     it('reseals a plain-recorded snapshot to the current E2EE mode when custody is historical', async () => {
@@ -978,7 +1020,7 @@ describe('classification-aware account settings history restore', () => {
         expect(opened?.value).toEqual(MERGED_BASELINE);
     });
 
-    it('fails typed without writing when a historical preference cannot satisfy its current schema', async () => {
+    it('fails typed without writing when a historical policy cannot satisfy its current schema', async () => {
         mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account/encryption/currentness') return currentnessResponse('plain');
             if (path === '/v1/account/encryption') {
@@ -986,7 +1028,7 @@ describe('classification-aware account settings history restore', () => {
             }
             if (path === '/v2/account/settings/history/3') {
                 return jsonResponse({
-                    content: { t: 'plain', v: { preferredLanguage: 42 } },
+                    content: { t: 'plain', v: { sessionAgentSpawnPolicyV1: { allowCrossMachine: 'yes' } } },
                     version: 3,
                     createdAt: '2026-01-01T00:00:00.000Z',
                 });

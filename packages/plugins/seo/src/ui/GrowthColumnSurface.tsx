@@ -1,16 +1,17 @@
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
-import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { readSocialAvailability } from './socialAvailability.js';
 import { defineUiSurface, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
+import { SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
+import { useSeoKeywordLists, useSeoReadRecovery } from './historyReads.js';
+import { useSeoRead } from './useSeoRead.js';
 
-const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
 /** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
 const SOCIAL_VIEWS = [
@@ -20,64 +21,30 @@ const SOCIAL_VIEWS = [
   { id: 'campaigns', icon: 'tag' },
 ] as const;
 
-async function readKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
-  const items: KeywordListRow[] = [];
-  let cursor: string | undefined;
-  do {
-    signal.throwIfAborted();
-    const page = await host.executeAction(keywordsList, cursor ? { cursor } : {}, { signal });
-    if (!page || typeof page !== 'object' || !('items' in page) || !Array.isArray(page.items)) {
-      throw new Error('The list is unavailable.');
-    }
-    items.push(...(page.items as KeywordListRow[]));
-    cursor = 'nextCursor' in page && typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
-  } while (cursor);
-  return items;
-}
-
-type KeywordListRow = Readonly<{ id: string; name: string; terms: readonly unknown[] }>;
-
 function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedId: string | null; keywordListId: string | null | undefined }>) {
   const words = useSeoWords();
   const { text } = words;
   const host = usePluginHostApi();
   const { value: sites, refresh: refreshSites } = useSeoSites();
   const rows = React.useMemo(() => sites.value ? siteRows(sites.value, {}, words) : undefined, [sites.value, words]);
-  // `null` while Social is not known to be installed; `needYou` is null when its post history could not be read.
-  const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
-  const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
+  const [summary, retrySummary] = useSeoRead(async signal => {
+    const result = await host.executeAction(socialScheduledList, { summary: true }, { signal });
+    const count = result && typeof result === 'object' && 'needYou' in result ? result.needYou : null;
+    return typeof count === 'number' ? count : null;
+  }, [host]);
+  const summaryFailed = summary.kind === 'failed';
+  // The history lives on a Machine that can be away; whether Social is installed does not.
+  const [availability, retryAvailability] = useSeoRead(
+    summaryFailed ? signal => readSocialAvailability(host, signal) : null, [host],
+  );
+  useSeoReadRecovery(summaryFailed, retrySummary);
+  useSeoReadRecovery(summaryFailed && availability.kind === 'failed', retryAvailability);
+  const showSocial = summary.kind === 'ready' || (availability.kind === 'ready' && availability.value);
+  const needYou = summary.kind === 'ready' ? summary.value : null;
+  const [keywordsRead] = useSeoKeywordLists();
+  const keywordLists = keywordsRead.kind === 'ready' ? keywordsRead.value : null;
   const [search, setSearch] = React.useState('');
   const [adding, setAdding] = React.useState(false);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void host.executeAction(socialScheduledList, { summary: true }, { signal }).then(
-      (summary) => {
-        const count = summary && typeof summary === 'object' && 'needYou' in summary ? summary.needYou : null;
-        return { needYou: typeof count === 'number' ? count : null };
-      },
-      // The history lives on a Machine that can be away; whether Social is installed does not.
-      () => readSocialAvailability(host, signal)
-        .then(() => ({ needYou: null })),
-    ).then((next) => {
-      if (!signal.aborted) setSocial(next);
-    }).catch(() => {
-      if (!signal.aborted) setSocial(null);
-    });
-    return () => controller.abort();
-  }, [host]);
-
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    // The library is optional in the column: without Account storage the Keywords group is left out.
-    void readKeywordLists(host, signal).then((lists) => {
-      if (!signal.aborted) setKeywordLists(lists);
-    }).catch(() => {
-      if (!signal.aborted) setKeywordLists(null);
-    });
-    return () => controller.abort();
-  }, [host]);
 
   if (!rows) {
     if (!sites.error) return <LoadingState title={text('plugins.seo.ui.readingSites', 'Reading sites')} rows={3} />;
@@ -101,12 +68,13 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
         onSelect: (listId: string | null) =>
           void host.openSurface(growthView, { view: 'keywords', ...(listId ? { listId } : {}) }).catch(() => undefined),
       } } : {})}
-      social={social === null ? null : {
+      social={showSocial ? {
         rows: SOCIAL_VIEWS.map((view) => ({ ...view, title: socialTitles[view.id],
-          ...(view.id === 'queue' && social.needYou ? { attention: text('plugins.seo.ui.needYou', '{count} need you', { count: social.needYou }) } : {}) })),
+          ...(view.id === 'queue' && needYou ? { attention: needYou === 1 ? text('plugins.seo.ui.1NeedsYou', '1 needs you')
+            : text('plugins.seo.ui.needYou', '{count} need you', { count: needYou }) } : {}) })),
         selectedId: null,
-        onSelect: (view) => void host.openSurface(socialPostsView, { view }).catch(() => undefined),
-      }}
+        onSelect: (view) => void host.openSurface(socialPostsView, undefined, { subPath: view }).catch(() => undefined),
+      } : null}
     />
     {adding ? <SeoSiteForm
       onCancel={() => setAdding(false)}

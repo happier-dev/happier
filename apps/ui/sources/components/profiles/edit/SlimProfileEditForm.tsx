@@ -15,6 +15,7 @@ import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { readSetupAuthoringSelection } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
+import { AuthoredLeveledSettings } from '@/components/settings/levels/AuthoredLeveledSettings';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -23,7 +24,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { Modal } from '@/modal';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
@@ -50,15 +51,20 @@ export type PresetIdentityEditor = Readonly<{
     onChangeDescription: (description: string) => void;
 }>;
 
+export type AcknowledgePresetSave = (profile: LaunchProfileV2 & AiLaunchProfileSourceV1) => boolean;
+
 export type SlimProfileEditFormProps = Readonly<{
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     /** The Account and Home whose Agents, Machines and Crews the choices come from. */
     scope: ServerAccountScope | null;
+    addressed?: ServerAccountScopeLifetime;
     teamId?: string;
+    createsTeamPreset?: boolean;
     folderChanged?: boolean;
     /** The Preset a composer draft came from: a value still as that Preset has it says so. */
     sourcePresetName?: string;
-    onSave: (profile: LaunchProfileV2, secretBindings?: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
+    onSave: (profile: LaunchProfileV2, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave) => boolean | Promise<boolean>;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     onCancel: () => void;
@@ -78,7 +84,7 @@ export type SlimProfileEditFormProps = Readonly<{
 
 /** A Preset on one screen: what it starts as, then the same choices the composer and a Custom agent offer. */
 export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
-    const { scope, onNameChange, onDirtyChange, onSave } = props;
+    const { scope, createsTeamPreset, onNameChange, onDirtyChange, onSave } = props;
     const serverId = scope?.serverId ?? null;
     // The fields and their admitted revision share one baseline. A refreshed row
     // cannot authorize overwriting another editor's change with this draft.
@@ -94,7 +100,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [toolCalls, setToolCalls] = React.useState(initialProfile.toolCalls);
     const [startsAs, setStartsAs] = React.useState(initialProfile.startsAs);
     const requirements = useLegacyProfileSecretRequirements({
-        profile: props.profile, profileName: name, environmentVariables: extraEnvironmentVariables,
+        profile: props.profile, profileName: name, environmentVariables: extraEnvironmentVariables, addressed: props.addressed,
         draftSecretBindings: props.draftSecretBindings, legacyCloneSource: props.legacyCloneSource,
     });
 
@@ -104,9 +110,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }), [automations, checkout, codingPromptBehaviorOverrides, description, extraEnvironmentVariables, name,
         requirements.derivedEnvVarRequirements, setup, startsAs, toolCalls]);
     const edited = JSON.stringify([draft, requirements.profileSecretBindings]);
-    const initial = React.useRef(edited).current;
-    const opened = React.useRef({ draft, bindings: JSON.stringify(requirements.profileSecretBindings) }).current;
-    React.useEffect(() => { onDirtyChange?.(edited !== initial); }, [edited, initial, onDirtyChange]);
+    const bindingSnapshot = JSON.stringify(requirements.profileSecretBindings);
+    const baseline = React.useRef({ profile: initialProfile, edited, draft, bindings: bindingSnapshot });
+    const latestEdit = React.useRef(edited);
+    React.useLayoutEffect(() => { latestEdit.current = edited; }, [edited]);
+    const reportDirty = React.useCallback((unfinishedVariable: boolean) => {
+        onDirtyChange?.(unfinishedVariable || edited !== baseline.current.edited);
+    }, [edited, onDirtyChange]);
 
     const pin = setup.placement && typeof setup.placement === 'object' && 'fixed' in setup.placement ? setup.placement : null;
     const pinHere = pin && serverId && areServerProfileIdentifiersEquivalent(pin.fixed.serverId, serverId) ? pin : null;
@@ -137,32 +147,42 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }], [changeFields, inheritedEngineLabel, inheritsEngine]);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
-    const startsAsMenu = usePresetStartsAsMenu({ serverId, scope, teamId: props.teamId, startsAs: startsAs ?? null, readOnly: false,
+    const startsAsMenu = usePresetStartsAsMenu({ serverId, scope, addressed: props.addressed, teamId: props.teamId, startsAs: startsAs ?? null, readOnly: false,
         onChange: next => setStartsAs(next ?? undefined) });
 
     const reservedEnvironmentVariableNames = React.useMemo(
         () => getAllAgentProviderOwnedEnvironmentKeys(daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null),
         [daemonProjection.inputs?.pluginProjectionV2?.agentsById],
     );
-    const { profileSecretBindings, readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
+    const { readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
     const currentProfile = props.profile;
+    const beforeProfileSaveRef = React.useRef<(() => boolean) | null>(null);
     const handleSave = React.useCallback((options?: Readonly<{ ontoCurrent?: boolean }>) => {
+        if (beforeProfileSaveRef.current?.() === false) return false;
         const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
             notifySaveUnavailable();
             return false;
         }
-        const base = options?.ontoCurrent ? currentProfile : initialProfile;
-        const result = buildSlimProfileSave(base, options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft,
-            Date.now, reservedEnvironmentVariableNames);
+        const opened = baseline.current;
+        const base = options?.ontoCurrent ? currentProfile : opened.profile;
+        const authoredDraft = options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft;
+        const result = buildSlimProfileSave(base, createsTeamPreset ? {
+            ...authoredDraft,
+            extraEnvironmentVariables: authoredDraft.extraEnvironmentVariables.filter(({ name, value }) =>
+                value !== '' || !requirements.sourceRequirementsByName[name.trim().toUpperCase()]),
+        } : authoredDraft, Date.now, reservedEnvironmentVariableNames);
         if (result.status === 'error') {
             Modal.alert(t('common.error'), result.field === 'name' ? t('profiles.nameRequired') : result.message);
             return false;
         }
-        const keepsBindings = options?.ontoCurrent && JSON.stringify(profileSecretBindings) === opened.bindings;
-        return onSave(result.profile, keepsBindings ? undefined : secretBindings);
-    }, [currentProfile, draft, initialProfile, notifySaveUnavailable, onSave, opened, profileSecretBindings,
-        readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
+        const keepsBindings = options?.ontoCurrent && bindingSnapshot === opened.bindings;
+        return onSave(result.profile, createsTeamPreset || keepsBindings ? undefined : secretBindings, profile => {
+            baseline.current = { profile, edited, draft, bindings: bindingSnapshot };
+            return latestEdit.current !== edited;
+        });
+    }, [bindingSnapshot, createsTeamPreset, currentProfile, draft, edited, notifySaveUnavailable, onSave,
+        readPrivateSecretBindingsForSave, requirements.sourceRequirementsByName, reservedEnvironmentVariableNames]);
 
     const readOnly = props.readOnlyContent != null;
     React.useEffect(() => {
@@ -173,7 +193,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
 
     const usesSharedBody = Boolean(props.profile.artifactId || props.teamId);
     const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
-        if (!(usesSharedBody && requirement?.useSecretVault && variable.value === '')) {
+        if (!(usesSharedBody && requirement && variable.value === '')) {
             setExtraEnvironmentVariables(existing => [...existing, variable]);
         }
         if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);
@@ -262,10 +282,12 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 profileDocs={null}
                 onChange={setExtraEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
+                beforeProfileSaveRef={beforeProfileSaveRef}
+                onUnfinishedVariableChange={reportDirty}
                 sourceRequirementsByName={requirements.sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={requirements.getDefaultSecretNameForSourceVar}
-                onPickDefaultSecretForSourceVar={requirements.openDefaultSecretModalForSourceVar}
+                onPickDefaultSecretForSourceVar={createsTeamPreset ? undefined : requirements.openDefaultSecretModalForSourceVar}
                 allowSourceRequirements
             />
 
@@ -289,6 +311,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             />
 
             <SlimProfilePromptBehaviorFields
+                scope={scope}
                 value={codingPromptBehaviorOverrides}
                 onChange={setCodingPromptBehaviorOverrides}
             />
@@ -304,6 +327,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                     onPersistenceDefaultsChange={defaultPersistenceModeByTargetKey => setSetup(current => ({ ...current, defaultPersistenceModeByTargetKey }))}
                 />
             </ItemGroup>
+
+            <AuthoredLeveledSettings
+                testID="profile-slim-settings"
+                title={t('leveledSettings.authored.title')}
+                settings={setup.settings}
+                onChange={settings => setSetup(current => ({ ...current, settings }))}
+            />
 
             {header ? null : (
                 <ProfileEditActions saveAs={false} onSave={handleSave} onCancel={props.onCancel} />

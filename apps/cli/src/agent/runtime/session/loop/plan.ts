@@ -23,7 +23,7 @@ export function isHostSessionRuntimePlan(value: unknown): value is HostSessionRu
     && Boolean(record.config);
 }
 
-export async function runHostSessionRuntimePlan(plan: HostSessionRuntimePlan): Promise<void> {
+export async function runHostSessionRuntimePlan(plan: HostSessionRuntimePlan): Promise<number | void> {
   const { runHostSessionRuntime } = await import('./runHostSessionRuntime');
-  await runHostSessionRuntime(plan.opts, plan.config, plan.deps);
+  return await runHostSessionRuntime(plan.opts, plan.config, plan.deps);
 }

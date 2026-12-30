@@ -7,7 +7,7 @@ import {
     createWorkflowAccountRunActionOwner} from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import {
     ActionExecuteFailureSchema} from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionHttpErrorSchema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionHttpErrorSchema, bindExternalActionExecutionAuthorizationHttpPathV1, externalActionExecutionAuthorizationRequestSchemaForActionV1, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     WorkflowRunStartRequestV1Schema,
     WorkflowRunStartResultV1Schema,
@@ -18,18 +18,22 @@ import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
     prepareWorkflowRunStartV1} from '@happier-dev/protocol/workflows';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen, teamSummaryFixture } from '@/dev/testkit';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { WorkflowStartSelection } from './WorkflowStartPicker';
 import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import type { ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installDisconnectedServerSocketBoundary();
@@ -60,6 +64,7 @@ await vi.hoisted(async () => { vi.stubGlobal('React', await import('react')); })
 
 const runId = '11111111-1111-4111-8111-111111111111';
 const accountId = 'start-reconciliation-account';
+const sharedWorkflowId = 'shared-workflow';
 const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
     document: { text: 'Continue', references: [], attachments: [] }, result: { kind: 'text' } }] });
 const disposals: Array<() => Promise<void>> = [];
@@ -68,7 +73,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer' | 'offline-missing-key' | 'online-missing-key' | 'offline-home-refusal', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -80,6 +85,8 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
     const firstMissingRead = createDeferred<void>();
     const releaseOriginal = createDeferred<void>();
     const startHeld = createDeferred<string>();
+    let refusedPlacement: string | undefined;
+    let holdPlacementRefusal = false;
     const stopInputs: string[] = [];
     let cancelledRunId: string | null = null;
     let original: Promise<unknown> | undefined;
@@ -128,6 +135,21 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if ((currentOutcome === 'offline-missing-key' || currentOutcome === 'online-missing-key')
+                && path === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === external.machine.id ? {
+                    ...external.projectMachineRow(init), active: currentOutcome === 'online-missing-key',
+                    presenceProtocolVersion: 1, installationPublicKey: null,
+                } : null);
+            }
+            if (currentOutcome === 'offline-home-refusal'
+                && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+                const { envelope } = externalActionExecutionAuthorizationRequestSchemaForActionV1('workflow.run.start')
+                    .parse(JSON.parse(String(init?.body)));
+                const { payload, statusCode } = projectExternalActionHttpError('target_unavailable', envelope.requestId,
+                    undefined, undefined, undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+                return json(payload, statusCode);
+            }
             const managedResponse = managedHome?.handle(path, init);
             if (managedResponse) return managedResponse;
             if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
@@ -141,6 +163,16 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 // An invalid Home authorization reply is rejected before Action dispatch.
                 if (currentOutcome === 'admission-unavailable') return json({});
             }
+            if (holdPlacementRefusal && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+                const { machineId } = externalActionExecutionAuthorizationRequestSchemaForActionV1('workflow.run.start')
+                    .parse(JSON.parse(String(init?.body)));
+                refusedPlacement = machineId;
+                await releaseOriginal.promise;
+                const failure = createPqAccountForeignMachineFailure();
+                const { payload, statusCode } = projectExternalActionHttpError(failure.errorCode, undefined, undefined,
+                    undefined, undefined, undefined, failure.failureCause);
+                return json(payload, statusCode);
+            }
             const handled = await external.handle(new URL(String(url)), init);
             if (handled) return handled;
             if (path === '/health') return json({});
@@ -148,6 +180,15 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
             } });
+            if (path === `/v1/artifacts/${sharedWorkflowId}/access/grants`) return json(ArtifactAccessGrantsListResponseV1Schema.parse({
+                artifactId: sharedWorkflowId, ownerAccountId: accountId, access: 'owner',
+                grants: ['team-a', 'team-b'].map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'edit',
+                    createdByAccountId: accountId, createdAt: 1, display: { name: teamId } })),
+            }));
+            if (path === '/v1/teams/get') {
+                const { teamId } = JSON.parse(String(init?.body));
+                return json(teamSummaryFixture({ id: teamId, name: teamId, viewerRole: 'member' }));
+            }
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return json(managedHome
                 ? { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 }
@@ -280,8 +321,10 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
     } satisfies NewSessionSimplePanelProps;
     let workflowChip: ReturnType<typeof useNewSessionWorkflowStart>['chip'] | undefined;
     let acquisition: ManagedMachineAcquisitionDraft | null = null;
+    let useManagedPlacement = managedHome !== null;
+    let selectedMachineId: string | null = null;
     const NewSessionHost = () => {
-        const workflow = useNewSessionWorkflowStart({ panelProps: managedHome ? { ...panelProps, selectedMachineId: null,
+        const workflow = useNewSessionWorkflowStart({ panelProps: managedHome && useManagedPlacement ? { ...panelProps, selectedMachineId,
             managedMachineDraft: { selection: managedHome.draft, acquisition, onAcquisitionChange: next => { acquisition = next; },
                 select: () => {}, retryInstallation: () => {}, progress: { kind: 'idle' } },
         } : panelProps, prompt: 'Keep this brief' });
@@ -299,16 +342,27 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         recoverHomeForNewStart: () => { currentOutcome = 'stop-after-issue'; },
         dispatchedInput: () => dispatchedInput,
         managedHome,
+        delayPlacementRefusal: () => { holdPlacementRefusal = true; },
+        refusedPlacement: () => refusedPlacement,
+        showPlacement: async (managed: boolean, enrolledMachineId: string | null = null) => {
+            useManagedPlacement = managed;
+            selectedMachineId = enrolledMachineId;
+            await screen.update(renderHost());
+        },
         acquisition: () => acquisition,
         remount: async () => { mount++; await screen.update(renderHost()); },
         recoverTransport: () => { currentOutcome = 'admitted'; },
         finishOriginal: async () => { releaseOriginal.resolve(); return original; },
         releaseFirstMissingRead: () => firstMissingRead.resolve(),
-        selectNewSessionWorkflow: async () => {
+        selectNewSessionWorkflow: async (selection?: WorkflowStartSelection) => {
             const content = workflowChip?.collapsedContentPopover?.renderContent;
             if (typeof content !== 'function') throw new Error('Workflow picker content is missing');
             const node = content({ requestClose: () => {}, maxHeight: 420 });
-            if (!React.isValidElement(node)) throw new Error('Workflow picker is missing');
+            if (!React.isValidElement<{ onSelect: (selection: WorkflowStartSelection) => void }>(node)) throw new Error('Workflow picker is missing');
+            if (selection) {
+                await act(async () => node.props.onSelect(selection));
+                return;
+            }
             const picker = await renderScreen(node);
             disposals.push(picker.unmount);
             await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
@@ -414,6 +468,36 @@ it('resumes a pending New Workflow computer after reload and replaces it on Retr
     expect(h.dispatchedInput()).toMatchObject({ managedCreation: { managedId: 'computer-2' } });
 });
 
+it.each([false, true])('keeps a late placement refusal only for the submitted choice (same managed choice: %s)', async (samePlacement) => {
+    const h = await harness('managed-computer', false, false, false, true);
+    const start = 'workflow-run-inputs-run';
+    if (!samePlacement) await h.showPlacement(false);
+    await h.selectNewSessionWorkflow();
+    await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+    h.delayPlacementRefusal();
+    await h.screen.pressByTestIdAsync(start);
+    if (samePlacement) {
+        await vi.waitFor(() => expect(h.managedHome!.reads).toContain('computer-1'));
+        const managedId = h.managedHome!.change(h.acquisition()!.requestId, { enrolledMachineId: 'machine-a', homeCreation: {} });
+        await act(async () => publishHomeAccountChange(h.account.serverId, undefined,
+            { source: 'socket', managedMachineChangedIds: [managedId] }));
+    }
+    await vi.waitFor(() => expect(h.refusedPlacement()).toBe('machine-a'));
+    await h.showPlacement(true, samePlacement ? 'machine-a' : null);
+    await act(async () => { await h.finishOriginal(); });
+    await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+    const details = 'workflow-run-inputs-start-problem-details';
+    if (samePlacement) {
+        await vi.waitFor(() => expect(h.screen.findByTestId(details)).not.toBeNull());
+        await h.screen.pressByTestIdAsync(details);
+        expect(h.screen.getTextContent()).toContain('pq_account_foreign_machine');
+    } else {
+        expect(h.screen.findByTestId(details)).toBeNull();
+    }
+    expect(h.screen.findByType(WorkflowRunComposer).props.values.request).toBe('Keep this brief');
+    expect(h.counts()).toMatchObject({ dispatches: 0, admissions: 0 });
+});
+
 it('opens the returned approval without treating it as a Run admission', async () => {
     const h = await harness('approval');
     await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
@@ -431,7 +515,8 @@ it('opens the returned approval without treating it as a Run admission', async (
 it('lets the requester reopen the exact pending Start after closing the review', async () => {
     const h = await harness('approval');
     await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
-    const review = () => h.readModals().find(modal => modal.visible && modal.chrome?.testID === 'approvals.in-place.modal');
+    const review = () => h.readModals().filter(modal => modal.type === 'custom').find(modal =>
+        'visible' in modal && modal.visible === true && modal.chrome?.testID === 'approvals.in-place.modal');
     await vi.waitFor(() => expect(review()).toBeDefined());
     const first = review()!;
     await vi.waitFor(() => expect(h.screen.findByTestId('modal-card-close')).not.toBeNull());
@@ -528,6 +613,45 @@ describe('Stop while Run now waits for admission', () => {
 });
 
 describe('Run start response-loss through the real composer, authenticated HTTP and Account owner', () => {
+    it('sends and retries the Team chosen for a saved Workflow in New Session', async () => {
+        const h = await harness('unknown', false, false, false, true);
+        const source = { kind: 'saved', definitionId: sharedWorkflowId, revision: { headerVersion: 1, bodyVersion: 1 } } as const;
+        await h.selectNewSessionWorkflow({ id: sharedWorkflowId, name: 'Shared Workflow', description: '', definition, source });
+        const visibility = 'workflow-run-inputs-visibility-chip';
+        const start = 'workflow-run-inputs-run';
+        await vi.waitFor(() => expect(h.screen.findByTestId(visibility)).not.toBeNull());
+        expect(h.screen.findByTestId(start)?.props.disabled).toBe(true);
+        await h.screen.pressByTestIdAsync(visibility);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const menu = h.screen.root.findByType(DropdownMenu);
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['team-a', 'team-b']);
+        await act(async () => menu.props.onSelect('team-b'));
+        await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.counts().dispatches).toBeGreaterThan(0));
+        const submitted = h.dispatchedInput();
+        expect(submitted?.source).toEqual({ ...source, visibleTeamId: 'team-b' });
+        await vi.waitFor(() => expect(h.screen.root.findByType(WorkflowRunComposer).props.retainedRequest?.unresolved).toBe(true));
+        const dispatches = h.counts().dispatches;
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.counts().dispatches).toBeGreaterThan(dispatches));
+        expect(h.dispatchedInput()).toEqual(submitted);
+    });
+
+    it('offers Stop in New Session only for the Workflow whose start is unconfirmed', async () => {
+        const h = await harness('unknown', false, false, false, true);
+        const start = 'workflow-run-inputs-run';
+        await h.selectNewSessionWorkflow();
+        await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.screen.root.findByType(WorkflowRunComposer).props.retainedRequest?.unresolved).toBe(true));
+        const stop = `workflow-runs:now:starting-computer:${h.dispatchedInput()!.runId}:stop`;
+        expect(h.screen.findByTestId(stop)).not.toBeNull();
+        await h.selectNewSessionWorkflow({ id: 'another', name: 'Another Workflow', description: '', definition,
+            source: { kind: 'saved', definitionId: 'another', revision: { headerVersion: 1, bodyVersion: 1 } } });
+        expect(h.screen.findByTestId(stop)).toBeNull();
+    });
+
     it('retains typed Start diagnostics through the New Session workflow entry', async () => {
         const h = await harness('refused', false, false, false, true);
         await h.selectNewSessionWorkflow();
@@ -592,6 +716,30 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         await expect(h.owner.execute({ actionId: 'workflow.run.start', input: h.input, context: h.context })).resolves.toMatchObject({ admission: 'existing' });
         expect(h.counts().admissions).toBe(1);
     });
+    it.each(['offline-missing-key', 'offline-home-refusal'] as const)(
+        'names the offline computer when Start receives %s',
+        async outcome => {
+            const h = await harness(outcome);
+            await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await act(async () => { await h.pending(); });
+            expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('errors.machineNotAnsweringNamed(machine=tester.local)');
+            await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+            expect(h.screen.getTextContent()).toContain('target_unavailable');
+            expect(h.screen.getTextContent()).toContain('machine_offline');
+            expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
+        },
+    );
+
+    it('keeps the private-content reason when the online computer is missing its installation key', async () => {
+        const h = await harness('online-missing-key');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.contentUnavailable');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+        expect(h.screen.getTextContent()).toContain('content_unavailable');
+        expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
+    });
+
     it('keeps a confirmed not-sent refusal in the composer with its reason and retry available', async () => {
         const h = await harness('not-sent');
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');

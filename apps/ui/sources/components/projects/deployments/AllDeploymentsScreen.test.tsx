@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDeploymentReadControllerV1,
   type DeploymentReadControllerV1,
@@ -18,6 +18,13 @@ import {
   waitForTestEvent,
 } from '@/dev/testkit';
 import { t } from '@/text';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+
+beforeEach(() => {
+  primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
+});
+afterEach(resetServerFeaturesClientForTests);
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -183,6 +190,8 @@ describe('Projects → All deployments', () => {
 
       listView.mockClear();
       await screen.update(<Page controller={controller} view="domains" />);
+      const header = screen.root.findAll(node => node.props.testID === 'all-deployments.header' && 'search' in node.props)[0]!;
+      expect(header.props.search).toBeNull();
       expect(listView).toHaveBeenCalledTimes(0);
       expect(spaceHeader).toHaveBeenCalledTimes(0);
     } finally {
@@ -493,6 +502,29 @@ describe('Projects → All deployments', () => {
       expect(routerMock.spies.push).not.toHaveBeenCalled();
     } finally { show.mockRestore(); }
     controller.retire();
+  });
+
+  it('clears the empty page’s creation entrances when the Account disables Deployments', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const features = storage.getState().settings.featureToggles;
+    const setEnabled = async (enabled: boolean) => {
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...features, deployments: enabled } }); });
+    };
+    const { controller } = controllerFor(() => page([]));
+    await setEnabled(true);
+    const screen = await render(controller, 'all-deployments.empty');
+    try {
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).not.toBeNull();
+      await setEnabled(false);
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).toBeNull();
+      expect(screen.findByTestId('services.views')).not.toBeNull();
+      await setEnabled(true);
+      expect(screen.findByTestId('all-deployments.empty.deployApp')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: features }); });
+      controller.retire();
+    }
   });
 
   it('tells withdrawn access, which Retry cannot change, from a Home that is not answering', async () => {
@@ -824,6 +856,51 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       controller.retire();
     }
   });
+  it('leads from no databases to a new Environment that is saved without deploying, while Deployments is on', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const features = storage.getState().settings.featureToggles;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async () => ({ ok: true, value: { nextCursor: null, items: [] } }),
+    });
+    const screen = await renderScreen(<Page controller={controller} view="databases" />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('services.databases.empty')).not.toBeNull());
+      await screen.pressByTestIdAsync('services.databases.empty.newEnvironment');
+      expect(routerMock.spies.push.mock.lastCall?.[0]).toBe('/deployments/new?serverId=home&newDefinition=compose');
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...features, deployments: false } }); });
+      expect(screen.findByTestId('services.databases.empty')).not.toBeNull();
+      expect(screen.findByTestId('services.databases.empty.newEnvironment')).toBeNull();
+    } finally {
+      await screen.unmount();
+      await act(async () => { storage.getState().applySettingsLocal({ featureToggles: features }); });
+      controller.retire();
+    }
+  });
+  it('clears the Databases heading count when a definitive refusal drops populated rows', async () => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const original = createDeploymentEnvironmentDetailV1().content;
+    const content = { ...original, template: { ...original.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] } };
+    let failure: null | 'machine_offline' | 'deployment_access_denied' = null;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async () => failure
+        ? { ok: false, failure: { code: failure, retryable: failure === 'machine_offline' } }
+        : { ok: true, value: { nextCursor: null, items: [{ environment: shop, content, title: 'Production' }] } },
+    });
+    const screen = await renderScreen(<Page controller={controller} view="databases" />);
+    const count = t('projects.deployments.services.countDatabases', { count: 1 });
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(count));
+      failure = 'machine_offline';
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(screen.getTextContent()).toContain(count);
+      failure = 'deployment_access_denied';
+      await act(async () => { await controller.refreshDemanded(); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('services.databases.error')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain(count);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('moves past a page of Environments without databases to the page that has them (the read pages every Environment)', async () => {
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const bare = createDeploymentEnvironmentHeaderV1({ id: 'env-bare', projectSourceId: 'source-bare' });
@@ -849,6 +926,102 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     expect(screen.findByTestId('services.databases.pageEmpty')).toBeNull();
     expect(cursors).toEqual([undefined, 'older']);
     controller.retire();
+  });
+
+  it.each(['by type', 'Databases tab'] as const)('opens a declared database without measurements in %s', async (surface) => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ServicesColumnTypeSections } = await import('./ServicesColumnTypeSections');
+    const { buildDeploymentEnvironmentHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const base = createDeploymentEnvironmentDetailV1().content;
+    const content = {
+      ...base,
+      definition: {
+        kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  shop-db:\n    image: postgres:16\n',
+      },
+      template: { ...base.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] },
+    };
+    const navigate = vi.fn();
+    let measured = false;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async (_scope, query) => ({ ok: true, value: { nextCursor: null, items: [{
+        environment: shop, title: 'Production', content,
+        ...(measured && query.operationalFacts !== false ? { databaseSizes: [{
+          service: 'shop-db', size: { status: 'available', bytes: 1288490188, measurement: 'database_bytes', observedAtMs: 1 },
+          growth: { status: 'unavailable', reason: 'no_previous_measurement' },
+        }] } : {}),
+      }] } }),
+    });
+    const byType = surface === 'by type';
+    const row = byType ? 'services-column:database:env-shop/shop-db' : 'services.databases.row.env-shop.shop-db';
+    const screen = await renderScreen(byType
+      ? <ServicesColumnTypeSections controller={controller} demand={shown} scope={null} serverId="home" needle="" onNavigate={navigate} />
+      : <Page controller={controller} view="databases" />);
+    const target = { serverId: 'home', projectSourceId: 'source-shop', environmentId: 'env-shop', database: 'shop-db' };
+    try {
+      await vi.waitFor(() => expect(screen.findAllHostsByTestId(row)).toHaveLength(1));
+      await screen.pressByTestIdAsync(row);
+      if (byType) {
+        expect(navigate).toHaveBeenCalledWith(buildDeploymentEnvironmentHref(target));
+      } else {
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(target));
+        routerMock.spies.push.mockClear();
+        measured = true;
+        await act(async () => { await controller.refreshDemanded(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/1\.\d+ GB/));
+        await screen.pressByTestIdAsync(row);
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(target));
+      }
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['by type', 'Databases tab'] as const)('lists databases declared in raw Compose in %s', async (surface) => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ServicesColumnTypeSections } = await import('./ServicesColumnTypeSections');
+    const { buildDeploymentEnvironmentHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const base = createDeploymentEnvironmentDetailV1().content;
+    const content = {
+      ...base,
+      template: undefined,
+      definition: {
+        kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  shop-db:\n    image: postgres:16\n  cache:\n    image: redis:7\n  web:\n    image: shop/web:1\n',
+      },
+    };
+    const byType = surface === 'by type';
+    const rowId = (service: string) => byType ? `services-column:database:env-shop/${service}` : `services.databases.row.env-shop.${service}`;
+    const navigate = vi.fn();
+    let measured = false;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async (_scope, query) => ({ ok: true, value: { nextCursor: null, items: [{
+        environment: shop, title: 'Production', content,
+        ...(measured && query.operationalFacts !== false ? { databaseSizes: [{
+          service: 'shop-db', size: { status: 'available', bytes: 1288490188, measurement: 'database_bytes', observedAtMs: 1 },
+          growth: { status: 'unavailable', reason: 'no_previous_measurement' },
+        }] } : {}),
+      }] } }),
+    });
+    const screen = await renderScreen(byType
+      ? <ServicesColumnTypeSections controller={controller} demand={shown} scope={null} serverId="home" needle="" onNavigate={navigate} />
+      : <Page controller={controller} view="databases" />);
+    const overview = { serverId: 'home', projectSourceId: 'source-shop', environmentId: 'env-shop' };
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(rowId('shop-db'))).not.toBeNull());
+      expect(screen.findAllHostsByTestId(rowId('cache'))).toHaveLength(1);
+      expect(screen.findByTestId(rowId('web'))).toBeNull();
+      await screen.pressByTestIdAsync(rowId('shop-db'));
+      if (byType) {
+        expect(navigate).toHaveBeenCalledWith(buildDeploymentEnvironmentHref(overview));
+      } else {
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(overview));
+        measured = true;
+        await act(async () => { await controller.refreshDemanded(); });
+        expect(screen.getTextContent()).toMatch(/1\.\d+ GB/);
+        expect(screen.findAllHostsByTestId(rowId('shop-db'))).toHaveLength(1);
+      }
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   it('names the page Services and, in its Databases view, lists each environment\'s databases with their measured size', async () => {

@@ -24,7 +24,7 @@ import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAc
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { configuredAcpRuntimeConfiguration, normalizeConfiguredAcpDefinition, type ConfiguredAcpDefinitionShape } from '@/agent/acp/runtime/definition/configured';
 import {
-  listConfiguredAcpLaunchSecretValues, projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
+  projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
   type AdmittedConfiguredAcpLaunch, type ConfiguredAcpLaunchFactsV1, type ConfiguredAcpLaunchMaterialV1,
 } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { ensureAcpLaunchForSession } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
@@ -69,6 +69,9 @@ async function readAccountAcpDefinition(
   definitionId: string,
   savedSecretOperationContext?: SavedSecretOperationContextV1,
 ): Promise<ConfiguredAcpDefinitionSource> {
+  if (savedSecretOperationContext?.accountMaterialWithheld) {
+    throw new AcpCatalogUnavailableError('encryption-material-unavailable');
+  }
   const readSnapshot = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   let accountSnapshot = readSnapshot();
   if (!accountSnapshot?.scopeKey || accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');
@@ -151,15 +154,16 @@ export async function resolveAccountConfiguredAcpLaunch(
   const assertAccountCurrent = source.assertCurrent;
   // This launch retains its selected definition; later catalog reads configure
   // the next launch without withdrawing this one's captured configuration.
-  const resolveLaunchMaterial = async (request: Parameters<PublicAcpHostLaunchResolver>[0]) => {
+  type LaunchRequest = Parameters<PublicAcpHostLaunchResolver>[0] & Readonly<{ processEnv?: NodeJS.ProcessEnv }>;
+  const resolveLaunchMaterial = async (request: LaunchRequest) => {
     await assertAccountCurrent();
     const launchInputs = await source.prepareLaunch();
     const processEnv = buildScopedProcessEnv({
-      baseEnv: sessionProcessEnvironment(),
+      baseEnv: request.processEnv ?? sessionProcessEnvironment(),
       explicitEnv: request.launchEnvironment?.values,
       unsetEnvKeys: request.launchEnvironment?.unset,
     });
-    const launchEnv = materializeConfiguredAcpEnvironment({
+    const { env: launchEnv, secretValues } = materializeConfiguredAcpEnvironment({
         processEnv: source.mayReadNativeEnvironment ? processEnv : { ...request.launchEnvironment?.values },
         backend: configuredBackend, accountSettings: launchInputs.snapshot.settings,
         ...(launchInputs.credentials ? { credentials: launchInputs.credentials } : {}),
@@ -170,13 +174,13 @@ export async function resolveAccountConfiguredAcpLaunch(
       accountId: launchInputs.accountId,
       definition: { id: configuredBackend.backendId, title: configuredBackend.title, launch: configuredBackend.launch },
       platform: process.platform, arch: process.arch, env: processEnv,
-      launchEnv,
+      cwd: request.cwd, launchEnv,
       settings: launchInputs.snapshot.settings, machineId: await readActiveMachineId() ?? '',
     });
     await assertAccountCurrent();
     return Object.freeze({
       material: projectConfiguredAcpLaunchMaterial(resolved, launchEnv),
-      secretValues: listConfiguredAcpLaunchSecretValues(configuredBackend, launchEnv),
+      secretValues,
     });
   };
   const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
@@ -185,15 +189,16 @@ export async function resolveAccountConfiguredAcpLaunch(
     await assertAccountCurrent();
     return launch;
   };
+  const facts = projectConfiguredAcpLaunchFacts(definitionId, configuredBackend);
   /** The daemon's admitted result: non-secret facts for the runner bootstrap and launch material it keeps. */
-  const admitLaunch = async (request: Parameters<PublicAcpHostLaunchResolver>[0]): Promise<AdmittedConfiguredAcpLaunch> => ({
-    facts: projectConfiguredAcpLaunchFacts(definitionId, configuredBackend), ...await resolveLaunchMaterial(request),
+  const admitLaunch = async (request: LaunchRequest): Promise<AdmittedConfiguredAcpLaunch> => ({
+    facts, ...await resolveLaunchMaterial(request),
   });
   await assertAccountCurrent();
   const hostLaunchFromMaterial = (material: ConfiguredAcpLaunchMaterialV1, request: Parameters<PublicAcpHostLaunchResolver>[0]) =>
     buildConfiguredAcpHostLaunch(configuredBackend, material, request);
   return Object.freeze({ ...composeConfiguredAcpLaunch(definitionId, configuredBackend, resolveHostLaunch),
-    configuredBackend, admitLaunch, hostLaunchFromMaterial });
+    configuredBackend, facts, admitLaunch, hostLaunchFromMaterial });
 }
 
 /** One composition for the Account owner and the daemon-admitted runner: only non-secret fields shape it. */

@@ -7,8 +7,9 @@ export function readKiloCloudRepository(value: unknown): { repo: string; branch:
   const { repo, branch } = value;
   if (typeof repo !== 'string' || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)
     || repo.split('/').some(part => part === '.' || part === '..')) return null;
-  if (typeof branch !== 'string' || !/^[a-zA-Z0-9._/-]{1,255}$/.test(branch)
-    || !normalizeScmBranchSourceRef(branch).ok
+  if (typeof branch !== 'string' || branch.length > 255) return null;
+  const normalized = normalizeScmBranchSourceRef(branch);
+  if (!normalized.ok || normalized.sourceRef !== branch
     || branch.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'))) return null;
   return { repo, branch };
 }

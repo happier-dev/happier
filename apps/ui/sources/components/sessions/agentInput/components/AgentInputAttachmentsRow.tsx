@@ -40,7 +40,8 @@ import { AGENT_INPUT_CARD_CONTENT_LEADING_INSET } from './agentInputChromeStyles
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
-import { useAttachmentRowFocus } from './useAttachmentRowFocus';
+import { useAttachmentRowFocus, type AttachmentRowFocus } from './useAttachmentRowFocus';
+import { AttachmentCutoutCard } from '@/components/sessions/attachments/AttachmentCutoutCard';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
 
 /** A draft image the composer already holds as a direct URI (the draft owns and revokes it). */
@@ -377,47 +378,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
         paddingTop: theme.space.s8,
     },
-    compactSurface: {
-        alignSelf: 'stretch',
-    },
-    contentSurface: {
-        alignSelf: 'stretch',
-    },
-    surfaceItem: {
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
-    },
-    // The card body clips its content to the card's lower corners; the header above it never clips, so its
-    // preview and remove controls reach past the card edge (DESIGN.md → touch targets are hit areas).
-    surfaceBody: {
-        borderBottomLeftRadius: 11,
-        borderBottomRightRadius: 11,
-        overflow: 'hidden',
-    },
-    surfaceHeader: {
-        alignItems: 'center',
-        flexDirection: 'row',
-        gap: theme.space.s6,
-        paddingHorizontal: theme.space.s10,
-    },
-    surfacePreviewButton: {
-        alignItems: 'center',
-        alignSelf: 'stretch',
-        flex: 1,
-        flexDirection: 'row',
-        gap: theme.space.s6,
-    },
-    surfaceRemoveButton: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    surfaceLabel: {
-        color: theme.colors.text.secondary,
-        flex: 1,
-        ...Typography.variant('meta'),
-    },
 }));
 
 /**
@@ -495,7 +455,7 @@ function AttachmentRowPreviewTrigger(props: Readonly<{
 /** Owns native scroll-content coordinates without re-rendering the composer. */
 export function AgentInputNativeAttachmentViewport(props: Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
-    onRequestComposerFocus?: () => void;
+    focus: AttachmentRowFocus;
     style: ScrollViewProps['style'];
     contentContainerStyle: ScrollViewProps['contentContainerStyle'];
     children: React.ReactNode;
@@ -535,13 +495,13 @@ export function AgentInputNativeAttachmentViewport(props: Readonly<{
                 items={props.items}
                 verticalViewport={verticalViewport}
                 onLayout={onRowLayout}
-                onRequestComposerFocus={props.onRequestComposerFocus}
+                focus={props.focus}
             />
         </ScrollView>
     );
 }
 
-export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachmentsRow(props: Readonly<{
+type AttachmentRowProps = Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
     /**
      * Native `AgentInput` owns the sole vertical attachment viewport. The row
@@ -554,9 +514,23 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
      * coordinates can be translated before they reach the row-local bodies.
      */
     onLayout?: (event: LayoutChangeEvent) => void;
-    /** Reuses AgentInput's mounted input focus method when no attachment remains. */
+}>;
+
+export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachmentsRow(props: AttachmentRowProps & Readonly<{
+    focus?: AttachmentRowFocus;
     onRequestComposerFocus?: () => void;
 }>) {
+    return props.focus
+        ? <AttachmentRow {...props} focus={props.focus} />
+        : <StandaloneAttachmentRow {...props} />;
+});
+
+function StandaloneAttachmentRow(props: AttachmentRowProps & Readonly<{ onRequestComposerFocus?: () => void }>) {
+    const focus = useAttachmentRowFocus(props.items, props.onRequestComposerFocus);
+    return <AttachmentRow {...props} focus={focus} />;
+}
+
+function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentRowFocus }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const stage = useMediaStage();
@@ -570,9 +544,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         top: null,
         width: 0,
     });
-    const { attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef } = useAttachmentRowFocus(
-        props.items, props.onRequestComposerFocus,
-    );
+    const { attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef } = props.focus;
     const compactItems = React.useMemo(
         () => props.items.filter(isCompactAttachmentRowItem),
         [props.items],
@@ -761,59 +733,31 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 createFocusReturnRef={createFocusReturnRef}
             >
                 {({ anchorRef, onPress, onRemove }) => (
-                    <View
-                        style={[
-                            styles.surfaceItem,
-                            item.sizing === 'compact' ? styles.compactSurface : styles.contentSurface,
-                        ]}
+                    <AttachmentCutoutCard
                         testID={item.testID}
+                        label={item.label}
+                        filePath={item.filePath}
+                        accessibilityLabel={resolveAttachmentAccessibilityLabel(item)}
+                        onPress={onPress}
+                        previewRef={attachmentFocusRef(item.key, anchorRef)}
+                        previewTestID={item.testID ? `${item.testID}-preview` : undefined}
+                        onRemove={item.onRemove ? () => requestAttachmentRemoval(item, onRemove) : undefined}
+                        removeRef={attachmentFocusRef(item.key)}
+                        removeAccessibilityLabel={item.removeAccessibilityLabel}
+                        removeTestID={removeTestID}
                         onLayout={(event) => {
                             updateSurfaceLayout(item, event);
                         }}
                     >
-                        <View style={styles.surfaceHeader}>
-                            {onPress ? (
-                                <HappierPressable
-                                    controlRef={attachmentFocusRef(item.key, anchorRef)}
-                                    accessibilityHint={t('common.open')}
-                                    accessibilityLabel={resolveAttachmentAccessibilityLabel(item)}
-                                    accessibilityRole="button"
-                                    onPress={onPress}
-                                    style={styles.surfacePreviewButton}
-                                    testID={item.testID ? `${item.testID}-preview` : undefined}
-                                >
-                                    <Icon name="eye" size={16} color={theme.colors.text.secondary} />
-                                    <Text numberOfLines={1} style={styles.surfaceLabel}>{item.label}</Text>
-                                </HappierPressable>
-                            ) : (
-                                <Text numberOfLines={1} style={styles.surfaceLabel}>{item.label}</Text>
-                            )}
-                            {item.onRemove ? (
-                                <HappierPressable
-                                    controlRef={onPress ? undefined : attachmentFocusRef(item.key)}
-                                    accessibilityLabel={item.removeAccessibilityLabel ?? t('common.remove')}
-                                    accessibilityRole="button"
-                                    onPress={() => requestAttachmentRemoval(item, onRemove)}
-                                    hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
-                                    hitReach={chipRemoveHitReach}
-                                    style={styles.surfaceRemoveButton}
-                                    testID={removeTestID}
-                                >
-                                    <Icon name="x" size={ATTACHMENT_REMOVE_ICON_SIZE} color={theme.colors.text.secondary} />
-                                </HappierPressable>
-                            ) : null}
-                        </View>
-                        <View style={styles.surfaceBody}>
-                            {renderAttachmentErrorFeedback(item)}
-                            {props.verticalViewport ? (
-                                shouldMountSurfaceBody(item) ? item.renderedContent : null
-                            ) : (
-                                <LazyMountOnScreen>
-                                    {item.renderedContent}
-                                </LazyMountOnScreen>
-                            )}
-                        </View>
-                    </View>
+                        {renderAttachmentErrorFeedback(item)}
+                        {props.verticalViewport ? (
+                            shouldMountSurfaceBody(item) ? item.renderedContent : null
+                        ) : (
+                            <LazyMountOnScreen>
+                                {item.renderedContent}
+                            </LazyMountOnScreen>
+                        )}
+                    </AttachmentCutoutCard>
                 )}
             </AttachmentRowPreviewTrigger>
         );
@@ -849,12 +793,9 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                     {renderAttachmentErrorFeedback(badge)}
                 </>
             );
-            const renderRemoveButton = (
-                onRemove: (() => void) | undefined,
-                focusFallback: boolean,
-            ) => badge.onRemove ? (
+            const renderRemoveButton = (onRemove: (() => void) | undefined) => badge.onRemove ? (
                 <HappierPressable
-                    controlRef={focusFallback ? attachmentFocusRef(badge.key) : undefined}
+                    controlRef={attachmentFocusRef(badge.key)}
                     accessibilityLabel={badge.removeAccessibilityLabel ?? t('common.remove')}
                     accessibilityRole="button"
                     onPress={() => requestAttachmentRemoval(badge, onRemove)}
@@ -885,7 +826,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                                 >
                                     {previewContent}
                                 </HappierPressable>
-                                {renderRemoveButton(onRemove, false)}
+                                {renderRemoveButton(onRemove)}
                             </View>
                         )}
                     </AttachmentRowPreviewTrigger>
@@ -895,7 +836,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             return (
                 <View key={badge.key} style={chipStyle} testID={badge.testID}>
                     {previewContent}
-                    {renderRemoveButton(badge.onRemove, true)}
+                    {renderRemoveButton(badge.onRemove)}
                 </View>
             );
         }
@@ -918,7 +859,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                         <TrayPictureTile
                             removeTestID={att.onRemove ? att.removeTestID ?? `agent-input-attachment-remove:${att.key}` : undefined}
                             removeAccessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
-                            removeRef={onPress ? undefined : attachmentFocusRef(att.key)}
+                            removeRef={attachmentFocusRef(att.key)}
                             onRemove={att.onRemove ? () => requestAttachmentRemoval(att, onRemove) : undefined}
                         >
                             {onPress ? (
@@ -954,7 +895,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             att.preview?.kind === 'image' && typeof att.preview.uri === 'string' && att.preview.uri.trim().length > 0
                 ? att.preview.uri
                 : null;
-        const imagePreviewIndex = attachmentImagePreviewItems.findIndex((item) => item.uri === imagePreviewUri && item.title === att.label);
+        const imagePreviewIndex = attachmentImagePreviewItems.findIndex((item) => item.key === att.key);
 
         const openImageStage = (annotate: boolean) => {
             const openIndex = imagePreviewIndex >= 0 ? imagePreviewIndex : 0;
@@ -981,6 +922,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                         <TrayPictureTile
                             removeTestID={att.onRemove ? att.removeTestID ?? `agent-input-attachment-remove:${att.key}` : undefined}
                             removeAccessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
+                            removeRef={attachmentFocusRef(att.key)}
                             onRemove={att.onRemove ? () => requestAttachmentRemoval(att, onRemove) : undefined}
                             {...(att.hasImageMarks ? { onEditMarks: () => openImageStage(true) } : {})}
                         >
@@ -1023,12 +965,9 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 {renderAttachmentErrorFeedback(att)}
             </>
         );
-        const renderFallbackRemoveButton = (
-            onRemove: (() => void) | undefined,
-            focusFallback: boolean,
-        ) => att.onRemove ? (
+        const renderFallbackRemoveButton = (onRemove: (() => void) | undefined) => att.onRemove ? (
             <HappierPressable
-                controlRef={focusFallback ? attachmentFocusRef(att.key) : undefined}
+                controlRef={attachmentFocusRef(att.key)}
                 testID={att.removeTestID ?? `agent-input-attachment-remove:${att.key}`}
                 accessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
                 accessibilityRole="button"
@@ -1065,7 +1004,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                             >
                                 {fallbackContent}
                             </HappierPressable>
-                            {renderFallbackRemoveButton(onRemove, false)}
+                            {renderFallbackRemoveButton(onRemove)}
                         </View>
                     )}
                 </AttachmentRowPreviewTrigger>
@@ -1075,7 +1014,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         return (
             <View key={att.key} style={chipStyle} testID={att.testID}>
                 {fallbackContent}
-                {renderFallbackRemoveButton(att.onRemove, true)}
+                {renderFallbackRemoveButton(att.onRemove)}
             </View>
         );
     };
@@ -1107,7 +1046,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             ) : null}
         </View>
     );
-});
+}
 
 /**
  * The rail folded to one chip when the composer has no room for a whole chip row beside a line of the prompt
@@ -1116,7 +1055,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
  */
 export const AgentInputAttachmentsSummaryChip = React.memo(function AgentInputAttachmentsSummaryChip(props: Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
-    onRequestComposerFocus?: () => void;
+    focus: AttachmentRowFocus;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -1145,7 +1084,7 @@ export const AgentInputAttachmentsSummaryChip = React.memo(function AgentInputAt
                 anchorRef={anchorRef}
                 onRequestClose={close}
                 testID="agent-input-attachments-summary-popover"
-                content={<AgentInputAttachmentsRow items={props.items} onRequestComposerFocus={props.onRequestComposerFocus} />}
+                content={<AgentInputAttachmentsRow items={props.items} focus={props.focus} />}
             />
         </>
     );

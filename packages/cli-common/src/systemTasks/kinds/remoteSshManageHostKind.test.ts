@@ -2,13 +2,43 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFile, stat } from 'node:fs/promises';
 
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
+import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { formatSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
 import {
+  createRemoteSshPersonalHomeRelocationDestination,
   createRemoteSshManageHostTaskKind,
   parseRemotePersonalHomeApprovalInput,
   releaseChannelSwitchDeclinedMessage,
 } from './remoteSshManageHostKind.js';
 import { SERVICE_RECONCILIATION_DECLINED_MESSAGE } from './remoteSshBootstrapMachineKind.js';
+
+it('names the destination move step when SSH fails without output after upload', async () => {
+  const operationId = 'move-operation';
+  const destination = createRemoteSshPersonalHomeRelocationDestination({
+    ssh: { target: 'user@destination.example.test', auth: 'agent' },
+    auth: { mode: 'agent' }, knownHostsMode: 'app', channel: 'stable', mode: 'user',
+    ensureRuntime: async () => {},
+    transferPersonalHomeArchive: async () => {},
+    runPersonalHomeCommand: async ({ args }): Promise<SystemTaskJsonObject> => {
+      if (args.includes('--prepare-upload')) return { operationId, uploadLocator: '/tmp/private-upload/archive.tar' };
+      if (args.includes('status')) return { operationId, status: 'absent' };
+      const code = 'ssh_command_failed';
+      throw new SystemTaskExecutionError(code, formatSshCommandFailure(code, {
+        phase: 'ssh.command', stdoutPresent: false, stderrPresent: false,
+      }));
+    },
+  });
+
+  await expect(destination.stage({
+    operationId, archivePath: '/tmp/backup.tar', bundleSha256: 'a'.repeat(64),
+    expectedHomeServerIdentityId: 'home-identity', expectedCanonicalServerUrl: 'http://127.0.0.1:41234',
+    sourceDescriptorRevision: 7, destinationStatus: 'receiving',
+  })).rejects.toMatchObject({
+    code: 'ssh_command_failed',
+    message: expect.stringMatching(/restoring the backup on the destination.*check.*ssh.*free space/iu),
+  });
+});
 
 async function waitForPendingPrompt(
   runner: ReturnType<typeof createSystemTasksRunner>,
@@ -41,11 +71,11 @@ async function waitForResult(
 }
 
 describe('createRemoteSshManageHostTaskKind', () => {
-  const unsupportedAlphaRequests: SystemTaskJsonObject[] = [
+  const alphaRequests: SystemTaskJsonObject[] = [
     { action: 'installOrUpdateCli', channel: 'alpha', ssh: { target: 'dev@example.test', auth: 'agent' } },
     { action: 'relayRuntime.installOrUpdate', relayRuntime: { channel: 'alpha' }, ssh: { target: 'dev@example.test', auth: 'agent' } },
   ];
-  it.each(unsupportedAlphaRequests)('refuses alpha before accessing the remote host for $action', async (params) => {
+  it.each(alphaRequests)('admits alpha and checks host trust for $action', async (params) => {
     const resolveHostTrust = vi.fn(async () => ({ status: 'trusted' as const }));
     const kind = createRemoteSshManageHostTaskKind({
       resolveHostTrust,
@@ -58,8 +88,8 @@ describe('createRemoteSshManageHostTaskKind', () => {
       params,
       emit: () => {},
       prompt: async () => { throw new Error('unexpected prompt'); },
-    })).rejects.toMatchObject({ code: 'unsupported' });
-    expect(resolveHostTrust).not.toHaveBeenCalled();
+    })).resolves.toBeDefined();
+    expect(resolveHostTrust).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -221,7 +251,14 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(runPersonalHomeRelocation).not.toHaveBeenCalled();
   });
 
-  it('creates a Personal Home through the installed remote CLI and returns only strict descriptor facts', async () => {
+  it.each([
+    { channel: 'preview', switchChannel: false, replacesSharedService: true, servicePresent: true },
+    { channel: 'dev', switchChannel: false, replacesSharedService: true, servicePresent: true },
+    { channel: 'alpha', switchChannel: false, replacesSharedService: false, servicePresent: false },
+    { channel: 'alpha', switchChannel: true, replacesSharedService: false, servicePresent: true },
+  ] as const)('creates a $channel Home through the installed remote CLI (switch flag: $switchChannel)', async ({
+    channel, switchChannel, replacesSharedService, servicePresent,
+  }) => {
     const controller = new AbortController();
     const descriptor = {
       v: 1 as const,
@@ -234,13 +271,13 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args[0] === 'service') return {
           ok: true,
           data: {
-            services: [{
+            services: servicePresent ? [{
               serviceType: 'daemon',
               label: 'happier-daemon.stable',
               ring: 'stable',
               targetMode: 'pinned',
               running: true,
-            }],
+            }] : [],
           },
         };
       if (args[0] === 'self') return {
@@ -257,7 +294,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
             homeServerIdentityId: 'srv_remote_home',
             canonicalServerUrl: 'http://127.0.0.1:43123',
             accountCreated: true,
-            channel: 'preview',
+            channel,
             mode: 'system',
             descriptor,
             accountServiceLink: { kind: 'not_requested' },
@@ -281,8 +318,9 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const result = await kind.run({
       params: {
         action: 'personalHome.create',
-        channel: 'preview',
-        relayRuntime: { channel: 'preview', mode: 'system' },
+        channel,
+        relayRuntime: { channel, mode: 'system' },
+        switchChannel,
         pairDevice: true,
         enrollInvokingClient: true,
         ssh: { target: 'dev@example.test', auth: 'agent' },
@@ -292,35 +330,36 @@ describe('createRemoteSshManageHostTaskKind', () => {
       prompt: async (prompt) => {
         promptKinds.push(prompt.kind);
         if (prompt.kind === 'daemon.replaceRemoteBackgroundServices') {
-          expect(prompt.data).toMatchObject({ targetReleaseChannel: 'preview' });
+          expect(prompt.data).toMatchObject({ targetReleaseChannel: channel });
           return { replaceExistingServices: true };
         }
         expect(prompt).toMatchObject({
           kind: 'releaseChannel.switchDefaultForSetup',
-          data: { targetReleaseChannel: 'preview', currentDefaultReleaseChannel: 'stable' },
+          data: { targetReleaseChannel: channel, currentDefaultReleaseChannel: 'stable' },
         });
         return { switchDefaultReleaseChannel: true };
       },
     });
 
     expect(runPersonalHomeCommand).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       mode: 'system',
-      args: ['home', 'create', '--yes', '--json', '--link-account', 'never', '--channel', 'preview', '--mode', 'system', '--replace-services', '--switch-channel'],
+      args: ['home', 'create', '--yes', '--json', '--link-account', 'never', '--channel', channel, '--mode', 'system',
+        ...(replacesSharedService ? ['--replace-services', '--switch-channel'] : [])],
       signal: controller.signal,
     }));
-    expect(promptKinds).toEqual([
+    expect(promptKinds).toEqual(replacesSharedService ? [
       'daemon.replaceRemoteBackgroundServices',
       'releaseChannel.switchDefaultForSetup',
-    ]);
+    ] : []);
     expect(runPersonalHomePairDevice).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       mode: 'system',
       homeServerIdentityId: descriptor.homeServerIdentityId,
       args: ['home', 'pair-device', '--system-task-stream'],
     }));
     expect(enrollInvokingClient).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       descriptor,
     }));
     expect(result).toEqual({
@@ -330,7 +369,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
         homeServerIdentityId: 'srv_remote_home',
         canonicalServerUrl: 'http://127.0.0.1:43123',
         accountCreated: true,
-        channel: 'preview',
+        channel,
         mode: 'system',
         descriptor,
         pairing: { kind: 'completed', requestedDeviceLabel: null },
@@ -497,6 +536,82 @@ describe('createRemoteSshManageHostTaskKind', () => {
     }));
   });
 
+  it.each([
+    { signInInvokingApp: false, accountCreated: true, refuse: false },
+    { signInInvokingApp: true, accountCreated: true, refuse: false },
+    { signInInvokingApp: true, accountCreated: false, refuse: false },
+    { signInInvokingApp: true, accountCreated: false, refuse: 'present_user_required' },
+    { signInInvokingApp: true, accountCreated: false, refuse: 'ssh_connect_failed' },
+  ])('signs in the App on the just-created or retained Personal Home (%j)', async ({ signInInvokingApp, accountCreated, refuse }) => {
+    const descriptor = {
+      v: 1 as const,
+      homeServerIdentityId: 'srv_created_home',
+      canonicalServerUrl: 'http://127.0.0.1:43123',
+      revision: 1,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    };
+    const link = 'happier:///pair?v=2&payload=fixture';
+    const calls: Parameters<NonNullable<Parameters<typeof createRemoteSshManageHostTaskKind>[0]['runPersonalHomeCommand']>>[0][] = [];
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      testConnection: async () => {},
+      installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {},
+      runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: async (command): Promise<SystemTaskJsonObject> => {
+        calls.push(command);
+        const { args } = command;
+        if (args.includes('approve') && refuse === 'ssh_connect_failed') throw new SystemTaskExecutionError(refuse, 'Connection closed');
+        if (args.includes('approve')) return refuse
+          ? { success: false, error: { code: 'present_user_required', message: link } }
+          : { success: true };
+        if (args[0] !== 'home' || args[1] !== 'create') return { ok: true, data: {} };
+        return {
+          v: 1, ok: true, kind: 'personal_home_create',
+          data: {
+            status: 'complete', profileId: 'remote-profile', channel: 'stable', mode: 'user',
+            homeServerIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl: descriptor.canonicalServerUrl,
+            accountCreated, descriptor, accountServiceLink: { kind: 'not_requested' },
+          },
+        };
+      },
+    });
+    const appPrompts: unknown[] = [];
+    const events: unknown[] = [];
+    const result = await kind.run({
+      params: {
+        action: 'personalHome.create', relayRuntime: { channel: 'stable', mode: 'user' },
+        ssh: { target: 'dev@example.test', auth: 'agent' },
+        ...(signInInvokingApp ? { signInInvokingApp } : {}),
+      },
+      emit: (event) => { events.push(event); },
+      prompt: async (prompt) => {
+        expect(calls.some(({ args }) => args[0] === 'home' && args[1] === 'create')).toBe(true);
+        appPrompts.push({ kind: prompt.kind, data: prompt.data });
+        return { link };
+      },
+    });
+    expect(result).toMatchObject({ personalHome: { status: 'complete', accountCreated, descriptor } });
+    expect(appPrompts).toEqual(signInInvokingApp ? [{
+      kind: 'personal_home.app_sign_in.v1', data: { descriptor },
+    }] : []);
+    const approvalCalls = calls.filter(({ args }) => args.includes('approve'));
+    if (!signInInvokingApp) {
+      expect(approvalCalls).toEqual([]);
+      return;
+    }
+    const create = calls.find(({ args }) => args[0] === 'home' && args[1] === 'create')!;
+    expect(approvalCalls).toEqual([expect.objectContaining({
+      ssh: create.ssh, auth: create.auth, knownHostsMode: create.knownHostsMode, channel: create.channel,
+      args: ['auth', 'approve', '--server', 'remote-profile', '--no-persist', '--request-json-stdin', '--confirm', '--json'],
+      input: link, resultContract: 'approval',
+    })]);
+    expect(result).toMatchObject({ personalHome: { appSignIn: refuse
+      ? { kind: 'failed', code: refuse }
+      : { kind: 'approved' } } });
+    expect(JSON.stringify({ result, events, appPrompts })).not.toContain(link);
+  });
+
   it('rejects secret-bearing or extra remote create fields instead of projecting them', async () => {
     const runPersonalHomeCommand = vi.fn(async () => ({
       v: 1, ok: true, kind: 'personal_home_create',
@@ -605,6 +720,30 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(eraseCall.timeoutMs).toBeNull();
   });
 
+  it.each([
+    ['a Home that was running', { outcome: 'completed', removedPaths: ['/srv/home/db.sqlite'], stoppedRunningHome: true }, true],
+    ['a stopped Home', { outcome: 'completed', removedPaths: ['/srv/home/db.sqlite'], stoppedRunningHome: false }, true],
+    ['a partial deletion', { outcome: 'partial', removedPaths: [], remainingOwnedPaths: ['/srv/home/files'], stoppedRunningHome: true, error: 'busy' }, true],
+    ['a malformed running state', { outcome: 'completed', removedPaths: [], stoppedRunningHome: 'yes' }, false],
+  ] as const)('reads the erase receipt of %s', async (_name, receipt, accepted) => {
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }), testConnection: async () => {}, installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {}, runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: async ({ args }): Promise<SystemTaskJsonObject> => args[1] === 'status' ? {
+        purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' }, running: true,
+        identity: { homeServerIdentityId: 'home-1' }, layout: { dataDir: '/srv/home' },
+        storage: { ownedErasePaths: ['/srv/home/db.sqlite'], estimatedOwnedBytes: 8, destinationEmpty: false },
+        restoreRecovery: { status: 'none', affectedTargets: [] },
+      } : JSON.parse(JSON.stringify(receipt)) as SystemTaskJsonObject,
+    });
+    const erased = kind.run({
+      params: { action: 'personalHome.erase', relayRuntime: { channel: 'stable', mode: 'user' }, ssh: { target: 'dev@example.test', auth: 'agent' } },
+      emit: () => undefined, prompt: async () => ({ confirmed: true }),
+    });
+    if (accepted) await expect(erased).resolves.toEqual({ action: 'personalHome.erase', personalHome: receipt });
+    else await expect(erased).rejects.toMatchObject({ code: 'invalid_cli_response' });
+  });
+
   it('returns remote status only after persisted Personal Home purpose and canonical identity are present', async () => {
     const runPersonalHomeCommand = vi.fn(async () => ({
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' },
@@ -664,7 +803,8 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-restore-1', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') return { identityMatchesCurrentHome: 'match', archiveBytes: 100, manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-1' } };
       if (args[1] === 'restore') return { outcome: 'restored' };
-      return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-restore-1' };
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const transferPersonalHomeArchive = vi.fn(async () => undefined);
     const prompt = vi.fn(async () => ({ confirmed: true }));
@@ -689,7 +829,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(restoreCall).not.toHaveProperty('signal');
     expect(restoreCall.timeoutMs).toBeNull();
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
-      args: expect.arrayContaining(['relocation-destination', 'abort']),
+      args: expect.arrayContaining(['relocation-destination', 'cleanup-upload']),
     }));
   });
 
@@ -724,7 +864,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-verify-1', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') throw new Error('archive verification failed');
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-verify-1' };
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const kind = createRemoteSshManageHostTaskKind({
@@ -741,7 +881,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     })).rejects.toThrow('archive verification failed');
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
       args: [
-        'home', 'relocation-destination', 'abort', '--operation-id', 'remote-verify-1',
+        'home', 'relocation-destination', 'cleanup-upload', '--operation-id', 'remote-verify-1',
         '--json', '--channel', 'stable', '--mode', 'user',
       ],
     }));
@@ -751,7 +891,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const controller = new AbortController();
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       if (args.includes('--prepare-upload')) return { operationId: 'remote-cancel-1', uploadLocator: '/tmp/reserved/bundle.tar' };
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-cancel-1' };
       throw new Error(`Unexpected command: ${args.join(' ')}`);
     });
     const kind = createRemoteSshManageHostTaskKind({
@@ -771,7 +911,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       }, emit: () => undefined, prompt: async () => ({}), signal: controller.signal,
     })).rejects.toThrow('transfer cancelled');
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
-      args: expect.arrayContaining(['relocation-destination', 'abort']),
+      args: expect.arrayContaining(['relocation-destination', 'cleanup-upload']),
     }));
     expect(runPersonalHomeCommand.mock.calls.at(-1)?.[0]).not.toHaveProperty('signal');
   });
@@ -792,16 +932,19 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(parseRemotePersonalHomeApprovalInput(JSON.stringify(valid))).toEqual(valid);
   });
 
-  it('binds restore recovery to freshly inspected identity and affected targets through stdin only', async () => {
+  it.each([
+    ['rollback_available', ['/srv/home.restore-stage-123'], 'rolled_back'],
+    ['finalization_available', ['/srv/home'], 'restored'],
+  ] as const)('binds %s recovery to freshly inspected identity and affected targets through stdin only', async (status, paths, outcome) => {
     const controller = new AbortController();
     const inspection = {
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' }, running: false,
       identity: { homeServerIdentityId: 'home-1' }, layout: { dataDir: '/srv/home' },
       storage: { ownedErasePaths: ['/srv/home'], estimatedOwnedBytes: 2048, destinationEmpty: false },
-      restoreRecovery: { status: 'rollback_available', affectedTargets: ['/srv/home', '/srv/home.rollback'] },
+      restoreRecovery: { status, affectedTargets: [...paths] },
     };
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => (
-      args[1] === 'status' ? inspection : { outcome: 'rolled_back', affectedTargets: inspection.restoreRecovery.affectedTargets }
+      args[1] === 'status' ? inspection : { outcome, affectedTargets: inspection.restoreRecovery.affectedTargets }
     ));
     const prompt = vi.fn(async () => ({ confirmed: true }));
     const kind = createRemoteSshManageHostTaskKind({
@@ -814,12 +957,12 @@ describe('createRemoteSshManageHostTaskKind', () => {
         action: 'personalHome.recoverRestore', relayRuntime: { channel: 'stable', mode: 'user' },
         ssh: { target: 'dev@example.test', auth: 'agent' },
       }, signal: controller.signal, emit: () => undefined, prompt,
-    })).resolves.toMatchObject({ personalHome: { outcome: 'rolled_back' } });
+    })).resolves.toMatchObject({ personalHome: { outcome } });
     expect(prompt).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'personal_home.confirm_remote_recover_restore.v1',
       data: expect.objectContaining({
         sshHost: 'dev@example.test', homeServerIdentityId: 'home-1',
-        paths: ['/srv/home', '/srv/home.rollback'], estimatedBytes: 2048,
+        paths, estimatedBytes: 2048,
       }),
     }));
     const recoveryCall = runPersonalHomeCommand.mock.calls.at(-1)?.[0] as { args: readonly string[]; input?: string; signal?: AbortSignal; timeoutMs?: number | null };
@@ -827,7 +970,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(recoveryCall.args.join(' ')).not.toMatch(/home-1|2048|confirmation-token/u);
     expect(parseRemotePersonalHomeApprovalInput(recoveryCall.input ?? '')).toMatchObject({
       operation: 'recover-restore', homeServerIdentityId: 'home-1',
-      paths: ['/srv/home', '/srv/home.rollback'], estimatedBytes: 2048,
+      paths, estimatedBytes: 2048,
     });
     expect(recoveryCall).not.toHaveProperty('signal');
     expect(recoveryCall.timeoutMs).toBeNull();
@@ -849,7 +992,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args[1] === 'status') return inspection as SystemTaskJsonObject;
       if (args.includes('--prepare-upload')) return { operationId: 'remote-cancel-after-approval', uploadLocator: '/tmp/reserved/bundle.tar' };
       if (args[1] === 'verify-backup') return { identityMatchesCurrentHome: 'match', archiveBytes: 100, manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-1' } };
-      if (args.includes('abort')) return { status: 'aborted' };
+      if (args.includes('cleanup-upload')) return { operationId: 'remote-cancel-after-approval' };
       return { outcome: 'mutation-must-not-start' };
     });
     const kind = createRemoteSshManageHostTaskKind({
@@ -952,7 +1095,13 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(trustAccept).not.toHaveBeenCalled();
   });
 
-  it('prompts for an SSH password when missing and passes it to the install step', async () => {
+  it.each([
+    { label: 'supplied padded', supplied: '  fixture-ssh  ', answer: '' },
+    { label: 'supplied spaces only', supplied: '   ', answer: '' },
+    { label: 'prompted padded', supplied: '', answer: '  fixture-ssh  ' },
+    { label: 'prompted spaces only', supplied: '', answer: '   ' },
+    { label: 'prompted empty', supplied: '', answer: '' },
+  ])('handles a $label password at the install boundary', async ({ supplied, answer }) => {
     const installRemoteCli = vi.fn(async () => {});
     const kind = createRemoteSshManageHostTaskKind({
       resolveHostTrust: async () => ({ status: 'trusted' }),
@@ -980,34 +1129,32 @@ describe('createRemoteSshManageHostTaskKind', () => {
         ssh: {
           target: 'dev@example.test',
           auth: 'password',
+          password: supplied,
         },
       },
     });
 
-    const firstPoll = await waitForPendingPrompt(runner, { taskId: 'password-prompt', cursor: 0 });
-    expect(firstPoll.pendingPrompt).toEqual({
-      kind: 'ssh.password',
-      data: {
-        target: 'dev@example.test',
-      },
-    });
+    let cursor = 0;
+    if (!supplied) {
+      const prompt = await waitForPendingPrompt(runner, { taskId: 'password-prompt', cursor });
+      expect(prompt.pendingPrompt).toEqual({ kind: 'ssh.password', data: { target: 'dev@example.test' } });
+      cursor = prompt.nextCursor;
+      await runner.respond({ taskId: 'password-prompt', answer: { password: answer } });
+    }
 
-    await runner.respond({
-      taskId: 'password-prompt',
-      answer: { password: 'secret-password' },
-    });
-
-    const finalPoll = await waitForResult(runner, { taskId: 'password-prompt', cursor: firstPoll.nextCursor });
-    expect(finalPoll.result?.ok).toBe(true);
-    expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
-      ssh: expect.objectContaining({
-        target: 'dev@example.test',
-      }),
-      auth: {
-        mode: 'password',
-        password: 'secret-password',
-      },
-    }));
+    const poll = await waitForResult(runner, { taskId: 'password-prompt', cursor });
+    const expected = supplied || answer;
+    if (expected === '') {
+      expect(poll.result).toMatchObject({ ok: false, error: { code: 'password_required' } });
+      expect(installRemoteCli).not.toHaveBeenCalled();
+    } else {
+      expect(poll.result?.ok).toBe(true);
+      expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: expected },
+      }));
+      if (supplied) expect(poll.events.some(event => event.type === 'prompt')).toBe(false);
+      if (expected.includes('fixture')) expect(JSON.stringify(poll.events)).not.toContain('fixture-ssh');
+    }
   });
 
   it('accepts publicdev as an alias for the dev channel label', async () => {

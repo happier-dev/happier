@@ -1,17 +1,21 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.openai/openai",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-30",
   "sources": [
     { "id": "responses", "kind": "official-doc", "url": "https://developers.openai.com/api/reference/resources/responses/methods/create", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "chat", "kind": "official-doc", "url": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "models", "kind": "official-doc", "url": "https://developers.openai.com/api/reference/resources/models/methods/list", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
-    { "id": "auth", "kind": "official-doc", "url": "https://platform.openai.com/docs/api-reference/authentication", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
+    { "id": "auth", "kind": "official-doc", "url": "https://developers.openai.com/api/reference/overview#authentication", "accessedAt": "2026-12-30", "revision": "current-2026-12-30" },
+    { "id": "openai-connected-account", "kind": "repository-history", "locator": "packages/plugins/openai/src/auth/connectedAccountRuntime.ts", "accessedAt": "2026-12-30", "revision": "existing OpenAI API-key bearer materializer" },
     { "id": "legacy-source", "kind": "repository-history", "locator": "packages/protocol/src/agents/generated/profiles/builtInBackendProfiles.ts", "accessedAt": "2026-07-12", "revision": "historical-generated-launch-profile-before-provider-migration; preservation evidence, not current vendor-model validity" }
   ],
   "facts": [
     { "path": "catalog.probes.openai-responses.openai-models", "sourceIds": ["models"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["models"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.materializationKinds.httpHeaders", "sourceIds": ["openai-connected-account"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.required", "sourceIds": ["openai-connected-account"], "status": "verified" },
+    { "path": "connectedAccounts.model-inference.service.happier.voice.openai/openai", "sourceIds": ["openai-connected-account"], "status": "verified" },
     { "path": "credential.keyUrl", "sourceIds": ["auth"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["auth"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["auth"], "status": "verified" },
@@ -37,6 +41,9 @@
     { "path": "legacyProfileMigrations.openai.retainedEnvironmentVariables.CODEX_SMALL_FAST_MODEL", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "legacyProfileMigrations.openai.retainedEnvironmentVariables.OPENAI_API_TIMEOUT_MS", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "legacyProfileMigrations.openai.retainedEnvironmentVariables.OPENAI_SMALL_FAST_MODEL", "sourceIds": ["legacy-source"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.headerNames.authorization", "sourceIds": ["auth", "openai-connected-account"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.kind.httpHeaders", "sourceIds": ["auth", "openai-connected-account"], "status": "verified" },
+    { "path": "requestAuthUses.model-inference.materialization.origin.https%3A%2F%2Fapi.openai.com", "sourceIds": ["auth", "openai-connected-account"], "status": "verified" },
     { "path": "websiteUrl", "sourceIds": ["auth"], "status": "verified" }
   ]
 }

@@ -44,11 +44,13 @@ const snapshot: ScmWorkingSnapshot = {
 
 afterEach(() => {
     storage.getState().clearWorkspaceScmCommitSelectionPaths(scope);
+    storage.getState().clearWorkspaceScmCommitSelectionPatches(scope);
+    commit.mockClear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
-it('keeps already-mounted changes in sync with the paths sent to Git', async () => {
+it.each(['whole files', 'lines first', 'whole file first', 'all matching rows'] as const)('commits the mounted selection with %s', async order => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     // jsdom supplies no layout. Give the real virtualizer a measurable viewport and cells.
     const size = (element: HTMLElement) => element.style.overflow.includes('auto') ? 400 : 36;
@@ -85,12 +87,45 @@ it('keeps already-mounted changes in sync with the paths sent to Git', async () 
         });
         expect(byId('scm-change-row-container:.local-password')).toBeTruthy();
         await click(byId('scm-commit-enter-selection'));
-        await click(button('All'));
-        expect(checkbox('.local-password')?.getAttribute('aria-checked')).toBe('true');
-
-        await click(checkbox('.local-password'));
-        expect(checkbox('.local-password')?.getAttribute('aria-checked')).toBe('false');
-        expect(byId('scm-commit-selection-summary')?.textContent).toContain('2 files selected');
+        const lineSelection = {
+            path: 'README.md',
+            patch: 'diff --git a/README.md b/README.md\n--- /dev/null\n+++ b/README.md\n@@ -0,0 +1 @@\n+Selected line\n',
+        };
+        const selectLines = () => act(async () => {
+            storage.getState().upsertWorkspaceScmCommitSelectionPatch(scope, lineSelection);
+        });
+        const hiddenLineSelection = {
+            path: '.local-password',
+            patch: 'diff --git a/.local-password b/.local-password\n--- /dev/null\n+++ b/.local-password\n@@ -0,0 +1 @@\n+Selected line\n',
+        };
+        if (order === 'all matching rows') {
+            await selectLines();
+            await act(async () => {
+                storage.getState().upsertWorkspaceScmCommitSelectionPatch(scope, hiddenLineSelection);
+            });
+            const search = container.querySelector<HTMLInputElement>('input');
+            expect(search).not.toBeNull();
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, 'e');
+                search!.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(checkbox('.local-password')).toBeNull();
+            await click(button('All'));
+            expect.soft(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual(['archive.bin', 'README.md']);
+            expect.soft(storage.getState().getWorkspaceScmCommitSelectionPatches(scope)).toEqual([hiddenLineSelection]);
+        } else if (order === 'whole files') {
+            await click(button('All'));
+            expect(checkbox('.local-password')?.getAttribute('aria-checked')).toBe('true');
+            await click(checkbox('.local-password'));
+        } else {
+            if (order === 'lines first') await selectLines();
+            await click(checkbox('archive.bin'));
+            if (order === 'whole file first') await selectLines();
+        }
+        if (order !== 'all matching rows') {
+            expect(checkbox('.local-password')?.getAttribute('aria-checked')).toBe('false');
+            expect(byId('scm-commit-selection-summary')?.textContent).toContain('2 files selected');
+        }
         const visiblePaths = paths.filter(path => checkbox(path)?.getAttribute('aria-checked') === 'true');
         const message = byId('scm-commit-message') as HTMLTextAreaElement;
         await act(async () => {
@@ -98,9 +133,12 @@ it('keeps already-mounted changes in sync with the paths sent to Git', async () 
             message.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await click(button('Commit'));
+        const isBulkSelection = order === 'whole files' || order === 'all matching rows';
+        const expectedPatches = order === 'all matching rows' ? [hiddenLineSelection] : [lineSelection];
         expect(commit).toHaveBeenCalledWith(scope.machineId, {
             cwd: scope.rootPath, message: 'Keep the journal files',
-            scope: { kind: 'paths', include: ['archive.bin', 'README.md'] },
+            scope: { kind: 'paths', include: isBulkSelection ? ['archive.bin', 'README.md'] : ['archive.bin'] },
+            ...(order === 'whole files' ? {} : { patches: expectedPatches }),
         }, expect.anything());
         expect(visiblePaths).toEqual(['archive.bin', 'README.md']);
     } finally {

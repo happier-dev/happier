@@ -11,6 +11,45 @@ import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/ex
 import { registerHappierMcpBuiltInTools, prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 
+it.each(['bound-home', null] as const)('uses the bound Home for an unaddressed operation read (%s)', async sessionServerId => {
+  const actionId = 'action.operations.get';
+  const input = { machineId: 'target-machine', operationId: 'operation' };
+  const reachedHomes: unknown[] = [];
+  const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+    [actionId]: { toolExposureModes: { agent: 'direct' } },
+  } });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    actionOperationAction: args => executeActionOperationActionV1({ ...args, transport: async request => {
+      reachedHomes.push(request.serverId);
+      return { kind: 'not_found' };
+    } }),
+  });
+  const bridge = createActionToolExecutorBridge({ surface: 'agent', actionsSettings: settings, defaultSessionServerId: sessionServerId,
+    executor: { execute: (id, args, context) => executor.execute(id, args, { ...context, bypassApprovals: true }) } });
+  const server = new McpServer({ name: 'operation-reader', version: '1' });
+  registerHappierMcpBuiltInTools(server, { sessionId: 'caller', sessionServerId, surface: 'agent', actionsSettings: settings,
+    deps: { executeActionByToolName: bridge.executeActionByToolName, changeTitle: async () => ({ success: true }) } });
+  const client = new Client({ name: 'operation-reader-client', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const tools = (await client.listTools()).tools;
+    const direct = tools.find(tool => tool.name === 'action_operations_get');
+    if (!direct) throw new Error('Missing direct operation read');
+    const required = direct.inputSchema.required ?? [];
+    if (sessionServerId) expect(required).not.toContain('serverId');
+    else expect(required).toContain('serverId');
+    const call = (serverId?: string) => client.callTool({
+      name: serverId ? direct.name : 'action_execute',
+      arguments: serverId ? { ...input, serverId } : { actionId, input },
+    });
+    expect((await call()).isError).toBe(!sessionServerId);
+    expect((await call('explicit-home')).isError).toBe(false);
+    expect(reachedHomes).toEqual(sessionServerId ? [sessionServerId, 'explicit-home'] : ['explicit-home']);
+  } finally { await client.close(); await server.close(); }
+});
+
 it.each([
   { surface: 'agent', mode: 'generic' }, { surface: 'mcp', mode: 'generic' },
   { surface: 'agent', mode: 'direct' }, { surface: 'mcp', mode: 'direct' },

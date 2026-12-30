@@ -1,5 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { resolveAgentRequestKind } from '../activity/agentRequestSummary.js';
+import { SessionUserActionRequiredRequestKindV1Schema } from '../sessions/userActionRequiredOccurrenceV1.js';
 import type { UsageWorkPermissionFact, UsageWorkIntervalFact } from './usageWorkIntervals.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readUsageAccountingSessionMembership, type UsageAccountingSessionMembership } from './usageAccountingMembership.js';
@@ -10,6 +12,7 @@ import { projectUsagePrivateCollaborationSources, retainUsagePrivateDetailPartit
 import { SessionPermissionAnsweringClientCategoryV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
 import { SessionActionConfirmationsV1Schema } from '../sessions/metadata/sessionActionConfirmationsV1.js';
 import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
+import { SessionWorkspaceLocationV1Schema } from '../sessions/metadata/sessionWorkspaceLocationV1.js';
 import { TranscriptRawAgentEventV1Schema, TranscriptRawAgentRecordV1Schema, type TranscriptRawAgentEventV1 } from '../sessions/messages/transcriptRawRecordV1.js';
 import { UsagePromptCompositionSchema, UsageCoachModelRequestSchema, type UsagePromptComposition, type UsageCoachModelRequest } from '../usage/coach/usagePromptComposition.js';
 import type { UsageCoachCompactionFact } from '../usage/coach/coachFinding.js';
@@ -29,7 +32,8 @@ import { createSessionUsageCollaborationProjector, projectUsageCollaborationTool
 export { USAGE_COLLABORATION_TOOL_LEAF_KEYS, projectUsageCollaborationToolPayload } from './usageCollaboration.js';
 import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from './usageTimingV1.js';
 export { USAGE_SESSION_WORK_FACTS_SYSTEM_RECORD_ADDRESS } from './usageTimingV1.js';
-export { UsageTimingBoundsV1Schema, UsageSessionTimingV1Schema, mergeUsageTimingBoundsV1,
+export { UsageTimingBoundsV1Schema, UsageSessionTimingV1Schema, UsageWriteTimingBoundsV1Schema,
+    UsageSessionWriteTimingV1Schema, mergeUsageTimingBoundsV1,
     type UsageTimingBoundsV1, type UsageSessionTimingV1 } from './usageTimingV1.js';
 
 const EvidenceId = lazyZodSchema(() => z.string().check(z.minLength(1)));
@@ -61,6 +65,7 @@ export const UsageSessionMessageEvidenceSchema = lazyZodSchema(() => z.strictObj
 export const UsageSessionStateEvidenceSchema = lazyZodSchema(() => z.strictObject({
     permissions: z.array(z.strictObject({ requestId: EvidenceId, workId: EvidenceId, requestedAtMs: z.nullable(EvidenceTime),
         decidedAtMs: z.nullable(EvidenceTime), toolId: NullableEvidenceId,
+        requestKind: z.optional(SessionUserActionRequiredRequestKindV1Schema),
         answeringClientCategory: z.nullable(SessionPermissionAnsweringClientCategoryV1Schema) })),
     waits: z.array(z.strictObject({ workId: EvidenceId, evidenceId: EvidenceId, agentId: NullableEvidenceId, machineId: NullableEvidenceId,
         kind: z.enum(['permission_wait', 'user_wait']), startMs: EvidenceTime, endMs: z.nullable(EvidenceTime) })),
@@ -85,6 +90,7 @@ const UsageSessionWorkDetailSchema = lazyZodSchema(() => z.strictObject({
 const UsageWorkFactOwnerMetadataProjection = lazyZodSchema(() => z.object({
     machineId: SessionOwnerCompatibilityViewV1Schema.shape.machineId,
     path: z.optional(SessionOwnerCompatibilityViewV1Schema.shape.path),
+    sessionWorkspaceLocationV1: z.optional(z.object(SessionWorkspaceLocationV1Schema.shape)),
     modelSelectionIntentV1: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV1,
     modelSelectionIntentV2: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV2,
     mcpSelectionV1: SessionOwnerCompatibilityViewV1Schema.shape.mcpSelectionV1,
@@ -244,7 +250,8 @@ export function projectUsageSessionStateEvidenceFromRequests(input: Readonly<{
     for (const { requestId, entry, completion, turnId, requestedAtMs, completedAtMs, answeringClientCategory }
         of readUsagePermissionEntries(input.requests, input.completedRequests)) {
         const workId = JSON.stringify([input.sessionId, turnId]);
-        permissions.push({ requestId, workId, requestedAtMs,
+        const requestKind = resolveAgentRequestKind({ toolName: entry.tool, requestKind: entry.kind });
+        permissions.push({ requestId, workId, requestedAtMs, requestKind,
             decidedAtMs: completion && completion.status !== 'canceled' ? completedAtMs : null,
             toolId: entry.tool || null, answeringClientCategory });
         if (turnId && requestedAtMs !== null) {
@@ -257,7 +264,7 @@ export function projectUsageSessionStateEvidenceFromRequests(input: Readonly<{
             }
             waits.push({ workId, evidenceId: requestId,
                 agentId: agentByTurnId.get(turnId) ?? null, machineId: input.machineId,
-                kind: entry.kind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
+                kind: requestKind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
         }
     }
     return { permissions, waits };
@@ -696,7 +703,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
                 collaborationTools.push({ id: tool.id, name: tool.name, input: tool.input, result: tool.result,
                     observedAtMs, nativeAgentId: message.nativeAgentId });
                 if (tool.kind !== 'call' || observedAtMs === null) continue;
-                const classification = resolveToolMutationClassification(tool.name);
+                const classification = resolveToolMutationClassification(tool.name, tool.input);
                 const kind = classification === 'read_only' ? 'read' : classification === 'opaque_executor' ? 'execute'
                     : classification === 'container' ? 'delegate' : classification === null || classification === 'mutating_unknown'
                         ? 'unknown' : 'change';
@@ -732,22 +739,73 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
         getCollaboration().appendPage({ tools: collaborationTools, observedSidechainIds });
     }
 
+    function joinTurnUsageWaits(
+        turns: SessionTurnsProjectionV1['turns'],
+        facts: UsageWorkIntervalFact[],
+        permissions: UsageWorkPermissionFact[],
+        machineId: string | null,
+    ): boolean {
+        let permissionIndex: Map<string, number> | undefined;
+        let waitIndex: Map<string, number> | undefined;
+        const key = (work: string, request: string) => JSON.stringify([work, request]);
+        let witnessed = false;
+        for (const turn of turns) {
+            if (turn.usageWaits === undefined) continue;
+            witnessed = true;
+            const id = workId(turn.turnId);
+            for (const wait of turn.usageWaits) {
+                permissionIndex ??= new Map(permissions.map((row, index) => [key(row.workId, row.requestId), index]));
+                const request = key(id, wait.requestId);
+                const index = permissionIndex.get(request);
+                if (index === undefined) {
+                    permissionIndex.set(request, permissions.length);
+                    permissions.push({ workId: id, requestId: wait.requestId, requestKind: wait.kind,
+                        requestedAtMs: wait.requestedAt, decidedAtMs: wait.decidedAt, toolId: null, answeringClientCategory: null });
+                } else {
+                    const current = permissions[index]!;
+                    permissions[index] = { ...current, requestedAtMs: current.requestedAtMs ?? wait.requestedAt,
+                        decidedAtMs: current.decidedAtMs ?? wait.decidedAt };
+                }
+
+                waitIndex ??= new Map(facts.flatMap((row, position) => row.kind === 'permission_wait' || row.kind === 'user_wait'
+                    ? [[key(row.workId, row.evidenceId), position] as const] : []));
+                const position = waitIndex.get(request);
+                if (position !== undefined) {
+                    const current = facts[position]!;
+                    if (current.endMs === null && wait.decidedAt !== null) facts[position] = { ...current, endMs: wait.decidedAt };
+                } else if (wait.decidedAt !== null || turn.status === 'waiting') {
+                    waitIndex.set(request, facts.length);
+                    facts.push({ workId: id, evidenceId: wait.requestId, agentId: turn.agentId ?? null, machineId,
+                        kind: wait.kind === 'user_action' ? 'user_wait' : 'permission_wait',
+                        startMs: wait.requestedAt, endMs: wait.decidedAt });
+                }
+            }
+        }
+        return witnessed;
+    }
+
     function finish(messagesComplete?: boolean): UsageHowYouWorkDetailInput {
         const turns = session.sessionTurns?.sessionId === session.id ? session.sessionTurns.turns : [];
-        // failTurn can publish a failed host carrier without ever starting a native run.
-        // Keep its lifecycle facts, but it contributes no Run length observation.
-        const closedTurns = turns.filter(turn => turn.status !== 'failed' || turn.agentTurnId !== undefined)
+        // A failed host carrier with neither a native turn ID nor elapsed time does not witness a run.
+        const closedTurns = turns.filter(turn => turn.status !== 'failed' || turn.agentTurnId !== undefined
+            || (turn.terminalAt !== undefined && turn.terminalAt > turn.startedAt))
             .map(turn => ({ workId: workId(turn.turnId), agentId: turn.agentId ?? null,
                 startMs: turn.startedAt, endMs: timestamp(turn.terminalAt), status: turn.status }));
+        const machineId = session.metadata?.machineId ?? null;
         if (!hasMessages) {
             const saved = readCurrentUsageSessionWorkFactsV1(session);
             // Older saved facts lack native turn provenance; use the current turn reader
             // for this population while retaining the other derived private evidence.
-            if (saved) return session.sessionTurns?.sessionId === session.id ? { ...saved.evidence, closedTurns } : saved.evidence;
+            if (saved) {
+                if (session.sessionTurns?.sessionId !== session.id) return saved.evidence;
+                const facts = [...(saved.evidence.facts ?? [])];
+                const permissions = [...(saved.evidence.permissions ?? [])];
+                return { ...saved.evidence, closedTurns,
+                    ...(joinTurnUsageWaits(turns, facts, permissions, machineId) ? { facts, permissions } : {}) };
+            }
         }
         const facts: NonNullable<UsageHowYouWorkDetailInput['facts']>[number][] = [];
-        const permissions: NonNullable<UsageHowYouWorkDetailInput['permissions']>[number][] = [];
-        const machineId = session.metadata?.machineId ?? null;
+        const permissions: UsageWorkPermissionFact[] = [];
         for (const turn of turns) {
             facts.push({ workId: workId(turn.turnId), evidenceId: turn.turnId, agentId: turn.agentId ?? null,
                 machineId, kind: 'busy', startMs: turn.startedAt, endMs: timestamp(turn.terminalAt) });
@@ -756,6 +814,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
             : { known: true, evidence: session.stateEvidence };
         permissions.push(...state.evidence.permissions);
         facts.push(...state.evidence.waits.map(fact => ({ ...fact, machineId })));
+        const hasTurnWaits = joinTurnUsageWaits(turns, facts, permissions, machineId);
         const modelRequests: UsageCoachModelRequest[] = [];
         // A complete opened user/event page is necessary to exclude changed workloads.
         // Terminal completion measures response completion, not quality or native context equivalence.
@@ -778,7 +837,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
         }
         // The current retained snapshot/page is not proof of complete historical coverage.
         const hasFacts = session.sessionTurns?.sessionId === session.id || facts.length > 0;
-        const hasPermissions = state.known;
+        const hasPermissions = state.known || hasTurnWaits;
         const collaboration = getCollaboration().finish();
         return { status: hasFacts || hasPermissions || hasMessages || collaboration.length > 0 ? 'partial' : 'unknown',
             ...(hasFacts ? { facts } : {}), ...(hasPermissions ? { permissions } : {}),

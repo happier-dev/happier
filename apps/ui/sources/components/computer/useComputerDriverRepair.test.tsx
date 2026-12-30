@@ -31,7 +31,7 @@ it.each(['computer_provider_unavailable', 'action_disabled'] as const)('preserve
     const hook = await renderHook(() => {
         const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
         const picker = useComputerTargetPicker({ scope: { serverId: scope.serverId, sessionId: 'repair-session', machineId: 'machine' },
-            execute, currentTargetKey: null, onSelected: () => {}, onClose: () => {} });
+            execute, onSelected: () => {}, onClose: () => {} });
         const repair = useComputerDriverRepair({ serverId: scope.serverId, sessionId: 'repair-session', machineId: 'machine' },
             binding, picker.retry, picker.recovery);
         return { picker, repair, ready: binding?.isCurrent() === true };

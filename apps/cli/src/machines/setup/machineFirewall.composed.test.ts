@@ -23,9 +23,16 @@ import { createEmptyMachineSetupDesiredV1, machineSetupItemKeyV1 } from '@happie
 import { configuration } from '@/configuration';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { projectBackupReceiverPlanResults } from './backupReceiverResult';
 import { observeMachineSetupInitialPresence } from './initialPresence';
 import { applyMachineSetup } from './applyMachineSetup';
 import { createDeferred } from '@/testkit/async/deferred';
+import { finishArmedCreationSetup } from './armedCreationSetup';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // Genuine OS boundary only. All file bytes, native backend, schema/digest,
 // elevation framing, root entry and undo execution remain real.
@@ -120,9 +127,13 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         throw new Error('Unexpected Docker boundary');
     };
     let beforeFirewallProbe: (() => Promise<void>) | undefined;
+    let sshHostKeyPath: string | undefined;
     const runNative = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
         calls.push(command); events.push('native'); const args = command.args;
         if (command.executable === 'docker') return docker(command);
+        if (command.executable === '/usr/sbin/sshd' && sshHostKeyPath) {
+            return { code: 0, stdout: args.includes('-T') ? `hostkey ${sshHostKeyPath}\nforcecommand internal-sftp\n` : '', stderr: '' };
+        }
         if (command.executable === 'ip') {
             if (args.includes('route')) return { code: 0, stdout: JSON.stringify(args.includes('-4') ? routes4 : routes6), stderr: '' };
             if (args.includes('link')) return { code: 0, stdout: JSON.stringify(links), stderr: '' };
@@ -184,7 +195,9 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         // boundary, then deliver them before the authoritative terminal.
         const rootOutput = delayProgress ? new Writable({ write(chunk: Buffer, _encoding, done) {
             const record = MachineEffectInternalRecordSchema.parse(JSON.parse(chunk.toString('utf8')));
-            if (record.type === 'progress' && record.phase === 'verify') { heldProgress.push(Buffer.from(chunk)); done(); return; }
+            if (record.type === 'progress' && record.phase === 'apply' && record.status === 'started') {
+                heldProgress.push(Buffer.from(chunk)); done(); return;
+            }
             if (record.type === 'result' && record.result.status !== 'checked') {
                 lateProgressAfterCancel = signal.signal.aborted && heldProgress.length > 0;
                 for (const progress of heldProgress.splice(0)) stdout.write(progress);
@@ -216,6 +229,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         observe: async () => observation, verifyCurrent, prompt, spawn } satisfies MachineElevationDependencies;
     return { fs, disk, backend, calls, events, launches, frames, authentication, boundaryFailures, verifyCurrent, prompt, deps, readTable: () => table,
         setEffectiveTable(value: string) { table = value; },
+        setSshHostKeyPath(value: string) { sshHostKeyPath = value; },
         setUdp(value: string) { udp4 = value; },
         setLinks(value: unknown) { links = value; },
         /** A person switches the firewall off by hand; the saved rules stay behind. */
@@ -595,23 +609,116 @@ describe('firewall through the same P10 installed root invocation', () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
         const { recipePlans, deps } = await reviewFirewall(f);
+        const { basis } = recipePlans[0]!.plan;
+        const old = 'retained note';
+        const path = '/etc/happier/old-note';
+        await f.fs.writeFile(f.disk(path), old, { mode: 0o600 });
+        const ordinaryPlan = await checkMachineSetupEffectPlan({ basis, backend: f.backend, steps: [{ id: 'old-note', kind: 'file',
+            state: 'absent', path, owner: 'root', group: 'root', mode: 0o600,
+            expectedContentDigest: createHash('sha256').update(old).digest('hex') }] });
+        let states: readonly string[] | undefined;
+        const whileStaged: Array<typeof states> = [];
         const apply = (operationId: string, reachable: boolean) => applyMachineSetup({ homeId: 'home', machineId: 'machine',
             requesterAccountId: 'owner', userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
             setup: { items: [{ kind: 'softwareRecipe', selection: (recipePlans[0]!.plan.basis as Extract<MachineSetupEffectPlanV1['basis'], { kind: 'setup' }>).selection! }] },
-            recipePlans, elevation: deps, readDaemonProof: async () => {
+            recipePlans, removalPlans: [{ itemKey: 'old-note', plan: ordinaryPlan }], elevation: deps, readDaemonProof: async () => {
                 // The Home is asked while the new rules are in force.
                 expect(f.readTable()).toContain('ct state new drop');
+                whileStaged.push(states);
                 return reachable ? { status: 'ready' } : { status: 'unavailable' };
             },
             environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
             operation: { actionRequestId: operationId, signal: new AbortController().signal,
-                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
+                operationProgress: { update() {} }, operationOwnerUpdate: { update({ domainRef }) {
+                    if (domainRef?.kind === 'machineSetup') states = domainRef.steps?.map(step => step.state);
+                } } } });
         expect(await apply('cut-off', false)).toMatchObject({ ok: false, errorCode: 'required_fact_unavailable',
             details: { status: 'rolledBack', failure: { kind: 'daemon_reachability_unavailable' } } });
+        expect(states).toEqual(['succeeded', 'cancelled']);
         expect(f.readTable()).toBeUndefined();
         expect(f.serviceEnabled()).toBe(false);
+        await f.fs.writeFile(f.disk(path), old, { mode: 0o600 });
         expect(await apply('reached', true)).toMatchObject({ ok: true });
+        expect(states).toEqual(['succeeded', 'succeeded']);
+        expect(whileStaged).toEqual([['succeeded', 'running'], ['succeeded', 'running']]);
         expect(f.readTable()).toContain('tcp dport 8443 accept');
+    });
+
+    it('returns the receiver host key at its reviewed row after a preceding Firewall recipe commits', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const { recipePlans, deps } = await reviewFirewall(f);
+        const first = recipePlans[0]!;
+        if (first.plan.basis.kind !== 'setup' || !first.plan.basis.selection) throw new Error('Expected the Firewall review');
+        const hostKeyPath = '/etc/happier/host_ed25519';
+        const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+        await f.fs.writeFile(f.disk(`${hostKeyPath}.pub`), `${publicKey} receiver\n`);
+        f.setSshHostKeyPath(hostKeyPath);
+        const selection = { ref: BACKUP_RECEIVER_RECIPE_REF_V1, inputs: { username: 'archive',
+            chrootPath: '/srv/backups', repositoryPath: '/srv/backups/project', endpoint: { host: 'receiver.test', port: 22 } } };
+        const steps: MachineRecipeStepV1[] = [{ id: 'receiver-policy', kind: 'file', path: '/etc/happier/receiver.conf',
+            owner: 'root', group: 'root', mode: 0o600, content: { kind: 'literal', value: 'receiver policy' },
+            probe: { kind: 'sshd', publicHostKeyEvidence: true, contexts: [{ user: 'archive', host: 'sender',
+                address: '127.0.0.1', expected: { forcecommand: 'internal-sftp' } }] } }];
+        await f.fs.writeFile(f.disk('/etc/happier/receiver.conf'), 'receiver policy', { mode: 0o600 });
+        const receiverPlan = await checkMachineSetupEffectPlan({ basis: { ...first.plan.basis, selection }, steps, backend: f.backend });
+        const entries = [first, { sourceIndex: 0, itemIndex: 1, plan: receiverPlan }];
+        let backupReceivers: ReturnType<typeof projectBackupReceiverPlanResults> = [];
+        expect(await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner',
+            userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
+            setup: { items: [{ kind: 'softwareRecipe', selection: first.plan.basis.selection }, { kind: 'setupRecipe', selection }] },
+            recipePlans: entries, elevation: deps, readDaemonProof: async () => ({ status: 'ready' }),
+            environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
+            operation: { actionRequestId: 'firewall-and-receiver', signal: new AbortController().signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
+            onSetupApplied: (_plans, result) => {
+                backupReceivers = projectBackupReceiverPlanResults({ machineId: 'machine', installationId: deps.installationId,
+                    entries, nativeHostKeys: result.sshHostKeys ?? [] });
+            },
+        })).toMatchObject({ ok: true });
+        expect(f.readTable()).toContain('ct state new drop');
+        expect(backupReceivers).toMatchObject([{ itemIndex: 1, status: 'ready', hostKey: `receiver.test ${publicKey}` }]);
+    });
+
+    it('uses the admitted account to ask the Home to reach the armed creation while the firewall is staged', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.disk('/home/runtime'),
+            controller: pluginReloadController, runtimeOptions: { pluginIds: [PLUGIN_MANIFEST.id] } });
+        const sessions = createTerminalPtySessionManager({ env: {}, config: { bufferMaxBytes: 1000, bufferMaxEvents: 10,
+            urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 } });
+        const definition = PLUGIN_MANIFEST.contributes!.machineRecipes!.find(recipe => recipe.id === 'firewall')!;
+        const creationSetup = { preset: { id: 'armed-preset', revision: 1, setupRevision: 1 },
+            setup: { items: [{ kind: 'softwareRecipe' as const, selection: {
+                ref: { pluginId: PLUGIN_MANIFEST.id, recipeId: definition.id, revision: definition.revision },
+                inputs: { open: { tcp: ['8443'] } },
+            } }] } };
+        let reachable = false;
+        const callConnectedClientRpc = vi.fn(async <TResult = unknown>() => {
+            expect(f.readTable()).toContain('ct state new drop');
+            return reachable ? { ok: true as const, result: {} as TResult } : { ok: false as const, error: 'Offline' };
+        });
+        const host = { getFiniteTerminalSessions: () => sessions, getMachineReachabilitySnapshot: () => undefined,
+            captureMachineAdminAccess: () => ({ ...f.deps, readDaemonIdentity: f.deps.observe }),
+            callConnectedClientRpc, isMachineControlRegistrationReady: () => reachable };
+        const signal = new AbortController().signal;
+        const execute = (requestId: string) => finishArmedCreationSetup({ creationSetup, delegation: { presetId: creationSetup.preset.id },
+            homeId: 'home', machineId: 'machine', accountId: 'armed-owner', installationId: 'installation', requestId, signal, host });
+        try {
+            expect(await execute('armed-offline')).toBe('machine_setup_setup_failed');
+            expect(f.frames).toContainEqual(expect.objectContaining({ mode: 'apply' }));
+            expect(f.readTable()).toBeUndefined();
+            reachable = true;
+            expect(await execute('armed-ready')).toBeNull();
+            expect(f.readTable()).toContain('tcp dport 8443 accept');
+            expect(callConnectedClientRpc).toHaveBeenCalledTimes(2);
+            expect(callConnectedClientRpc).toHaveBeenLastCalledWith(
+                RPC_METHODS.CAPABILITIES_DESCRIBE, {}, { signal, timeoutMs: null, principalAccountId: 'armed-owner' },
+            );
+        } finally {
+            await sessions.dispose();
+            await mounted.dispose();
+        }
     });
 
     it('asks for the password once when the firewall comes with something else', async () => {
@@ -1098,6 +1205,39 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.frames.filter(frame => frame && typeof frame === 'object' && 'mode' in frame)
             .map(frame => Reflect.get(frame as object, 'mode'))).toEqual(['check']);
         expect(f.readTable()).toBe(initial.rules);
+    });
+
+    it('opens TCP 22 through the Setup Firewall review after Network closes public SSH', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') },
+            ssh4: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n' });
+        await turnFirewallOn(f, ['18089']);
+        expect(f.readTable()).toContain('tcp dport 22 accept');
+        const savedPublicSsh = { kind: 'closed' } as const;
+        const closed = await runElevatedMachineFirewallPlans({
+            machineId: 'machine', operationId: 'close-public-ssh',
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 1 },
+            firewallIntent: MachineFirewallTransitionIntentV1Schema.parse({
+                v: 1, kind: 'retainSsh', caddy: {}, publicSsh: savedPublicSsh,
+            }),
+            onStage: async ({ planIndex }) => planIndex === 0 ? 'continue' : 'commit',
+        }, f.deps);
+        expect(closed, JSON.stringify(closed)).toMatchObject({ outcome: 'applied' });
+        expect(f.readTable()).not.toContain('tcp dport 22 accept');
+
+        const { recipePlans, deps } = await reviewFirewall(f, ['18089', '22'], 1);
+        const { basis } = recipePlans[0]!.plan;
+        if (basis.kind !== 'setup' || !basis.selection) throw new Error('Expected the Firewall review');
+        const reopened = await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner',
+            userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
+            setup: { items: [{ kind: 'softwareRecipe', selection: basis.selection }] },
+            recipePlans, elevation: deps, readDaemonProof: async () => ({ status: 'ready' }),
+            environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
+            operation: { actionRequestId: 'reopen-in-setup', signal: new AbortController().signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
+        expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+        expect(f.readTable()).toContain('tcp dport 22 accept');
+        expect(await f.fs.readFile(f.disk(rulesPath), 'utf8')).toBe(f.readTable());
     });
 
     it('requires a fresh review before APPLY when reviewed service ingress overlaps actual protected SSH', async () => {

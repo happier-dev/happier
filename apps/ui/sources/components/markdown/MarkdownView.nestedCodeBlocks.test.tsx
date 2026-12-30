@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { splitMarkdownRenderSegments } from './rendering/splitMarkdownRenderSegments';
+import { projectMarkdownFindText } from './rendering/markdownFindProjection';
+import { parseMarkdownSyntax } from './markdownSyntax';
 import { MarkdownView } from './MarkdownView';
 import { MarkdownCodeBlockWrapStateProvider } from './MarkdownCodeBlockWrapState';
 
@@ -21,6 +24,66 @@ beforeEach(() => {
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 
 describe('MarkdownView nested code blocks', () => {
+    it.each([['LF', '\n'], ['CRLF', '\r\n']])('renders fenced code and surrounding Markdown with %s line endings', async (_label, eol) => {
+        storage.getState().applySettingsLocal({ filesDiffSyntaxHighlightingMode: 'off' });
+        const markdown = [
+            '', '```txt', '😀 plain', 'plain second', '```', '',
+            '> ```txt', '> 😀 quote', '> quote second', '> ```', '',
+            '- Example', '', '  ```txt', '  😀 list', '  list second', '  ```', '',
+            '| Name | Value |', '| --- | --- |', '| first row | 😀 |', '| second row | value |', '',
+            '# Heading', '', 'Paragraph | ', 'continues  ', 'next',
+        ].join(eol);
+        const segments = splitMarkdownRenderSegments({ markdown, streamingMode: 'static', splitEnrichedSourceRanges: true });
+        expect(segments.map(segment => segment.type)).toEqual([
+            'special-block', 'container-block', 'container-block', 'special-block', 'enriched-markdown', 'enriched-markdown',
+        ]);
+        expect(segments[0]).toMatchObject({ blocks: [{ type: 'code-block', content: '😀 plain\nplain second' }] });
+        expect(segments[3]).toMatchObject({ blocks: [{ type: 'table', headers: ['Name', 'Value'], rows: [['first row', '😀'], ['second row', 'value']] }] });
+        expect(segments.slice(-2).map(segment => segment.markdown.trimEnd())).toEqual(['# Heading', ['Paragraph | ', 'continues  ', 'next'].join(eol)]);
+        const hardBreaks = parseMarkdownSyntax(markdown).topNode.lastChild?.getChildren('HardBreak');
+        expect(hardBreaks?.map(node => markdown.slice(node.from, node.to))).toEqual([`  ${eol}`]);
+
+        const screen = await renderScreen(<MarkdownView markdown={markdown} />);
+        expect(screen.getTextContent()).toContain('second row');
+        const copies = screen.findAllByProps({ accessibilityLabel: t('common.copy') }).filter(node => typeof node.type === 'string');
+        expect(copies).toHaveLength(3);
+        for (const [index, label] of ['plain', 'quote', 'list'].entries()) {
+            await pressTestInstanceAsync(copies[index]!, 'copy fenced code');
+            expect(clipboard.writeText).toHaveBeenLastCalledWith(`😀 ${label}\n${label} second`);
+        }
+
+        const terms = ['plain second', 'quote second', 'list second', 'second row', 'Paragraph'];
+        const ranges = terms.map(term => {
+            const start = markdown.indexOf(term);
+            return { start, end: start + term.length, current: true };
+        });
+        const projection = projectMarkdownFindText(markdown);
+        for (const [index, term] of terms.entries()) {
+            const displayStart = projection.text.indexOf(term);
+            expect(displayStart).toBeGreaterThanOrEqual(0);
+            expect(projection.sourceOffsets.slice(displayStart, displayStart + term.length)).toEqual(
+                Array.from({ length: term.length }, (_, offset) => ranges[index]!.start + offset),
+            );
+            expect(projection.sourceEnds[displayStart + term.length - 1]).toBe(ranges[index]!.end);
+        }
+        await screen.update(<MarkdownView markdown={markdown} findActive findSourceRanges={ranges.slice(0, 4)} />);
+        expect(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join('')).join('')).toBe(terms.slice(0, 4).join(''));
+    });
+
+    it('reuses finished streaming blocks when a chunk ends between CR and LF', () => {
+        const prefix = '```txt\r\nfinished\r\n```\r\n\r\n# Heading\r\n\r\n';
+        const partial = prefix + '```txt\r\nfirst\r';
+        const completed = partial + '\nsecond\r\n```';
+        const options = { streamingMode: 'streaming', streamingRepair: 'prepared' } as const;
+        const previousSegments = splitMarkdownRenderSegments({ ...options, markdown: partial });
+        expect(previousSegments[2]).toMatchObject({ blocks: [{ type: 'code-block', content: 'first', unclosed: true }] });
+        const segments = splitMarkdownRenderSegments({ ...options, markdown: completed, previousSegments });
+        expect(segments).toEqual(splitMarkdownRenderSegments({ ...options, markdown: completed }));
+        expect(segments[0]).toBe(previousSegments[0]);
+        expect(segments[1]).toBe(previousSegments[1]);
+        expect(segments[2]).toMatchObject({ blocks: [{ type: 'code-block', content: 'first\nsecond' }] });
+    });
+
     it('renders and copies token labels in code while keeping Find offsets on their labels', async () => {
         storage.getState().applySettingsLocal({ filesDiffSyntaxHighlightingMode: 'off' });
         const markdown = '```md\nRead [Auth](happier-ref:session:s1) after\n```';

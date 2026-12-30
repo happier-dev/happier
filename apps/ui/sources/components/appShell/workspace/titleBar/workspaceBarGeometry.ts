@@ -29,6 +29,8 @@ export function resolveWorkspaceBarSegmentFrame(input: Readonly<{
  * the measured spans its two placements need to line up.
  */
 export type WorkspaceBarGeometry = Readonly<{
+    setFocusedSplitRight: (groupId: string | null, available: boolean | null) => void;
+    getFocusedSplitRight: () => Readonly<{ groupId: string | null; available: boolean | null }>;
     setGroupFrame: (groupId: string, frame: WorkspaceBarFrame | null) => void;
     subscribe: (listener: () => void) => () => void;
     getFrames: () => ReadonlyMap<string, WorkspaceBarFrame>;
@@ -36,8 +38,15 @@ export type WorkspaceBarGeometry = Readonly<{
 
 export function createWorkspaceBarGeometry(): WorkspaceBarGeometry {
     let frames: ReadonlyMap<string, WorkspaceBarFrame> = new Map();
+    let focusedSplitRight: ReturnType<WorkspaceBarGeometry['getFocusedSplitRight']> = { groupId: null, available: null };
     const listeners = new Set<() => void>();
     return {
+        setFocusedSplitRight: (groupId, available) => {
+            if (focusedSplitRight.groupId === groupId && focusedSplitRight.available === available) return;
+            focusedSplitRight = { groupId, available };
+            for (const listener of [...listeners]) listener();
+        },
+        getFocusedSplitRight: () => focusedSplitRight,
         setGroupFrame: (groupId, frame) => {
             const current = frames.get(groupId);
             if (frame === null ? current === undefined : current?.x === frame.x && current?.width === frame.width) return;

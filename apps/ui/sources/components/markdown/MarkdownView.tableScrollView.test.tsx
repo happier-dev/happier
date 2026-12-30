@@ -90,7 +90,7 @@ describe('MarkdownView (tables)', () => {
         nativeClipboard.setStringAsync.mockClear();
         try {
             if (os === 'web') vi.stubGlobal('navigator', { clipboard });
-            const screen = await renderTable('| Left | Right |\n| :--- | ---: |\n| a \\| b | value |\n| short |');
+            const screen = await renderTable('| Left | Right |\n| :--- | ---: |\n| a \\| b | value |\nshort |');
             const button = screen.findByTestId('markdown-table-copy');
             expect(button).not.toBeNull();
             await pressTestInstanceAsync(button!, 'table copy');
@@ -216,6 +216,21 @@ describe('MarkdownView (tables)', () => {
             ['https://example.com/docs'],
             ['./src/index.ts:12'],
         ]);
+    });
+
+    it.each([false, true])('opens the full titled table link with Find active: %s', async (findActive) => {
+        await mockPlatform('web');
+        const url = 'https://example.com/wiki/Plant_(botany)';
+        const markdown = `| Topic |\n| --- |\n| [Plant](${url} "Background") |`;
+        const start = markdown.indexOf('Plant');
+        const onLinkPress = vi.fn(() => true);
+        const screen = await renderScreen(<MarkdownView markdown={markdown} onLinkPress={onLinkPress}
+            findActive={findActive} findSourceRanges={findActive ? [{ start, end: start + 5, current: true }] : undefined} />);
+        const link = screen.findByType('Link');
+        expect(link.props.href).toBe(url);
+        await act(async () => link.props.onPress({ preventDefault() {} }));
+        expect(onLinkPress).toHaveBeenCalledWith(url);
+        if (findActive) expect(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join(''))).toEqual(['Plant']);
     });
 
     it('keeps literal asterisks and backticks visible in finished table cells', async () => {

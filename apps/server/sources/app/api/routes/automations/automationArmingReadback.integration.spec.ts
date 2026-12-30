@@ -7,7 +7,8 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/p
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { reconcileAutomationDefinition } from "@/app/automations/automationCrudService";
 import { auth } from "@/app/auth/auth";
-import { db } from "@/storage/db";
+import { db, prismaRuntime } from "@/storage/db";
+import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -21,11 +22,13 @@ const recipeIn = (directory: string, templateVersion: number) => AutomationStore
 const recipe = JSON.stringify(recipeIn("/repo", 1));
 
 /** Stored arm shapes reduced to the fields the readback distinguishes, each carrying bytes that must not come back. */
-function storedArm(kind: "hosted" | "broker" | "own" | "team", accountId: string) {
+function storedArm(kind: "hosted" | "broker" | "own" | "team" | "kept" | "nullIssuer", accountId: string) {
     switch (kind) {
         case "hosted": return { issuerMode: "hosted_escrow", hostedMaterial: ARM_BYTES };
         case "broker": return { issuerMode: "private_provision_broker", brokerArm: { sealed: ARM_BYTES } };
         case "own": return { sealedContent: ARM_BYTES, armingDelegation: { delegate: { kind: "teamController", accountId } } };
+        case "nullIssuer": return { issuerMode: null, sealedContent: ARM_BYTES };
+        case "kept": return { issuerMode: "kept_start", keptMaterial: ARM_BYTES };
         case "team": return { sealedContent: ARM_BYTES, armingDelegation: { delegate: { kind: "teamController", accountId: randomUUID() } } };
     }
 }
@@ -43,12 +46,12 @@ describe("saved arm readback", () => {
 
     afterAll(async () => await harness.close());
 
-    async function createAccountWithDefinitions(arms: readonly ("none" | "hosted" | "broker" | "own" | "team")[]) {
+    async function createAccountWithDefinitions(arms: readonly ("none" | "hosted" | "broker" | "own" | "team" | "kept" | "nullIssuer")[]) {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(), metadata: "{}",
         } });
-        const ids = new Map<string, "none" | "hosted" | "broker" | "own" | "team">();
+        const ids = new Map<string, "none" | "hosted" | "broker" | "own" | "team" | "kept" | "nullIssuer">();
         for (const arm of arms) {
             const automation = await db.automation.create({ data: {
                 accountId: account.id, name: `Workflow ${arm}`, enabled: true, templateVersion: 1, templateCiphertext: recipe,
@@ -105,17 +108,28 @@ describe("saved arm readback", () => {
 
     it.each([1, 3])("states who keeps each saved arm without reading any arm bytes, in three id reads for %i of each", async (copies) => {
         const { accountId, ids } = await createAccountWithDefinitions(
-            Array.from({ length: copies }, () => ["none", "hosted", "broker", "own", "team"] as const).flat());
+            Array.from({ length: copies }, () => ["none", "hosted", "broker", "own", "team", "kept", "nullIssuer"] as const).flat());
+        const withoutIssuer = await db.automation.findMany({
+            where: { accountId, armedWorkflowGrant: { not: prismaRuntime.DbNull },
+                AND: { armedWorkflowGrant: jsonPathEquals(["issuerMode"], prismaRuntime.AnyNull) },
+            },
+            select: { id: true },
+        });
+        expect(new Set(withoutIssuer.map(({ id }) => ids.get(id))))
+            .toEqual(new Set(["own", "team", "nullIssuer"]));
+        expect(withoutIssuer).toHaveLength(copies * 3);
         const { armReads, sets } = await readArmings(accountId);
         const expected = {
             none: undefined,
+            kept: undefined,
+            nullIssuer: { kind: "device", scope: "own" },
             hosted: { kind: "hosted", scope: "own" },
             // A Broker's keys are held by Happier too.
             broker: { kind: "hosted", scope: "own" },
             own: { kind: "device", scope: "own" },
             team: { kind: "device", scope: "team" },
         } as const;
-        expect(ids.size).toBe(copies * 5);
+        expect(ids.size).toBe(copies * 7);
         for (const [id, arm] of ids) expect(sets.get(id), arm).toEqual(expected[arm]);
         expect(armReads).toBe(3);
     });

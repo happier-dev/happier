@@ -1,23 +1,31 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
+import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationReadyPreviewV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 
+import { AgentIsolationRecovery, AgentIsolationReview } from '@/components/inbox/actionOperations/AgentIsolationReview';
+import { projectActionOperationDetail } from '@/components/inbox/actionOperations/actionOperationDetailPresentation';
 import { Text } from '@/components/ui/text/Text';
-import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { useActiveServerAccountScope, useAllMachines } from '@/sync/domains/state/storage';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 
-/**
- * Dev-only: the Action-operation detail of an Agent isolation change that settled "not confirmed", over the
- * state the reconnect CHECK found. `?state=needs|satisfied|off|applying|unavailable|pending|effective` (`pending`: qualification pending, so Apply again; `effective`: admitted roots, satisfied, no retry); `?state=held` is the held review itself
- * (what Approve and apply decides). Do not press Approve on a live Machine: it submits the real Action. The live runtime only keeps
- * operations of this Home's own Machines, so the operation sits on one (an offline one when there is one, so the
- * modal's own CHECK has nothing to ask) and shows the CHECK's published answer, or "can't check" when there is none.
- * The pending state is covered by the modal test.
- */
 const OPERATION = 'isolation-recovery-specimen';
+const MACHINE = 'specimen-devbox';
+
+const applyFixtureReview = createFrontDoorActionExecute({
+  execute: async () => ({
+    ok: true,
+    result: {
+      kind: 'accepted',
+      operationId: OPERATION,
+      metadataVersion: 8,
+      status: { kind: 'applying', phase: 'account' },
+    },
+  }),
+});
 
 const plan = (digest: string, roots: readonly string[]) => ({
   roots: roots.map((path, index) => ({ rootId: `root-${index}`, path, changes: ['group', 'gitShared'] as const })),
@@ -54,26 +62,62 @@ function recoveryFor(state: string) {
     status: enabled ? { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } : { kind: 'disabled' }, plan: plan('digest-done', []) }) };
 }
 
+function IsolationRecoveryDetail(props: CustomModalInjectedProps & Readonly<{ operation: QualifiedActionOperation }>) {
+  const { operation } = props;
+  const { agentIsolationReview } = projectActionOperationDetail(operation.snapshot, 'available');
+  return agentIsolationReview ? (
+    <AgentIsolationReview operation={operation} detail={agentIsolationReview} execute={() => applyFixtureReview} />
+  ) : (
+    <>
+      <Text testID="action-operation-isolation-receipt">{t('inbox.actionOperations.isolationRecovery.receiptChecked')}</Text>
+      <AgentIsolationRecovery
+        operation={operation}
+        check={{ state: 'unavailable', recheck: async () => Boolean(operation.agentIsolationRecovery) }}
+        execute={() => applyFixtureReview}
+      />
+    </>
+  );
+}
+
+/** Dev-only: a held isolation approval or the recovery CHECK's answer, with fixture-local decisions. */
 export function IsolationRecoverySpecimen(props: Readonly<{ state: string }>) {
-  const scope = useActiveServerAccountScope();
-  const machineId = useAllMachines(machines => (machines.find(machine => !machine.active) ?? machines[0])?.id ?? null);
   React.useEffect(() => {
-    if (!scope || !machineId) return;
-    const { serverId, accountId } = scope;
     const now = Date.now();
     const held = props.state === 'held';
-    actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: OPERATION, requestId: 'request-original',
-      revision: 2, actionId: 'machines.agentIsolation.set', state: 'running', scope: { accountId, machineId },
-      title: 'Change Agent isolation', createdAt: now - 95_000, startedAt: now - 94_000, cancellation: 'unsupported',
-      observation: held
-        ? { kind: 'review_required', code: 'agent_isolation_effect_changed', machineId, enabled: true,
-          current: MachineAgentIsolationPreviewResultV1Schema.parse({ kind: 'ready', policy: { enabled: false }, metadataVersion: 7,
-            status: { kind: 'enable_required', reason: 'existing_machine_workspace_migration' }, plan: plan('digest-held', ['/srv/shop', '/srv/site', '/srv/infra']) }) }
-        : { kind: 'outcome_uncertain', code: 'action_outcome_unknown' } } as ActionOperationSnapshotV1] });
     const recovery = held ? null : recoveryFor(props.state);
-    if (recovery) actionOperationStore.reobserveMachineAgentIsolation({ serverId, accountId, machineId, operationId: OPERATION, recovery });
-    openActionOperationDetail({ serverId, operationId: OPERATION });
-  }, [machineId, props.state, scope]);
+    const operation: QualifiedActionOperation = {
+      serverId: 'dev-specimen:isolation-recovery',
+      snapshot: {
+        version: 1, operationId: OPERATION, requestId: 'request-original',
+        revision: 2, actionId: MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1, state: 'running',
+        scope: { accountId: 'specimen-account', machineId: MACHINE },
+        title: 'Change Agent isolation', createdAt: now - 95_000, startedAt: now - 94_000,
+        cancellation: 'unsupported',
+        observation: held
+          ? { kind: 'review_required', code: 'agent_isolation_effect_changed', machineId: MACHINE, enabled: true,
+            current: MachineAgentIsolationReadyPreviewV1Schema.parse({ kind: 'ready', policy: { enabled: false }, metadataVersion: 7,
+              status: { kind: 'enable_required', reason: 'existing_machine_workspace_migration' }, plan: plan('digest-held', ['/srv/shop', '/srv/site', '/srv/infra']) }) }
+          : { kind: 'outcome_uncertain', code: 'action_outcome_unknown' },
+      },
+      ...(recovery ? { agentIsolationRecovery: recovery } : {}),
+    };
+    const modalId = Modal.show({
+      component: IsolationRecoveryDetail,
+      props: { operation },
+      closeOnBackdrop: true,
+      accessibilityLabel: t('inbox.actionOperations.detailAccessibilityLabel'),
+      chrome: {
+        kind: 'card',
+        title: operation.snapshot.title,
+        testID: 'action-operation-detail',
+        titleTestID: 'action-operation-detail-heading',
+        scrollHost: 'bounded',
+        bodyScroll: 'auto',
+        dimensions: { size: 'dialog' },
+      },
+    });
+    return () => { if (modalId) Modal.hide(modalId); };
+  }, [props.state]);
   return <View style={styles.page}><Text>Agent isolation recovery specimen: {props.state}</Text></View>;
 }
 

@@ -135,9 +135,11 @@ export async function createEphemeralRunnerLocalState(input: Readonly<{
     { env: baseEnvironment, platform: process.platform },
   );
   if (endpointHome === null) throw new Error('Ephemeral Runner could not resolve the endpoint home directory');
-  const requestedParent = resolve(input.parentDirectory ?? join(tmpdir(), 'happier-runner'));
-  await mkdir(requestedParent, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') await chmod(requestedParent, 0o700);
+  const requestedParent = resolve(input.parentDirectory ?? tmpdir());
+  if (input.parentDirectory !== undefined) {
+    await mkdir(requestedParent, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') await chmod(requestedParent, 0o700);
+  }
   const canonicalParent = await realpath(requestedParent);
   const prefix = safeActivationPrefix(input.activationId);
   const homeDirectory = await mkdtemp(join(canonicalParent, prefix));

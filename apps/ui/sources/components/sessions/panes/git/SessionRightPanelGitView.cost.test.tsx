@@ -158,10 +158,8 @@ describe('SessionRightPanelGitView render & hidden-RPC cost', () => {
                     sessionId: 's1',
                     patch: {
                         scmPullRequestV1: {
-                            title: `PR draft title ${i}`,
-                            body: `Body iteration ${i}`,
-                            draft: false,
-                            base: 'main',
+                            key: JSON.stringify(['/repo', 'branch', 'main']),
+                            value: { title: `PR draft title ${i}`, body: `Body iteration ${i}`, draft: false, base: 'main' },
                         },
                     },
                 });

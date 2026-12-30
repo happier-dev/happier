@@ -36,7 +36,6 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
@@ -255,11 +254,7 @@ const CategoryPushRow = React.memo(function CategoryPushRow(
       // A phone row says its value (lab m-defaults Ap); the category's own page names the services it covers.
       subtitle={describeRetentionPolicy(props.model.policy)}
       onPress={() => {
-        const result = runGuardedNavigation(() =>
-          router.push(categoryHref(props.model.category) as never),
-        );
-        if (result !== true)
-          fireAndForget(result, { tag: 'MachineDefaultsView.category' });
+        router.push(categoryHref(props.model.category) as never);
       }}
     />
   );

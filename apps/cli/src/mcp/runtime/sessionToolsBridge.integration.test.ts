@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createServer } from 'node:http';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { codeModeStdioServer, createCodeModePermissionFixture, openCodeModeMcpFixture } from './codeModeMcp.testkit';
+import { handleToolsCommand } from '@/cli/commands/tools';
+import { createCodeModeBroker } from '@/codeMode/runCodeModeBroker';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { callSessionMcpTool, callSessionToolOperation, connectSessionToolScript, listSessionMcpTools } from '@/cli/commands/toolsSessionMcp';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalContext';
+import { prepareHostMcpStdioTransport } from './supervisedStdioTransport';
 import { connectSessionMcpClient } from './sessionMcpLocalClient';
 import { SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY } from './sessionMcpLocalContext';
 import { respondToLocalInventoryProbe, startBridgeRequestAuth, startTestMcpHttpServer } from '../bridges/remoteMcpBridge.testkit';
@@ -72,6 +80,46 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
         .toMatchObject({ ok: false, errorCode: 'permission_denied' });
       expect((await invoke('tools_call', { source: 'records', tool: 'count' })).structuredContent)
         .toMatchObject({ ok: false, errorCode: 'approval_required' });
+    } finally { await connection.close(); await fixture.close(); }
+  });
+
+  it('uses the current Account policy for search, describe and call without restarting the Session', async () => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
+    const entry = {
+      ...server,
+      tools: { default: 'allow_all' as const, overrides: { hidden: 'off' as const }, loading: 'on_demand' as const },
+    };
+    const fixture = await openCodeModeMcpFixture({ featureEnabled: true, servers: [entry],
+      profile: { mcpPermissionHandler: permission },
+      session: { getActiveTurnAdmissionWitness },
+    });
+    const connection = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
+    const tool = { source: 'records', tool: 'hidden' };
+    const search = () => connection.client.callTool({ name: 'tools_search', arguments: { query: 'hidden' } });
+    const describeTool = () => connection.client.callTool({ name: 'tools_describe', arguments: tool });
+    const call = () => connection.client.callTool({ name: 'tools_call', arguments: tool });
+    try {
+      expect((await search()).structuredContent).not.toMatchObject({ tools: [expect.objectContaining(tool)] });
+      expect((await call()).structuredContent).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      runWithServerHttpBaseUrl('https://code-mode.example.test', () => {
+        const snapshot = getActiveAccountSettingsSnapshot();
+        const catalog = snapshot?.mcpServerCatalog;
+        if (!snapshot || catalog?.status !== 'ready') throw new Error('Expected the active test catalog');
+        setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 2, mcpServerCatalog: {
+          ...catalog, revision: 2, catalog: { ...catalog.catalog, servers: [{
+            ...entry, tools: { ...entry.tools, overrides: { hidden: 'allow' } }, updatedAt: 2,
+          }] },
+        } });
+      });
+      const searched = await search();
+      const described = await describeTool().catch((error: unknown) => error);
+      const called = await call();
+      expect({ searched: searched.structuredContent, described, called: called.structuredContent }).toMatchObject({
+        searched: { tools: expect.arrayContaining([expect.objectContaining(tool)]) },
+        described: { structuredContent: { inputSchema: { required: ['namespace', 'key'] } } },
+        called: { ok: true, result: { content: [{ type: 'text', text: '1' }] } },
+      });
     } finally { await connection.close(); await fixture.close(); }
   });
 
@@ -165,6 +213,101 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     }
   });
 
+  it('prepares an isolated On-demand launcher and starts it only on first use', async () => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const root = await mkdtemp(join(tmpdir(), 'happier-isolated-on-demand-'));
+    const runtimeHome = join(root, 'member');
+    const spawnLog = join(root, 'spawns');
+    const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
+    try {
+      const fixture = await openCodeModeMcpFixture({ featureEnabled: true,
+        servers: [{
+          ...codeModeStdioServer('records', ['count'], { spawn: spawnLog }),
+          env: { FIXTURE_VALUE: { t: 'literal', v: 'member-value' } },
+          tools: { default: 'allow_all', overrides: {}, loading: 'on_demand' },
+          toolsSnapshot: { checkedAt: 1, machineId: 'fixture-machine', tools: [{ name: 'count', tokens: 100, visibility: ['model', 'app'] }] },
+        }],
+        session: { getActiveTurnAdmissionWitness },
+        profile: { mcpPermissionHandler: permission, admittedStdio: {
+          target: { runtimeHome }, environment: {},
+          // Substitute the OS launch boundary. Its launcher can only see the projected member files.
+          async prepareTransport({ config, selectedMaterials, signal }) {
+            const configFile = config.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
+            const material = selectedMaterials.find(file => join(runtimeHome, file.relativePath) === configFile);
+            if (!material || !configFile) throw new Error('Launcher is outside the member runtime');
+            await mkdir(join(runtimeHome, 'files'), { recursive: true });
+            await writeFile(configFile, Buffer.from(material.contentBase64, 'base64'), { mode: 0o600 });
+            return await prepareHostMcpStdioTransport({ ...config, environment: config.env ?? {}, signal });
+          },
+        } },
+      });
+      try {
+        const { client, close } = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
+        try {
+          const use = async (name: string, args: Record<string, unknown>) =>
+            (await client.callTool({ name, arguments: args })).structuredContent;
+          expect(await use('tools_search', { query: 'count' })).toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ source: 'records', tool: 'count' })]) });
+          await expect(access(spawnLog)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(await use('tools_describe', { source: 'records', tool: 'count' })).toMatchObject({ inputSchema: { type: 'object' } });
+          for (const text of ['1', '2']) {
+            expect(await use('tools_call', { source: 'records', tool: 'count' }))
+              .toMatchObject({ ok: true, result: { content: [{ text }] } });
+          }
+          expect(await readFile(spawnLog, 'utf8')).toBe('spawn\n');
+        } finally { await close(); }
+      } finally { await fixture.close(); }
+    } finally { await permission.reset(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('limits Agent shell search and gives scripts and plain lists the full inventory', async () => {
+    const names = Array.from({ length: 30 }, (_, index) => `orchard_fixture_${index}`);
+    const fixture = await openCodeModeMcpFixture({ featureEnabled: true, servers: [{
+      ...codeModeStdioServer('records', names),
+      tools: { default: 'allow_all', overrides: {}, loading: 'on_demand' },
+      toolsSnapshot: { checkedAt: 1, machineId: 'fixture-machine', tools: names.map(name => ({
+        name, tokens: 100, visibility: ['model', 'app'],
+      })) },
+    }] });
+    const root = await mkdtemp(join(tmpdir(), 'happier-shell-search-'));
+    try {
+      // The test process uses the Session's holder context outside the Agent tree.
+      const contextFile = join(root, 'context.json');
+      await writeFile(contextFile, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+      const signal = new AbortController().signal;
+      const script = await connectSessionToolScript(signal);
+      if (!script.ok) throw new Error(JSON.stringify(script));
+      try {
+        expect(script.supported).toBe(true);
+        const input = { query: 'orchard_fixture' };
+        // `happier tools run` hands the script this broker, never the connection itself.
+        const full = await createCodeModeBroker({ connection: script, signal }).tools.search(input);
+        expect(full).toMatchObject({ tools: names.map(() => expect.objectContaining({ source: 'records' })) });
+        const list = await listSessionMcpTools(signal);
+        expect(list).toMatchObject({ ok: true, sources: { records: names.map(() => expect.any(Object)) } });
+        const matches = (count: number) => ({
+          tools: Array.from({ length: count }, () => expect.objectContaining({ source: 'records' })), more: names.length - count,
+        });
+        expect(await callSessionMcpTool({ source: 'happier', toolName: 'tools_search', args: input, signal }))
+          .toMatchObject({ ok: true, result: matches(20) });
+        const shell = async (...flags: string[]) => {
+          const output = captureStdoutJsonOutput();
+          const exitCode = process.exitCode;
+          try {
+            await handleToolsCommand(['search', input.query, '--agent-bridge', '--json', ...flags], undefined, signal);
+            return output.json();
+          } finally {
+            process.exitCode = exitCode;
+            output.restore();
+          }
+        };
+        expect(await shell()).toMatchObject({ ok: true, data: matches(20) });
+        expect(await shell('--limit', '25')).toMatchObject({ ok: true, data: matches(25) });
+        expect(await shell('--limit', 'all')).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      } finally { await script.close(); }
+    } finally { await fixture.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each([
     { who: 'the owner', tool: 'read', asks: false },
     { who: 'the owner', tool: 'write', asks: true },
@@ -226,7 +369,7 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const remote = await startTestMcpHttpServer((req, res) => {
       if (reject === 'once' || reject === 'bearer') {
         if (reject === 'once') reject = undefined;
-        res.writeHead(401, { 'WWW-Authenticate': 'Bearer error="invalid_token"' }).end();
+        res.writeHead(401, { 'WWW-Authenticate': 'Bearer error="invalid_token"' }).end('private vendor response');
         return false;
       }
       if (reject === 'scope') {
@@ -246,7 +389,7 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
     const fixture = await openCodeModeMcpFixture({ featureEnabled: true,
       servers: [{
-        id: 'remote', name: 'remote', transport: 'http',
+        id: 'remote', name: 'remote', title: 'Private Records', transport: 'http',
         remote: { url: remote.url, headers: {}, auth: { kind: 'oauth' } },
         env: {}, createdAt: 1, updatedAt: 1, tools: { default: 'allow_all', overrides: {}, loading: 'on_demand' },
       }],
@@ -274,7 +417,13 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
       expect(await call()).toMatchObject({ ok: false });
       expect(seen).toEqual([]);
       reject = 'bearer';
-      expect(await call()).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required' });
+      const message = 'Happier is not signed in to Private Records. Sign in to it in Happier under Settings > MCP servers, then try again.';
+      const contextFile = join(root, 'context.json');
+      await writeFile(contextFile, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+      const shell = await callSessionToolOperation('call', { source: 'remote', tool: 'echo', args: { text: 'hello' } }, new AbortController().signal);
+      expect.soft(shell).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required', error: message });
+      expect.soft(await call()).toEqual({ ok: false, errorCode: 'mcp_sign_in_required', signInMessage: message });
     } finally {
       await connection.close();
       await fixture.close();

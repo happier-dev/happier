@@ -7,7 +7,7 @@ export function borrowExecutionRunRuntimeTurn(
     runtime: ExecutionRunHostRuntime,
     runtimeId: string,
     isCurrent: () => boolean,
-    authorizeInput: () => Promise<void>,
+    authorizeInput: (delivery: 'newTurn' | 'steer') => Promise<void>,
 ): ExecutionRunHostRuntime {
     const subscriptions = new Set<() => void>();
     const assertCurrent = () => {
@@ -40,13 +40,13 @@ export function borrowExecutionRunRuntimeTurn(
         },
         async deliverInput(_runtimeId, input, context) {
             assertCurrent();
-            await authorizeInput();
+            await authorizeInput('newTurn');
             assertCurrent();
             return await runtime.deliverInput(runtimeId, input, context);
         },
         readSteerInput: () => runtime.steerInput ? async (_runtimeId, input, context) => {
             assertCurrent();
-            await authorizeInput();
+            await authorizeInput('steer');
             assertCurrent();
             return await runtime.steerInput!(runtimeId, input, context);
         } : undefined,

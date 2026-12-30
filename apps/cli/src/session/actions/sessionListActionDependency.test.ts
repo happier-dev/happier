@@ -1,5 +1,7 @@
+import { encodeV2SessionListCursorV1, parseSessionListQueryActionResultV1 } from '@happier-dev/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const { fetchSessionById, fetchSessionsPage, fetchSessionsQueryPage, fetchSessionRuntimeManagedSubtreeQueryPage, listSessions } = vi.hoisted(() => ({
@@ -72,6 +74,17 @@ describe('session.list Action dependency for a current-Session principal', () =>
       allowedSessionIds: ['runner-session'],
       query: { ...allAccessibleQuery, scope: 'my_work' },
     }));
+  });
+
+  it('names the Home that did not answer, whichever of the list’s reads failed first', async () => {
+    const { AccountEncryptionCurrentnessUnavailableError } = await import('@/api/client/accountEncryptionCurrentness');
+    const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
+    const unreachable = new SavedHttpHomeUnavailableError({ status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' });
+    listSessions.mockRejectedValue(new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, { cause: unreachable }));
+    const { createSessionListActionDeps } = await import('./sessionListActionDependency');
+    const { sessionList } = createSessionListActionDeps({ credentials, serverId: 'home-a' });
+
+    await expect(sessionList({ context: { surface: 'cli', serverId: 'home-a' } as never })).rejects.toBe(unreachable);
   });
 
   it('keeps the restricted runtime reader on the same query admission as the full-credential owner', async () => {
@@ -160,5 +173,66 @@ describe('session.list Action dependency for a current-Session principal', () =>
     expect(fetchSessionsQueryPage).not.toHaveBeenCalled();
     expect(fetchSessionById).not.toHaveBeenCalled();
     expect(listSessions).not.toHaveBeenCalled();
+  });
+
+  it.each(['summary', 'awareness'] as const)('filters restricted %s results and preserves the Home continuations', async view => {
+    const { createRestrictedCurrentSessionListActionDependency } = await import('./sessionListActionDependency');
+    const binding = { credentials, sessionId: 'runner-session', serverId: 'home-a',
+      serverHttpBaseUrl: 'https://home-a.example.test' };
+    const dataEncryptionKey = new Uint8Array(32).fill(7);
+    const encryptedBot = encryptStoredSessionPayload({
+      mode: 'e2ee', ctx: { encryptionKey: dataEncryptionKey, encryptionVariant: 'dataKey' },
+      payload: { bot: { kind: 'bot' } },
+    });
+    const plainBot = JSON.stringify({ bot: { kind: 'bot' } });
+    const listIds = (value: unknown) => {
+      const result = parseSessionListQueryActionResultV1(value);
+      expect(result?.sessions).toBeDefined();
+      return result?.sessions.map(session => 'sessionId' in session ? session.sessionId : session.id);
+    };
+
+    for (const mode of ['plain', 'e2ee'] as const) {
+      const sessionList = createRestrictedCurrentSessionListActionDependency({
+        ...binding, material: mode === 'plain' ? { mode } : { mode, dataEncryptionKey },
+      });
+      fetchSessionById.mockResolvedValue(createSessionRecordFixture({
+        id: binding.sessionId, encryptionMode: mode, metadata: mode === 'plain' ? plainBot : encryptedBot,
+      }));
+      expect(listIds(await sessionList({ context: currentSessionContext, view, query: allAccessibleQuery })))
+        .toEqual([binding.sessionId]);
+      expect(listIds(await sessionList({ context: currentSessionContext, view, query: { ...allAccessibleQuery, bot: 'bot' } })))
+        .toEqual([binding.sessionId]);
+      expect(listIds(await sessionList({ context: currentSessionContext, view, query: { ...allAccessibleQuery, bot: 'ordinary' } })))
+        .toEqual([]);
+    }
+
+    const sessionList = createRestrictedCurrentSessionListActionDependency({
+      ...binding, material: { mode: 'e2ee', dataEncryptionKey },
+    });
+    const ordinary = createSessionRecordFixture({ id: 'ordinary-worker', encryptionMode: 'plain', metadata: '{}' });
+    const bot = createSessionRecordFixture({ id: 'bot-worker', encryptionMode: 'plain', metadata: plainBot });
+    // The running Session's material must never be tried against a worker, even if it would open.
+    const locked = createSessionRecordFixture({ id: 'locked-worker', encryptionMode: 'e2ee', metadata: encryptedBot });
+    const nextCursor = encodeV2SessionListCursorV1('next-worker');
+    const attentionNextCursor = encodeV2SessionListCursorV1('next-attention-worker');
+    const continuation = { nextCursor, hasNext: true, attentionNextCursor, attentionHasNext: true };
+    const end = { nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false };
+    const query = { ...allAccessibleQuery, underSessionId: binding.sessionId };
+    fetchSessionRuntimeManagedSubtreeQueryPage.mockImplementation(async ({ query: requestedQuery }) =>
+      requestedQuery.cursor === nextCursor
+        ? { sessions: [{ ...ordinary, id: 'later-ordinary' }, { ...bot, id: 'later-bot' }], ...end }
+        : { sessions: [ordinary, bot, locked], ...continuation });
+    expect(listIds(await sessionList({ context: currentSessionContext, view, query })))
+      .toEqual([ordinary.id, bot.id, locked.id]);
+
+    for (const facet of ['bot', 'ordinary'] as const) {
+      const first = await sessionList({ context: currentSessionContext, view, query: { ...query, bot: facet } });
+      expect(listIds(first)).toEqual([facet === 'bot' ? bot.id : ordinary.id]);
+      expect(first).toMatchObject({ ...continuation, botFilterUnavailableCount: 1 });
+      const later = await sessionList({ context: currentSessionContext, view, query: { ...query, bot: facet, cursor: nextCursor } });
+      expect(listIds(later)).toEqual([`later-${facet}`]);
+      expect(later).toMatchObject(end);
+    }
+    expect(fetchSessionRuntimeManagedSubtreeQueryPage).toHaveBeenCalledTimes(5);
   });
 });

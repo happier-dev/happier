@@ -14,6 +14,7 @@ import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -34,7 +35,11 @@ export type EncryptedAccountSettingsV2Row = Readonly<{
 }>;
 
 function resolveAccountSettingsMaterial(params: EncryptedAccountSettingsMaterial): AccountScopedContentCryptoMaterial {
-  return params.material ?? { type: 'legacy', secret: params.secret };
+  return params.material ?? {
+    type: 'legacy',
+    secret: params.secret,
+    contentRoot: deriveAccountContentRootV2(params.secret),
+  };
 }
 
 export async function readEncryptedAccountWritePolicy(params: Readonly<{ baseUrl: string; token: string }>) {
@@ -169,7 +174,10 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
   expectedVersion?: number;
   writePolicy?: AdmittedAccountWritePolicy;
 }> & EncryptedAccountSettingsMaterial): Promise<number> {
-  const expectedVersion = params.expectedVersion ?? (await fetchAccountSettingsV2(params)).version;
+  const [expectedVersion, writePolicy] = await Promise.all([
+    params.expectedVersion ?? fetchAccountSettingsV2(params).then(({ version }) => version),
+    params.writePolicy ?? readEncryptedAccountWritePolicy(params),
+  ]);
 
   const postRes = await fetchJson<unknown>(`${params.baseUrl}/v2/account/settings`, {
     method: 'POST',
@@ -186,7 +194,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
-          writePolicy: params.writePolicy ?? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          writePolicy,
           kind: 'account_settings',
           material: resolveAccountSettingsMaterial(params),
           payload: params.settings,

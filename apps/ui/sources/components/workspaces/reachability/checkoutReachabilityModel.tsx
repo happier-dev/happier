@@ -49,6 +49,7 @@ export type CheckoutReachability = Readonly<{
   reachedThrough?: boolean;
   /** The Machine left the viewer's list: removed, or no longer shared with them. Nothing here comes back by waiting. */
   gone?: boolean;
+  retry?: () => Promise<unknown>;
 }>;
 
 /**
@@ -107,11 +108,12 @@ export function useCheckoutReachabilityPresentation(
   scope: CheckoutMachineScope | null,
   presence: Parameters<typeof describeMachinePresenceSummary>[0],
 ): CheckoutReachability {
-  const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(scope?.serverId, scope?.machineId);
+  const { serverId, machineId } = scope ?? {};
+  const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(serverId, machineId);
   const parent = useAnnouncedCheckoutMachine();
-  const savedCheckout = Boolean(scope?.machineId) && (scope?.savedCheckout === true
+  const savedCheckout = Boolean(machineId) && (scope?.savedCheckout === true
     || (parentAnnouncesMachine && parent?.savedCheckout === true));
-  const machineListSettled = useIsMachineListSettled(savedCheckout ? scope?.serverId : null);
+  const machineListSettled = useIsMachineListSettled(savedCheckout ? serverId : null);
   const gone = savedCheckout && machineListSettled && presence.machineIsKnown === false;
   const baseRuntime = React.useMemo(() => describeMachinePresenceSummary(presence), [presence]);
   const { lastSeenAt } = baseRuntime;
@@ -124,12 +126,17 @@ export function useCheckoutReachabilityPresentation(
   const runtime = React.useMemo(() => describeMachinePresenceSummary(presence, nowMs), [presence, nowMs]);
   const unreachable = gone || runtime.showStatus;
   // Every use of this name is inside a sentence, so a Machine still loading reads "this machine", never "Loading…".
-  const machineName = presence.sentenceName ?? scope?.machineId ?? '';
+  const machineName = presence.sentenceName ?? machineId ?? '';
   const reachedThrough = scope?.workspace?.kind === 'managed';
   const announced = unreachable && parentAnnouncesMachine;
   return React.useMemo(
-    () => ({ unreachable, machineName, announced, reachedThrough, runtime, gone }),
-    [unreachable, machineName, announced, reachedThrough, runtime, gone],
+    () => ({
+      unreachable, machineName, announced, reachedThrough, runtime, gone,
+      retry: serverId !== undefined && machineId !== undefined
+        ? () => refreshMachineReachability({ serverId, machineId })
+        : undefined,
+    }),
+    [unreachable, machineName, announced, reachedThrough, runtime, gone, serverId, machineId],
   );
 }
 
@@ -137,10 +144,14 @@ export function useCheckoutReachabilityPresentation(
  * Presence is pushed by the machine; Retry asks the server for the machine's current state now. The one
  * Retry of every "machine isn't answering" line (a checkout's page, a Session's Work pane).
  */
+export function retryMachineReachability(): Promise<unknown> {
+  return refreshMachineReachability();
+}
+
 // Loaded on press: the states that offer Retry stay leaf modules without the sync engine's graph.
-export async function retryMachineReachability(): Promise<unknown> {
+async function refreshMachineReachability(scope?: Pick<CheckoutMachineScope, 'serverId' | 'machineId'>): Promise<unknown> {
   const { sync } = await import('@/sync/sync');
-  return sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+  return scope ? sync.refreshMachines(scope) : sync.refreshMachinesThrottled({ staleMs: 0, force: true });
 }
 
 /**
@@ -152,7 +163,7 @@ export function describeCheckoutUnreachable(reachability: CheckoutReachability):
   return presentCheckoutUnreachable(reachability).cause;
 }
 
-export function presentCheckoutUnreachable({ machineName, runtime, reachedThrough, gone }: CheckoutReachability): Readonly<{
+export function presentCheckoutUnreachable({ machineName, runtime, reachedThrough, gone, retry }: CheckoutReachability): Readonly<{
   cause: string;
   lastSeen?: string;
   retry?: typeof retryMachineReachability;
@@ -164,7 +175,7 @@ export function presentCheckoutUnreachable({ machineName, runtime, reachedThroug
   if (runtime.nextAction !== 'retry') return { cause: runtime.label };
   return {
     ...presentMachineUnreachable({ name: machineName, lastSeenAt: runtime.lastSeenAt }),
-    retry: retryMachineReachability,
+    retry: retry ?? retryMachineReachability,
   };
 }
 

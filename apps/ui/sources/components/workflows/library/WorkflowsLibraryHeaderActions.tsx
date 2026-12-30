@@ -9,14 +9,14 @@ import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workfl
 import { t } from '@/text';
 
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
-import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE } from '../workflowsRoutes';
+import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_NEW_SUITE_ROUTE } from '../workflowsRoutes';
 
 /**
- * The library's creation actions: Import and Create with an agent (quiet), then the one primary New workflow.
+ * The library's creation actions: Import, New suite and Create with an agent (quiet), then the one primary New workflow.
  * The home's header and the column's page-form header (FIN-DESIGN-REVIEW L6) draw the same row.
  */
 export function WorkflowsLibraryHeaderActions(props: Readonly<{
-    /** Import and Create with an agent; left out where the column's own "+" carries them. */
+    /** Import, New suite and Create with an agent; left out where the column's own "+" carries them. */
     secondary: boolean;
     controlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
 }>): React.ReactElement {
@@ -33,6 +33,11 @@ export function WorkflowsLibraryHeaderActions(props: Readonly<{
                 textStyle={{ color: theme.colors.text.secondary }}
                 onPress={() => router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never)}
             />
+            <RoundButton testID="workflows-home:new-suite" display="inverted"
+                title={t('workflowSuites.page.newSuite')}
+                leading={<Icon name="stack" size={14} color={theme.colors.text.secondary} />}
+                textStyle={{ color: theme.colors.text.secondary }}
+                onPress={() => router.push(WORKFLOWS_NEW_SUITE_ROUTE as never)} />
             <RoundButton testID="workflows-home:agent" display="secondary"
                 title={t('workflows.authoring.create')}
                 leading={<Icon name="sparkle" size={14} color={theme.colors.text.primary} />}

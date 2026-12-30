@@ -224,12 +224,15 @@ describe('useAgentInputCommandMenu', () => {
             expect(hook.getCurrent().selectedIndex).toBe(-1);
             await act(async () => hook.getCurrent().onSelectFromMenu());
             expect(selectedKeys).toEqual(['f2']);
+            expect(hook.getCurrent().items.map(item => item.label)).toEqual(['a.ts']);
+            await act(async () => hook.getCurrent().onSelectIndexFromMenu(0));
+            expect(selectedKeys).toEqual(['f2', 'f1']);
 
             refined.resolve([references[0]!, references[2]!]);
             await flushHookEffects();
             expect(hook.getCurrent().items[hook.getCurrent().selectedIndex]?.label).toBe('b.ts');
             await act(async () => hook.getCurrent().onSelectFromMenu());
-            expect(selectedKeys).toEqual(['f2', 'f2']);
+            expect(selectedKeys).toEqual(['f2', 'f1', 'f2']);
         });
 
         it('uses enabled candidates for automatic kind selection and navigation', async () => {
@@ -273,6 +276,17 @@ describe('useAgentInputCommandMenu', () => {
             // A slash command list keeps today's rule: no rows, no menu.
             await hook.rerender(buildDefaultArgs({ suggestions: [], settledEmpty: true }));
             expect(hook.getCurrent().commandMenuOpen).toBe(false);
+        });
+
+        it('starts on All after a deleted trigger is retyped at the same offset', async () => {
+            const hook = await renderHook((props: HookArgs) => useAgentInputCommandMenu(props), { initialProps: referenceArgs() });
+            await act(async () => hook.getCurrent().cycleKindTab?.());
+            expect(hook.getCurrent().kindTab).toBe('file');
+            await hook.rerender(referenceArgs({ activeWord: null, activeWordRange: null }));
+            expect(hook.getCurrent().commandMenuOpen).toBe(false);
+            await hook.rerender(referenceArgs());
+            expect(hook.getCurrent().kindTab).toBeNull();
+            expect(hook.getCurrent().items.map(item => item.label)).toEqual(['a.ts', 'Relay retry', 'b.ts']);
         });
 
         it('starts a new trigger on All', async () => {

@@ -4,7 +4,7 @@ import type { ProviderConformanceExpectedFailures, ProviderConformanceFixture } 
 import { MaritimeLaunchSchema } from '../src/machine/schemas.js';
 import { SandboxLaunchSchema } from '../src/sandbox/schemas.js';
 
-const dataOrigin = 'https://maritime-sandbox.example.test';
+const dataOrigin = 'https://fixture.sb.mtm.sh';
 
 /** Maritime agent-box and sandbox REST boundaries for the shared provider conformance suite. */
 export const providerConformanceFixture: ProviderConformanceFixture = world => {

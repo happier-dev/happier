@@ -5,7 +5,7 @@ import { getActionSpec } from './actionSpecs.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { bindHomeDomainActionHttpRequestV1, isHomeDomainActionIdV1 } from './homeDomainActionFamily.js';
 import { HomeIdentityConnectionV1Schema, HomeIdentityEligibleProviderV1Schema, HomeIdentityConnectionRemovalPreflightV1Schema } from '../home/identity.js';
-import { TeamIdentityConnectionV1Schema, TeamIdentityEligibleProviderAvailabilityV1Schema } from '../teams/identity/connection.js';
+import { TeamIdentityConnectionV1Schema, TeamIdentityEligibleProviderV1Schema } from '../teams/identity/connection.js';
 
 const homeIdentityIds = [
   'home.identity.connections.list',
@@ -39,8 +39,12 @@ describe('Home identity Action contracts', () => {
     expect(HomeIdentityConnectionV1Schema.safeParse({ ...connection, allowedActions: ['teams.identity.connections.remove'] }).success).toBe(false);
     expect(HomeIdentityConnectionV1Schema.safeParse({ ...connection, provider: { ...connection.provider, secret: 'secret' } }).success).toBe(false);
     const availability = { status: 'available', setupChoice: { kind: 'create_managed', actionId: 'home.identity.workos.connection.create' } };
-    expect(HomeIdentityEligibleProviderV1Schema.safeParse({ v: 1, providerId: null, providerKind: 'workos_sso', owner: 'home', displayName: 'Company', availability }).success).toBe(true);
-    expect(TeamIdentityEligibleProviderAvailabilityV1Schema.safeParse(availability).success).toBe(false);
+    const provider = { v: 1, providerId: null, providerKind: 'workos_sso', owner: 'home', displayName: 'Company', availability };
+    expect(HomeIdentityEligibleProviderV1Schema.safeParse(provider).success).toBe(true);
+    expect(TeamIdentityEligibleProviderV1Schema.safeParse(provider).success).toBe(false);
+    expect(TeamIdentityEligibleProviderV1Schema.safeParse({
+      ...provider, availability: { status: 'available', setupChoice: { kind: 'create_managed', actionId: 'teams.identity.workos.connection.create' } },
+    }).success).toBe(true);
     expect(HomeIdentityConnectionRemovalPreflightV1Schema.safeParse({
       v: 1, canRemove: false, connection,
       impact: { linkedAccounts: 0, accountsRequiringAlternateLogin: 0, directorySources: 0, externalGroupBindings: 0, managedMemberships: 0 },

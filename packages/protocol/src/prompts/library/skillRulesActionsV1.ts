@@ -2,7 +2,7 @@ import type { z } from '../../zodRuntimePolicy.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { SkillsRulesSetInputV1Schema, type SkillsRulesSetOutputV1Schema } from '../../actions/specs/capabilityRules.js';
 import { applyReachRulesChangeV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
-import type { ReachRuleV1, SkillRuleV1 } from '../../reach/reachRuleV1.js';
+import { type ReachRuleV1, type SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import { readPromptLibraryCatalogRecordV1, type PromptLibraryStackActionPortV1 } from './promptLibraryCatalogV1.js';
 
 export type SkillRulesActionPortV1 = PromptLibraryStackActionPortV1 & Readonly<{
@@ -64,9 +64,10 @@ export async function mutateSkillRulesV1(port: SkillRulesActionPortV1,
   }
   const ctx = port.ruleWriteContext();
   const items = [...ids].map(skillId => {
-    const previous: ReachRuleV1[] = retainedRules.filter(rule => rule.skillId === skillId)
-      .map(({ skillId: _skillId, ...rule }) => rule);
-    return { skillId, previous, rules: applyReachRulesChangeV1(previous, input.change, ctx) };
+    const saved = retainedRules.filter(rule => rule.skillId === skillId);
+    const previous: ReachRuleV1[] = saved.map(({ skillId: _skillId, ...rule }) => rule);
+    const rules = applyReachRulesChangeV1(previous, input.change, ctx);
+    return { skillId, previous, rules };
   });
   const rules = [...retainedRules.filter(rule => !ids.has(rule.skillId)),
     ...items.flatMap(item => item.rules.map(rule => ({ ...rule, skillId: item.skillId })))];
@@ -74,6 +75,6 @@ export async function mutateSkillRulesV1(port: SkillRulesActionPortV1,
   const result = await port.writeRecord({ record: { key: 'skill-rules', value: { ...read.record.value, rules } }, expectedRevision: read.revision,
       ...(read.authority === 'inactive' ? { sourceSettingsVersion: projection.sourceSettingsVersion } : {}) }, signal);
   // A consumed durable receipt survives subsequent caller cancellation or Home retirement.
-  if (result.status === 'updated') return { ok: true, items, revision: result.revision };
+  if (result.status === 'updated') return { ok: true, items: items.map(({ skillId, previous, rules }) => ({ skillId, previous, rules })), revision: result.revision };
   return { ok: false, code: result.status === 'conflict' || result.status === 'settings-conflict' ? 'conflict' : 'catalog_unavailable' };
 }

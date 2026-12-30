@@ -26,6 +26,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { MachineWorkingCountsProvider } from '../work/machineWorkingCounts';
 import { MachineArrivalHardening } from '../add/MachineArrivalHardening';
@@ -35,11 +36,16 @@ import { useMachinePageScroll } from './machinePageScroll';
 import { readRememberedMachinePageTab, rememberMachinePageTab } from './machinePageTabMemory';
 import { isMachinePageTabPushed, isMachinePageTabRoot, machinePageTabQuery, machinePageTabRouteParams } from './machinePageTabQuery';
 import { MACHINE_PAGE_TABS, machinePagePluginTabEntry, machinePageTabEntryKey, resolveMachinePageTab, type MachinePageTabEntry } from './machinePageTabs';
-import { MachinePagePluginPagesProvider, useMachinePagePluginCatalog } from './useMachinePagePluginCatalog';
+import { MachinePagePluginPagesProvider, useMachinePagePluginCatalog, type MachinePagePluginCatalog } from './useMachinePagePluginCatalog';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginPageLaunchInputScope, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
-import { useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import {
+    PluginSurfaceDestinationNavigationBindingProvider,
+    usePluginSurfaceDestinationNavigationBinding,
+    usePluginSurfaceDestinationNavigationBindingForScope,
+    useRegisterPluginSurfaceDestinationNavigationOwner,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { MachinePageTabBodies } from './MachinePageTabBodies';
 import { MachinePagePinnedBarContext, MachinePagePinnedBarHost, createMachinePagePinnedBarSlot } from './machinePagePinnedBar';
@@ -58,6 +64,10 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { MachineNotFoundPage } from './MachineNotFoundPage';
 import { machinesIndexHref } from './machinePageHref';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { isForeignMachineLocked } from '@/sync/domains/machines/canManageMachine';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { describeMachineLockedReason } from '@/utils/sessions/machineDisplayNames';
 
 const styles = StyleSheet.create(() => ({
     // The tab strip is the one divider between the identity and the tab's body: the same breath above and below it,
@@ -112,6 +122,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const router = useRouter();
     const routeParams = useLocalSearchParams<Record<string, string>>();
     const { machine, machineId, serverId } = target;
+    const foreignLocked = isForeignMachineLocked(machine);
 
     // A machine Happier created reads as what it is: its provider's mark, where it came from, and its
     // observed power and kind. Reuse target's shared read so the page does not subscribe twice.
@@ -164,13 +175,14 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         ];
     }, [pluginPages]);
     // An explicit tab in the link wins; otherwise the tab last open on this machine this session.
-    const remembered = machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
-    const tab = resolveMachinePageTab(routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs);
+    const remembered = !routeParams.tab && machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
+    const tab = React.useMemo(() => resolveMachinePageTab(
+        routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs,
+    ), [remembered, routeParams, tabs]);
     const setTabParams = React.useCallback((next: MachinePageTabParams) => {
-        if (machineId) rememberMachinePageTab({ serverId, machineId }, next);
         // A tab is view state of this page: switching it replaces the query, not the history.
         router.setParams(machinePageTabRouteParams(next));
-    }, [machineId, router, serverId]);
+    }, [router]);
     const selectTab = React.useCallback((key: string) => {
         const entry = tabs.find(candidate => machinePageTabEntryKey(candidate) === key);
         if (entry) setTabParams(entry.parseParams({ tab: entry.id }));
@@ -194,8 +206,8 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const scope = useActiveServerAccountScope(serverId);
     // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
     // which the bar shows selected.
-    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: tab.entry.parent ?? machinePageTabEntryKey(tab.entry),
-        phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
+    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: machinePageTabEntryKey(tab.entry),
+        parentId: tab.entry.parent, phone, presented: Boolean(machine) && !foreignLocked && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);
@@ -231,6 +243,12 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     // its way back, name and facts own the top, with no Machine header or tabs above them.
     const pushedOnPhone = phone && isMachinePageTabPushed(tab.params);
     const machineReady = Boolean(machine) && !target.namePending && !(managedEnrolled.machine && !enrolledDetailId);
+    const pagePresented = useLayoutPresentationActive();
+    React.useEffect(() => {
+        if (pagePresented && machineReady && machineId && routeParams.tab === tab.params.id) {
+            rememberMachinePageTab({ serverId, machineId }, tab.params);
+        }
+    }, [machineId, machineReady, pagePresented, routeParams.tab, serverId, tab.params]);
     const chrome = React.useMemo(() => {
         if (!machineReady) return null;
         return pushedOnPhone ? <>{rename.editor}</> : (
@@ -241,7 +259,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                 {/* The phone's tabs sit in the bar below, so the header keeps the strip's breath over whatever the tab opens with. */}
                 {cockpit ? <><MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /><View style={styles.phoneBodyGap} /></> : tabs.length > 1 ? (
                     <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
-                        machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
+                        machineName={target.machineName} isShared={machine?.isShared === true} inventoryAttentionCount={inventoryAttention.count}
                         onSelectPage={onSelectPage} customize={customize}
                         accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
                             params={tab.params} setParams={setTabParams} /> : null} />
@@ -282,6 +300,20 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         );
     }
 
+    if (foreignLocked) {
+        // Somebody else's machine this person can't open answers none of its tabs, so the page is its identity and why.
+        return (
+            <>
+                <Stack.Screen options={screenOptions} />
+                <ItemList pageColumn={MACHINE_PAGE_COLUMN} refreshControl={refreshControl}>
+                    {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
+                    <ItemGroup surface="none"><MachineLockedState machine={machine} serverId={serverId} /></ItemGroup>
+                    {rename.editor}
+                </ItemList>
+            </>
+        );
+    }
+
     // A page that is too long to mount whole (Storage's Suggestions) draws its own virtualized scroller and leads it with this chrome.
     const ownsScroll = tab.entry.ownsScroll?.(tab.params) === true;
     const bodies = (
@@ -301,7 +333,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         />
     );
     return (
-        <MachinePagePluginScope pages={pluginPages} target={pluginCatalog.target}>
+        <MachinePagePluginScope catalog={pluginCatalog}>
         <MachinePageStateContext.Provider value={pageState}>
         <MachineWorkingCountsProvider>
             <Stack.Screen options={screenOptions} />
@@ -335,19 +367,31 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     );
 }
 
+/** Why another Account's machine can't be opened here, with the one step this person can take themselves. */
+function MachineLockedState({ machine, serverId }: Readonly<{ machine: Machine; serverId: string }>) {
+    const router = useRouter();
+    const title = describeMachineLockedReason(machine) ?? t('common.unavailable');
+    const reason = describeMachineLockedReason(machine, 'page');
+    const encryptionHelps = machine.availability?.kind === 'locked' && machine.availability.reason === 'recipient_encryption_incompatible';
+    return <SurfaceStateCard testID="machine-detail-locked" kind="denied" title={title} reason={reason === title ? null : reason}
+        action={encryptionHelps ? { label: t('teams.credentials.share.keyAction'), testID: 'machine-detail-locked-settings',
+            onPress: () => router.push({ pathname: SETTINGS_ROUTES.accountSecurity, params: { serverId } }) } : undefined} />;
+}
+
 /** Only this tab chrome subscribes to counts; a crossing does not rerender the surrounding page. */
-function MachinePageTabBar({ navigation, serverId, machineId, machineName, inventoryAttentionCount, onSelectPage,
+function MachinePageTabBar({ navigation, serverId, machineId, machineName, isShared, inventoryAttentionCount, onSelectPage,
     customize, accessory }: Readonly<{
     navigation: ReturnType<typeof useMachinePageNavigation>;
     serverId: string;
     machineId: string;
     machineName: string;
+    isShared: boolean;
     inventoryAttentionCount: number | null;
     onSelectPage: (id: string) => void;
     customize: () => void;
     accessory: React.ReactNode;
 }>) {
-    const tabCounts = useMachinePageTabCounts(serverId, machineId, inventoryAttentionCount);
+    const tabCounts = useMachinePageTabCounts(serverId, machineId, isShared, inventoryAttentionCount);
     const tabDescriptor = (item: (typeof navigation.model.items)[number]) => ({ id: item.id, label: item.title,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined, ...tabCounts.get(item.id) });
     return (
@@ -395,22 +439,27 @@ function MachinePageBarAccessory(props: Omit<MachinePageTabBarAccessoryProps, 'o
     return <Component {...body} online={online} />;
 }
 
-/**
- * The Machine page is its plugin pages' destination host: it stages their launch input and answers their own
- * `openSurface` for this Machine through the shared page owners, as the Project page does for its pages.
- */
+/** Machine tabs can stay mounted alongside App pages, so their destination owner is local to this host. */
 function MachinePagePluginScope(props: Readonly<{
-    pages: readonly PluginPage[];
-    target: ReturnType<typeof useMachinePagePluginCatalog>['target'];
+    catalog: MachinePagePluginCatalog;
     children: React.ReactNode;
 }>) {
+    const { target, pluginPages: pages, projection, authority } = props.catalog;
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
+    const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
+    const placements = React.useMemo(() => pages.map(page => page.placement), [pages]);
+    const binding = usePluginSurfaceDestinationNavigationBindingForScope({
+        targetKind: 'machine', placements, projection, accountLifetime: authority,
+        enclosingOpenSurface: enclosingNavigation?.openSurface,
+    });
     return (
-        <PluginPageLaunchInputScope pluginUiProjection={pluginUiProjection} target={props.target} pages={props.pages}>
-            <MachinePageNavigationRegistration pages={props.pages}>
-                <MachinePagePluginPagesProvider value={props.pages}>{props.children}</MachinePagePluginPagesProvider>
-            </MachinePageNavigationRegistration>
-        </PluginPageLaunchInputScope>
+        <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+            <PluginPageLaunchInputScope pluginUiProjection={pluginUiProjection} target={target} pages={pages}>
+                <MachinePageNavigationRegistration pages={pages}>
+                    <MachinePagePluginPagesProvider value={pages}>{props.children}</MachinePagePluginPagesProvider>
+                </MachinePageNavigationRegistration>
+            </PluginPageLaunchInputScope>
+        </PluginSurfaceDestinationNavigationBindingProvider>
     );
 }
 
@@ -429,7 +478,9 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
 }> {
     const { machine, machineId, serverId } = target;
     const metadataExecution = useMountedActionExecution(serverId);
-    const [draft, setDraft] = React.useState<{ machineId: string; serverId: string; value: string } | null>(null);
+    const [draft, setDraft] = React.useState<{
+        machineId: string; serverId: string; value: string; expectedVersion: number; expectedDisplayName: string | null;
+    } | null>(null);
     const [saving, setSaving] = React.useState(false);
     const current = draft && draft.machineId === machineId && areServerProfileIdentifiersEquivalent(draft.serverId, serverId) ? draft : null;
     React.useEffect(() => {
@@ -438,7 +489,8 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
 
     const start = React.useCallback(() => {
         if (!machine || !machineId || saving) return;
-        setDraft({ machineId, serverId, value: machine.metadata?.displayName || '' });
+        const expectedDisplayName = machine.metadata?.displayName ?? null;
+        setDraft({ machineId, serverId, value: expectedDisplayName ?? '', expectedVersion: machine.metadataVersion, expectedDisplayName });
     }, [machine, machineId, saving, serverId]);
 
     const save = async () => {
@@ -447,7 +499,8 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
         setSaving(true);
         try {
             const execution = await metadataExecution.execute('machines.metadata.update', {
-                serverId, machineId, expectedVersion: machine.metadataVersion,
+                serverId, machineId, expectedVersion: saved.expectedVersion,
+                expectedFields: { displayName: saved.expectedDisplayName },
                 patch: { displayName: saved.value.trim() || null },
             });
             if (!execution.ok) throw new Error(resolveActionExecutionErrorMessage(execution, t('machine.renameFailed')));

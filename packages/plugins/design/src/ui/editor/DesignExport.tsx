@@ -6,6 +6,7 @@ import { designPngArchive, saveDesignFile } from './designDownload.js';
 import {
   DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, designExportFormatFacts, type DesignRasterScale,
 } from '../../artifacts/designExport.js';
+import { isDesignFramePreset } from '../../artifacts/designFramePresets.js';
 import type { DesignLintChecksV1, DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
@@ -16,6 +17,7 @@ import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useNearView } from './useFirstSeen.js';
 import { designFramePlacements, designFrameViewports, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
+import { isDesignNetworkFailure } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
@@ -83,7 +85,7 @@ const CODE_DOWNLOADS: readonly CodeFile[] = ([
 
 export const DESIGN_EXPORT_CSS = `
 .dce-exportmenu:has(> .dce-xp){padding:0;overflow:hidden}
-.dce-xp{display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"fm pv" "acts acts";max-height:calc(100vh - 120px)}
+.dce-xp{height:450px;display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"fm pv" "acts acts";max-height:calc(100vh - 120px)}
 .dce-xp > .fm{grid-area:fm;display:flex;flex-direction:column;gap:2px;padding:8px;border-right:1px solid var(--dce-divider)}
 .dce-xp > .pv{grid-area:pv;min-width:0;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .dce-xp > .acts,.dce-xacts{display:flex;align-items:center;gap:8px}
@@ -92,6 +94,8 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xp > .acts .dim,.dce-xacts .dim{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-xcode{display:flex;flex-direction:column;gap:8px;padding:10px 0 12px}
 .dce-xp .dce-xcode{padding:0}
+.dce-xp > .pv > .dce-xcode{flex:1 1 0;min-height:0}
+.dce-xp .dce-xcode > .dce-code{flex:1;min-height:96px;max-height:none}
 .dce-xfmt{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;text-align:left;color:var(--dce-text)}
 .dce-xfmt:hover,.dce-xfmt[aria-checked=true]{background:var(--dce-row-sel)}
 .dce-xfmt .g{width:18px;height:20px;display:grid;place-items:center;color:var(--dce-text2);flex:none}
@@ -102,28 +106,42 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xr{display:grid;grid-template-columns:minmax(96px,132px) minmax(0,1fr);align-items:center;gap:12px;min-width:0}
 .dce-xr > .l{display:flex;flex-direction:column;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-xr > .l em{font-style:normal;color:var(--dce-text3)}
+.dce-xr.tg{grid-template-columns:minmax(0,1fr) auto}
 .dce-xr.tg > :last-child{justify-self:end}
 .dce-xr .dce-slider{min-width:0}
 .dce-xr .dce-seg button{min-width:0;padding:0 6px}
+/* Three worded choices size to their words, beside a label of its own width; on a phone they take the whole line. */
+.dce-xr.words{grid-template-columns:auto minmax(232px,max-content);justify-content:space-between}
+.dce-xr.words .dce-seg button{flex:1 1 auto;padding:0 8px}
+.dce-sheet .dce-xr.words{grid-template-columns:minmax(0,1fr);gap:6px}
 .dce-xpv{display:flex;flex-direction:column;gap:6px;margin:0}
 .dce-xpv .img{display:grid;place-items:center;min-height:120px;padding:8px;border-radius:8px;background:var(--dce-field);overflow:hidden}
 .dce-xpv .img img{display:block;max-width:100%;max-height:220px;object-fit:contain}
+.dce-xp > .pv > *{flex-shrink:0}
+.dce-xp > .pv .dce-xpv .img{min-height:104px}
+.dce-xp > .pv .dce-xpv .img img{max-height:104px}
 .dce-xpv .tbg{background-color:#fff;background-image:conic-gradient(#e7e5e0 25%,transparent 0 50%,#e7e5e0 0 75%,transparent 0);background-size:16px 16px}
 .dce-xstrip{display:flex;gap:8px;padding:8px;border-radius:8px;background:var(--dce-field);overflow-x:auto;scrollbar-width:thin}
 .dce-xstrip .fr{flex:none;width:58px;border-radius:4px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
 .dce-xfacts{margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .dce-xfacts .mono{color:var(--dce-text2)}
+.dce-xfacts ul{margin:4px 0 0;padding:0;list-style:none}
+.dce-xfacts li .dce-btn{height:auto;min-height:28px;max-width:100%;padding-block:4px;white-space:normal;text-align:start;justify-content:flex-start}
+.dce-xfacts li .dce-btn.ghost{margin-inline-start:-10px}
 .dce-xnote{display:flex;gap:8px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;background:var(--dce-field);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-xnote > svg{flex:none;margin-top:2px}
+.dce-xacts .dce-xnote{flex:1;min-width:0;padding:0;background:none}
 .dce-xnote.warn{color:var(--dce-text)}
 .dce-xnote.warn > svg{color:var(--happier-plugin-color-orange,#E0890B)}
 .dce-xtiles{display:flex;gap:10px;overflow-x:auto;scrollbar-width:thin;padding:2px 2px 4px;margin:-2px}
 .dce-xtile{position:relative;flex:none;width:96px;display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left;color:var(--dce-text)}
-.dce-xtile .fr{display:block;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
+/* One box for every tile; the whole frame stands inside it, whatever its shape. */
+.dce-xtile .fr{display:grid;place-items:center;height:120px;border-radius:6px;overflow:hidden;background:var(--dce-field);box-shadow:0 0 0 1px var(--dce-border)}
 .dce-xtile[aria-checked=false] .fr{opacity:.55}
 .dce-xtile .cb{position:absolute;top:6px;left:6px;z-index:1;width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--dce-base);box-shadow:inset 0 0 0 1.5px var(--dce-border);color:transparent}
 .dce-xtile[aria-checked=true] .cb{background:var(--dce-accent);box-shadow:none;color:var(--dce-on-accent)}
-.dce-xtile .cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-xtile .cap{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
+.dce-xtile .cap.size{color:var(--dce-text2)}
 .dce-xlist{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2)}
 .dce-xlist li{display:flex;gap:8px;align-items:flex-start}
 .dce-xlist li svg{flex:none;margin-top:3px;color:var(--dce-text3)}
@@ -136,20 +154,25 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xerr{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 12px;border-radius:8px;background:var(--dce-field)}
 .dce-xerr b{font-weight:var(--dce-semi)}
 .dce-xerr span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dce-code .s{color:var(--happier-plugin-color-success,#2F9E62)}
 .dce-xcodef{display:flex;gap:6px;min-width:0;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dce-xcodef>span{flex:none}
 .dce-xcodef .mono{color:var(--dce-text2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-xcodef .where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-xcodew{margin:0;font-size:var(--dce-meta-size);color:var(--dce-text)}
 /* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
-.dce-sheet .dce-xp{display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
+.dce-sheet .dce-xp{height:auto;display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
 .dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
-.dce-sheet .dce-xp > .pv{overflow:visible;padding:4px 0 16px}
+.dce-sheet .dce-xp .dce-xpv .img img{max-height:220px}
+.dce-sheet .dce-xfmt .x b{font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
+.dce-sheet .dce-xfmt .g svg{width:18px;height:18px}
+.dce-sheet .dce-xp .dce-xcode > .dce-code{flex:none;max-height:420px}
+.dce-sheet .dce-xp > .pv{flex:none;overflow:visible;padding:4px 0 16px}
 .dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
 .dce-sheet .dce-xp > .acts .dim,.dce-sheet .dce-xp > .acts .sp{display:none}
+.dce-sheet .dce-xp > .acts:has(.dce-xnote){flex-wrap:wrap}
+.dce-sheet .dce-xp > .acts .dce-xnote{flex:1 0 100%}
 .dce-sheet .dce-xp > .acts .dce-btn{flex:1;height:44px;justify-content:center}
-.dce-sheet .dce-xp > .acts .dce-btn.icon{flex:none;width:44px;padding:0}
-.dce-sheet .dce-xp > .acts .dce-btn.icon .t{display:none}
 `;
 
 function DownloadMenu({ files, download, tone = 'primary' }: {
@@ -219,6 +242,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   const current = state.key === key && state.revision === revision;
   const code = current ? state.code : null;
   const failure = current ? state.failure : null;
+  // Values stand out from the markup around them.
+  const lines = useMemo(() => (code ?? '').split(/("[^"\n]*")/u).map((part, index) => index % 2 ? <span key={index} className="s">{part}</span> : part), [code]);
   const copy = async () => {
     if (code === null) return;
     try {
@@ -260,7 +285,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
           <span>{failure}</span>
           <button type="button" className="dce-btn secondary sm" onClick={() => setAttempt(value => value + 1)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
         </div>
-      ) : <pre className="dce-code" aria-busy={!current}>{code ?? ''}</pre>}
+      ) : <pre className="dce-code" aria-busy={!current}>{lines}</pre>}
       <div className="dce-xcodef" aria-label={say('plugins.design.ui.codeFacts', 'Code facts')}>
         <span className="mono">{facts.filename}</span>
         {where ? <span className="where">· {where}</span> : null}
@@ -320,6 +345,9 @@ function RasterPreview({ image, transparent }: { image: Blob; transparent: boole
   );
 }
 
+/** The box each Send to Social tile gives its frame. */
+const SOCIAL_TILE = { width: 96, height: 120 } as const;
+
 /** Draws a frame while it is near view in its strip, so scrolling through a large Work keeps only nearby previews mounted. */
 function NearFramePreview({ height, ...preview }: ComponentProps<typeof DesignFramePreview>) {
   const { ref, near } = useNearView('.dce-xtiles, .dce-xstrip');
@@ -363,7 +391,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
 }) {
   const [pane, setPane] = useState<ExportPane>('Code');
   const [format, setFormat] = useState<ImageFormat>('png');
-  const [scale, setScale] = useState<DesignRasterScale>(2);
+  const [scale, setScale] = useState<DesignRasterScale>(() => isDesignFramePreset(placement.viewport.id) ? 1 : 2);
   const [quality, setQuality] = useState(90);
   const [transparentChoice, setTransparent] = useState(false);
   const [imageScope, setImageScope] = useState<ImageScope>('size');
@@ -402,13 +430,17 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   const current = status?.work === work && status.key === key ? status : undefined;
   const displayedScene = { work, rasterMedia, repoTokenModes };
   async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
-    Promise<readonly DesignExportIssue[] | void>, success: string) {
+    Promise<readonly DesignExportIssue[] | void>, success: string, drawnHere = false) {
     let scene: ExportScene = displayedScene;
     setChecking(true);
     setFix(undefined);
     setStatus({ work, key, message: label });
     try {
-      const prepared = await renderExports?.prepare();
+      const prepared = await renderExports?.prepare().catch((error: unknown) => {
+        // This device draws PNG and JPEG itself, so without the Home they show the canvas, waiting edits included.
+        if (drawnHere && error instanceof Error && isDesignNetworkFailure(error.cause)) return undefined;
+        throw error;
+      });
       scene = prepared ?? displayedScene;
       const result = await operation(scene, prepared);
       setStatus({ work: scene.work, key, message: success, issues: result || undefined });
@@ -505,7 +537,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       output = await encodeSingle(imagePlacements[0]!, scene);
     }
     saveDesignFile(outputName, output);
-  }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }));
+  }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }), imageFormat !== 'pdf');
 
   const downloadCode = (file: CodeFile) => run(say('plugins.design.ui.preparing2', 'Preparing {name}…', { name: file.name }), async (_scene, prepared) => {
     const scopedNode = DESIGN_CODE_EXPORT_FORMATS.some(format => format === file.format) ? exportNodeId : undefined;
@@ -525,11 +557,11 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   const socialFile = selected.length === 1
     ? `${fileStem(selected[0]!.title)}.png` : `${fileStem(placement.title)}-${selected.length}-images.zip`;
   const downloadSocialPngs = () => run(say('plugins.design.ui.preparing3', 'Preparing {socialFile}…', { socialFile }), async scene => {
-    const png: RasterOptions = { scale, type: 'image/png', transparent: false, quality };
+    const png: RasterOptions = { scale: checkScale, type: 'image/png', transparent: false, quality };
     const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
     saveDesignFile(socialFile, ordered.length === 1
       ? await raster(scene, ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(scene, ordered, png));
-  }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }));
+  }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }), true);
 
   const modeName = work.themeModes.find(mode => mode.id === modeId)?.name;
   const nodeName = exportNodeId ? designLayerName(work.frames[frameId]!, exportNodeId) : undefined;
@@ -603,8 +635,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
         nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement}
-        scope={nodeId ? <Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={codeScope}
-          options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} /> : null}
+        scope={<Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={nodeId ? codeScope : 'frame'} disabled={!nodeId}
+          options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} />}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,
     );
   }
@@ -636,7 +668,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
           <DesignSwitch name={say('plugins.design.ui.transparentBackground', 'Transparent background')} on={transparent} disabled={imageFormat !== 'png'}
             onFlip={() => setTransparent(value => !value)} />
         </div>
-        <div className="dce-xr">
+        <div className="dce-xr words">
           <span className="l">{imageFormat === 'pdf' ? say('plugins.design.ui.pages', 'Pages') : say('plugins.design.ui.frames3', 'Frames')}</span>
           <Segmented name={say('plugins.design.ui.framesToExport', 'Frames to export')} value={imageScope} onPick={setImageScope}
             options={[['size', say('plugins.design.ui.thisSize', 'This size')], ['sizes', say('plugins.design.ui.allSizes', 'All sizes')], ['frames', say('plugins.design.ui.allFrames', 'All frames')]]} />
@@ -702,6 +734,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <div className="dce-xtiles" role="group" aria-label={say('plugins.design.ui.framesToAttach', 'Frames to attach')}>
         {allPlacements.map(frame => {
           const on = chosen.has(frame.key);
+          const drawn = Math.min(SOCIAL_TILE.width / Math.max(1, frame.viewport.width), SOCIAL_TILE.height / Math.max(1, frame.viewport.height));
           return (
             <button key={frame.key} type="button" role="checkbox" aria-checked={on} className="dce-xtile" data-export-placement={frame.key}
               aria-label={`${frame.title} · ${frame.viewport.name}`}
@@ -713,11 +746,15 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
               })}>
               <span className="cb" aria-hidden="true"><DesignIcon name="check" size={12} /></span>
               <span className="fr">
-                <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeOf(frame.frameId) ?? null}
-                  height={Math.round(96 * frame.viewport.height / Math.max(1, frame.viewport.width))}
-                  {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+                <span className="pg" style={{ display: 'block', width: Math.round(frame.viewport.width * drawn) }}>
+                  <NearFramePreview work={work} frameId={frame.frameId} viewportId={frame.viewport.id} modeId={modeOf(frame.frameId) ?? null}
+                    height={Math.round(frame.viewport.height * drawn)}
+                    {...(resolveAsset ? { resolveAsset } : {})} {...(fonts ? { fonts } : {})} />
+                </span>
               </span>
-              <span className="cap">{frame.title}{(sizesOf.get(frame.frameId) ?? 0) > 1 ? ` · ${frame.viewport.name}` : ''}</span>
+              {/* A frame drawn at several sizes is told apart by its size, so that leads. */}
+              {(sizesOf.get(frame.frameId) ?? 0) > 1 ? <span className="cap size">{frame.viewport.name}</span> : null}
+              <span className="cap">{frame.title}</span>
             </button>
           );
         })}
@@ -730,10 +767,10 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <ChecksStrip checks={checks} run={runChecks} busy={checking} />
     </>,
     <>
-      <span className="dim">{say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')}</span>
-      <span className="sp" />
-      <button type="button" className="dce-btn secondary sm icon" aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
-        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} /><span className="t">{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</span></button>
+      <p className="dce-xnote"><DesignIcon name="info" size={14} />
+        <span>{say('plugins.design.ui.socialImagesNeedAMachine', 'Images for Social are made on a connected Machine. Downloading PNGs works here.')}</span></p>
+      <button type="button" className="dce-btn secondary sm" title={say('plugins.design.ui.pngsKeepTheWorksFrame', 'PNGs keep the design’s frame order')} aria-label={say('plugins.design.ui.downloadPngs', 'Download PNGs')} disabled={checking || !selected.length}
+        onClick={() => void downloadSocialPngs()}><DesignIcon name="drop" size={14} />{say('plugins.design.ui.downloadPngs', 'Download PNGs')}</button>
       <button type="button" className="dce-btn primary sm" disabled={checking || !selected.length}
         onClick={() => void run(say('plugins.design.ui.preparingSocialAttachments', 'Preparing Social attachments…'),
           (_scene, prepared) => prepared!.sendToSocial!(socialTargets),

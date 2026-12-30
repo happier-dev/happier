@@ -15,11 +15,12 @@ export type PluginCheckpointedEventSourceDefinitionV1 = Extract<
 
 export type PluginCheckpointedEventSourceCatalogV1 = CurrentSourceCatalog;
 
-/** The same strict pager used by observer adoption and admission, for finite recovery Actions. */
+/** The strict observer catalog pager. A person-facing Action can preserve typed host refusals. */
 export async function readCheckpointedPluginEventSourcesV1(
     context: PluginInvocationContext,
+    options?: Readonly<{ preservePluginErrors?: boolean }>,
 ): Promise<PluginCheckpointedEventSourceCatalogV1 | null> {
-    return readCurrentSourceDefinitions(context, { kind: 'checkpointedPull' });
+    return readCurrentSourceDefinitions(context, { kind: 'checkpointedPull' }, undefined, undefined, undefined, options);
 }
 
 export type PluginCheckpointedEventAttemptContextV1<TSource> = Readonly<{
@@ -31,19 +32,30 @@ export type PluginCheckpointedEventAttemptContextV1<TSource> = Readonly<{
     isCurrent(): Promise<boolean>;
 }>;
 
+type CheckpointedObservation = PluginEventObservationV1 & Readonly<{
+    /**
+     * Restricts a live observation to the definitions that were watching when
+     * it arrived. Removed definitions settle without admission, and retries
+     * preserve any already-settled disposition until checkpoint save.
+     */
+    selectDefinition?: (definition: PluginCheckpointedEventSourceDefinitionV1) => boolean;
+}>;
+
 export type PluginCheckpointedEventAttemptResultV1<TCheckpoint> = Readonly<{
-    observations: readonly PluginEventObservationV1[];
+    observations: readonly CheckpointedObservation[];
     /** Opaque provider-owned cursor/CAS witness; the SDK never changes its format. */
     checkpoint?: TCheckpoint;
     complete: boolean;
     /** Provider/configuration-owned eligibility; null waits for an authenticated wake. */
     nextEligibleAt: number | null;
     /** Finite provider classification, projected through the existing source-status owner. */
-    status?: Pick<Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'source' }>, 'state' | 'code'>;
+    status?: Pick<Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'source' }>, 'state' | 'code' | 'lastObservedAt'>;
 }>;
 
 export type PluginCheckpointedEventSourceAdapterV1<TSource, TCheckpoint> = Readonly<{
     decode(definition: PluginCheckpointedEventSourceDefinitionV1): TSource | null;
+    /** Identifies equivalent configurations that share the same observation and checkpoint. */
+    sourceConfigKey?(definition: PluginCheckpointedEventSourceDefinitionV1): string | undefined;
     observe(input: PluginCheckpointedEventAttemptContextV1<TSource>): Promise<PluginCheckpointedEventAttemptResultV1<TCheckpoint>>;
     /** Continue advancing provider deadlines during admission; observe must preserve the retained candidate until save. */
     observeWhileAdmissionPending?: boolean;
@@ -89,9 +101,11 @@ export async function processCheckpointedPluginEventAttemptV1(
     return processCheckpointedAttempt(input);
 }
 
+type PendingObservations = Map<string, NonNullable<PluginEventDispositionV1['admissions']> | null>;
+
 async function processCheckpointedAttempt(
-    input: PluginCheckpointedEventAttemptProcessingV1,
-    pendingObservations?: Set<string>,
+    input: Omit<PluginCheckpointedEventAttemptProcessingV1, 'observations'> & Readonly<{ observations: readonly CheckpointedObservation[] }>,
+    pendingObservations?: PendingObservations,
     checkpointOnOccurrenceConflict?: true,
 ): Promise<PluginEventDispositionV1> {
     const admissions: NonNullable<PluginEventDispositionV1['admissions']>[number][] = [];
@@ -99,6 +113,12 @@ async function processCheckpointedAttempt(
     if (!(await input.isCurrent())) return { kind: 'unsettled', admissions };
     for (const observation of input.observations) {
         input.context.signal.throwIfAborted();
+        const occurrenceKey = JSON.stringify([observation.eventRef.localId, observation.occurrenceId]);
+        const retainedAdmissions = pendingObservations?.get(occurrenceKey);
+        if (retainedAdmissions) {
+            admissions.push(...retainedAdmissions);
+            continue;
+        }
         const matching = input.definitions.filter(definition => (
             definition.eventRef.pluginId === observation.eventRef.pluginId
             && definition.eventRef.localId === observation.eventRef.localId
@@ -106,11 +126,11 @@ async function processCheckpointedAttempt(
             && definition.sourceContractVersion === observation.sourceContractVersion
         ));
         if (matching.length === 0) return { kind: 'unsettled', admissions };
-        const occurrenceKey = JSON.stringify([observation.eventRef.localId, observation.occurrenceId]);
-        const accountedObservation = pendingObservations?.has(occurrenceKey)
+        const selected = observation.selectDefinition ? matching.filter(observation.selectDefinition) : matching;
+        const accountedObservation = retainedAdmissions === null
             ? { ...observation, observedDelta: 0 as const } : observation;
         const scopes = new Map<string, PluginEventAdmissionScope>();
-        for (const definition of matching) {
+        for (const definition of selected) {
             const transport = definition.observationTransport;
             if (transport.kind === 'socket') return { kind: 'unsettled', admissions };
             const scope: PluginEventAdmissionScope = transport.kind === 'durablePush'
@@ -118,14 +138,16 @@ async function processCheckpointedAttempt(
                 : { kind: 'checkpointedPull' };
             scopes.set(JSON.stringify(scope), scope);
         }
+        const firstAdmission = admissions.length;
         for (const scope of scopes.values()) {
-            pendingObservations?.add(occurrenceKey);
-            const disposition = await admitPluginEventObservationUnderScopeV1(accountedObservation, input.context, scope, matching, {
+            pendingObservations?.set(occurrenceKey, null);
+            const disposition = await admitPluginEventObservationUnderScopeV1(accountedObservation, input.context, scope, selected, {
                 reportCatalogCurrent: false, checkpointOnOccurrenceConflict,
             });
             if (disposition.admissions !== undefined) admissions.push(...disposition.admissions);
             if (disposition.kind !== 'checkpointSafe') return { ...disposition, admissions };
         }
+        if (observation.selectDefinition) pendingObservations?.set(occurrenceKey, admissions.slice(firstAdmission));
     }
     input.context.signal.throwIfAborted();
     if (!input.complete) return { kind: 'unsettled', admissions };
@@ -144,7 +166,7 @@ type ObserverSourceState = {
 type ObserverState = {
     catalogs: Map<string, CurrentSourceCatalog>;
     sources: Map<string, ObserverSourceState>;
-    pendingObservations: Map<string, Set<string>>;
+    pendingObservations: Map<string, PendingObservations>;
     retiredRevision: string | null;
     owner: string | null;
     adoptedRevision: string | null;
@@ -157,9 +179,10 @@ function assignment(definition: PluginCheckpointedEventSourceDefinitionV1) {
         : definition.observationTransport.watcherMaterializationRef;
 }
 
-function sourceKey(definition: PluginCheckpointedEventSourceDefinitionV1): string {
+function sourceKey(definition: PluginCheckpointedEventSourceDefinitionV1, configKey: string | undefined): string {
     return createCanonicalJsonSigningInput({ pluginId: definition.eventRef.pluginId, sourceInstanceId: definition.sourceInstanceId,
-        sourceContractVersion: definition.sourceContractVersion, sourceConfig: definition.sourceConfig,
+        sourceContractVersion: definition.sourceContractVersion,
+        ...(configKey === undefined ? { sourceConfig: definition.sourceConfig } : { configKey }),
         materialization: assignment(definition) });
 }
 
@@ -275,12 +298,17 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         const webhookEndpointId = definition.observationTransport.webhookEndpointId;
                         scopes.set(webhookEndpointId, { kind: 'durablePush', webhookEndpointId });
                     }
-                    for (const scope of scopes.values()) await reportPluginEventSourceCatalogStatus(cycleContext, {
-                        kind: 'catalogReconciliation', scope, observedRevision, adoptedRevision: state.adoptedRevision,
-                        state: current ? 'current' : 'reconciling',
-                        scanStartedAt: current ? null : state.reconciliationStartedAt,
-                        nextRetryAt: current ? null : eligibility(source.retryAt({ error: new Error('Event source catalog is reconciling'), now: now() })),
-                    });
+                    let acknowledged = true;
+                    for (const scope of scopes.values()) {
+                        const published = await reportPluginEventSourceCatalogStatus(cycleContext, {
+                            kind: 'catalogReconciliation', scope, observedRevision, adoptedRevision: state.adoptedRevision,
+                            state: current ? 'current' : 'reconciling',
+                            scanStartedAt: current ? null : state.reconciliationStartedAt,
+                            nextRetryAt: current ? null : eligibility(source.retryAt({ error: new Error('Event source catalog is reconciling'), now: now() })),
+                        });
+                        if (!published) acknowledged = false;
+                    }
+                    return acknowledged;
                 };
                 try {
                     let readContext: BackgroundServiceContext | undefined;
@@ -321,7 +349,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     if (own?.pluginId === context.plugin.id) {
                         for (const definition of definitions) {
                             if (definition.eventRef.pluginId !== context.plugin.id || !arePluginMachineMaterializationRefsEqual(own, assignment(definition))) continue;
-                            const key = sourceKey(definition);
+                            const key = sourceKey(definition, source.sourceConfigKey?.(definition));
                             const group = groups.get(key);
                             if (group) group.push(definition);
                             else groups.set(key, [definition]);
@@ -348,8 +376,8 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     else wakeAt = eligibility(source.retryAt({ error: new Error('Event checkpoint retirement is incomplete'), now: now() }));
                 }
                 if (source.retire === undefined || !canRetire) state.retiredRevision = currentRevision;
-                if (state.retiredRevision === currentRevision && state.reconciliationStartedAt !== null && await isCurrent()) {
-                    await reportCatalog(currentRevision, definitions, true);
+                if (state.retiredRevision === currentRevision && state.reconciliationStartedAt !== null && await isCurrent()
+                    && await reportCatalog(currentRevision, definitions, true)) {
                     state.reconciliationStartedAt = null;
                 }
                 if (groups.size > 0) state.owner = ownKey;
@@ -394,11 +422,12 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         reportedEligibleAt = disposition.failure?.retryable === false ? null : eligibility(reportedEligibleAt);
                         // An unsettled admission retries on the source's own backoff, never
                         // sooner: a replaying source may report a probe deadline it did not advance.
-                        const failureRetryAt = disposition.failure === undefined || reportedEligibleAt === null ? null
-                            : eligibility(source.retryAt({ error: Object.assign(new Error(disposition.failure.code), { code: disposition.failure.code }),
-                                now: now(), definition }));
-                        const nextEligibleAt = disposition.failure === undefined || reportedEligibleAt === null ? reportedEligibleAt
-                            : failureRetryAt === null ? null : Math.max(failureRetryAt, reportedEligibleAt);
+                        const failure = disposition.failure;
+                        let nextEligibleAt = reportedEligibleAt;
+                        if (failure && failure.retryable !== false && (reportedEligibleAt !== null || failure.retryable === true)) {
+                            const retryAt = eligibility(source.retryAt({ error: Object.assign(new Error(failure.code), failure), now: now(), definition }));
+                            nextEligibleAt = retryAt === null ? null : Math.max(retryAt, reportedEligibleAt ?? 0);
+                        }
                         sourceState.nextEligibleAt = nextEligibleAt;
                         if (disposition.admissions?.some(({ result }) => result.kind === 'refreshDefinition' && result.reason === 'definitionStale')
                             && (refreshRejectedCatalog || lastRejectedCatalogRevision !== currentRevision)) {
@@ -465,7 +494,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         }
                         let pending = state.pendingObservations.get(key);
                         if (pending === undefined && result.observations.length > 0) {
-                            pending = new Set(); state.pendingObservations.set(key, pending);
+                            pending = new Map(); state.pendingObservations.set(key, pending);
                         }
                         const detached = input.mode !== 'once' && source.observeWhileAdmissionPending === true && result.observations.length > 0;
                         const processing = processCheckpointedAttempt({ context: cycleContext, definitions: group, observations: result.observations, complete: result.complete,

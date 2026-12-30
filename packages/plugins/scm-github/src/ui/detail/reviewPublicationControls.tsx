@@ -26,12 +26,21 @@ const SUBMIT_REVIEW_ACTION = Object.freeze({
   pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview,
 });
 
-/**
- * Whether a single-proposal publication has anything to show: a read in progress or failed, a proposal to post, or
- * another page to load. An issue mounts its publication write only then; a thread reply keeps the empty line.
- */
+/** Whether the proposals' read has something to say on its own: it failed, or another page may hold one. */
+function proposalReadSpeaks(read: ReviewCommentProposalReadV1): boolean {
+  return read.status === 'failed' || read.loadMore !== undefined;
+}
+
+/** Whether an issue's publication has anything to show: a proposal to post, or a read with something to say. */
 export function singleProposalPublicationApplies(read: ReviewCommentProposalReadV1): boolean {
-  return read.status !== 'ready' || read.proposals.length > 0 || read.loadMore !== undefined;
+  return read.proposals.length > 0 || proposalReadSpeaks(read);
+}
+
+/** The proposed replies' read, said once above the conversations instead of in each of them. */
+export function GithubThreadReplyProposalNotice({ proposals }: Readonly<{
+  proposals: ReviewCommentProposalReadV1;
+}>): React.ReactElement | null {
+  return proposalReadSpeaks(proposals) ? <TriageReviewProposalReadState read={proposals} /> : null;
 }
 
 function publicationPlan(
@@ -93,9 +102,10 @@ export function SingleProposalPublicationWrite({
   kind: 'issue-comment' | 'thread-reply';
   threadId?: string;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { proposals, status: proposalRead } = publicationProposals;
+  const [answered, setAnswered] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const action = useGithubPublicationAction(({ complete }) => { if (complete) setSelectedId(null); });
   React.useEffect(() => {
@@ -123,9 +133,13 @@ export function SingleProposalPublicationWrite({
     : 'plugins.github.mutations.issueComment.confirmation.confirmLabel';
   const unavailable = githubOperationCapabilityReason(text, capabilities, reply ? 'pullRequestThreadReply' : 'issueComment');
 
+  // Without a proposal there is nothing to post and no control. What the last post answered stays, because the
+  // proposal it posted leaves the list; a conversation leaves the read's own state to the notice above them all.
+  const offered = proposals.length > 0;
+  if (reply && !offered) return answered ? <>{action.outcome}</> : null;
   return (
     <Stack gap="small">
-      <TriageReviewProposalReadState read={publicationProposals} />
+      {reply ? null : <TriageReviewProposalReadState read={publicationProposals} />}
       {proposalRead === 'ready' && proposals.length > 0
         ? (
           <Form.Select
@@ -140,10 +154,10 @@ export function SingleProposalPublicationWrite({
           />
         )
         : null}
-      {unavailable !== null ? <UnavailableOperationWrite title={title} titleKey={titleKey} reason={unavailable} /> : <Action.Control
+      {!offered ? null : unavailable !== null ? <UnavailableOperationWrite title={title} titleKey={titleKey} reason={unavailable} /> : <Action.Control
         action={{ pluginId: GITHUB_PLUGIN_ID, localId: reply
           ? GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadReply : GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueComment }}
-        controller={action.controllerFor(() => payload)} title={title} titleKey={titleKey} variant="secondary"
+        controller={action.controllerFor(() => payload, () => setAnswered(true))} title={title} titleKey={titleKey} variant="secondary"
         disabled={payload === null || action.mustReload} />}
       {action.outcome}
     </Stack>

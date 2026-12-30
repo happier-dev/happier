@@ -32,6 +32,7 @@ import path from 'node:path';
 
 import { writeSitemap } from './sitemap.mjs';
 import { prepareStaticDeployment, websiteDeployment } from './siteDeployment.mjs';
+import { projectRouteHtml } from './projectRouteHtml.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -39,9 +40,6 @@ const CLIENT_HTML = path.join(DIST, 'index.html');
 const VITE_MANIFEST = path.join(DIST, '.vite', 'manifest.json');
 const SSR_DIR = path.join(DIST, '.ssr');
 const SSR_ENTRY = path.join(SSR_DIR, 'entry-server.js');
-
-/** The exact empty container the client build leaves behind. */
-const ROOT_DIV = /<div id="root">\s*<\/div>/;
 
 /**
  * The shell's own <script type="module">, which is the DEV entry (src/main.tsx)
@@ -120,16 +118,6 @@ function scriptTagsFor(manifest, entryKey, route) {
     ].join('\n        ');
 }
 
-/**
- * The slot index.html reserves for per-route head tags.
- *
- * Everything between the markers is replaced wholesale. index.html ships the
- * homepage's tags inside them so `vite dev` and `vite preview` still serve a
- * page with a title; the prerenderer overwrites them per route.
- */
-const HEAD_OPEN = '<!--head-->';
-const HEAD_CLOSE = '<!--/head-->';
-
 async function exists(file) {
     try {
         await access(file);
@@ -168,7 +156,10 @@ async function waitForFile(file, timeoutMs = 5000) {
  * the time this runs and are pure noise in the shipped file.
  */
 function stripAuthoringComments(html) {
-    return html.replace(/<!--(?!\$|\/\$)[\s\S]*?-->/g, '');
+    return html
+        .replace(/<!--(?!\$|\/\$)[\s\S]*?-->/g, '')
+        // The same for the notes in a page's own <style>: 2.4 KB gzipped on Home.
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open, css, close) => open + css.replace(/\/\*[\s\S]*?\*\//g, '') + close);
 }
 
 /**
@@ -272,21 +263,6 @@ async function main() {
 
     const deployment = websiteDeployment();
     const shell = await readFile(CLIENT_HTML, 'utf8');
-    if (!ROOT_DIV.test(shell)) {
-        throw new Error(
-            'dist/index.html has no empty <div id="root"></div> to fill. ' +
-                'Did index.html change, or has prerender already run?',
-        );
-    }
-    const headStart = shell.indexOf(HEAD_OPEN);
-    const headEnd = shell.indexOf(HEAD_CLOSE);
-    if (headStart === -1 || headEnd === -1 || headEnd < headStart) {
-        throw new Error(
-            `index.html must contain ${HEAD_OPEN} … ${HEAD_CLOSE} around the per-route head ` +
-                'tags. Without it every route would ship the homepage title and canonical.',
-        );
-    }
-
     // ---- the per-route bundle split ---------------------------------------
     // The shell carries ONE <script type="module">, pointing at the dev entry
     // Vite built from index.html. Every emitted page swaps it for its own route
@@ -345,41 +321,11 @@ async function main() {
             );
         }
 
-        // `$` is special in String.replace replacements and the rendered markup
-        // is full of `$` (shell prompts, install commands). A function
-        // replacement takes the string verbatim.
-        let out =
-            shell.slice(0, headStart) +
-            HEAD_OPEN +
-            '\n        ' +
-            route.head +
-            '\n        ' +
-            shell.slice(headEnd);
-        out = out.replace(ROOT_DIV, () => `<div id="root">${appHtml}</div>`);
-
         // The one script this page loads, plus modulepreloads for the chunks it
-        // statically imports. A function replacement for the same reason as
-        // above: hashed filenames are safe, but `$` in a replacement string is
-        // not worth relying on twice.
+        // statically imports.
         const tags = scriptTagsFor(manifest, route.clientEntry, route);
         entriesUsed.add(route.clientEntry);
-        out = out.replace(MODULE_SCRIPT, () => tags);
-
-        // `<html lang>` per file. index.html ships `lang="en"` as the shell's
-        // default; a localised page has to declare its own or a screen reader
-        // announces Chinese in an English voice and Google reads the page as
-        // English regardless of the hreflang cluster.
-        if (route.htmlLang && route.htmlLang !== 'en') {
-            const before = out;
-            out = out.replace(/<html([^>]*)\slang="[^"]*"/i, (_m, rest) => `<html${rest} lang="${route.htmlLang}"`);
-            if (out === before) {
-                throw new Error(
-                    `could not set lang="${route.htmlLang}" on ${route.file} — index.html no longer has a <html lang="…"> to replace.`,
-                );
-            }
-        }
-
-        out = stripAuthoringComments(out);
+        const out = stripAuthoringComments(projectRouteHtml(shell, route, appHtml).replace(MODULE_SCRIPT, () => tags));
 
         // AFTER stripping, because the stripped file is the one that ships and
         // the comment stripper is the thing most likely to have corrupted a

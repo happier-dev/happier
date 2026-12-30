@@ -106,6 +106,23 @@ describe('enrolled remote Session Project files', () => {
     expect(result).toMatchObject({ ok: true });
     expect(requests[1]).toMatchObject({ materialization: { kind: 'sync', workspaceAction: { contentPolicy } } });
   });
+  it('drops inactive includes from a saved whole-folder policy sent for a Session copy', async () => {
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: ['.env.local'] };
+    const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+    const copy = { kind: 'copy_once' as const, contentPolicy };
+    const { result, requests } = await run(copy);
+    expect(result).toMatchObject({ ok: true });
+    const effective = { ...policy, extraIncludePatterns: [] };
+    const expected = { ...effective, policyDigest: computeWorkspaceSyncPolicyDigest(effective) };
+    expect(requests[1]).toMatchObject({ materialization: { workspaceAction: { contentPolicy: expected } } });
+
+    const opened = await openSandboxCopySource({ projectFiles: copy,
+      placement: { kind: 'machine', target, projectFilesSource: source },
+      invokeReviewedChild: async () => ({ ok: true, result: { kind: 'opened', workspace: sourceWorkspace,
+        directory: source.directory, setup: 'notRequired' } }) });
+    expect(opened.projectFiles).toMatchObject({ kind: 'copy_once', contentPolicy: expected });
+  });
+
   it('copies the captured source through Project Open and starts in the materialized target, without a persistent relationship', async () => {
     const { result, requests } = await run();
     expect(result).toMatchObject({ ok: true, result: { type: 'pending' } });

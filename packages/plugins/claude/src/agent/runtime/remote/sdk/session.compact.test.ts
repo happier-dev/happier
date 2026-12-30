@@ -49,6 +49,44 @@ describe('Claude SDK compact control', () => {
     } finally { await f.runtime.dispose(); }
   });
 
+  it.each([
+    { error: 'too_few_groups', cancelled: false, message: undefined },
+    { error: 'exhausted', cancelled: false, message: undefined },
+    { error: 'Could not compact this conversation.', cancelled: false, message: 'Could not compact this conversation.' },
+    { error: 'aborted', cancelled: true, message: undefined },
+  ])('reports automatic compaction after $error', async ({ error, cancelled, message }) => {
+    const f = fixture();
+    try {
+      f.operations.beginProviderTurn('compact-turn');
+      await f.operations.sendProviderTurnPrompt('Continue');
+      if (cancelled) await f.operations.cancelProviderTurn('compact-turn');
+      const process = f.exec.processes[0]!;
+      await process.emit({ type: 'system', subtype: 'status', status: null, compact_result: 'failed',
+        compact_error: error, session_id: 'native-compact' });
+      await process.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'native-compact',
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'] });
+      const statuses = () => f.events.filter(e => e.kind === 'context-compaction');
+      await vi.waitFor(() => expect(statuses()).toMatchObject([{ trigger: 'automatic', phase: cancelled ? 'cancelled' : 'failed' }]));
+      expect(statuses()[0]?.diagnostic?.message).toBe(message);
+      if (cancelled) {
+        expect(f.events.filter(e => e.kind === 'turn-cancelled')).toMatchObject([{ turnId: 'compact-turn' }]);
+        expect(f.events.filter(e => e.kind === 'turn-failed')).toEqual([]);
+      }
+    } finally { await f.runtime.dispose(); }
+  });
+
+  it('does not show machine text from a manual compaction failure', async () => {
+    const f = fixture();
+    try {
+      await f.compact({ compactionId: 'compact-failure', trigger: 'manual' });
+      await f.exec.processes[0]!.emit({ type: 'system', subtype: 'status', status: null, compact_result: 'failed',
+        compact_error: 'too_few_groups', session_id: 'native-compact' });
+      const failure = () => f.events.find(e => e.kind === 'context-compaction' && e.phase === 'failed');
+      await vi.waitFor(() => expect(failure()).toMatchObject({ trigger: 'manual', compactionId: 'compact-failure' }));
+      expect(failure()?.diagnostic?.message).toBeUndefined();
+    } finally { await f.runtime.dispose(); }
+  });
+
   it('rejects a second compact and a cancelled admission without opening another process', async () => {
     const f = fixture();
     try {

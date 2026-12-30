@@ -7,6 +7,7 @@ import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployme
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { LogViewerControlsV1 } from '@happier-dev/forge-ci/ui';
@@ -112,6 +113,8 @@ describe('native log viewer authority withdrawal', () => {
     });
 
     it('counts arrivals while reading above the tail, resumes latest, and reveals loaded context from Find', async () => {
+        const revealed: number[] = [];
+        const onRevealLine = (line: ForgeCiLogLineV1) => { revealed.push(line.number); };
         const { useNativeLogViewer } = await import('./useMachineServiceLogViewer');
         const { createNativeLogView } = await import('./MachineServiceLogs');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -124,7 +127,7 @@ describe('native log viewer authority withdrawal', () => {
         const hook = await renderHook(({ text, sourceKey }: { text: string; sourceKey: string }) => {
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
             const model = useNativeLogViewer({ first: React.useMemo(() => first(text), [text]), read, accountLifetime: binding, reference: null,
-                sourceKey, active: true, fileName: 'worker.log', view, surfaceId: 'busy-log', containsFocus, isInputFocused });
+                sourceKey, active: true, fileName: 'worker.log', view, surfaceId: 'busy-log', containsFocus, isInputFocused, onRevealLine });
             return { ...model, accountLifetime: binding };
         }, { initialProps: { text: 'before\nneedle\nafter', sourceKey: 'source' } });
         await vi.waitFor(() => expect(hook.getCurrent().accountLifetime?.isCurrent()).toBe(true));
@@ -159,6 +162,22 @@ describe('native log viewer authority withdrawal', () => {
         await act(async () => hook.getCurrent().viewer!.find.setQuery('new two'));
         await act(async () => { hook.getCurrent().navigation.showContext({ before: 1, after: 1 }); });
         expect(hook.getCurrent().navigation.contextWindow).toEqual({ startLine: 4, endLine: 5 });
+        const twoHits = 'before\nneedle needle\nafter\nnew one\nnew two';
+        await hook.rerender({ text: twoHits, sourceKey: 'source' });
+        await act(async () => {
+            const find = hook.getCurrent().viewer!.find;
+            find.setQuery('needle');
+            find.step(1);
+        });
+        expect(hook.getCurrent().viewer!.find.status).toMatchObject({ current: 2, total: 2 });
+        const beforeAppend = revealed.length;
+        await hook.rerender({ text: `${twoHits}\narrival`, sourceKey: 'source' });
+        const viewer = hook.getCurrent().viewer!;
+        expect(viewer.find.status).toMatchObject({ current: 2, total: 2 });
+        expect(viewer.getLineRanges(viewer.index.lines[1]!.id)).toEqual([
+            { start: 0, end: 6, current: false }, { start: 7, end: 13, current: true },
+        ]);
+        expect(revealed).toHaveLength(beforeAppend);
         await hook.rerender({ text: 'replacement', sourceKey: 'other-source' });
         expect(hook.getCurrent().navigation.newLineCount).toBe(0);
         expect(hook.getCurrent().navigation.contextWindow).toBeNull();
@@ -166,6 +185,101 @@ describe('native log viewer authority withdrawal', () => {
         await hook.rerender({ text: '', sourceKey: 'empty-source' });
         expect(hook.getCurrent().navigation.jumpTarget).toBeNull();
         expect(hook.getCurrent().navigation.showContext({ before: 1, after: 1 })).toBe(false);
+        await hook.unmount();
+    });
+
+    it('retains the build log on reopen and settles a refused readmission', async () => {
+        const { useDeploymentStepLog } = await import('@/components/projects/deployments/useDeploymentStepLog');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { createNativeLogView } = await import('./MachineServiceLogs');
+        const actionId = 'deployments.logs.read';
+        const reference = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'target',
+            kind: 'build' } as const;
+        const { machine } = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://log-viewer-current.test', serverIdentityId: 'srv_log_viewer_current',
+            accountId: 'account', machineId: 'machine', installationId: 'installation',
+            actionId, tokenEpoch: 0, requesterInvocation: 'none',
+            execute: () => { throw new Error('Tests serve log execution at their HTTP boundary'); },
+        });
+        homes.answer(serverId, '/v1/machines/machine', { body: { machine } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, () => machine).json(),
+        }) });
+        let attempts = 0;
+        let refused = false;
+        const recipient = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation');
+        const actionPath = `/v1/actions/${actionId}`;
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
+            if (envelope.resourceContinuation?.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                attempts++;
+                if (refused) return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable',
+                    requestId: envelope.requestId } };
+            }
+            return { body: { v: 1, token: 'build-proof', installationRecipient: recipient, binding: {
+                serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+                actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
+                machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, { ...reference, serverId, tail: true }),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } } };
+        } });
+        const logs = { kind: 'page', page: {
+            sourceRevision: 'deployment', text: 'first', nextCursor: null, truncated: false,
+        } } satisfies ManagedServiceNativeLogResultV1;
+        let current = logs;
+        const content = () => {
+            const bytes = Buffer.from(JSON.stringify(current));
+            const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+            return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest };
+        };
+        homes.answer(serverId, actionPath, { select: body => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+            if (envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                throw new Error('Expected a finite build Resource read');
+            }
+            return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: {
+                ok: true, resource: envelope.resourceContinuation.params.resource, ...content(),
+            } } } };
+        } });
+        const ends: Array<(retired?: boolean) => void> = [];
+        let invalidate: ((digest: string) => void) | undefined;
+        installHostResourceWatchSocket({ actionId, digest: () => content().digest, onOpen(follow) {
+            invalidate = follow.invalidate;
+            ends.push(retired => {
+                if (retired) follow.error('expired_resource', []);
+                follow.refuse(RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+            });
+        } });
+        const view = createNativeLogView();
+        const readLogs = async () => ({ ok: true as const, ...reference, serverId, logs });
+        const hook = await renderHook(() => {
+            const { binding: lifetime } = useServerCredentialAccountScopeBinding(serverId);
+            return useDeploymentStepLog({ view, lifetime, serverId, readLogs, reference, controllerMachineId: 'machine',
+                followable: true, ended: false,
+                active: true, fileName: 'build.log', surfaceId: 'build-log', containsFocus: () => true, isInputFocused: () => false });
+        });
+        await vi.waitFor(() => expect(attempts, JSON.stringify(hook.getCurrent().followed?.error)).toBe(1));
+        await vi.waitFor(() => expect(ends, JSON.stringify(hook.getCurrent().followed?.error)).toHaveLength(1));
+        const lines = () => hook.getCurrent().viewer?.lines.map(line => line.plainText);
+        expect(lines()).toEqual(['first']);
+        current = { ...logs, page: { ...logs.page, text: 'first\nsecond' } };
+        invalidate!(content().digest);
+        await vi.waitFor(() => expect(lines()).toEqual(['first', 'second']));
+        const loaded = hook.getCurrent().viewer?.lines;
+        ends[0]!();
+        await vi.waitFor(() => expect(ends).toHaveLength(2));
+        expect(hook.getCurrent().viewer?.lines).toBe(loaded);
+        ends[1]!(true);
+        await vi.waitFor(() => expect(ends).toHaveLength(3));
+        await vi.waitFor(() => expect(lines()).toEqual(['first', 'second']));
+        refused = true;
+        ends[2]!();
+        await vi.waitFor(() => expect(hook.getCurrent().followed?.error?.code).toBe('target_unavailable'));
+        await new Promise(resolve => setTimeout(resolve, 1_100));
+        expect(attempts).toBe(4);
+        expect(ends).toHaveLength(3);
         await hook.unmount();
     });
 
@@ -306,6 +420,8 @@ describe('native log viewer authority withdrawal', () => {
             let current: ManagedServiceNativeLogResultV1 = page;
             let terminal = false;
             let transportUnavailable = false;
+            let holdRefresh = false;
+            let finishRefresh: (() => void) | undefined;
             let freshAdmission = false;
             let firstReads = 0;
             let pendingReplacementReads = 0;
@@ -379,7 +495,9 @@ describe('native log viewer authority withdrawal', () => {
                         if (request.signal?.aborted) aborted();
                     });
                 }
-                return reply({ ok: true, resource: continuation.params.resource, ...content() });
+                const refreshed = reply({ ok: true, resource: continuation.params.resource, ...content() });
+                if (!holdRefresh) return refreshed;
+                return new Promise<HomeDomainAnswer>(resolve => { finishRefresh = () => resolve(refreshed); });
             } });
             installHostResourceWatchSocket(() => ({
                 actionId,
@@ -448,12 +566,40 @@ describe('native log viewer authority withdrawal', () => {
             await hook.getCurrent().followed?.refresh();
             await vi.waitFor(() => expect(hook.getCurrent().projection?.kind).toBe('index'));
             await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
+            if (reason === 'expired_resource') {
+                holdRefresh = true;
+                current = { kind: 'page', page: { ...page.page, text: 'updated live log' } };
+                deliver!();
+                await vi.waitFor(() => expect(finishRefresh).toBeTypeOf('function'));
+                expect(hook.getCurrent().followed?.pending).toBe('refresh');
+                expect(hook.getCurrent().index?.plainText).toBe('bounded redacted log sentinel');
+                expect(hook.getCurrent().stale).toBe(false);
+                finishRefresh!();
+                await vi.waitFor(() => expect(hook.getCurrent().index?.plainText).toBe('updated live log'));
+                expect(hook.getCurrent().stale).toBe(false);
+                holdRefresh = false;
+            }
+            const lastGood = hook.getCurrent().index?.plainText;
             transportUnavailable = true;
             deliver!();
             await vi.waitFor(() => expect(hook.getCurrent().followed?.error).toBeDefined());
-            expect(hook.getCurrent().index?.plainText).toBe('bounded redacted log sentinel');
+            expect(hook.getCurrent().stale).toBe(true);
+            expect(hook.getCurrent().index?.plainText).toBe(lastGood);
             transportUnavailable = false;
-            await hook.getCurrent().followed?.refresh();
+            current = page;
+            holdRefresh = reason === 'expired_resource';
+            finishRefresh = undefined;
+            const recovery = hook.getCurrent().followed?.refresh();
+            if (holdRefresh) {
+                await vi.waitFor(() => expect(finishRefresh).toBeTypeOf('function'));
+                expect(hook.getCurrent().followed?.pending).toBe('refresh');
+                expect(hook.getCurrent().stale).toBe(true);
+                expect(hook.getCurrent().index?.plainText).toBe(lastGood);
+                holdRefresh = false;
+                finishRefresh!();
+            }
+            await recovery;
+            await vi.waitFor(() => expect(hook.getCurrent().stale).toBe(false));
             await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
             current = { kind: 'unavailable', reason: 'unavailable' };
             deliver!();
@@ -542,8 +688,14 @@ describe('native log viewport (#9)', () => {
             expect(screen.findByTestId('log-unseen')).toBeNull();
             // The reader scrolls up: the viewport reports it, and pushed lines keep arriving.
             const scroller = screen.root.findAll(node => typeof node.props.onScroll === 'function')[0]!;
-            await act(async () => { (scroller.props.onScroll as (event: unknown) => void)({ nativeEvent: {
-                contentOffset: { x: 0, y: 0 }, layoutMeasurement: { width: 300, height: 100 }, contentSize: { width: 300, height: 1000 } } }); });
+            await act(async () => {
+                const scroll = (y: number) => scroller.props.onScroll({ nativeEvent: {
+                    contentOffset: { x: 0, y }, layoutMeasurement: { width: 300, height: 100 },
+                    contentSize: { width: 300, height: 1000 },
+                } });
+                scroll(900);
+                scroll(0);
+            });
             await screen.update(React.createElement(Surface, { text: 'one\ntwo\nthree\nfour\nfive' }));
             await flushHookEffects();
             expect(screen.findByTestId('log-unseen')).not.toBeNull();

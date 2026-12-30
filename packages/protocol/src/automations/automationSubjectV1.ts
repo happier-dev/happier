@@ -96,6 +96,7 @@ export type AutomationDatabaseSubjectReadV1 = z.infer<typeof AutomationDatabaseS
 
 /** Resolve an admitted Database binding once, before a read consumer receives it. */
 export function readAutomationDatabaseSubjectV1(serverId: string, target: DatabaseTargetV1): AutomationDatabaseSubjectReadV1 {
+    if (target.kind === 'session_file') return { ok: false, code: 'subject_kind_unavailable' };
     return { ok: true, subject: projectAutomationDatabaseSubjectV1({ kind: 'database', serverId,
         target: target.kind === 'managed_deployment' ? { kind: 'managed_deployment',
             environmentId: target.environment.environmentId, targetLinkId: target.targetLinkId }

@@ -3,7 +3,6 @@ import * as React from 'react';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import { CompactAppDestinationBadge } from './CompactAppDestinationBadge';
 import {
@@ -33,9 +32,7 @@ export function usePluginAppPagesMenu(): Readonly<{
             id: page.id,
             testID: `plugin-app-pages-menu:${page.id}`,
             title: page.title,
-            subtitle: page.availability === 'unavailable'
-                ? resolveReasonCopy({ reasonCode: page.unavailableReason, kind: 'pluginRuntime' }).message
-                : undefined,
+            subtitle: page.unavailableCopy?.message,
             icon: <Icon name={page.icon} />,
             rightElement: page.badge ? <CompactAppDestinationBadge destination={page} /> : undefined,
             disabled: !isCompactAppDestinationInvokable(page),
@@ -64,12 +61,13 @@ export function PluginAppPagesMenu(): React.ReactElement | null {
         variant="slim"
         matchTriggerWidth={false}
         popoverPortalWebTarget="body"
-        trigger={({ toggle }) => <CollectionNavigationRow
+        trigger={({ open, toggle }) => <CollectionNavigationRow
             rowRole="item"
             testID="plugins-column:pages.trigger"
             title={item.title}
             icon={item.icon}
             selected={false}
+            accessibilityExpanded={open}
             onPress={toggle}
         />}
     />;

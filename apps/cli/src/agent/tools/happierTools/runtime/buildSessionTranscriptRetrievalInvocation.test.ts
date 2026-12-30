@@ -70,12 +70,13 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
     expect(payload.input.cursor).toBeNull();
   });
 
-  it('renders the CLI bridge form for a shell_bridge Agent, by the tool name the catalog binds', () => {
+  it('renders the CLI bridge form for a shell_bridge Agent, with the same Action arguments as native MCP', () => {
     const render = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('cursor', 'shell_bridge') });
     expect(render).not.toBeNull();
     const rendered = render!(4_200);
     expect(rendered).toContain("'tools' 'call'");
-    expect(rendered).toContain("'--tool' 'session_transcript_get'");
+    const native = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('claude', 'native_mcp') })!(4_200);
+    expect(rendered).toContain(`'--tool' 'action_execute' '--args-json' '${native.slice('action_execute '.length)}'`);
     expect(rendered).toContain("'--session-id' 'sess_1'");
     expect(rendered).toContain("'--directory' '/home/u/project'");
     expect(rendered).toContain('"direction":"before"');

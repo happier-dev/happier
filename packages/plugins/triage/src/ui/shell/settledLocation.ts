@@ -5,6 +5,8 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import type { CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskRef } from '../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import { buildTriageRouteSubPathV1, parseTriageRouteSubPathV1, readTriageRouteLensV1 } from '../navigation/location.js';
@@ -13,6 +15,18 @@ import { sameTriageEntryRefV1, type TriageSurfaceActionV1, type TriageSurfaceSta
 /** The effective canonical spelling of a host-settled page location. */
 export function canonicalTriageSubPathV1(subPath: string | undefined): string {
   return buildTriageRouteSubPathV1(parseTriageRouteSubPathV1(subPath));
+}
+
+/** Admit the viewer-relative identity before the page opens or looks up the selected Task. */
+export function admitTriagePageSubPathV1(subPath: string | undefined, viewer: string | undefined): string | undefined {
+  if (subPath === undefined || viewer === undefined) return subPath;
+  const lens = parseTriageRouteSubPathV1(subPath);
+  const selected = lens.selection;
+  if (selected === null || !isInternalTaskReferenceV1(selected)) return subPath;
+  const owner = internalTaskOwnerAccountIdV1(selected, viewer);
+  if (owner === null) return subPath;
+  const entryRef = internalTaskRef(selected.entryId, owner, viewer);
+  return selected.collisionScope === entryRef.collisionScope ? subPath : buildTriageRouteSubPathV1({ ...lens, selection: entryRef });
 }
 
 export type TriageSettledRouteV1 = Readonly<{

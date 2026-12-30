@@ -23,6 +23,16 @@ export type HomeAdministrationActor =
 
 export type HomeAdministrationTarget = Readonly<{ kind: HomeAdministrationTargetKindV1; id: string }>;
 
+export async function recordManagedInfrastructureActionInTx(tx: Tx, machineId: string,
+    operation: 'create' | 'start' | 'stop' | 'suspend' | 'resume' | 'delete' | 'rebuild' | 'resize',
+    actorAccountId?: string) {
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: actorAccountId ? { kind: 'account', accountId: actorAccountId } : { kind: 'managed_controller' },
+        target: { kind: 'machine', id: machineId },
+        detail: { action: 'machine.infrastructure_action', summary: { operation } },
+    });
+}
+
 export type HomeAdministrationEventRecordInput = Readonly<{
     actor: HomeAdministrationActor;
     target: HomeAdministrationTarget | null;

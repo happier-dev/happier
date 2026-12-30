@@ -19,13 +19,18 @@ import {
 
 import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
-import { resolveSessionRuntimeSnapshot, SessionRuntimeDescriptorSelectionError } from './resolveSessionRuntimeSnapshot';
+import {
+  resolveSessionRuntimeSnapshot,
+  SessionRuntimeDescriptorSelectionError,
+  type ResolveSessionRuntimeSnapshotResult,
+} from './resolveSessionRuntimeSnapshot';
 
 /** Launch controls only: persisted Session identity and workspace stay authoritative. */
 export type InactiveSessionResumeRuntimeOptions = Partial<Pick<SpawnSessionOptions,
   'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'resume' | 'environmentVariables'
   | 'profileId' | 'terminal' | 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole' | 'windowsTerminalWindowName'
-  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1' | 'sessionConfigOptionOverrides'>>;
+  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1'
+  | 'sessionConfigOptionOverrides' | 'sessionEncryptionMode'>>;
 
 export type BuildInactiveSessionResumeSpawnOptionsParams = Readonly<{
   fallbackMachineId?: string | null;
@@ -148,10 +153,16 @@ export function resolveSessionPersistedRuntimeIdentity(metadata: Record<string, 
   };
 }
 
-/** Canonical provider-neutral inactive-session snapshot composition. */
 export function buildInactiveSessionResumeSpawnOptions(
   params: BuildInactiveSessionResumeSpawnOptionsParams,
 ): SpawnSessionOptions | null {
+  return buildInactiveSessionResumeSnapshot(params)?.spawnOptions ?? null;
+}
+
+/** Canonical provider-neutral inactive-session snapshot composition. */
+export function buildInactiveSessionResumeSnapshot(
+  params: BuildInactiveSessionResumeSpawnOptionsParams,
+): Pick<ResolveSessionRuntimeSnapshotResult, 'snapshot' | 'spawnOptions'> | null {
   const rawSession = params.rawSession && typeof params.rawSession === 'object' && !Array.isArray(params.rawSession)
     ? params.rawSession as Record<string, unknown>
     : {};
@@ -160,12 +171,15 @@ export function buildInactiveSessionResumeSpawnOptions(
   if (rawMachineId && metadataMachineId && rawMachineId !== metadataMachineId) return null;
   const recordedMachineId = rawMachineId ?? metadataMachineId ?? readNonEmptyString(params.fallbackMachineId);
   const machineId = readNonEmptyString(params.executionMachineId) ?? recordedMachineId;
-  const rawDirectory = resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
-    metadata: params.metadata, currentMachineId: machineId, candidatePath: rawSession.path,
+  const resolveDirectory = (candidatePath: unknown) => resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
+    metadata: params.metadata, currentMachineId: machineId, candidatePath,
   }));
-  const metadataDirectory = resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
-    metadata: params.metadata, currentMachineId: machineId, candidatePath: params.metadata.path,
-  }));
+  const hasRowPath = readNonEmptyString(rawSession.path) !== null;
+  const hasMetadataPath = readNonEmptyString(params.metadata.path) !== null;
+  // A Machine mapping can recover a missing workspace, but a missing carrier
+  // cannot use that fallback to contradict a recorded path on the other carrier.
+  const rawDirectory = hasRowPath ? resolveDirectory(rawSession.path) : null;
+  const metadataDirectory = hasMetadataPath || !hasRowPath ? resolveDirectory(params.metadata.path) : null;
 
   const rawCorrespondence = params.metadata.sessionCreationCorrespondenceV1;
   const parsedCorrespondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(rawCorrespondence);
@@ -200,7 +214,7 @@ export function buildInactiveSessionResumeSpawnOptions(
     ? 'managed'
     : params.selectedWorkspaceDirectory ? 'path' : readSessionDirectoryKind(params.metadata);
 
-  let resolved: SpawnSessionOptions;
+  let resolved: ResolveSessionRuntimeSnapshotResult;
   try {
     resolved = resolveSessionRuntimeSnapshot({
       incomingOptions: {
@@ -227,12 +241,11 @@ export function buildInactiveSessionResumeSpawnOptions(
           : {}),
         ...(runtimeIdentity.agentTarget ? { agentTarget: runtimeIdentity.agentTarget } : {}),
         ...(runtimeIdentity.backendTarget ? { backendTarget: runtimeIdentity.backendTarget } : {}),
-        approvedNewDirectoryCreation: directoryKind !== 'managed',
         ...(runtimeIdentity.runtimeDescriptorV1 ? { runtimeDescriptorV1: runtimeIdentity.runtimeDescriptorV1 } : {}),
         ...params.incomingOptions,
       },
       persistedMetadata: params.metadata,
-    }).spawnOptions;
+    });
   } catch (error) {
     if (error instanceof SessionRuntimeDescriptorSelectionError) return null;
     throw error;
@@ -241,15 +254,18 @@ export function buildInactiveSessionResumeSpawnOptions(
   // Snapshot resolution intentionally excludes request-scoped controls from
   // durable tracked state. Reattach only this invocation's fresh controls.
   return {
-    ...resolved,
-    ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
-      attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
-    ...(firstManagedBirth ? { freshSessionCreation: true } : {}),
-    ...(typeof params.initialTranscriptAfterSeq === 'number'
-      && Number.isSafeInteger(params.initialTranscriptAfterSeq)
-      && params.initialTranscriptAfterSeq >= 0
-      ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
-      : {}),
-    ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
+    snapshot: resolved.snapshot,
+    spawnOptions: {
+      ...resolved.spawnOptions,
+      ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
+      ...(firstManagedBirth ? { freshSessionCreation: true, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
+      ...(typeof params.initialTranscriptAfterSeq === 'number'
+        && Number.isSafeInteger(params.initialTranscriptAfterSeq)
+        && params.initialTranscriptAfterSeq >= 0
+        ? { initialTranscriptAfterSeq: params.initialTranscriptAfterSeq }
+        : {}),
+      ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
+    },
   };
 }

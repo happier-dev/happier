@@ -46,7 +46,7 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
-async function setup() {
+async function setup(legacyFolderId = 'parent') {
     const value: PromptFoldersV1 = { v: 1, folders: [{ id: 'parent', name: 'Ops', parentId: null },
         { id: 'child', name: 'Reviews', parentId: 'parent' }],
         artifactHeadersById: { received: { folderId: 'parent', tags: ['personal'] } } };
@@ -61,12 +61,12 @@ async function setup() {
         return response;
     } });
     await fixture.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: 'legacy',
-        header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Legacy', folderId: 'parent', tags: ['legacy'] }),
+        header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Legacy', folderId: legacyFolderId, tags: ['legacy'] }),
         body: encodePlainArtifactStoredContent({ body: '{' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
     // The listed Artifacts are the synced store's; the Home holds the same `legacy` row for the Actions.
     storage.setState({ isDataReady: true });
     seedAdmittedArtifactRows([{ id: 'legacy', title: 'Legacy',
-        header: { title: 'Legacy', kind: 'prompt_doc.v2', folderId: 'parent', tags: ['legacy'] }, access: 'owner',
+        header: { title: 'Legacy', kind: 'prompt_doc.v2', folderId: legacyFolderId, tags: ['legacy'] }, access: 'owner',
         ownerAccountId: 'artifact-account', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 },
         { id: 'received', title: 'Received',
         header: { title: 'Received', kind: 'workflow-definition.v1', folderId: 'foreign' }, access: 'view',
@@ -109,6 +109,22 @@ describe('Prompt folders: the Artifacts folder tree filtered to prompts, through
         await vi.waitFor(() => expect(screen.findByTestId('promptFolders:row:artifact:legacy')).toBeTruthy());
         expect(screen.findByTestId('promptFolders:row:folder:child')).toBeTruthy();
         expect(screen.findByTestId('promptFolders:row:artifact:received')).toBeNull();
+    });
+
+    it('finds a prompt behind a collapsed folder path and restores that disclosure when search clears', async () => {
+        await setup('child');
+        const { PromptFoldersScreen } = await import('./PromptFoldersScreen');
+        const screen = await renderScreen(<PromptFoldersScreen />);
+        const promptRow = 'promptFolders:row:artifact:legacy';
+        await vi.waitFor(() => expect(screen.findByTestId(promptRow)).toBeTruthy());
+        await screen.pressByTestIdAsync('promptFolders:disclosure:folder:parent');
+        expect(screen.findByTestId(promptRow)).toBeNull();
+
+        const changeQuery = (query: string) => act(async () => { screen.findByTestId('promptFolders.search')!.props.onChangeText(query); });
+        await changeQuery('Legacy');
+        expect(screen.findByTestId(promptRow)).toBeTruthy();
+        await changeQuery('');
+        expect(screen.findByTestId(promptRow)).toBeNull();
     });
 
     it('names a new folder once, at the current catalog revision, without rewriting settings', async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { createMcpServerRecovery, type McpRecoveryEditor } from './mcpServerRecovery';
-import { mcpServerStatus, mcpServerMachineStatuses } from '../status/mcpServerStatus';
+import { mcpSavedSecretIsMissing, mcpServerStatus, mcpServerMachineStatuses } from '../status/mcpServerStatus';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 const server = McpServerCatalogEntryV1Schema.parse({ id: 'linear', name: 'linear', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
@@ -12,8 +12,9 @@ function setup(initial = server) {
   let editor: McpRecoveryEditor | undefined;
   const route = vi.fn();
   const commit = vi.fn();
-  const recovery = createMcpServerRecovery({ server: initial, missingKeys: new Set(['Authorization', 'TOKEN']), scopeServerId: 'home / one',
-    isMissingReference: ref => resolveSavedSecretReference(null, [], ref).status !== 'ready',
+  const catalog = { resolveReference: (ref: string) => resolveSavedSecretReference(null, [], ref) };
+  const recovery = createMcpServerRecovery({ server: initial, scopeServerId: 'home / one',
+    isMissingReference: ref => mcpSavedSecretIsMissing(catalog, ref), pickAddressSecret: async () => null,
     onChangeServer: update => { draft = update(draft); }, onCommit: commit,
     openEditor: next => { editor = next; }, openRoute: route });
   const fixes = { ...recovery, signIn: () => {}, reconnect: () => {}, grantAccess: () => {}, tryAgain: () => {} };
@@ -33,8 +34,8 @@ describe('MCP detail recovery destinations', () => {
   });
   it('pressing How to fix opens that machine runtime setup under the exact Home', () => {
     const state = setup();
-    const statuses = mcpServerMachineStatuses({ machines: [{ machineId: 'machine / two', name: 'MacBook', online: true }],
-      tests: { 'machine / two': { ok: false, runtimeMissing: 'uv', errorCode: 'spawn_failed', checkedAt: 1 } }, fixes: state.fixes });
+    const statuses = mcpServerMachineStatuses({ signIn: null, machines: [{ machineId: 'machine / two', name: 'MacBook', online: true }],
+      tests: { 'machine / two': { ok: false, runtimeMissing: 'uv', errorCode: 'spawn_failed', checkedAt: 1, signedInAtStart: false } }, fixes: state.fixes });
     statuses.get('machine / two')!.fix!.onPress();
     expect(state.route).toHaveBeenCalledWith('/machines/machine%20%2F%20two?serverId=home%20%2F%20one&tab=setup&page=tools');
   });

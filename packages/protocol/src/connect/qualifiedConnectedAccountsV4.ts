@@ -7,7 +7,8 @@ export const PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH = '/v4/connect/qualif
 export const CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT = 'scope_switch_requires_reconnect';
 export { ConnectedAccountAccessModeV1Schema, type ConnectedAccountAccessModeV1 } from './connectedAccountAccessModeV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
+import { ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
+import { ConnectedAccountManagedResourcesReviewRequiredSchema } from './connectedServiceErrors.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
@@ -24,7 +25,7 @@ import {
 import {
   ProviderAccountUsageRecordIdSchema,
   ProviderAccountUsageRecordWriteFieldsV1Schema,
-  ProviderAccountUsageRecordWriteV1Schema,
+  checkProviderAccountUsageRecordWriteV1,
   ProviderAccountUsageSnapshotV1Schema,
   openProviderAccountUsageEncryptedContentV4,
   hasProviderAccountUsageEncryptedContentPurposeV4,
@@ -186,7 +187,7 @@ export const QualifiedConnectedAccountCredentialMutationSupersededV4Schema =
   }));
 
 export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ error: z.literal('managed_resources_review_required'), resources: z.array(ManagedResourceDependencyV1Schema) }),
+  ConnectedAccountManagedResourcesReviewRequiredSchema,
   z.strictObject({ error: z.literal('invalid-params') }),
   z.strictObject({ error: z.literal('connect_credential_not_found') }),
   z.strictObject({
@@ -268,22 +269,7 @@ export const QualifiedProviderAccountUsageWriteV4Schema = lazyZodSchema(() => z.
     ConnectedServiceCredentialRevisionV1Schema,
   expectedConfigurationRevision: z.nullable(RevisionSchema),
   ...ProviderAccountUsageRecordWriteFieldsV1Schema.shape,
-}).check(z.superRefine((write, context) => {
-  const {
-    source: _source,
-    expectedCredentialRevision: _expectedCredentialRevision,
-    expectedConfigurationRevision: _expectedConfigurationRevision,
-    ...recordWrite
-  } = write;
-  const parsed = ProviderAccountUsageRecordWriteV1Schema.safeParse(recordWrite);
-  if (parsed.success) return;
-  for (const issue of parsed.error.issues) {
-    context.addIssue({
-      ...issue,
-      path: issue.path,
-    });
-  }
-})));
+}).check(checkProviderAccountUsageRecordWriteV1()));
 
 export const QualifiedProviderAccountUsageRecordQueryV4Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema,
@@ -510,6 +496,25 @@ export type QualifiedConnectedAccountGroupV4 = z.infer<
 > & Readonly<{
   incarnation: z.infer<typeof QualifiedConnectedAccountGroupIncarnationV4Schema>;
 }>;
+
+type ActiveSharedPoolMemberV4 = Extract<QualifiedConnectedAccountGroupV4['members'][number], { memberKey: string }>;
+
+export function readActiveSharedPoolMemberV4(group: QualifiedConnectedAccountGroupV4): ActiveSharedPoolMemberV4 | undefined {
+  return group.members.find((member): member is ActiveSharedPoolMemberV4 => 'memberKey' in member && member.enabled
+    && member.memberKey === group.activeTeamCredentialMemberKey);
+}
+
+export type ActiveConnectedAccountPoolMemberV4 =
+  | Readonly<{ kind: 'personal'; accountId: string }>
+  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential'] }>;
+
+/** The account the Home selected for this Pool, including a Team's shared account. */
+export function readActiveConnectedAccountPoolMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ActiveConnectedAccountPoolMemberV4 | null {
+  if (!group) return null;
+  if (group.activeConnectedAccountId) return { kind: 'personal', accountId: group.activeConnectedAccountId };
+  const shared = readActiveSharedPoolMemberV4(group);
+  return shared ? { kind: 'shared', teamCredential: shared.teamCredential } : null;
+}
 
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<
   typeof QualifiedConnectedServiceUsageSourceV4Schema

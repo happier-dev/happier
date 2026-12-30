@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { throwIfAborted } from '../../abortSignal.js';
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -15,11 +16,11 @@ import { sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWeb
 import { isArtifactPublicLinkReviewActionIdV1, type ArtifactPublicLinkReviewActionIdV1,
   type ArtifactPublicLinkOwnerReviewActionIdV1 } from '../../artifacts/artifactActionIdsV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
-import { AccountRecipientKeyUnavailableError, prepareResourceRecipientKeyEnvelopesV1,
+import { AccountRecipientKeyUnavailableError,
   requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
+import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1, isStoredContentPublicShareActiveV1,
   ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema,
   StoredContentPublicSharesListResponseV1Schema, PublicShareReviewOwnerCommentsV1Schema,
@@ -37,7 +38,9 @@ import {
 
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
 /** Complete link issued by the keyholding host after approved creation; never an HTTP payload. */
-export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in' }>;
+export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in';
+  /** What the link opens; a document when absent. */
+  subject?: 'session' }>;
 export type ArtifactPublicLinkReadProjectionV1 = 'headers' | 'body';
 export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 & Readonly<{
   encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
@@ -158,20 +161,38 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
 
 /** The authenticated publication-list transport shared by management and audience admission. */
 export async function readArtifactPublicLinksV1(params: Readonly<{
-  artifactId: string;
-  audience?: 'anonymous' | 'signed_in';
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   signal?: AbortSignal;
-}>) {
+}> & (Readonly<{ artifactId: string; audience?: 'anonymous' | 'signed_in' }>
+  | Readonly<{ artifactIds: readonly string[]; audience?: 'anonymous' }>)) {
   params.signal?.throwIfAborted();
+  const ids = 'artifactIds' in params ? params.artifactIds : [params.artifactId];
+  if (ids.length === 0) return { publicShares: [] };
+  const query = new URLSearchParams({ subjectKind: 'artifact' });
+  for (const id of ids) query.append('subjectId', id);
   const path = params.audience === 'signed_in' ? `/v1/artifact-signed-in-links?${new URLSearchParams({ artifactId: params.artifactId })}`
-    : `/v1/public-shares?${new URLSearchParams({ subjectKind: 'artifact', subjectId: params.artifactId })}`;
+    : `/v1/public-shares?${query}`;
   const result = StoredContentPublicSharesListResponseV1Schema.parse(await params.request({ method: 'GET', path, signal: params.signal }));
   params.signal?.throwIfAborted();
-  if (result.publicShares.some(row => row.subject.kind !== 'artifact' || row.subject.id !== params.artifactId)) {
+  const requested = new Set(ids);
+  if (result.publicShares.some(row => row.subject.kind !== 'artifact' || !requested.has(row.subject.id))) {
     throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
   }
   return result;
+}
+
+function projectArtifactPublicLinkListFactsV1(resource: Pick<ArtifactPublicLinkKeyholdingResourceV1, 'header'>) {
+  const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
+  const frozen = readDesignPreviewFrozenV1(resource.header);
+  return {
+    ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
+    ...(frozen ? { frozen } : {}),
+  };
+}
+
+function readHomeDesignPreviewPublishedVersionV1(resource: Pick<ArtifactPublicLinkKeyholdingResourceV1, 'header' | 'revision'>) {
+  return resource.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && resource.revision
+    ? { kind: 'home' as const, revision: resource.revision } : undefined;
 }
 
 function requiresReviewKey(error: unknown): boolean {
@@ -179,7 +200,7 @@ function requiresReviewKey(error: unknown): boolean {
 }
 
 type OwnerReviewTarget = Readonly<{ artifactId: string; shareId: string }>;
-type OwnerReviewListTarget = OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>;
+type OwnerReviewListTarget = OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string }>;
 type OwnerReviewReply = OwnerReviewTarget & Readonly<{ comment: ReturnType<(typeof ArtifactActionInputSchemasV1)['artifact.public_link.comments.reply']['parse']>['comment'] }>;
 type OwnerReviewModeration = OwnerReviewTarget & Readonly<{ commentId: string; hidden?: boolean }>;
 
@@ -202,6 +223,41 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
     throwIfAborted(signal);
     return page;
   };
+  const replyToOwnerReview = async (target: OwnerReviewReply, signal?: AbortSignal) => {
+    const { artifactId, shareId, comment } = target;
+    if (comment.content.t !== 'plain') return params.reply(target, signal);
+    const plaintext = comment.content.v;
+    // A reply answers an existing comment. Its envelope shows whether a host without a key may send plaintext.
+    const { discussionId, comments } = await readOwnerReview({ artifactId, shareId, limit: 1 }, signal);
+    const encrypted = comments.some(row => row.content.t === 'encrypted');
+    if (!params.openReviewDiscussion && !encrypted) return params.reply(target, signal);
+    const discussion = discussionId ? await params.openReviewDiscussion?.(discussionId, signal) : null;
+    const content = await discussion?.seal(plaintext);
+    throwIfAborted(signal);
+    if (!discussionId || !discussion || !content || encrypted && content.t !== 'encrypted') {
+      throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
+    }
+    if (content.t === 'plain') return params.reply(target, signal);
+    try {
+      return await params.reply({ artifactId, shareId, comment: { ...comment, content } }, signal);
+    } catch (error) {
+      if (typeof error !== 'object' || error === null || Reflect.get(error, 'code') !== 'discussion_idempotency_conflict') throw error;
+      throwIfAborted(signal);
+      // A new seal changes the bytes. Recover only the same reply from the owner's exact read.
+      const stored = await readOwnerReview({ artifactId, shareId, localId: comment.localId, limit: 1 }, signal)
+        .then(async page => {
+          const row = page.comments[0];
+          if (page.discussionId !== discussionId || page.matchedLocalId !== comment.localId || row?.author !== 'owner'
+            || row.replyTo !== comment.replyTo || row.content.t !== 'encrypted') return null;
+          const opened = await discussion.open(row.content);
+          if (!sameStrictJsonValue(opened, plaintext, { omitUndefinedObjectMembers: true })) return null;
+          return { id: row.id, content: row.content, replyTo: row.replyTo, createdAt: row.createdAt, mine: row.mine };
+        }).catch(() => null);
+      throwIfAborted(signal);
+      if (!stored) throw error;
+      return { comment: stored };
+    }
+  };
   return async (args: Readonly<{ actionId: ArtifactPublicLinkOwnerReviewActionIdV1; input: unknown; signal?: AbortSignal }>): Promise<unknown> => {
     const { actionId, signal } = args;
     throwIfAborted(signal);
@@ -220,7 +276,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
           if (fact.targetKind !== 'discussion_message' || fact.targetId !== id || fact.encryptedPayload.t !== content.t) return null;
           const reaction = fact.encryptedPayload.t === 'plain' ? fact.encryptedPayload.v : await discussion?.openReaction?.(fact);
           if (!reaction || fact.encryptedPayload.t === 'plain' && deriveMessageReactionEqualityTokenV1(fact, reaction, null) !== fact.equalityToken) return null;
-          return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine };
+          return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine, ...(fact.guest ? { guest: fact.guest } : {}) };
         }))).filter(reaction => reaction !== null);
         return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
           ...(guestActorId ? { guestActorId } : {}),
@@ -231,22 +287,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
       return ArtifactActionOutputSchemasV1[actionId].parse({ discussionId: page.discussionId, nextBeforeSeq: page.nextBeforeSeq, comments });
     }
     const { cloudDestination: _destination, ...target } = ArtifactActionInputSchemasV1[actionId].parse(args.input);
-    let payload: unknown;
-    if ('comment' in target) {
-      let comment = target.comment;
-      // A plain reply is sealed for the link's Discussion by the host that holds its key.
-      if (comment.content.t === 'plain' && params.openReviewDiscussion) {
-        const { discussionId } = await readOwnerReview({ artifactId: target.artifactId, shareId: target.shareId, limit: 1 }, signal);
-        const discussion = discussionId ? await params.openReviewDiscussion(discussionId, signal) : null;
-        const content = await discussion?.seal(comment.content.v);
-        throwIfAborted(signal);
-        if (!content) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-        if (content.t === 'encrypted') comment = { ...comment, content };
-      }
-      payload = await params.reply({ ...target, comment }, signal);
-    } else {
-      payload = await params.moderate(target, signal);
-    }
+    const payload = 'comment' in target ? await replyToOwnerReview(target, signal) : await params.moderate(target, signal);
     throwIfAborted(signal);
     return ArtifactActionOutputSchemasV1[actionId].parse(payload);
   };
@@ -313,7 +354,6 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   }>>) => Promise<T>;
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   randomBytes: (length: number) => Uint8Array;
-  resolveOwnerContentPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
   resolveOwnerSealRecipient?: (signal?: AbortSignal) => Promise<AdmittedAccountSealRecipient>;
   /** An answering host may already hold this exact fragment in its current share view. */
   resolveReviewLinkMaterial?: (link: Readonly<{ artifactId: string; shareId: string }>, signal?: AbortSignal) =>
@@ -329,11 +369,12 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   const review = createArtifactPublicLinkOwnerReviewActionsV1({
     openReviewDiscussion: params.openReviewDiscussion,
     openOwnerEmails: params.openOwnerEmails,
-    read: async ({ artifactId, shareId, beforeSeq, limit, messageSeq }, signal) => {
+    read: async ({ artifactId, shareId, beforeSeq, limit, messageSeq, localId }, signal) => {
       const query = new URLSearchParams({ artifactId,
         ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
         ...(messageSeq === undefined ? {} : { messageSeq: String(messageSeq) }),
-        ...(limit === undefined ? {} : { limit: String(limit) }) });
+        ...(limit === undefined ? {} : { limit: String(limit) }),
+        ...(localId === undefined ? {} : { localId }) });
       return PublicShareReviewOwnerCommentsV1Schema.parse(await params.request({ method: 'GET', path: `${reviewPath(shareId)}?${query}`, signal }));
     },
     reply: ({ artifactId, shareId, comment }, signal) => params.request({ method: 'POST', path: reviewPath(shareId), body: { artifactId, comment }, signal }),
@@ -347,15 +388,39 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw Object.assign(new Error('cloud_link_destination_unavailable'), { code: 'cloud_link_destination_unavailable' });
     }
     const audience = 'audience' in input ? input.audience ?? 'anonymous' : 'anonymous';
+    if ('additionalPreviewArtifactIds' in input && input.additionalPreviewArtifactIds) {
+      const artifactIds = [input.artifactId, ...input.additionalPreviewArtifactIds];
+      const { publicShares } = await readArtifactPublicLinksV1({ ...params, artifactIds, signal: args.signal });
+      const byArtifact = new Map(publicShares.map(share => [share.subject.id, share]));
+      const now = Date.now();
+      const active: typeof publicShares = [];
+      const expired: typeof publicShares = [];
+      for (const artifactId of artifactIds) {
+        const share = byArtifact.get(artifactId);
+        if (share) (isStoredContentPublicShareActiveV1(share, now) ? active : expired).push(share);
+      }
+      for (const share of [...active, ...expired]) {
+        const artifactId = share.subject.id;
+        const preview = await params.read(artifactId, args.signal, 'headers');
+        args.signal?.throwIfAborted();
+        if (!preview || preview.artifactId !== artifactId || preview.access !== 'owner'
+          || preview.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
+        const publishedVersion = readHomeDesignPreviewPublishedVersionV1(preview);
+        const listed = isStoredContentPublicShareActiveV1(share, now)
+          ? [share, ...active.filter(row => row.id !== share.id)]
+          : [share];
+        return { publicShares: listed, ...projectArtifactPublicLinkListFactsV1(preview), ...(publishedVersion ? { publishedVersion } : {}) };
+      }
+      return { publicShares: [] };
+    }
     const projection = args.actionId === 'artifact.public_link.create'
-      || (args.actionId === 'artifact.public_link.update' && ('convertLegacyWorkflow' in input || 'refreshContent' in input))
+      || (args.actionId === 'artifact.public_link.update' && 'refreshContent' in input)
       ? 'body' : 'headers';
     const resource = await params.read(input.artifactId, args.signal, projection);
     args.signal?.throwIfAborted();
     if (!resource || resource.artifactId !== input.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     if (resource.access !== 'owner') throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
-    const publishedVersion = audience === 'anonymous' && resource.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && resource.revision
-      ? { kind: 'home' as const, revision: resource.revision } : undefined;
+    const publishedVersion = audience === 'anonymous' ? readHomeDesignPreviewPublishedVersionV1(resource) : undefined;
     // Existing publications must remain revocable even if the current kind no longer admits new links.
     if (args.actionId === 'artifact.public_link.create' && !getArtifactUseTargetV1(resource, audience).publicLinkAllowed) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
@@ -367,19 +432,12 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       });
     }
     const workflowSource = audience === 'anonymous' && isWorkflowPublicLinkSourceV1(resource);
-    const readLegacyWorkflowLink = async () => {
-      const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
-      return links.publicShares[0];
-    };
-    const resolveLegacyMaterial = (legacy: { id: string; keyDerivation: string }) => legacy.keyDerivation === 'fragment_v1'
-      ? params.resolveReviewLinkMaterial?.({ artifactId: input.artifactId, shareId: legacy.id }, args.signal) : undefined;
     const requireWorkflowWriter = () => {
       if (!workflowSource) throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
       if (!params.writeWorkflowPublicCopy) throw Object.assign(new Error('action_unavailable'), { code: 'action_unavailable' });
       return params.writeWorkflowPublicCopy;
     };
     const update = args.actionId === 'artifact.public_link.update' ? ArtifactActionInputSchemasV1[args.actionId].parse(input) : undefined;
-    const convertLegacy = update && 'convertLegacyWorkflow' in update ? update : undefined;
     const readWorkflowPublication = async () => {
       const identity = workflowPublicLinkCopyIdentityV1(resource);
       const copy = await params.read(identity.artifactId, args.signal, projection);
@@ -392,26 +450,17 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     if (args.actionId === 'artifact.public_link.list') {
       if (workflowSource) {
         const { copy } = await readWorkflowPublication();
-        const [copyLinks, legacy] = await Promise.all([
-          copy ? readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal }) : null,
-          readLegacyWorkflowLink(),
-        ]);
-        const publicShares = copyLinks?.publicShares ?? [];
-        if (!legacy) return { publicShares };
-        const material = publicShares.length === 0 && params.writeWorkflowPublicCopy && await resolveLegacyMaterial(legacy);
-        return { publicShares: [...publicShares, legacy], legacyWorkflowLink: { shareId: legacy.id, canConvert: Boolean(material) } };
+        return copy ? await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal })
+          : { publicShares: [] };
       }
       const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
-      const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
-      const frozen = readDesignPreviewFrozenV1(resource.header);
       return {
         ...links,
-        ...(unsplashPhotoDelivery === undefined ? {} : { unsplashPhotoDelivery }),
-        ...(frozen ? { frozen } : {}),
+        ...projectArtifactPublicLinkListFactsV1(resource),
         ...(links.publicShares.length > 0 && publishedVersion ? { publishedVersion } : {}),
       };
     }
-    if (update && !('convertLegacyWorkflow' in update)) {
+    if (update) {
       if ('refreshContent' in update) {
         const write = requireWorkflowWriter();
         const { identity, copy } = await readWorkflowPublication();
@@ -450,27 +499,16 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         : `/v1/public-shares/${encodeURIComponent(revoke.shareId)}`, signal: args.signal });
       return { artifactId: input.artifactId, shareId: revoke.shareId, revoked: true };
     }
-    const create = ArtifactActionInputSchemasV1['artifact.public_link.create'].parse(convertLegacy ? { artifactId: input.artifactId } : input);
+    const create = ArtifactActionInputSchemasV1['artifact.public_link.create'].parse(input);
+    if (create.designSourceArtifactId !== undefined && resource.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+      throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
+    }
+    const sourceArtifactId = workflowSource ? resource.artifactId : create.designSourceArtifactId;
     let publication = resource;
     let pendingCopy: WorkflowPublicLinkCopyWriteV1 | undefined;
-    let previousWorkflowLink: { artifactId: string; shareId: string; preserveBearer?: true } | undefined;
-    let retainedMaterial: Pick<ArtifactPublicLinkIssuedV1, 'lookupId' | 'secret'> | null | undefined;
-    if (workflowSource || convertLegacy) {
+    if (workflowSource) {
       const write = requireWorkflowWriter();
-      const legacy = await readLegacyWorkflowLink();
-      if (convertLegacy) {
-        if (legacy?.id !== convertLegacy.shareId) throw Object.assign(new Error('public_share_not_found'), { code: 'public_share_not_found' });
-        retainedMaterial = await resolveLegacyMaterial(legacy);
-        if (!retainedMaterial) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-      }
       const { identity, copy } = await readWorkflowPublication();
-      if (legacy) {
-        const copyLinks = !convertLegacy && copy
-          ? await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal }) : null;
-        if (!copyLinks?.publicShares.length) {
-          previousWorkflowLink = { artifactId: input.artifactId, shareId: legacy.id, ...(convertLegacy ? { preserveBearer: true } : {}) };
-        }
-      }
       const writeInput = workflowPublicLinkCopyWriterInputV1(resource, identity, copy?.revision, args.signal);
       if (copy) pendingCopy = writeInput;
       else await write(writeInput);
@@ -482,10 +520,10 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     }
     const targetArtifactId = publication.artifactId;
     if ((publication.encryptionMode === 'e2ee') !== (publication.dataKey !== null)) throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-    const material = retainedMaterial ?? generateStoredContentPublicShareMaterialV1(params.randomBytes);
+    const material = generateStoredContentPublicShareMaterialV1(params.randomBytes);
     const encryptedDataKey = publication.dataKey === null ? undefined : sealPublicShareDataKeyV1({ dataKey: publication.dataKey, secret: material.secret, randomBytes: params.randomBytes });
     const { commentMode } = create;
-    const mayPrepareReview = !convertLegacy && audience === 'anonymous' && resource.encryptionMode === 'e2ee'
+    const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee'
       && hasReviewRecipient;
     const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: resource.header }, args.signal) : undefined;
     args.signal?.throwIfAborted();
@@ -495,8 +533,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         ...(create.preserveExisting ? { preserveExisting: true } : {}) })
         : StoredContentPublicShareCreateRequestV1Schema.parse({ subject: { kind: 'artifact', id: targetArtifactId },
         lookupId: material.lookupId, keyDerivation: 'fragment_v1',
-        ...(previousWorkflowLink ? { previousWorkflowLink }
-          : workflowSource ? { workflowSourceArtifactId: resource.artifactId } : {}),
+        ...(sourceArtifactId === undefined ? {} : { workflowSourceArtifactId: sourceArtifactId }),
         ...(workflowCopyMutation ? { workflowCopyMutation } : {}),
         ...(reviewKeys ? { reviewKeys } : {}),
         ...(mayPrepareReview && commentMode === undefined && defaultArtifactPublicShareCommentModeV1(resource.header?.kind) === 'open'
@@ -531,7 +568,6 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       });
     } else result = await publish();
     if (result.publicShare.subject.kind !== 'artifact' || result.publicShare.subject.id !== targetArtifactId || result.publicShare.keyDerivation !== 'fragment_v1') throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
-    if (previousWorkflowLink && result.publicShare.id !== previousWorkflowLink.shareId) throw Object.assign(new Error('public_share_subject_mismatch'), { code: 'public_share_subject_mismatch' });
     if (create.networkOff === true && result.publicShare.networkOff !== true) throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });
     if (audience === 'signed_in' && result.publicShare.audience !== 'signed_in') throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });
     // The server retained the current bearer; generated material was never published.
@@ -553,7 +589,6 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw deliveryUnavailable();
     }
     args.signal?.throwIfAborted();
-    if (convertLegacy) return ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse({ publicShare: result.publicShare });
     const frozen = audience === 'anonymous' ? readDesignPreviewFrozenV1(resource.header) : undefined;
     return ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse({ publicShare: result.publicShare, ...(publishedVersion ? { publishedVersion } : {}),
       ...(frozen ? { frozen } : {}), ...(params.onPublicLinkIssued ? {} : { url }) });

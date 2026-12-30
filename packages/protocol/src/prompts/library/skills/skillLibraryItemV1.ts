@@ -14,14 +14,20 @@ import { SkillTrustV1Schema } from './skillTrustV1.js';
 import { SkillCostV1Schema } from './skillCostV1.js';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../../../plugins/contributionIdentity.js';
 
+const PLUGIN_SKILL_ID_PREFIX = 'plugin:';
+
 /** Declaration identity survives occurrence replacement without colliding with personal Artifacts. */
 export function pluginSkillIdV1(identity: PluginContributionIdentityV1): string {
-  return `plugin:${buildQualifiedPluginContributionKey(identity)}`;
+  return `${PLUGIN_SKILL_ID_PREFIX}${buildQualifiedPluginContributionKey(identity)}`;
 }
 
 /** The declaration namespace remains host-owned after its source is retired. */
 export function isPluginSkillIdV1(skillId: string): boolean {
-  return skillId.startsWith('plugin:');
+  return skillId.startsWith(PLUGIN_SKILL_ID_PREFIX);
+}
+
+export function pluginSkillDeclarationKeyV1(skillId: string): string | null {
+  return isPluginSkillIdV1(skillId) ? skillId.slice(PLUGIN_SKILL_ID_PREFIX.length) : null;
 }
 
 export type SkillLibraryItemV1 = Readonly<{

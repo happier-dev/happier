@@ -1,4 +1,5 @@
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createProviderAccountUsageRecoveryReader, ProviderAccountUsageReadErrorV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import * as z from 'zod/mini';
@@ -184,7 +185,8 @@ async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
         hasProviderAccountUsageEncryptedContentPurposeV4(content));
       return snapshot;
     });
-  } catch {
+  } catch (error) {
+    if (classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
     throw new ConnectedServiceStoredContentUnavailableError(
       'provider_account_usage_snapshot',
       'stored_content_corrupt',
@@ -376,8 +378,9 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
 
   const storage = distinctRecordIds.size ? resolveCliAccountContentStorageContext({
     credentials: input.credentials, usage: 'identity', signal: input.signal, request: input.api.currentnessRequest,
-  }).catch(() => {
+  }).catch((error: unknown) => {
     input.signal?.throwIfAborted();
+    if (classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable) throw error;
     return undefined;
   }) : undefined;
   const recovery = createProviderAccountUsageRecoveryReader(async () => (await storage)?.readPredecessorHistory?.() ?? null);

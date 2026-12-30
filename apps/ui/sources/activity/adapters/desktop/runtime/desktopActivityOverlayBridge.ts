@@ -179,8 +179,8 @@ export async function moveDesktopActivityOverlay(move: DesktopActivityOverlayMov
     await invokeDesktopHost<void>('desktop_activity_overlay_move', move);
 }
 
-export async function showDesktopMainWindow(): Promise<void> {
-    await invokeDesktopHost<void>('desktop_show_main_window');
+export async function showDesktopMainWindow(options?: Readonly<{ userInitiated: true }>): Promise<void> {
+    await invokeDesktopHost<void>('desktop_show_main_window', options);
 }
 
 export async function emitDesktopActivityOverlayInteraction(payload: DesktopActivityOverlayInteractionPayload): Promise<void> {
@@ -213,11 +213,16 @@ export async function executeDesktopActivityOverlayInteractionWithResult(
     return result;
 }
 
+export type DesktopActivityOverlayWindowStateEvent = DesktopActivityOverlayWindowStatePayload | Readonly<{
+    availability: Partial<DesktopHostAvailability>;
+    displayPlacementChanged?: true;
+}>;
+
 export async function listenDesktopActivityOverlayWindowState(
-    handler: (payload: DesktopActivityOverlayWindowStatePayload) => void,
+    handler: (payload: DesktopActivityOverlayWindowStateEvent) => void,
 ): Promise<() => void> {
     await requireDesktopHostRole('activity');
-    return listenDesktopHostEvent<DesktopActivityOverlayWindowStatePayload>(DESKTOP_ACTIVITY_OVERLAY_EVENTS.state, handler);
+    return listenDesktopHostEvent<DesktopActivityOverlayWindowStateEvent>(DESKTOP_ACTIVITY_OVERLAY_EVENTS.state, handler);
 }
 
 export async function listenDesktopActivityOverlayInteraction(

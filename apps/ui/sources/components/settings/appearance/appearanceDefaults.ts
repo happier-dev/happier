@@ -19,6 +19,12 @@ const APPEARANCE_LOCAL_KEYS = [
     'uiSurfaceFinish',
     'uiSurfaceFinishOverrides',
     'uiMultiPanePanelsEnabled',
+    'navigationPresentation',
+    'paneArrangement',
+    'rightPanelPlacement',
+    'widgetFrameStyleHome',
+    'widgetFrameStyleBoard',
+    'widgetFrameStyleCompanion',
     'detailsPaneTabsBehavior',
     'settingsNavSidebarEnabled',
     'titleStripThemeToggleVisible',
@@ -51,6 +57,8 @@ const APPEARANCE_ACCOUNT_KEYS = [
     'contextGaugeStyle',
     'animatedNumbers',
     'alwaysShowContextSize',
+    'showChatCodeBlockWrapControls',
+    'wrapChatCodeBlocks',
 ] as const satisfies readonly WritableSettingsKey[];
 
 /** The defaults the page's Reset restores, taken from the canonical settings defaults. */

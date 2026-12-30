@@ -34,18 +34,24 @@ export const ManagedControllerWorkspaceCliReportOutputV1Schema = lazyZodSchema((
 export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   managedMachinePolicy: z.literal(true),
   machineId: z.optional(z.string().check(z.minLength(1))),
+  wakeMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
 
-/** Managed inventory invalidation from a committed change row. True means its authority must be reopened. */
-export function readManagedMachineInventoryChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): true | string | null {
+/**
+ * Managed inventory invalidation from a committed change row.
+ * True reopens the authority. False acknowledges a controller-only wake.
+ */
+export function readManagedMachineInventoryChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): boolean | string | null {
   if (change.kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1) return true;
   if (change.kind !== 'account') return null;
   if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
   const hint = change.hint;
   if (change.entityId === 'self' || hint === null || typeof hint !== 'object' || !('managedMachinePolicy' in hint)) return null;
-  return ManagedMachinePolicyChangeHintV1Schema.safeParse(hint).success ? change.entityId : true;
+  const parsed = ManagedMachinePolicyChangeHintV1Schema.safeParse(hint);
+  if (!parsed.success) return true;
+  return parsed.data.presetAcquisition === true ? false : change.entityId;
 }
 /** Reserved Home-to-installed-controller preparation; it never carries Project input. */
 export const MANAGED_FINITE_WAKE_RPC_METHOD = 'managed.wake.finite.v1';
@@ -81,9 +87,19 @@ export const ManagedPolicyCensusInputV1Schema = lazyZodSchema(() => z.strictObje
   target: z.optional(ManagedTargetRequesterV1Schema),
 }).check(z.refine(input => (!input.target || input.managedId !== undefined)
   && (!input.managedIds || !(input.managedId || input.target || input.includeNativeCredentialBindings)))));
+// Optional response projection so either side can be upgraded independently.
+export const MANAGED_PENDING_ACQUISITIONS_HEADER_V1 = 'x-happier-managed-pending-acquisitions';
+export const ManagedPendingAcquisitionWakeV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  managedId: z.string().check(z.minLength(1)),
+  controller: ManagedControllerV1Schema,
+  expectedIntentRevision: z.int().check(z.gte(0)),
+}));
+export type ManagedPendingAcquisitionWakeV1 = z.infer<typeof ManagedPendingAcquisitionWakeV1Schema>;
 export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObject({
   machines: z.array(ManagedMachineV1Schema), targets: z.array(ManagedWakeTargetV1Schema),
   presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
+  pendingAcquisitions: z.optional(z.array(ManagedPendingAcquisitionWakeV1Schema)),
   targetAdmitted: z.optional(z.boolean()),
   /** Home has proven a requester-bound, distinct retained native resource at this admission. */
   targetRepositoryCacheSafe: z.optional(z.boolean()),

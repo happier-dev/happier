@@ -20,15 +20,18 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { requireAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
+import { AgentCliNotFoundError } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { logger } from '@/ui/logger';
 import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { launchBorrowedTerminalProcess, type TerminalSpawnProcess, type BorrowedTerminalProcessIdentity } from '@/terminal/host/borrowedTerminalProcess';
 import { finalizeSessionChildEnvironment } from '@/session/runtime/control/finalizeSessionChildEnvironment';
+import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { runAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
 import type { TerminalHostHandle, TerminalHostPreference } from '@happier-dev/agents';
 import type { PreparedTerminalHostOwner } from '@/plugins/runtime/context/terminalHost';
 import { SessionProviderCliAttachPrepareResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 
 const PROVIDER_ATTACH_STOP_GRACE_MS = 3_000;
@@ -50,6 +53,7 @@ export type HostProviderCliAttachRequest = Parameters<AttachSurface['attach']>[0
     onAttached(): Promise<void>;
     /** Captured original Session incarnation, not a caller-selected identity. */
     nativeLaunchAuthority?: HostAgentNativeLaunchAuthority;
+    readSessionLaunchEnvironment?(keys: readonly string[]): Readonly<Record<string, string>>;
     /** Original Session placement, not authored native-presentation metadata. */
     workingDirectory?: string;
     /** Strict controller observation owns custody; ordinary AttachSurface never publishes it. */
@@ -91,8 +95,8 @@ export type HostProviderCliAttachPreparation =
         invocation: ReturnType<typeof resolveWindowsCommandInvocation>;
         childEnv: NodeJS.ProcessEnv;
         managedServiceAccess: ProviderCliAttachManagedServiceAccess | undefined;
-        /** The sign-in issued for the Session's own server, never one from this process. Only named variables reach a program of another user. */
-        credentialEnvironmentKeys: readonly string[];
+        /** Declared Session settings and exact managed-service destinations allowed across launch placement. */
+        launchEnvironmentKeys: readonly string[];
     }> }>;
 
 export function isHostProviderCliAttachSurface(surface: unknown): surface is HostProviderCliAttachSurface {
@@ -250,6 +254,22 @@ async function resolveTargetWithFallback<TTarget extends object>(params: Readonl
     });
 }
 
+async function settleProviderAttachCleanup(
+    sessionId: string,
+    step: string,
+    cleanup: () => void | Promise<void>,
+): Promise<void> {
+    try {
+        await cleanup();
+    } catch {
+        try {
+            logger.infoFile('[provider-attach] Native attach cleanup failed', {
+                error: 'provider_attach_cleanup_failed', sessionId, step,
+            });
+        } catch { /* Diagnostics cannot replace the attach outcome. */ }
+    }
+}
+
 export function createProviderCliAttachSurface<TTarget extends object>(params: Readonly<{
     agentId: CatalogAgentLookupId;
     resolveTarget: ProviderCliAttachTargetResolver<TTarget>;
@@ -259,6 +279,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
         host: ProviderCliAttachHostFacts,
     ) => AgentProviderCliAttachReachabilityV1 | null;
     cliVersionArgs?: readonly string[];
+    nonSecretLaunchEnvironmentKeys?: readonly string[];
     resolveCliVersion?: (input: Readonly<{
         launch: ProviderCliAttachLaunch;
         args: readonly string[];
@@ -375,10 +396,19 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                         safeMessage: 'Provider attach reachability is unavailable.',
                     };
                 }
-                const reachability = resolveReachability(
-                    target.value,
-                    await resolveHostFacts(params.env ?? sessionProcessEnvironment()),
-                );
+                let hostFacts: ProviderCliAttachHostFacts;
+                try {
+                    hostFacts = await resolveHostFacts(params.env ?? sessionProcessEnvironment());
+                } catch (error) {
+                    const missingProgram = error instanceof AgentCliNotFoundError
+                        || (isPluginError(error) && (
+                            error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+                            || error.code === 'plugin_exec_system_tool_unavailable'
+                        ));
+                    if (!missingProgram) throw error;
+                    return { available: false, reasonCode: 'agent_unavailable', safeMessage: error.message };
+                }
+                const reachability = resolveReachability(target.value, hostFacts);
                 if (!reachability) {
                     return {
                         available: false,
@@ -464,8 +494,11 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     message: 'Provider attach managed-service access is unavailable.',
                 };
             }
+            const sessionEnvironment = params.nonSecretLaunchEnvironmentKeys
+                ? request.readSessionLaunchEnvironment?.(params.nonSecretLaunchEnvironmentKeys) ?? {}
+                : {};
             const childEnv = finalizeSessionChildEnvironment({
-                environment: env,
+                environment: mergeProcessEnv({ baseEnv: env, explicitEnv: sessionEnvironment }),
                 stackProcessKind: null,
             });
             const credentialEnvironmentKey =
@@ -503,8 +536,12 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 return { ok: false, code: 'attach_failed', message: 'Provider attach managed-service access is unavailable.' };
             }
             return { ok: true, value: { invocation, childEnv, managedServiceAccess,
-                credentialEnvironmentKeys: managedServiceAccess
-                    ? credentialEnvironmentDestinations.filter(key => childEnv[key] !== undefined) : [] } };
+                launchEnvironmentKeys: [
+                    ...Object.keys(sessionEnvironment).filter(key => Object.hasOwn(childEnv, key)),
+                    ...(managedServiceAccess
+                        ? credentialEnvironmentDestinations.filter(key => childEnv[key] !== undefined) : []),
+                ],
+            } };
     };
     const attach = async (request: Parameters<AttachSurface['attach']>[0] | HostProviderCliAttachRequest): Promise<Awaited<ReturnType<AttachSurface['attach']>>> => {
             const { metadata, sessionId, signal } = request;
@@ -523,12 +560,12 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 throw error;
             }
             if (!prepared.ok) return prepared;
-            const { invocation, childEnv, managedServiceAccess, credentialEnvironmentKeys } = prepared.value;
+            const { invocation, childEnv, managedServiceAccess, launchEnvironmentKeys } = prepared.value;
             const cwd = workingDirectory ?? hostPresentation?.workingDirectory ?? process.cwd();
             if (streamPresentation) childEnv.TERM ??= 'xterm-256color';
             const nativeLaunch = nativeLaunchAuthority
                 ? await nativeLaunchAuthority.authorize({ command: invocation.command, args: [...invocation.args],
-                    cwd, launchEnvironmentKeys: credentialEnvironmentKeys, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
+                    cwd, launchEnvironmentKeys, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
                 : undefined;
             if (streamPresentation) {
                 if (!nativeLaunch || !onAttached) throw new Error('Provider presentation requires the Session launch owner');
@@ -541,12 +578,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     });
                     return { ok: true, value: { exitCode } };
                 } finally {
-                    try { await nativeLaunch.release(); }
-                    catch {
-                        try { logger.infoFile('[provider-attach] Native presentation launch cleanup failed', {
-                            error: 'provider_attach_cleanup_failed', sessionId,
-                        }); } catch { /* Preserve the presentation outcome. */ }
-                    }
+                    await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
                 }
             }
             if (hostPresentation) {
@@ -610,10 +642,15 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 } finally {
                     // Cancel pending receipt/lifecycle work before awaiting exact disposal.
                     localAbort.abort();
-                    if (created) await hostPresentation.owner.dispose(created.handle, physicallyRetired
-                        ? { kind: 'preserve_host', reason: 'runtime_recovery' }
-                        : { kind: 'destroy_owned_host', reason: 'session_closed' });
-                    if (!nativeCustodyTransferred) await nativeLaunch?.release();
+                    if (created) {
+                        const { handle } = created;
+                        await settleProviderAttachCleanup(sessionId, 'dispose_host', () => hostPresentation.owner.dispose(handle,
+                            physicallyRetired ? { kind: 'preserve_host', reason: 'runtime_recovery' }
+                                : { kind: 'destroy_owned_host', reason: 'session_closed' }));
+                    }
+                    if (!nativeCustodyTransferred && nativeLaunch) {
+                        await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
+                    }
                 }
             }
             let child: Awaited<ReturnType<typeof launchBorrowedTerminalProcess>>;
@@ -637,7 +674,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     ...(signal ? { signal } : {}),
                 });
             } catch {
-                await nativeLaunch?.release();
+                if (nativeLaunch) await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
                 return signal?.aborted
                     ? { ok: true, value: { exitCode: 0 } }
                     : { ok: false, code: 'attach_failed', message: 'Provider native attach startup failed.' };
@@ -660,7 +697,10 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     }
                     signal?.removeEventListener('abort', stop);
                     void Promise.resolve(startupPublication).then(async () => {
-                        if (clientAdmitted && child.launcherIdentity) await terminalClient?.onExited(child.launcherIdentity);
+                        const { launcherIdentity } = child;
+                        if (clientAdmitted && launcherIdentity && terminalClient) {
+                            await settleProviderAttachCleanup(sessionId, 'publish_detach', () => terminalClient.onExited(launcherIdentity));
+                        }
                         resolve(code);
                     }).catch(reject);
                 };
@@ -709,13 +749,15 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 if (signal?.aborted) stop();
             }); physicallySettled = true; }
             catch (error) {
-                await child.terminate();
-                physicallySettled = true;
+                await settleProviderAttachCleanup(sessionId, 'terminate_launcher', async () => {
+                    await child.terminate();
+                    physicallySettled = true;
+                });
                 throw error;
             } finally {
                 // An ambiguous physical stop must retain the exact native
                 // launch's material rather than pretending retirement.
-                if (physicallySettled) await nativeLaunch?.release();
+                if (physicallySettled && nativeLaunch) await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
             }
             return startupFailed
                 ? { ok: false, code: 'attach_failed', message: 'Managed provider attach startup failed.' }

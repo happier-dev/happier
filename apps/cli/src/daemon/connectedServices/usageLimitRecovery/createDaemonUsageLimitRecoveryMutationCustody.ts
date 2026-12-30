@@ -1,5 +1,9 @@
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { randomUUID } from 'node:crypto';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveSessionOwningMachineId } from '@/session/services/resolveSessionOwningMachine';
+import { persistSessionStopHold } from '@/session/services/sessionExplicitStopIntent';
 
 import type {
   DaemonSessionClientDurableMutationOutbox,
@@ -11,12 +15,16 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { sealSessionMessageContent, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
+import { fingerprintGoalConditionFields } from '@/agent/runtime/registry/pluginMetadataDurability';
+import { rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { logger } from '@/ui/logger';
 import { persistUsageLimitRecoveryFieldDurably } from '@/session/usageLimitRecoveryControls/persistUsageLimitRecoveryFieldDurably';
 import {
   createTranscriptMessageAppendMutation,
+  type DaemonSessionStopHoldMutation,
   type DaemonUsageLimitRecoveryFieldMutation,
   type DaemonWorkStateFieldMutation,
+  type DaemonWorkStateWriteResult,
 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -34,7 +42,11 @@ export class DaemonSessionMutationAdmissionError extends Error {
   }
 }
 
+type StagedTranscriptMessage = Readonly<{ persisted: true; delivered: boolean } | { skipped: true }>;
+
 export type DaemonSessionMutationCustody = Readonly<{
+  stageStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
+  flushStopHold(sessionId: string): Promise<boolean>;
   stage(input: Readonly<{
     mutation: DaemonUsageLimitRecoveryFieldMutation;
     rawSession: RawSessionRecord;
@@ -43,13 +55,14 @@ export type DaemonSessionMutationCustody = Readonly<{
     mutation: DaemonWorkStateFieldMutation;
     rawSession: RawSessionRecord;
     signal?: AbortSignal;
-  }>): Promise<void>;
+  }>): Promise<DaemonWorkStateWriteResult | void>;
   stageTranscriptEvent(input: Readonly<{
     sessionId: string;
     eventId: string;
     /** `null` adds no line and only updates the Session's usage-limit wait. */
     data: Readonly<Record<string, unknown>> | null;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
+    awaitUsageLimitDeliverySignal?: AbortSignal;
     observedAt?: number;
   }>): Promise<Readonly<{ persisted: true; delivered: boolean }>>;
   stageTranscriptMessage(input: Readonly<{
@@ -58,7 +71,7 @@ export type DaemonSessionMutationCustody = Readonly<{
     payload: Readonly<Record<string, unknown>>;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>>;
+  }>): Promise<StagedTranscriptMessage>;
   bindRecoveredJournals(sessionIds: readonly string[]): Promise<Readonly<{
     boundSessionIds: readonly string[];
     retainedSessionIds: readonly string[];
@@ -67,7 +80,7 @@ export type DaemonSessionMutationCustody = Readonly<{
 }>;
 
 type SessionCustody = {
-  rawSession: RawSessionRecord;
+  rawSession: RawSessionRecord | null;
   outbox: DaemonSessionClientDurableMutationOutbox;
 };
 
@@ -96,11 +109,11 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
 
   const resolveSessionCustody = async (
     sessionId: string,
-    rawSession: RawSessionRecord,
+    rawSession: RawSessionRecord | null,
   ): Promise<SessionCustody> => {
     const existing = sessions.get(sessionId);
     if (existing) {
-      existing.rawSession = rawSession;
+      if (rawSession) existing.rawSession = rawSession;
       return existing;
     }
 
@@ -108,30 +121,54 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     if (closed) throw new Error('daemon_session_mutation_custody_closed');
     const raced = sessions.get(sessionId);
     if (raced) {
-      raced.rawSession = rawSession;
+      if (rawSession) raced.rawSession = rawSession;
       return raced;
     }
 
     const custody = {} as SessionCustody;
     custody.rawSession = rawSession;
+    const resolveOwnerRow = () => (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({
+      reason: 'session-control', credentials: params.credentials, idOrPrefix: sessionId, exact: true,
+    });
+    const requireRawSession = async () => {
+      if (custody.rawSession) return custody.rawSession;
+      const resolved = await resolveOwnerRow();
+      if (!resolved.ok || resolved.sessionId !== sessionId) throw new DaemonSessionMutationAdmissionError('session_unavailable');
+      return (custody.rawSession = resolved.rawSession);
+    };
     custody.outbox = createDaemonSessionClientDurableMutationOutbox({
       token: params.credentials.token,
       sessionId,
       getSocket: () => null,
       requestReconnect: () => undefined,
+      stopHoldAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
+      deliverStopHold: async (mutation) => {
+        if (mutation.accountId !== readAccountIdFromToken(params.credentials.token)) return false;
+        const resolved = await resolveOwnerRow();
+        if (!resolved.ok) return resolved.code === 'session_not_found';
+        if (resolved.sessionId !== sessionId || readSessionAccessProjectionRoleV1(resolved.rawSession) !== 'owner'
+          || resolved.rawSession.ownerAccountId !== undefined && resolved.rawSession.ownerAccountId !== mutation.accountId) return true;
+        const owner = resolveSessionOwningMachineId({ credentials: params.credentials, rawSession: resolved.rawSession,
+          accountEncryptionMode: resolved.accountEncryptionCurrentness.mode });
+        if (!owner.ok) return false;
+        if (owner.machineId !== mutation.machineId) return true;
+        await persistSessionStopHold({ credentials: params.credentials, sessionId, rawSession: resolved.rawSession,
+          accountEncryptionCurrentness: resolved.accountEncryptionCurrentness }, mutation.hold);
+        return true;
+      },
       deliverUsageLimitRecovery: async (mutation) => {
         await updateSessionMetadataWithRetry({
           token: params.credentials.token,
           credentials: params.credentials,
           sessionId,
-          rawSession: custody.rawSession,
+          rawSession: await requireRawSession(),
           updater: (metadata) => applyDaemonUsageLimitRecoveryMutation(metadata, mutation),
         });
-        return true;
+        return { delivered: true, settlement: 'applied' as const };
       },
       deliverWorkState: async (mutation) => {
-        const rawSession = custody.rawSession;
-        const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+        const rawSession = await requireRawSession();
+        const mode = resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials: params.credentials });
         const transport = mode === 'e2ee'
           ? await (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({
             reason: 'session-control', credentials: params.credentials, idOrPrefix: sessionId, exact: true, session: rawSession,
@@ -139,6 +176,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           : null;
         if (transport && (!transport.ok || transport.mode !== 'e2ee')) throw new AccountEncryptionMaterialUnavailableError();
         let previous: Record<string, unknown> | undefined;
+        const goalEdit: { result?: DaemonWorkStateWriteResult } = {};
         const committed = await updateSessionMetadataWithRetry({
           token: params.credentials.token,
           credentials: params.credentials,
@@ -149,10 +187,21 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             // A CAS retry can observe a concurrent writer's effective Goal.
             // Only the final successful updater describes this transition.
             previous = metadata;
-            return writeSessionWorkStateV1ToMetadata(
-              metadata,
-              mutation.op.kind === 'clear' ? null : SessionStateWorkStateValueSchema.parse(mutation.op.value),
-            );
+            if (mutation.op.kind === 'clear') return writeSessionWorkStateV1ToMetadata(metadata, null);
+            const candidate = SessionStateWorkStateValueSchema.parse(mutation.op.value);
+            if (mutation.op.goalEdit) {
+              const settled = settleSessionGoalEditV1(metadata, mutation.op.goalEdit,
+                (current, edit) => rebaseSessionWorkStateGoalConditionsV1(candidate, current, { edit }));
+              goalEdit.result = settled.result;
+              return settled.metadata;
+            }
+            const current = readSessionWorkStateV1FromMetadata(metadata);
+            // The producer's condition snapshot is valid only while its base still matches.
+            // Retained journals without a base can publish native facts onto the current Goal.
+            const next = mutation.op.previousFingerprint === fingerprintGoalConditionFields(current)
+              ? candidate
+              : rebaseSessionWorkStateGoalConditionsV1(candidate, current);
+            return writeSessionWorkStateV1ToMetadata(metadata, next);
           },
         });
         if (previous && hasEffectiveSessionGoalChange(
@@ -169,11 +218,14 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             : sealSessionMessageContent({ mode: 'plain', ctx: null, payload });
           // The successful metadata write already admitted this Session material.
           // A second HTTP lookup must not lose the original before journal admission.
-          void enqueueTranscriptMessage(custody, { sessionId, localId: eventId, messageRole: 'event', content }).catch(error => {
+          void enqueueTranscriptMessage(custody, { rawSession, sessionId, localId: eventId, messageRole: 'event', content }).catch(error => {
             logger.debug('[Session Follow] Committed daemon Goal notice append unavailable', error);
           });
         }
-        return true;
+        if (!goalEdit.result) return true;
+        const projection: DaemonWorkStateWriteResult = goalEdit.result.ok
+          ? { ok: true, workState: readSessionWorkStateV1FromMetadata(committed.metadata) } : goalEdit.result;
+        return { delivered: true, settlement: { status: 'applied', committedProjection: projection, committedRevision: committed.version } };
       },
       deliverTranscriptMessage: async (mutation) => {
         const content = SessionStoredMessageContentSchema.parse(mutation.content);
@@ -192,14 +244,15 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
   };
 
   async function enqueueTranscriptMessage(custody: SessionCustody, input: Readonly<{
+    rawSession: RawSessionRecord;
     sessionId: string;
     localId: string;
     messageRole: 'user' | 'agent' | 'event';
     content: SessionStoredMessageContent;
     observedAt?: number;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
-    if (isSessionTranscriptKeptOutsideHomeV1(custody.rawSession.currentStorageState, custody.rawSession.externalLinkedRuntimeBound)) {
-      return { persisted: true, delivered: true };
+  }>): Promise<StagedTranscriptMessage> {
+    if (isSessionTranscriptKeptOutsideHomeV1(input.rawSession.currentStorageState, input.rawSession.externalLinkedRuntimeBound)) {
+      return { skipped: true };
     }
     const result = await custody.outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
       sessionId: input.sessionId,
@@ -214,14 +267,15 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     return { persisted: true, delivered: result.delivered };
   }
 
-  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery }: Readonly<{
+  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }: Readonly<{
     sessionId: string;
     localId: string;
     payload: Readonly<Record<string, unknown>> | null;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
-  }>): Promise<Readonly<{ persisted: true; delivered: boolean }>> {
+    awaitUsageLimitDeliverySignal?: AbortSignal;
+  }>): Promise<StagedTranscriptMessage> {
       if (closed) throw new Error('daemon_session_mutation_custody_closed');
       const sessionId = rawSessionId.trim();
       const localId = rawLocalId.trim();
@@ -255,14 +309,30 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           sessionId,
           currentMetadata: {},
           nextMetadata: { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: usageLimitRecovery },
-          stageUsageLimitRecoveryMutation: (mutation) => custody.outbox.enqueueUsageLimitRecovery(mutation),
+          stageUsageLimitRecoveryMutation: (mutation) =>
+            custody.outbox.enqueueUsageLimitRecovery(mutation, awaitUsageLimitDeliverySignal),
         });
       }
       if (!content) return { persisted: true, delivered: true };
-      return await enqueueTranscriptMessage(custody, { sessionId, localId, messageRole, content, observedAt });
+      return await enqueueTranscriptMessage(custody, { rawSession: resolved.rawSession, sessionId, localId, messageRole, content, observedAt });
   }
 
+  const flushStopHold = async (sessionId: string): Promise<boolean> => {
+    const custody = sessions.get(sessionId);
+    if (!custody) return true;
+    await custody.outbox.awaitReady();
+    if (custody.outbox.hasPendingStopHold()) await custody.outbox.flush('connect');
+    return !custody.outbox.hasPendingStopHold();
+  };
+
   return {
+    async stageStopHold(mutation) {
+      if (mutation.accountId !== readAccountIdFromToken(params.credentials.token)) {
+        throw new DaemonSessionMutationAdmissionError('session_unavailable');
+      }
+      await (await resolveSessionCustody(mutation.sessionId, null)).outbox.enqueueStopHold(mutation);
+    },
+    flushStopHold,
     async stage({ mutation, rawSession }) {
       if (closed) throw new Error('daemon_usage_limit_recovery_custody_closed');
       const sessionId = mutation.sessionId.trim();
@@ -279,18 +349,20 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         throw new Error('daemon_work_state_session_mismatch');
       }
       retainedSessionIds.delete(sessionId);
-      await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal });
+      return await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal }) as DaemonWorkStateWriteResult | undefined;
     },
     stageTranscriptMessage,
-    async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery }) {
-      return await stageTranscriptMessage({
+    async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }) {
+      const result = await stageTranscriptMessage({
         sessionId,
         localId: eventId,
         messageRole: 'event',
         payload: data && { role: 'agent', content: { type: 'event', id: eventId.trim(), data } },
         observedAt,
         usageLimitRecovery,
+        awaitUsageLimitDeliverySignal,
       });
+      return 'skipped' in result ? { persisted: true, delivered: true } : result;
     },
     async bindRecoveredJournals(sessionIds) {
       if (closed) return { boundSessionIds: [], retainedSessionIds: [] };
@@ -320,11 +392,13 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             continue;
           }
           if (closed) break;
-          if (!resolved.ok || resolved.sessionId !== sessionId) continue;
+          if (!resolved.ok || resolved.sessionId !== sessionId || readSessionAccessProjectionRoleV1(resolved.rawSession) !== 'owner') continue;
           await resolveSessionCustody(sessionId, resolved.rawSession);
           retainedSessionIds.delete(sessionId);
           boundSessionIds.push(sessionId);
         }
+        // Reconnect prepares automatic recovery only after checking the local Stop journal.
+        await Promise.all([...sessions.keys()].map(flushStopHold));
         return {
           boundSessionIds,
           retainedSessionIds: [...retainedSessionIds].sort(),

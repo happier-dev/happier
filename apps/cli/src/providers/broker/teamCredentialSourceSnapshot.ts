@@ -1,4 +1,6 @@
+import type { ConnectedAccountMaterialCurrentness } from '@happier-dev/cli-common/connectedAccounts';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { projectConnectedAccountLendableMaterialV1, readConnectedAccountAccessOnlyExpiryMsV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
@@ -27,6 +29,7 @@ type ProviderConnectionSource = Extract<
   { kind: 'provider_connection' }
 >;
 type DirectMaterial = TeamCredentialDirectMaterialPayloadV1['material'];
+export type TeamCredentialSourceStatus = ConnectedAccountMaterialCurrentness;
 
 /**
  * Consumer-safe projection of one exact source snapshot. Mutable source facts
@@ -37,6 +40,7 @@ type DirectMaterial = TeamCredentialDirectMaterialPayloadV1['material'];
 export type TeamCredentialSourceCurrentness = Readonly<{
   sourceMember: TeamCredentialSourceMemberV1;
   sourceVersion: string;
+  readCurrentness(): Promise<TeamCredentialSourceStatus>;
   isCurrent(): Promise<boolean>;
 }>;
 
@@ -117,15 +121,37 @@ function isAccessTokenCurrent(
   return !declaration || (readConnectedAccountAccessOnlyExpiryMsV1(declaration, material.credential) ?? 0) > Date.now();
 }
 
-function safeCurrent(check: () => boolean | Promise<boolean>): Promise<boolean> {
-  try {
-    return Promise.resolve(check()).then(
-      (current) => current === true,
-      () => false,
-    );
-  } catch {
-    return Promise.resolve(false);
+function createSourceCurrentness(
+  sourceMember: TeamCredentialSourceMemberV1,
+  sourceVersion: string,
+  check: () => Promise<TeamCredentialSourceStatus>,
+): TeamCredentialSourceCurrentness {
+  async function readCurrentness(): Promise<TeamCredentialSourceStatus> {
+    try {
+      return await check();
+    } catch {
+      return 'unavailable';
+    }
   }
+  return Object.freeze({
+    sourceMember,
+    sourceVersion,
+    readCurrentness,
+    async isCurrent() {
+      return await readCurrentness() === 'current';
+    },
+  });
+}
+
+async function readConnectedAccountCurrentness(
+  snapshot: QualifiedConnectedAccountMaterialSnapshot,
+  material: ConnectedAccountDirectMaterial,
+  isPersistedSourceCurrent: () => boolean | Promise<boolean>,
+): Promise<TeamCredentialSourceStatus> {
+  if (!isAccessTokenCurrent(snapshot.accessOnlyExport, material) || !await isPersistedSourceCurrent()) {
+    return 'changed';
+  }
+  return await snapshot.readCurrentness();
 }
 
 export function createConnectedAccountTeamCredentialSourceSnapshot(input: Readonly<{
@@ -145,17 +171,8 @@ export function createConnectedAccountTeamCredentialSourceSnapshot(input: Readon
     member,
     material: input.material,
   });
-  const currentness = Object.freeze({
-    sourceMember: member,
-    sourceVersion,
-    async isCurrent() {
-      return await safeCurrent(async () => (
-        isAccessTokenCurrent(input.material.accessOnlyExport, material)
-        && await input.isPersistedSourceCurrent(input.source)
-        && await input.material.isCurrent()
-      ));
-    },
-  });
+  const currentness = createSourceCurrentness(member, sourceVersion, () =>
+    readConnectedAccountCurrentness(input.material, material, () => input.isPersistedSourceCurrent(input.source)));
   return Object.freeze({
     currentness,
     material,
@@ -187,22 +204,15 @@ export function createConnectedPoolMemberTeamCredentialSourceSnapshot(input: Rea
     member,
     material: input.material,
   });
-  const currentness = Object.freeze({
-    sourceMember: member,
-    sourceVersion: computeTeamCredentialPoolMemberSourceVersionV1({
-      connectedAccountSourceVersion: accountVersion,
-      poolIncarnation: input.source.poolIncarnation,
-      memberEnabled: input.memberEnabled,
-    }),
-    async isCurrent() {
-      if (!input.memberEnabled) return false;
-      return await safeCurrent(async () => (
-        isAccessTokenCurrent(input.material.accessOnlyExport, material)
-        && await input.isPersistedSourceCurrent(input.source)
-        && await input.material.isCurrent()
-      ));
-    },
+  const sourceVersion = computeTeamCredentialPoolMemberSourceVersionV1({
+    connectedAccountSourceVersion: accountVersion,
+    poolIncarnation: input.source.poolIncarnation,
+    memberEnabled: input.memberEnabled,
   });
+  const currentness = createSourceCurrentness(member, sourceVersion, async () =>
+    input.memberEnabled
+      ? await readConnectedAccountCurrentness(input.material, material, () => input.isPersistedSourceCurrent(input.source))
+      : 'changed');
   return Object.freeze({
     currentness,
     material,
@@ -243,7 +253,7 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
         input.expected.provider.identity.pluginId,
         input.expected.provider.identity.localId,
         String(input.expected.provider.definitionRevision),
-      ] : ['custom']),
+      ] : ['custom', createCanonicalJsonSigningInput(input.expected.custom)]),
       input.expected.endpointSetFingerprint,
       input.expected.grantFingerprint,
       input.expected.activationOccurrenceId ?? 'no-activation-occurrence',
@@ -251,31 +261,27 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
         endpoint.protocol, stableHeaders(endpoint.publicHeaders), endpoint.credentialTransport.id])),
     ],
   );
-  const currentness = Object.freeze({
+  const sourceVersion = computeTeamCredentialProviderCredentialSlotSourceVersionV1({
+    sourceAccountId: input.sourceAccountId,
     sourceMember: member,
-    sourceVersion: computeTeamCredentialProviderCredentialSlotSourceVersionV1({
-      sourceAccountId: input.sourceAccountId,
-      sourceMember: member,
-      providerConnectionRevision,
-      machineBinding: input.expected.machineId,
-      savedSecretFingerprint:
-        input.expected.credentialRef.reference.secretRecordFingerprint,
-      credentialTransport: 'api_key',
-    }),
-    async isCurrent() {
-      return await safeCurrent(async () => (
-        await input.isPersistedSourceCurrent(source)
-        && await input.isProviderSourceCurrent(input.expected)
-      ));
-    },
+    providerConnectionRevision,
+    machineBinding: input.expected.machineId,
+    savedSecretFingerprint:
+      input.expected.credentialRef.reference.secretRecordFingerprint,
+    credentialTransport: 'api_key',
   });
+  const currentness = createSourceCurrentness(member, sourceVersion, async () =>
+    await input.isPersistedSourceCurrent(source) && await input.isProviderSourceCurrent(input.expected)
+      ? 'current' : 'changed');
   return Object.freeze({
     currentness,
     material: Object.freeze({
       kind: 'provider_api_key',
       value: input.resolvedCredential.value,
       runtimeBinding: Object.freeze({
-        provider: input.expected.provider,
+        ...(input.expected.provider === null ? { provider: null, custom: input.expected.custom } : {
+          provider: input.expected.provider,
+        }),
         endpoints: input.expected.directEndpoints.map(endpoint => ({
           endpointTemplateId: endpoint.endpointTemplateId,
           normalizedUrl: endpoint.normalizedUrl,

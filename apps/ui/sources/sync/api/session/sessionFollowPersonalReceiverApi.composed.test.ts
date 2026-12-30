@@ -5,7 +5,7 @@ import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/
 import { SessionFollowObserveAccountSourceRoutesRequestV1Schema, SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createPlainSessionByIdResponseFixture, createLockedEncryptedSessionByIdResponseFixture,
-    createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+    createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -36,7 +36,7 @@ let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefine
 beforeEach(async () => { transportRequests.length = 0; await homes.reset(); installHomeGovernanceBoundaries(boundary); });
 afterEach(async () => { await standardCleanup(); await restored?.dispose(); restored = undefined; getStorage().setState(initial, true); });
 
-async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false, connected = false } = {}) {
+async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false, connected = false, lastViewedSessionSeq = 0 } = {}) {
     const serverUrl = 'https://follow-personal-reader.test';
     const serverId = await homes.addHome({ name: 'Receiver', serverUrl, accountId: 'alice', currentAccount: true });
     const source = createSessionFixture({ id: 'foreign-source', serverId, ownerAccountId: 'bob',
@@ -52,7 +52,10 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [rule] } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
     const response = locked ? await createLockedEncryptedSessionByIdResponseFixture(source) : createPlainSessionByIdResponseFixture(source);
-    homes.answer(serverId, `/v2/sessions/${source.id}`, { body: { session: { ...response.session, ownerAccountId: 'bob' } } });
+    const viewer = lastViewedSessionSeq > 0
+        ? createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq, unreadSince: 1 } })
+        : undefined;
+    homes.answer(serverId, `/v2/sessions/${source.id}`, { body: { session: { ...response.session, ownerAccountId: 'bob', viewer } } });
     const rows = Array.from({ length: source.seq }, (_, index) => SessionMessageV1Schema.parse({
         id: `original-${index + 1}`, localId: `original-local-${index + 1}`, seq: index + 1, createdAt: index + 10, messageRole: 'agent',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
@@ -136,6 +139,21 @@ it('reads three originals across consecutive transcript pages in one same-source
         } });
     expect(requests).toEqual([[first, first + 1, first + 2]]);
     expect(visited).toEqual([first, first + 1]);
+});
+
+it('visits the next unread message when the preceding match has been read', async () => {
+    const lastViewedSessionSeq = SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1;
+    const fixture = await prepare({ followOnlyLastMessage: true, lastViewedSessionSeq });
+    const rules = fixture.snapshot.rules.map(rule => ({ ...rule, inception: { createdAt: lastViewedSessionSeq + 9 } }));
+    const visited: number[] = [];
+    await visitSessionFollowPersonalReceiverOriginals({ ...fixture, snapshot: { ...fixture.snapshot, rules },
+        sourceSessionIds: [fixture.source.id], onOccurrence: async ({ original }) => {
+            if (!('sourceMessage' in original)) return true;
+            if (original.sourceMessage.seq <= lastViewedSessionSeq) return false;
+            visited.push(original.sourceMessage.seq);
+            return true;
+        } });
+    expect(visited).toEqual([lastViewedSessionSeq + 1]);
 });
 
 it('settles the already-read prefix when the following transcript page is unavailable', async () => {

@@ -29,6 +29,11 @@ vi.mock('expo-router', () => ({
     Redirect: (props: Record<string, unknown>) => React.createElement('Redirect', props),
 }));
 
+vi.mock('expo-router/build/react-navigation/native/index', async (original) => ({
+    ...await original<typeof import('expo-router/build/react-navigation/native/index')>(),
+    useRoute: () => ({ params: routeState.params }),
+}));
+
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => authState,
 }));

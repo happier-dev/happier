@@ -88,6 +88,12 @@ export const BUDGET = {
     /** Self-hosted woff2. Three latin variable faces = 121.8 KB. */
     fontKB: 130,
     /**
+     * Typefaces that belong to ONE page's pictures, in a `fonts` folder beside that page's media. Only that page's stylesheet names
+     * them and `font-display: swap` shows its words before they arrive, so they are not in fontKB or criticalPathKB, which stand for
+     * every page. Measured per page: /features/design has six faces for the posters on its canvas, 118 KB.
+     */
+    pageFontKB: 125,
+    /**
      * Bytes a cold, dark-theme, 390px-wide phone must download before the hero
      * is complete: HTML + JS + CSS + fonts + the hero backdrop's phone-width
      * AVIF. This is the number that decides whether the install command is ever
@@ -342,8 +348,13 @@ async function main() {
 
     // ---- fonts ------------------------------------------------------------
     const fonts = sized.filter((s) => /\.(woff2?|ttf|otf)$/i.test(s.rel));
-    const fontBytes = fonts.reduce((a, s) => a + s.bytes, 0);
+    const pageFolder = (rel) => rel.match(/^r11\/media\/([^/]+)\/fonts\//)?.[1];
+    const fontBytes = fonts.filter((s) => !pageFolder(s.rel)).reduce((a, s) => a + s.bytes, 0);
     assert(kb(fontBytes) <= BUDGET.fontKB, 'Self-hosted fonts', fmt(kb(fontBytes)).replace(' KB', ''), BUDGET.fontKB);
+    for (const page of new Set(fonts.map((s) => pageFolder(s.rel)).filter(Boolean))) {
+        const bytes = fonts.filter((s) => pageFolder(s.rel) === page).reduce((a, s) => a + s.bytes, 0);
+        assert(kb(bytes) <= BUDGET.pageFontKB, `Fonts of one page: ${page}`, fmt(kb(bytes)).replace(' KB', ''), BUDGET.pageFontKB);
+    }
     const ttf = fonts.filter((s) => /\.(ttf|otf)$/i.test(s.rel));
     if (ttf.length) failures.push(`  FAIL unhinted ${ttf.length} TTF/OTF font(s) shipped; woff2 only: ${ttf.map((t) => t.rel).join(', ')}`);
 

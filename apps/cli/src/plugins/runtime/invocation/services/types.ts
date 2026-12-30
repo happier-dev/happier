@@ -62,6 +62,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     hostEventAccountAudience?: import('./events').HostEventAccountAudience;
     /** Action admission result. Null means the Action has no attributed requester. */
     admittedRequesterAccountId?: string | null;
+    approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
     /** Local adopted-source lookup bound to the exact admitted Account and occurrence. */
     readCheckpointedSourceAutomation?: import('@happier-dev/plugin-sdk/events').EventsService['readCheckpointedSourceAutomation'];
     /** Account custody retained by the Session admission; never an SDK operand. */
@@ -141,6 +142,8 @@ export type PluginInvocationServicesSeed = Readonly<{
     reviewedParentByPress?: true;
     /** Exact parent operands a person confirmed while this invocation waited. */
     currentIntentParent?: PluginInvocationServicesSeed['reviewedParent'];
+    /** A saved Design Allow answers only the current Artifact update. */
+    scopedArtifactId?: string;
     /** The person who said yes to those operands, when the approval names one. */
     approvedBy?: Readonly<{ accountId: string }>;
     /** The handler admission owner's own-UI decision; host-private, never an SDK operand. */
@@ -248,7 +251,10 @@ export type PluginInvocationServiceBinding = Readonly<{
     connectedAccountsOwner?: import('./connectedAccounts').StablePluginConnectedAccountsOwner;
     /** Finite requester-selected materialization for the admitted HTTP purpose. */
     selectedHttpPurposeOwner?: Pick<import('./connectedAccounts').StablePluginConnectedAccountsOwner, 'materialize'>;
+    /** Host-selected tool resolution for this invocation. */
+    systemTools?: import('../../exec/privateContract').ExecSystemToolServiceV1;
     /** Host-private managed bootstrap output observer; not an SDK capability. */
+    execInvocationSignal?: AbortSignal;
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
     /** Host-private input of an admitted managed `stream` channel; not an SDK capability. */
     execChannelInput?: (process: Pick<import('@happier-dev/plugin-sdk/exec').PluginProcessHandle, 'write' | 'closeStdin'>) => () => void;
@@ -295,6 +301,8 @@ export type CreateAgentInvocationServices = (
         }>;
         /** Captured Run-native placement; Account/result ownership remains on the invocation seed. */
         nativeOperation?: import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunNativeOperation;
+        /** Native isolation context already admitted for a stopped Session control. */
+        sessionControlAgentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
         /** Captured host preparation; generic Exec stays nonactivating. */
         prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
         /** Captured host authority, rechecked by the physical Exec owner before launch. */
@@ -302,6 +310,8 @@ export type CreateAgentInvocationServices = (
         projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
         /** Told while the daemon holds this Run's launch for a person's answer about the Project's setup steps. */
         onProjectSetupQuestion?(open: boolean): void;
+        /** Admitted Run Preset for executable resolution on the installed Account's computer. */
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         /** Host-private exact managed launch; plugin code never receives this binding. */
         agentCliLaunch?: import('@/packagedRuntime/managedTools/agentCliLaunchSpec').BoundAgentCliLaunchSpec;
         providerBindingActive?: boolean;

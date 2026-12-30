@@ -33,6 +33,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     /** Failed reads of the contributing Machines, when the host intersects several catalogs. */
     catalogRetries?: readonly (() => void)[];
     disabled?: boolean;
+    canonicalReasoningEffort?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
     /** A host-owned choice ahead of the Agents (a background task's Auto). */
@@ -175,8 +176,6 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     latest.current.onChangeFields({
                         agentTarget: option.target,
                         ...authoredFields,
-                        ...(matches && sourceFields?.teamCredentialBindings === undefined
-                            && readTeamCredentialProviderModelSelection(values) ? { modelSelection: null } : {}),
                         ...(!matches && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
                             ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,
                                 { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) } : {}),
@@ -187,7 +186,13 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                 return {
                     closeOnSelectImmediate: false,
                     onSelectImmediate: () => {
-                        if (!fieldOption) return apply(readSelection());
+                        if (!fieldOption) {
+                            const selection = readSelection();
+                            const values = latest.current.values;
+                            const teamModel = readTeamCredentialProviderModelSelection(values);
+                            return apply(selection, teamModel?.agentTargetKey === option.id
+                                ? { modelSelection: values.modelSelection ?? null } : undefined);
+                        }
                         const target = latest.current.values.agentTarget;
                         if (target && buildBackendTargetKeyV2(target) === option.id) return;
                         apply(undefined);
@@ -206,6 +211,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         ...('connectedServices' in latest.current.values ? { connectedServices: latest.current.values.connectedServices } : {}),
                         selectedProfileId: latest.current.values.profileId,
                         runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
+                        canonicalReasoningEffort: latest.current.canonicalReasoningEffort,
                         settings, selection: readSelection(),
                     }} />,
                 };

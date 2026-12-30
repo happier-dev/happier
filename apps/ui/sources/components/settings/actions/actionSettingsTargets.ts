@@ -23,7 +23,6 @@ export {
 } from './actionSettingsToolExposure';
 export {
     getActionTargetApprovalRequired,
-    isActionSettingsApprovalAction,
     resolveActionSettingsApprovalSurface,
     setActionTargetApprovalRequired,
 } from './actionSettingsTargetApproval';

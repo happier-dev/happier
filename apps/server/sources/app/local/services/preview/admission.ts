@@ -34,7 +34,7 @@ async function forwardAdmission(input: Readonly<{
     };
     input.signal?.addEventListener('abort', cancel, { once: true });
     try {
-        const response = await eventRouter.forwardServerOwnedRpc({ targetUserId: input.admission.custodianAccountId,
+        const response = await eventRouter.forwardServerOwnedRpc({ scope: 'machine', targetUserId: input.admission.custodianAccountId,
             method: `${input.admission.machineId}:${method}`, callParams: input.request,
             // Retirement observes the Service's lifetime, not the Home's ordinary request
             // deadline. A timed-out observation would retire a still-current preview.

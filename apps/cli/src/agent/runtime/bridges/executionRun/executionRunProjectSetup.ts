@@ -1,4 +1,6 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { classifyWorkflowDetachedRunFailure, isWorkflowAgentFailureTerminal } from '@/daemon/workflows/stepExecution';
 import { readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ActionOperationDomainOwner, ActionOperationOwnerUpdate, ActionOperationScope, ActionOperationQueryScope } from '@/daemon/actionOperations/actionOperationTypes';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -86,14 +88,21 @@ export function settleExecutionRunProjectSetup(setup: ExecutionRunProjectSetup |
 }
 
 /** Both local and Session-transport readers project the same controller facts. */
-export function projectExecutionRunSetupBase(run: Pick<ExecutionRunState, 'runId' | 'status' | 'startedAtMs' | 'finishedAtMs' | 'error'>,
+export function projectExecutionRunSetupBase(run: Pick<ExecutionRunState,
+  'runId' | 'status' | 'startedAtMs' | 'finishedAtMs' | 'error' | 'inputTurns' | 'originWorkflowRunId' | 'workflowOwnsRunFailure'>,
   scope: ActionOperationScope): Omit<ActionOperationSnapshotV1, 'revision'> {
   const state = run.status === 'running' ? 'running' : run.status === 'cancelled' ? 'cancelled'
     : run.status === 'succeeded' ? 'succeeded' : 'failed';
-  return { version: 1, operationId: run.runId, actionId: 'execution.run.start', state, scope,
+  // Keep the native entry when the parent can only interrupt or await recovery.
+  const turn = run.inputTurns?.current ?? run.inputTurns?.last;
+  const workflowReportsFailure = run.status === 'failed' && run.workflowOwnsRunFailure && turn?.state === 'failed'
+    && classifyWorkflowDetachedRunFailure(turn.error, run.error) === 'failed'
+    && isWorkflowAgentFailureTerminal((turn.error ?? run.error)?.code);
+  return { version: 1, operationId: run.runId, actionId: EXECUTION_RUN_START_ACTION_ID_V1, state, scope,
     title: 'Start execution run', createdAt: run.startedAtMs, startedAt: run.startedAtMs,
+    ...(workflowReportsFailure && run.originWorkflowRunId ? { originRunId: run.originWorkflowRunId } : {}),
     ...(state === 'running' ? {} : { settledAt: run.finishedAtMs ?? run.startedAtMs }),
-    ...(run.error ? { error: {
+    ...(state === 'failed' && run.error ? { error: {
       errorCode: run.error.code,
       error: run.error.message ?? run.error.code,
       ...(run.error.finiteCommandFailure ? { details: run.error.finiteCommandFailure } : {}),
@@ -165,9 +174,9 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
       return input.stop ? await input.stop(id).then(result => ({ kind: result.ok ? 'requested' as const : 'unsupported' as const }))
         : { kind: 'unsupported' };
     },
-    async refreshSetupReview(scope, id) {
+    async refreshSetupReview(scope, id, fresh) {
       const setup = read(scope, id);
-      if (setup && !('settled' in setup)) await setup.refresh();
+      if (setup && !('settled' in setup)) await setup.refresh(fresh);
     },
     async decideSetupReview(scope, id, workspace, phase, decision) {
       const setup = read(scope, id);
@@ -177,13 +186,15 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
         || target.serverId !== workspace.serverId || target.machineId !== workspace.machineId || target.workspaceRefId !== workspace.workspaceId
         || normalizeWorkspaceRootPathV1(target.cwd) !== normalizeWorkspaceRootPathV1(workspace.rootPath)
         || (target.purpose === 'teardown' ? 'teardown' : 'setup') !== phase) return null;
-      await setup.decide(decision);
+      if (decision) await setup.decide(decision);
       return await snapshot(setup);
     },
     async waitForTerminal(scope, id, signal, options) {
       while (true) {
         const current = await snapshot(read(scope, id));
-        if (!current || current.state !== 'running' && current.state !== 'accepted' || options?.includeSetupReview && current.setupReview) return current;
+        if (!current || (current.state !== 'running' && current.state !== 'accepted')
+          || (options?.includeSetupReview && current.setupReview)
+          || (options?.sinceRevision !== undefined && current.revision > options.sinceRevision)) return current;
         await input.waitForChange(id, signal);
       }
     },

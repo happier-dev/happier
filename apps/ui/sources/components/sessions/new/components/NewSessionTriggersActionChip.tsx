@@ -25,6 +25,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
+import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import type { NewSessionAutomationControls } from '../hooks/screenModel/useNewSessionAutomationCreation';
 import { NewSessionAutomationSentence } from './NewSessionAutomationSentence';
@@ -41,6 +44,7 @@ type InitialTriggersProps = Readonly<{
     serverId: string | null;
     /** Set ones stay listed, so the person can remove them for this computer. */
     thisSessionUnavailable?: boolean;
+    initialTriggerRunsOn?: ServerAccountScopeLifetime | null;
 }>;
 
 /** Draft-only consumer. Session birth is the sole trigger writer. */
@@ -52,7 +56,9 @@ export function createNewSessionTriggersActionChip(props: InitialTriggersProps):
         key: CHIP_KEY,
         controlId: 'automation',
         placement: getNewSessionTriggersActionChipPlacement({ chosen: triggers.length > 0 }),
-        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability, props.thisSessionUnavailable]),
+        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability,
+            Boolean(props.newSessionAutomation?.replaceTriggers), props.newSessionAutomation?.presetPlacement,
+            props.thisSessionUnavailable, props.initialTriggerRunsOn?.scope ?? props.initialTriggerRunsOn]),
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
             icon: <Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} />,
@@ -99,6 +105,7 @@ export function SessionAutomationDraftPopover(props: InitialTriggersProps & Read
                 titled={presentation !== 'sheet'}
                 {...(props.newSessionAutomation ? { newSession: props.newSessionAutomation } : {})}
                 thisSessionUnavailable={props.thisSessionUnavailable}
+                initialTriggerRunsOn={props.initialTriggerRunsOn}
                 onChooseWorkflow={props.allowWorkflowTarget
                     ? (workflowWhen) => setEditing({ workflowWhen }) : undefined}
                 onAddThisSession={(entry) => props.onInitialTriggersChange((current) => [...current, entry])}
@@ -130,6 +137,8 @@ function NewSessionTriggerEditor(props: InitialTriggersProps & Readonly<{
     workflowWhen: TriggerWhenValue;
 }>)): React.ReactElement {
     const { editing, original, when, workflowWhen } = props;
+    const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(original?.project ?? null);
+    const needsPlacement = props.initialTriggerRunsOn !== undefined;
     const activeScope = useActiveServerAccountScope();
     const libraryEnabled = props.serverId === null || (activeScope !== null
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.serverId));
@@ -150,7 +159,11 @@ function NewSessionTriggerEditor(props: InitialTriggersProps & Readonly<{
                 initialThenKind: 'runWorkflow',
                 submitLabel: t('workflows.triggers.composerSentence.add'),
             } : {})}
-            workflowOptions={options.workflowOptions} machineId={props.machineId} serverId={props.serverId}
+            workflowOptions={options.workflowOptions} machineId={needsPlacement ? project?.machineId : props.machineId} serverId={props.serverId}
+            hostComplete={!needsPlacement || project !== null}
+            setRows={needsPlacement ? <TriggerRunsOnRow testID="new-session-trigger-runs-on" target={project}
+                onChange={setProject} accountLifetime={props.initialTriggerRunsOn}
+                description={t('workflows.triggers.editor.runsOnAccountDescription')} /> : undefined}
             libraryWorkflowsAvailable={libraryEnabled} afterRows={libraryNotice}
             onSubmit={async (value, write) => {
                 if (!write.trigger || !write.target) return;
@@ -158,7 +171,9 @@ function NewSessionTriggerEditor(props: InitialTriggersProps & Readonly<{
                 const trigger = original?.trigger.kind === 'sessionLifecycle' && write.trigger.kind === 'sessionLifecycle'
                     && when?.kind === value.when.kind
                     ? { ...write.trigger, events: original.trigger.events, policy: original.trigger.policy } : write.trigger;
-                const entry = SessionInitialTriggerV1Schema.parse({ ...original, trigger, target: write.target, inputs: write.inputs });
+                const entry = SessionInitialTriggerV1Schema.parse({
+                    ...original, trigger, target: write.target, inputs: write.inputs, ...(project ? { project } : {}),
+                });
                 return props.onInitialTriggersChange((current) => workflowWhen ? [...current, entry]
                     : current.map((value, index) => index === editing ? entry : value));
             }}

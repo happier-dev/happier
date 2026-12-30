@@ -35,6 +35,22 @@ describe('commitStrategy', () => {
         expect(resolveCommitScopeForStrategy('git_staging')).toBeUndefined();
     });
 
+    it.each([' report.txt', 'report.txt ', ' '])('selects only the literal path %j', (path) => {
+        expect(resolveCommitScopeForStrategy('atomic', { selectedPaths: [path] })).toEqual({
+            kind: 'paths',
+            include: [path],
+        });
+    });
+
+    it('keeps an unusable explicit selection distinct from an empty selection', () => {
+        expect(resolveCommitScopeForStrategy('atomic', { selectedPaths: [''] })).toEqual({
+            kind: 'paths',
+            include: [],
+        });
+        expect(resolveCommitScopeForStrategy('atomic', { selectedPaths: [] })).toEqual({ kind: 'all-pending' });
+        expect(resolveCommitScopeForStrategy('atomic', { selectedPaths: [], requireSelection: true })).toBeUndefined();
+    });
+
     it('uses path-scoped atomic commits when virtual selection includes paths', () => {
         expect(
             resolveCommitScopeForStrategy('atomic', {

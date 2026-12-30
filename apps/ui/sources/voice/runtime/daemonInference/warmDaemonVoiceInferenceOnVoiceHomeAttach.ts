@@ -2,17 +2,19 @@ import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/proto
 import { VOICE_RUNTIME_WARM_DEFAULTS } from '@happier-dev/protocol/voice/runtimeConfig';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { voiceMachineRpc } from '@/voice/runtime/machine/voiceMachineCall';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveVoiceHomeDaemonMachineId } from '@/voice/persistence/voiceConversationSession';
 import {
     parseLocalVoiceSttSettings,
     parseLocalVoiceTtsSettings,
     resolveLocalVoiceAdapterSettings,
+    resolveLocalVoiceDaemonSttPackId,
 } from '@/voice/local/localVoiceSettings';
 import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokoroDaemonTtsPackId';
 import { captureDaemonVoiceModelCatalogObservation } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 import { createDaemonVoiceInferenceClientError } from './daemonVoiceInferenceErrors';
+
 import { resolveDaemonVoiceInferenceExecution, resolveLocalNeuralExecutionPolicy } from './daemonVoiceInferencePolicy';
 
 export type WarmDaemonVoiceInferenceOnVoiceHomeAttachDeps = Readonly<{
@@ -37,7 +39,7 @@ async function warmDaemonVoiceInferenceModels(
     const observation = captureDaemonVoiceModelCatalogObservation(machineId);
 
     const parsed = DaemonVoiceInferenceModelsWarmResponseSchema.safeParse(
-        await voiceMachineRpc({
+        await machineRpcWithServerScope({
             machineId,
             method: RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
             payload: { packIds },
@@ -60,47 +62,35 @@ async function warmDaemonVoiceInferenceModels(
     observation.observeModels(parsed.data.models);
 }
 
-async function resolveWarmPackIds(params: Readonly<{
-    settings: any;
-    sessionId?: string | null;
-}>): Promise<readonly string[]> {
-    const { config } = resolveLocalVoiceAdapterSettings(params.settings);
-    const packIds: string[] = [];
-
-    const tts = parseLocalVoiceTtsSettings(config?.tts);
-    const stt = parseLocalVoiceSttSettings(config?.stt);
-    const warmTts = tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon';
-    const warmStt = stt.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon';
-    if (!warmTts && !warmStt) return packIds;
-
-    await resolveDaemonVoiceInferenceExecution({
-        requestedExecution: 'daemon',
-        sessionId: params.sessionId ?? null,
-    });
-    if (warmTts) {
-        packIds.push(resolveKokoroDaemonTtsPackId(tts.localNeural.assetId));
-    }
-    if (warmStt) {
-        const packId = typeof stt.localNeural.assetId === 'string' ? stt.localNeural.assetId.trim() : '';
-        if (packId) packIds.push(packId);
-    }
-
-    return [...new Set(packIds)];
-}
-
 export async function warmDaemonVoiceInferenceOnVoiceHomeAttach(
     params: WarmDaemonVoiceInferenceOnVoiceHomeAttachParams,
 ): Promise<void> {
-    const warmModels = params.warmModels ?? warmDaemonVoiceInferenceModels;
-    const packIds = await resolveWarmPackIds({
-        settings: params.settings,
+    const { config } = resolveLocalVoiceAdapterSettings(params.settings);
+    const tts = parseLocalVoiceTtsSettings(config?.tts);
+    const stt = parseLocalVoiceSttSettings(config?.stt);
+    const speakingPackId = tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro'
+        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon'
+        ? resolveKokoroDaemonTtsPackId(tts.localNeural.assetId)
+        : null;
+    const recognizerPackId = stt.provider === 'local_neural'
+        && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon'
+        ? resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, stt.localNeural.language)
+        : null;
+    if (!speakingPackId && !recognizerPackId) return;
+
+    const daemonReady = resolveDaemonVoiceInferenceExecution({
+        requestedExecution: 'daemon',
         sessionId: params.sessionId ?? null,
     });
-    if (packIds.length === 0) {
-        return;
-    }
+    const warmModels = params.warmModels ?? warmDaemonVoiceInferenceModels;
+    const warmPack = async (packId: string) => {
+        await daemonReady;
+        await warmModels([packId], params.signal);
+    };
 
-    await warmModels(packIds, params.signal);
+    await Promise.all([
+        recognizerPackId ? warmPack(recognizerPackId) : undefined,
+        // Playback reports its own failure when it actually uses this model.
+        speakingPackId ? warmPack(speakingPackId).catch(() => {}) : undefined,
+    ]);
 }

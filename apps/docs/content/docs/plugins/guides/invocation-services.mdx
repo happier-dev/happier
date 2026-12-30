@@ -32,6 +32,14 @@ Use `context.ui` only for invocation-local presentation such as status and
 notifications. Interactions belong to `context.services.interactions`; neither
 service is a way to persist host state or bypass its lifecycle.
 
+## Use an MCP contribution from another plugin
+
+In unreleased 0.3 development builds, an Action can list and connect to a
+dynamic MCP server or call a discovery source registered by another installed
+plugin. Reference the contribution by `{ pluginId, localId }` and declare the
+required operations in the Action's `mcp` host-access request. An open client
+becomes stale when the registering plugin's runtime is retired.
+
 ## Use reviewed deployment source
 
 In unreleased 0.3 development builds, bind a daemon Action to the

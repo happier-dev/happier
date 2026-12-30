@@ -1,3 +1,7 @@
+import {
+    TeamDirectoryGroupPageV1Schema,
+    TeamDirectoryGroupsListInputV1Schema,
+} from "@happier-dev/protocol/teams";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -221,6 +225,63 @@ describe("Team directory routes", () => {
         });
         expect(removed.statusCode).toBe(200);
         expect(removed.json()).toEqual({ v: 1, outcome: "removed" });
+    });
+
+    it("replays directory Group cursors using the shared decoder's admission rule", async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const team = await db.team.create({ data: { name: "Group paging Team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const provider = await db.identityProviderInstance.create({
+            data: { ownerTeamId: team.id, kind: "workos_sso", displayName: "WorkOS", config: { v: 1, kind: "workos_sso" } },
+        });
+        const connection = await db.teamIdentityConnection.create({
+            data: { teamId: team.id, providerInstanceId: provider.id, externalReference: { v: 1 }, settings: { v: 1 } },
+        });
+        const source = await db.teamDirectorySource.create({
+            data: {
+                teamId: team.id,
+                kind: "workos_directory",
+                state: "active",
+                displayName: "Directory",
+                externalSourceKey: `workos:${crypto.randomUUID()}`,
+                bindingConfig: { v: 1, kind: "workos_directory", workosDirectoryId: "directory_paging" },
+                teamIdentityConnectionId: connection.id,
+            },
+        });
+        const localizedEscapedName = '群"\\'.repeat(85);
+        const names = ["A", `B${localizedEscapedName}`, `C${localizedEscapedName}`];
+        await db.teamDirectoryGroup.createMany({
+            data: names.toReversed().map((name) => ({
+                directorySourceId: source.id,
+                externalGroupId: name[0]!,
+                externalDisplayName: name,
+                state: "active",
+            })),
+        });
+        const baseUrl = `/v1/teams/${team.id}/directory-sources/${source.id}/groups?limit=1`;
+        const read = (cursor?: string) => app.inject({
+            method: "GET",
+            url: cursor ? `${baseUrl}&cursor=${encodeURIComponent(cursor)}` : baseUrl,
+            headers: { "x-test-user-id": owner.id },
+        });
+        const first = await read();
+        expect(first.statusCode).toBe(200);
+        const firstPage = TeamDirectoryGroupPageV1Schema.parse(first.json());
+        expect(firstPage.items.map((group) => group.displayName)).toEqual([names[0]]);
+        expect(firstPage.nextCursor).toBeTypeOf("string");
+        const second = await read(firstPage.nextCursor!);
+        expect(second.statusCode).toBe(200);
+        const secondPage = TeamDirectoryGroupPageV1Schema.parse(second.json());
+        expect(secondPage.items.map((group) => group.displayName)).toEqual([names[1]]);
+        const cursor = secondPage.nextCursor!;
+        expect(cursor).toBeTypeOf("string");
+        const next = await read(cursor);
+        expect(next.statusCode).toBe(200);
+        expect(next.json()).toMatchObject({ items: [{ displayName: names[2] }], nextCursor: null });
+        expect(TeamDirectoryGroupsListInputV1Schema.parse({ v: 1, teamId: team.id, sourceId: source.id, cursor }).cursor).toBe(cursor);
+        const replay = await read(cursor);
+        expect(replay.statusCode).toBe(next.statusCode);
+        expect(replay.json()).toEqual(next.json());
     });
 
     it("requires the exact credential to satisfy a restricted Team before a directory mutation", async () => {

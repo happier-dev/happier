@@ -1,4 +1,5 @@
-import type { SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionMetadataMutationFailureCodeV1, SessionMetadataOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { retainStoredFields } from '@happier-dev/protocol/json/retainStoredFields';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionSentSecretsV1, SessionSharedMetadataV1, SessionDisplayProjectionV1, SessionSharedDisplayV1, SessionOwnerDisplayV1, SessionSharedDisplayEnvelopeV1, SessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
 
@@ -80,6 +81,8 @@ export type SessionMetadataOwnerTupleMutationSnapshotV1<M, A> = Readonly<{
   metadataVersion: number;
   sharedMetadataCiphertext: string;
   ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1;
+  rawSharedMetadata?: unknown;
+  rawOwnerMetadata?: unknown;
   /** The owner envelope opened only with the Account's previous recovery key. */
   ownerMetadataEnvelopeRetired?: true;
   agentStateVersion: number;
@@ -97,6 +100,7 @@ export type SessionMetadataSharedEditorTupleMutationSnapshotV1<M> =
     metadataVersion: number;
     sharedMetadataCiphertext: string;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
+    rawSharedMetadata?: unknown;
     value: SessionMetadataSharedEditorTupleMutationValueV1<M>;
   }>;
 
@@ -138,9 +142,11 @@ export type SessionMetadataTupleMutationV1<M, A> =
     }>;
 
 export type SessionMetadataTupleMutationCryptoV1 = Readonly<{
+  sharedMetadataIsPlain?: () => boolean;
   encryptPayload: (payload: unknown) => Promise<string>;
   encodeOwnerMetadata: (
     ownerMetadata: SessionOwnerMetadataV1,
+    retainedOwnerMetadata?: SessionOwnerMetadataV1,
   ) => SessionOwnerMetadataEnvelopeV1
     | Promise<SessionOwnerMetadataEnvelopeV1>;
   /** Seal only the canonical projected value with the captured Session key/mode. */
@@ -193,6 +199,17 @@ export type SessionMetadataTupleMutationCommitResultV1<M, A> =
       result: 'conflict';
       currentSnapshot?: SessionMetadataTupleMutationSnapshotV1<M, A>;
     }>;
+
+export type SessionMetadataRetainedPlainWriteV1 = Readonly<{
+  knownOwnerEnvelopes?: Pick<SessionMetadataOwnerPatchV1, 'expectedOwnerMetadata' | 'ownerMetadata'>;
+}>;
+
+function isInvalidParametersRefusal(error: unknown): boolean {
+  const response = error instanceof Error ? readMetadataRecord(error.cause) : null;
+  const body = readMetadataRecord(response?.body);
+  return response?.status === 400 && body !== null
+    && Object.keys(body).length === 1 && body.error === 'Invalid parameters';
+}
 
 type TupleMutationError = Error & {
   code: SessionMetadataMutationFailureCodeV1;
@@ -247,6 +264,12 @@ function tupleValuesEqual(left: unknown, right: unknown): boolean {
   return leftKeys.every((key) =>
     Object.prototype.hasOwnProperty.call(rightRecord, key)
     && tupleValuesEqual(leftRecord[key], rightRecord[key]));
+}
+
+function readMetadataRecord(value: unknown): Readonly<Record<string, unknown>> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Readonly<Record<string, unknown>>
+    : null;
 }
 
 /** Produce display from this exact tuple transition, never from an adapter-owned summary. */
@@ -392,13 +415,19 @@ function tupleIsExactPreparedResult<M, A>(params: Readonly<{
     && prepared.mode === 'owner'
     && refreshed.mode === 'owner'
   ) {
+    const expectedOwner = prepared.ownerMetadataEnvelope;
+    const observedOwner = refreshed.ownerMetadataEnvelope;
+    // The read projects plaintext owner metadata. When the write carried
+    // retained fields, compare those too using the mutation snapshot.
+    const retainedPlain = expectedOwner.t === 'plain' && observedOwner.t === 'plain'
+      && !tupleValuesEqual(expectedOwner.v, prepared.value.ownerMetadata);
+    const observedOwnerEnvelope = retainedPlain
+      ? { t: 'plain', v: refreshed.rawOwnerMetadata ?? observedOwner.v }
+      : observedOwner;
     return refreshed.metadataVersion === source.metadataVersion + 1
       && refreshed.sharedMetadataCiphertext
         === prepared.sharedMetadataCiphertext
-      && tupleValuesEqual(
-        refreshed.ownerMetadataEnvelope,
-        prepared.ownerMetadataEnvelope,
-      )
+      && tupleValuesEqual(observedOwnerEnvelope, expectedOwner)
       && refreshed.agentStateVersion === source.agentStateVersion
         + (prepared.agentStateCiphertext === source.agentStateCiphertext ? 0 : 1)
       && refreshed.agentStateCiphertext
@@ -417,6 +446,8 @@ function tupleIsExactPreparedResult<M, A>(params: Readonly<{
 type PreparedOwnerMutation<M, A> = Readonly<{
   mode: 'owner';
   value: SessionMetadataOwnerTupleMutationValueV1<M, A>;
+  rawSharedMetadata?: unknown;
+  rawOwnerMetadata?: unknown;
   sharedMetadataCiphertext: string;
   ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1;
   agentStateCiphertext: string | null;
@@ -427,6 +458,7 @@ type PreparedOwnerMutation<M, A> = Readonly<{
 type PreparedSharedEditorMutation<M> = Readonly<{
   mode: 'shared_editor';
   value: SessionMetadataSharedEditorTupleMutationValueV1<M>;
+  rawSharedMetadata?: unknown;
   sharedMetadataCiphertext: string;
   displayProjectionV1: SessionDisplayProjectionV1 | null;
 }>;
@@ -580,6 +612,8 @@ function buildCommittedOwnerSnapshot<M, A>(params: Readonly<{
     ...(params.prepared.displayProjectionV1Availability
       ? { displayProjectionV1Availability: params.prepared.displayProjectionV1Availability } : {}),
     sharedMetadataCiphertext: params.prepared.sharedMetadataCiphertext,
+    rawSharedMetadata: params.prepared.rawSharedMetadata,
+    rawOwnerMetadata: params.prepared.rawOwnerMetadata,
     ownerMetadataEnvelope: params.prepared.ownerMetadataEnvelope,
     agentStateVersion: params.agentStateVersion,
     agentStateCiphertext: params.prepared.agentStateCiphertext,
@@ -598,6 +632,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   workspaceId?: string | null;
   botPausedAt?: number | null;
   sentSecrets?: SessionSentSecretsUpdateV1;
+  clearAgentState?: true;
 }>): Promise<
   | PreparedOwnerMutation<M, A>
   | PreparedSharedEditorMutation<M>
@@ -614,6 +649,10 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       'Legacy Session metadata mutation delegate is unavailable',
       'metadata_privacy_upgrade_required',
     );
+  }
+
+  if (params.clearAgentState && (current.mode !== 'owner' || !current.value.ownerMetadata || mutation.kind !== 'metadata')) {
+    throw createTupleMutationError('Clearing Agent state requires a full owner metadata update', 'metadata_privacy_upgrade_required');
   }
 
   // A layout-1 tuple has already been migrated; the explicit request is complete.
@@ -636,6 +675,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       throw createTupleMutationError('Session display production requires shared and owner encoders', 'metadata_privacy_upgrade_required');
     }
     return { mode: 'owner', value: current.value, displayProjectionV1,
+      rawSharedMetadata: current.rawSharedMetadata, rawOwnerMetadata: current.rawOwnerMetadata,
       displayProjectionV1Availability: { shared: true, owner: true },
       sharedMetadataCiphertext: current.sharedMetadataCiphertext,
       ownerMetadataEnvelope: current.ownerMetadataEnvelope, agentStateCiphertext: current.agentStateCiphertext };
@@ -649,11 +689,16 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     const { sharedMetadata, ownerMetadata } = current.value;
     // Details that name another Session are never sealed again for this one.
     if (ownerMetadata.sessionId !== undefined && ownerMetadata.sessionId !== mutation.sessionId) return null;
+    const { projectSessionMetadataRetentionSourceV1 } = await loadSessionMetadataSchemas();
+    const rawOwnerMetadata = retainStoredFields(
+      projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), ownerMetadata, ownerMetadata,
+    );
     return { mode: 'owner', value: current.value,
+      rawSharedMetadata: current.rawSharedMetadata, rawOwnerMetadata,
       displayProjectionV1: await prepareDisplayProjection({ current: { ...current, displayProjectionV1: null },
         sharedMetadata, ownerMetadata, sourceMetadataVersion: current.metadataVersion + 1, crypto }),
       sharedMetadataCiphertext: current.sharedMetadataCiphertext,
-      ownerMetadataEnvelope: await crypto.encodeOwnerMetadata(ownerMetadata),
+      ownerMetadataEnvelope: await crypto.encodeOwnerMetadata(ownerMetadata, rawOwnerMetadata === ownerMetadata ? undefined : rawOwnerMetadata),
       agentStateCiphertext: current.agentStateCiphertext };
   }
 
@@ -668,7 +713,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     if (tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
-    const { SessionSharedMetadataV1Schema } = await loadSessionMetadataSchemas();
+    const { SessionSharedMetadataV1Schema, projectSessionMetadataRetentionSourceV1 } = await loadSessionMetadataSchemas();
     const strictShared = SessionSharedMetadataV1Schema.safeParse(
       updatedMetadata,
     );
@@ -678,8 +723,12 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
         'metadata_privacy_upgrade_required',
       );
     }
+    const rawSharedMetadata = retainStoredFields(
+      projectSessionMetadataRetentionSourceV1('shared', current.rawSharedMetadata), current.value.sharedMetadata, strictShared.data,
+    );
     return {
       mode: 'shared_editor',
+      rawSharedMetadata,
       value: {
         metadata: strictShared.data as unknown as M,
         sharedMetadata: strictShared.data,
@@ -689,15 +738,17 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       displayProjectionV1: await prepareDisplayProjection({ current, sharedMetadata: strictShared.data,
         sourceMetadataVersion: current.metadataVersion + 1, crypto }),
       sharedMetadataCiphertext:
-        await crypto.encryptPayload(strictShared.data),
+        await crypto.encryptPayload(rawSharedMetadata),
     };
   }
 
+  const clearsAgentState = params.clearAgentState === true && current.agentStateCiphertext !== null;
   let updatedMetadata = current.value.metadata;
-  let updatedAgentState = current.value.agentState;
+  let updatedAgentState = clearsAgentState ? null : current.value.agentState;
   if (mutation.kind === 'metadata') {
     updatedMetadata = await applyMetadataUpdate(current.value.metadata, mutation.update, current.metadataVersion);
-    if (params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined && params.sentSecrets === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
+    if (!clearsAgentState && params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined
+      && params.sentSecrets === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
   } else {
@@ -712,8 +763,10 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     createSessionOwnerMetadataV1,
     projectSessionOwnerCompatibilityViewV1,
     projectSessionSharedMetadataV1,
+    projectSessionMetadataRetentionSourceV1,
     SessionSharedMetadataV1Schema,
   } = await loadSessionMetadataSchemas();
+  const sharedRetentionSource = projectSessionMetadataRetentionSourceV1('shared', current.rawSharedMetadata);
   let ownerMetadata = current.value.ownerMetadata;
   if (!ownerMetadata) {
     const { publicAgentState: previousPublicState, ...currentShared } = current.value.sharedMetadata;
@@ -730,12 +783,16 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       : { ...currentShared, ...(publicAgentState ? { publicAgentState } : {}) };
     const sharedChanged = !tupleValuesEqual(sharedMetadata, current.value.sharedMetadata);
     if (mutation.kind === 'metadata' && !sharedChanged) return null;
+    const rawSharedMetadata = sharedChanged
+      ? retainStoredFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata)
+      : current.rawSharedMetadata;
     return {
       mode: 'owner',
+      rawSharedMetadata,
       value: { metadata: sharedMetadata as unknown as M, sharedMetadata, ownerMetadata: null, agentState: updatedAgentState },
       displayProjectionV1: await prepareDisplayProjection({ current, sharedMetadata,
         sourceMetadataVersion: current.metadataVersion + 1, crypto }),
-      sharedMetadataCiphertext: sharedChanged ? await crypto.encryptPayload(sharedMetadata) : current.sharedMetadataCiphertext,
+      sharedMetadataCiphertext: sharedChanged ? await crypto.encryptPayload(rawSharedMetadata) : current.sharedMetadataCiphertext,
       ownerMetadataEnvelope: current.ownerMetadataEnvelope,
       agentStateCiphertext: mutation.kind === 'metadata' ? current.agentStateCiphertext : await crypto.encryptPayload(updatedAgentState),
     };
@@ -787,7 +844,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   // The view compared above carries view-only compatibility aliases that a field
   // producer never writes. A write is a change only when a persisted leaf changes.
   if (
-    mutation.kind === 'metadata'
+    mutation.kind === 'metadata' && !clearsAgentState
     && params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined
     && !ownerMetadataChanged
     && tupleValuesEqual(sharedMetadata, current.value.sharedMetadata)
@@ -800,11 +857,19 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   }) as unknown as M;
   const displayProjectionV1 = await prepareDisplayProjection({ current, sharedMetadata, ownerMetadata,
     sourceMetadataVersion: current.metadataVersion + 1, crypto });
+  const rawSharedMetadata = retainStoredFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata);
+  const nextOwnerMetadata = ownerMetadataChanged
+    ? retainStoredFields(
+      projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), current.value.ownerMetadata, ownerMetadata,
+    )
+    : ownerMetadata;
   const ownerMetadataEnvelope = ownerMetadataChanged
-    ? await crypto.encodeOwnerMetadata(ownerMetadata)
+    ? await crypto.encodeOwnerMetadata(ownerMetadata, nextOwnerMetadata === ownerMetadata ? undefined : nextOwnerMetadata)
     : current.ownerMetadataEnvelope;
   return {
     mode: 'owner',
+    rawSharedMetadata,
+    rawOwnerMetadata: ownerMetadataChanged ? nextOwnerMetadata : current.rawOwnerMetadata,
     displayProjectionV1,
     value: {
       metadata: canonicalMetadata,
@@ -812,12 +877,11 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       ownerMetadata,
       agentState: updatedAgentState,
     },
-    sharedMetadataCiphertext: await crypto.encryptPayload(sharedMetadata),
+    sharedMetadataCiphertext: await crypto.encryptPayload(rawSharedMetadata),
     ownerMetadataEnvelope,
-    // Metadata mutations carry the exact stored request bytes. Resealing an
-    // unchanged Agent state would advance its version and stale in-flight
-    // Follow originals even though no request changed.
-    agentStateCiphertext: mutation.kind === 'metadata'
+    // Preserve the exact request bytes during metadata edits unless the caller
+    // is clearing Agent state as part of the same transaction.
+    agentStateCiphertext: mutation.kind === 'metadata' && !clearsAgentState
       ? current.agentStateCiphertext
       : updatedAgentState === null ? null : await crypto.encryptPayload(updatedAgentState),
   };
@@ -837,7 +901,7 @@ async function buildPreparedSessionMetadataTuplePatchV1<M, A>(
   prepared:
     | PreparedOwnerMutation<M, A>
     | PreparedSharedEditorMutation<M>,
-): Promise<SessionMetadataTuplePatchV1> {
+): Promise<Exclude<SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1>> {
   const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
   if (current.mode === 'owner' && prepared.mode === 'owner') {
     const usageTiming = projectUsageSessionTimingV1(prepared.value);
@@ -891,6 +955,7 @@ export async function prepareSessionMetadataTuplePatchV1<M, A>(
     >;
     mutation: Exclude<SessionMetadataTupleMutationV1<M, A>, Readonly<{ kind: 'ensureDisplayProjection' }>>;
     crypto: SessionMetadataTupleMutationCryptoV1;
+    clearAgentState?: true;
   }>,
 ): Promise<SessionMetadataTuplePatchV1 | null> {
   const prepared = await prepareTupleMutation<M, A>(params);
@@ -932,6 +997,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     crypto: SessionMetadataTupleMutationCryptoV1;
     commit: (
       patch: SessionMetadataTuplePatchV1,
+      retainedPlain?: SessionMetadataRetainedPlainWriteV1,
     ) => Promise<SessionMetadataTupleMutationCommitResultV1<M, A>>;
     refreshAfterConflict?: (
       current: SessionMetadataTupleMutationSnapshotV1<M, A>,
@@ -1176,14 +1242,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       return result;
     }
 
-    if (params.mutation.kind === 'ensureDisplayProjection') {
-      const ownerCurrentness = await params.resolveOwnerMigrationCurrentness?.() ?? params.ownerMigrationCurrentness;
-      if (current.mode !== 'owner' || !ownerCurrentness) {
-        throw createTupleMutationError('Session display owner currentness is unavailable', 'metadata_privacy_upgrade_required');
-      }
-      params.assertCurrent?.();
-    }
-    const prepared:
+    let prepared:
       | PreparedOwnerMutation<M, A>
       | PreparedSharedEditorMutation<M>
       | null = await prepareTupleMutation({
@@ -1207,16 +1266,66 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
 
     params.assertCurrent?.();
     const tuplePatch = await buildPreparedSessionMetadataTuplePatchV1(current, prepared);
-    const patch = tuplePatch.mode === 'owner' ? {
+    let patch = tuplePatch.mode === 'owner' ? {
       ...tuplePatch,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
       ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       ...(params.botPausedAt !== undefined ? { botPausedAt: params.botPausedAt } : {}),
     } : tuplePatch;
 
+    const knownSharedMetadata = prepared.value.sharedMetadata;
+    const retainedShared = params.crypto.sharedMetadataIsPlain?.() === true
+      && prepared.rawSharedMetadata !== undefined
+      && !tupleValuesEqual(prepared.rawSharedMetadata, knownSharedMetadata);
+    let knownOwnerEnvelopes: SessionMetadataRetainedPlainWriteV1['knownOwnerEnvelopes'];
+    if (patch.mode === 'owner' && current.mode === 'owner' && prepared.mode === 'owner'
+      && patch.expectedOwnerMetadata.t === 'plain' && patch.ownerMetadata.t === 'plain'
+      && prepared.value.ownerMetadata && current.rawOwnerMetadata !== undefined) {
+      const { projectSessionMetadataRetentionSourceV1 } = await loadSessionMetadataSchemas();
+      const knownSource = patch.expectedOwnerMetadata;
+      const source = retainStoredFields(
+        projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), knownSource.v, knownSource.v,
+      );
+      const ownerUnchanged = patch.ownerMetadata === knownSource;
+      const knownTarget = ownerUnchanged ? knownSource : { t: 'plain' as const, v: prepared.value.ownerMetadata };
+      if (!tupleValuesEqual(source, knownSource.v) || !tupleValuesEqual(patch.ownerMetadata.v, knownTarget.v)) {
+        const expectedOwnerMetadata = { t: 'plain' as const, v: source };
+        const ownerMetadata = ownerUnchanged ? expectedOwnerMetadata : patch.ownerMetadata;
+        knownOwnerEnvelopes = { expectedOwnerMetadata: knownSource, ownerMetadata: knownTarget };
+        patch = { ...patch, expectedOwnerMetadata, ownerMetadata };
+        prepared = { ...prepared, ownerMetadataEnvelope: ownerMetadata };
+      }
+    }
+    const retainedPlain = retainedShared || knownOwnerEnvelopes ? { knownOwnerEnvelopes } : undefined;
+
     let result: SessionMetadataTupleMutationCommitResultV1<M, A>;
     try {
-      result = await params.commit(patch);
+      try {
+        result = retainedPlain ? await params.commit(patch, retainedPlain) : await params.commit(patch);
+      } catch (error) {
+        if (!retainedPlain || !isInvalidParametersRefusal(error)) throw error;
+        // A closed Home refused before writing. Reuse the attempt and its
+        // preconditions, with just the known fields in the refused plaintext.
+        params.assertCurrent?.();
+        const sharedMetadata = retainedShared
+          ? { ...patch.sharedMetadata, ciphertext: await params.crypto.encryptPayload(knownSharedMetadata) }
+          : patch.sharedMetadata;
+        const ownerMetadataEnvelope = knownOwnerEnvelopes?.ownerMetadata;
+        prepared = {
+          ...prepared,
+          ...(retainedShared ? { rawSharedMetadata: knownSharedMetadata } : {}),
+          sharedMetadataCiphertext: sharedMetadata.ciphertext,
+          ...(prepared.mode === 'owner' && ownerMetadataEnvelope ? {
+            ownerMetadataEnvelope,
+            // Home keeps the original column when the owner projection is unchanged.
+            ...(ownerMetadataEnvelope !== knownOwnerEnvelopes?.expectedOwnerMetadata
+              ? { rawOwnerMetadata: prepared.value.ownerMetadata } : {}),
+          } : {}),
+        };
+        params.assertCurrent?.();
+        result = await params.commit(patch.mode === 'owner' && knownOwnerEnvelopes
+          ? { ...patch, sharedMetadata, ...knownOwnerEnvelopes } : { ...patch, sharedMetadata });
+      }
     } catch (error) {
       if (!params.isAmbiguousCommitError?.(error)) {
         throw error;
@@ -1283,6 +1392,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
           : { ...prepared.displayProjectionV1, sourceMetadataVersion: result.metadataVersion },
         sharedMetadataCiphertext:
           prepared.sharedMetadataCiphertext,
+        rawSharedMetadata: prepared.rawSharedMetadata,
         value: prepared.value,
       };
     }

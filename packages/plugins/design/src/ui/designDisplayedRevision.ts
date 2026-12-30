@@ -65,6 +65,12 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
 
     return {
         readRun,
+        async clear(ref: CanvasNodeRefV1['ref'], options: { signal: AbortSignal }) {
+            const result = await host.deviceState?.({
+                operation: 'write', scope: 'plugin', key: revisionKey(ref), value: null,
+            }, options).catch(() => undefined);
+            return result?.status === 'ready';
+        },
         async writeRound(ref: CanvasNodeRefV1['ref'], runId: string, selectedRound: number, options: { signal: AbortSignal }) {
             await host.deviceState?.({
                 operation: 'update', scope: 'plugin', key: runKey(ref, runId), initial: {}, set: { selectedRound },
@@ -79,7 +85,10 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
         async write(ref: CanvasNodeRefV1['ref'], revision: ArtifactRevisionV1, options: DesignRevisionReadOptions,
             showing: NonNullable<DisplayedDesignRevision['refinement']>['showing'] = 'refined', original?: ArtifactRevisionV1) {
             const { round } = options;
-            const value = { revision, showing, ...(round && original ? { original } : {}) };
+            const retained = round
+                ? original ?? (await readRun(ref, round.runId, options)).displayed(round.round, revision).original
+                : undefined;
+            const value = { revision, showing, ...(retained ? { original: retained } : {}) };
             const result = await host.deviceState?.(round
                 ? { operation: 'update', scope: 'plugin', key: runKey(ref, round.runId), initial: {}, set: { [String(round.round)]: value } }
                 : { operation: 'write', scope: 'plugin', key: revisionKey(ref), value }, options).catch(() => undefined);

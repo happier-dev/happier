@@ -28,7 +28,7 @@ describe('useNewSessionPreflightSessionModesState (staticAgentModes)', () => {
 
     const { useNewSessionPreflightSessionModesState } = await import('./useNewSessionPreflightSessionModesState');
 
-    let latest: any = null;
+    let latest!: ReturnType<typeof useNewSessionPreflightSessionModesState>;
     function Harness() {
       latest = useNewSessionPreflightSessionModesState({
         backendTarget: { kind: 'backend', backendId: 'claude' },
@@ -45,7 +45,7 @@ describe('useNewSessionPreflightSessionModesState (staticAgentModes)', () => {
     expect(machineCapabilitiesInvokeMock).toHaveBeenCalledTimes(0);
     expect(latest.probe.phase).toBe('idle');
     expect(latest.probe.onRefresh).toBeUndefined();
-    expect((latest.modeOptions ?? []).map((o: any) => o.id)).toEqual(['default', 'plan']);
+    expect((latest.modeOptions ?? []).map((option) => option.id)).toEqual(['default', 'plan', 'ask-first']);
     expect((latest.modeOptions ?? [])[0]?.name).toBe('t:agentInput.mode.build');
 
     await act(async () => {

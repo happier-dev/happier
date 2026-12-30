@@ -14,13 +14,12 @@ import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, Model
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
-import { resolveTimestampedFieldUpdate } from '../../timestamps/resolveTimestampedFieldUpdate.js';
+import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../../timestamps/resolveTimestampedFieldUpdate.js';
 import { readAcpSessionModeIntentFromMetadata } from './sessionModeIntent.js';
 export { readAcpSessionModeIntentFromMetadata };
 import type { SessionStateBinding } from './_types.js';
 import {
   LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY,
-  LEGACY_ACP_SESSION_MODE_OVERRIDE_KEY,
   MODEL_OVERRIDE_KEY,
   MODEL_SELECTION_INTENT_KEY,
   PERMISSION_MODE_KEY,
@@ -31,7 +30,6 @@ import {
 } from './metadataKeys.js';
 
 type MetadataRecord = Record<string, unknown>;
-type StringOverrideValueKey = 'modelId' | 'modeId';
 
 function asRecord(value: unknown): MetadataRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -64,69 +62,6 @@ export function readStringOverrideIntentFromMetadata(params: Readonly<{
   };
 }
 
-function readLatestStringOverrideIntentFromMetadata(params: Readonly<{
-  metadata: MetadataRecord;
-  overrideKeys: readonly string[];
-  valueKey: string;
-}>): { value: string | null; updatedAt: number } | null {
-  let latest: { value: string | null; updatedAt: number } | null = null;
-  for (const overrideKey of params.overrideKeys) {
-    const candidate = readStringOverrideIntentFromMetadata({
-      metadata: params.metadata,
-      overrideKey,
-      valueKey: params.valueKey,
-    });
-    if (!candidate) continue;
-    if (!latest || candidate.updatedAt > latest.updatedAt) {
-      latest = candidate;
-    }
-  }
-  return latest;
-}
-
-export function writeStringOverrideIntentToMetadata(params: Readonly<{
-  metadata: MetadataRecord;
-  overrideKey: string;
-  valueKey: StringOverrideValueKey;
-  value: string | null;
-  updatedAt: number;
-}>): MetadataRecord {
-  const overrideKey = asTrimmedString(params.overrideKey);
-  if (!overrideKey) return params.metadata;
-
-  const rawValue = typeof params.value === 'string' ? params.value.trim() : '';
-  const isClear = !rawValue;
-  const overrideKeys = getIntentMetadataKeysForAlias(overrideKey);
-  const current = readLatestStringOverrideIntentFromMetadata({
-    metadata: params.metadata,
-    overrideKeys,
-    valueKey: params.valueKey,
-  });
-  const result = resolveTimestampedFieldUpdate({
-    current: current
-      ? { value: current.value ?? '__cleared__', updatedAt: current.updatedAt }
-      : null,
-    candidate: {
-      value: isClear ? '__cleared__' : rawValue,
-      updatedAt: asFiniteNumber(params.updatedAt),
-    },
-    staleBehavior: 'bump-if-value-changed',
-  });
-  if (!result.accepted) return params.metadata;
-
-  const nextOverride = {
-    v: 1,
-    updatedAt: result.updatedAt,
-    [params.valueKey]: isClear ? null : rawValue,
-  };
-
-  const nextMetadata: MetadataRecord = { ...params.metadata };
-  for (const key of overrideKeys) {
-    nextMetadata[key] = nextOverride;
-  }
-  return nextMetadata;
-}
-
 /**
  * Reads persisted model intent through the Protocol precedence owner.
  *
@@ -146,10 +81,22 @@ export function readModelIntentFromMetadata(metadata: SessionMetadata): SessionM
   return source.status === 'canonical' || source.status === 'legacy' ? source.intent : null;
 }
 
-/** One ordering frontier for model intent across the V1/legacy and V2 carriers. */
-export function readModelIntentUpdatedAtFromMetadata(metadata: SessionMetadata): number {
+/** Return the timestamp and value from the same model intent carrier. */
+function readModelIntentFrontier(metadata: SessionMetadata) {
+  const current = readModelIntentFromMetadata(metadata);
   const v2 = SessionModelSelectionV2Schema.safeParse((metadata as MetadataRecord).modelSelectionIntentV2);
-  return Math.max(readModelIntentFromMetadata(metadata)?.updatedAt ?? 0, v2.success ? v2.data.updatedAt : 0);
+  if (v2.success && (!current || v2.data.updatedAt >= current.updatedAt)) {
+    return { value: v2.data.ref, updatedAt: v2.data.updatedAt };
+  }
+  if (!current) return null;
+  const value = 'selection' in current
+    ? current.selection
+    : current.modelId === null ? null : { legacyModelId: current.modelId };
+  return { value, updatedAt: current.updatedAt };
+}
+
+export function readModelIntentUpdatedAtFromMetadata(metadata: SessionMetadata): number {
+  return readModelIntentFrontier(metadata)?.updatedAt ?? 0;
 }
 
 export function writeModelIntentToMetadata(
@@ -157,19 +104,9 @@ export function writeModelIntentToMetadata(
   update: SessionModelSelectionIntentV1,
 ): SessionMetadata {
   const candidate = SessionModelSelectionIntentV1Schema.parse(update);
-  const current = readModelIntentFromMetadata(metadata);
-  const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
-  const currentComparable = current && 'selection' in current
-    ? current.selection
-    : current && current.modelId !== null
-      ? { legacyModelId: current.modelId }
-      : null;
-  const candidateComparable = candidate.selection;
   const result = resolveTimestampedFieldUpdate({
-    current: current || currentUpdatedAt > 0
-      ? { value: currentComparable, updatedAt: currentUpdatedAt }
-      : null,
-    candidate: { value: candidateComparable, updatedAt: candidate.updatedAt },
+    current: readModelIntentFrontier(metadata),
+    candidate: { value: candidate.selection, updatedAt: candidate.updatedAt },
     staleBehavior: 'bump-if-value-changed',
     isEqual: (left, right) => JSON.stringify(left) === JSON.stringify(right),
   });
@@ -239,23 +176,29 @@ export function writePermissionModeIntentToMetadata(
   } as SessionMetadata;
 }
 
-export function writeAcpSessionModeIntentToMetadata(
-  metadata: SessionMetadata,
+export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMetadata>(
+  metadata: TMetadata,
   update: Readonly<{ modeId: string | null; updatedAt: number }>,
-): SessionMetadata {
-  return writeStringOverrideIntentToMetadata({
-    metadata: metadata as MetadataRecord,
-    overrideKey: SESSION_MODE_OVERRIDE_KEY,
-    valueKey: 'modeId',
-    value: update.modeId,
-    updatedAt: update.updatedAt,
-  }) as SessionMetadata;
+  staleBehavior?: TimestampedFieldStaleBehavior,
+): TMetadata {
+  const current = readAcpSessionModeIntentFromMetadata(metadata);
+  const modeId = asTrimmedString(update.modeId) || null;
+  const result = resolveTimestampedFieldUpdate({
+    current: current ? { value: current.modeId ?? '__cleared__', updatedAt: current.updatedAt } : null,
+    candidate: { value: modeId ?? '__cleared__', updatedAt: asFiniteNumber(update.updatedAt) },
+    staleBehavior: staleBehavior ?? 'bump-if-value-changed',
+  });
+  if (!result.accepted) return metadata;
+
+  const nextOverride = { v: 1, modeId, updatedAt: result.updatedAt };
+  const nextMetadata: MetadataRecord = { ...metadata };
+  for (const key of getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY)) {
+    nextMetadata[key] = nextOverride;
+  }
+  return nextMetadata as TMetadata;
 }
 
-function readAcpConfigOptionRoot(metadata: SessionMetadata): {
-  updatedAt: number;
-  overrides: Record<string, { updatedAt: number; value: string | number | boolean | null }>;
-} | null {
+export function readAcpConfigOptionOverridesFromMetadata(metadata: SessionMetadata): AcpConfigOptionOverridesV1 | null {
   const record = metadata as MetadataRecord;
   const parsedRoots = [
     AcpConfigOptionOverridesV1Schema.safeParse(record[SESSION_CONFIG_OPTION_OVERRIDES_KEY]),
@@ -282,6 +225,7 @@ function readAcpConfigOptionRoot(metadata: SessionMetadata): {
   }
 
   return {
+    v: 1,
     updatedAt: rootUpdatedAt,
     overrides,
   };
@@ -293,7 +237,7 @@ export function readAcpConfigOptionIntentFromMetadata(
 ): AcpConfigOptionIntentV1 | null {
   const normalizedConfigId = readNonBlankOpaqueIdentifier(configId);
   if (!normalizedConfigId) return null;
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const entry = root?.overrides[normalizedConfigId];
   return entry
     ? {
@@ -308,7 +252,7 @@ export function readAcpConfigOptionIntentFromMetadata(
 export function readLatestAcpConfigOptionIntentFromMetadata(
   metadata: SessionMetadata,
 ): AcpConfigOptionIntentV1 | null {
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   if (!root) return null;
 
   let latest: AcpConfigOptionIntentV1 | null = null;
@@ -336,7 +280,7 @@ export function writeAcpConfigOptionIntentToMetadata(
   if (!configId) return metadata;
   const value = update.value;
 
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const currentEntry = root?.overrides[configId];
   const result = resolveTimestampedFieldUpdate({
     current: currentEntry
@@ -374,7 +318,7 @@ export function clearMatchingAcpConfigOptionIntentFromMetadata(
   metadata: SessionMetadata,
   expected: Readonly<{ configId: string; value: string | number | boolean | null; updatedAt: number }>,
 ): SessionMetadata {
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const current = root?.overrides[expected.configId];
   if (!root || !current || current.updatedAt !== expected.updatedAt || !Object.is(current.value, expected.value)) return metadata;
   const overrides = { ...root.overrides };
@@ -413,10 +357,11 @@ export const acpSessionModeIntentBinding = {
     const value = readAcpSessionModeIntentFromMetadata(metadata);
     return { value, updatedAt: value?.updatedAt ?? null };
   },
+  // An explicit choice can renew an existing Mode, including from a device with an older clock.
   write: (metadata, update) => writeAcpSessionModeIntentToMetadata(metadata, {
     modeId: update.value.modeId,
     updatedAt: update.updatedAt ?? update.value.updatedAt,
-  }),
+  }, 'bump'),
 } satisfies SessionStateBinding<'intent.acpSessionMode'>;
 
 export const acpConfigOptionIntentBinding = {

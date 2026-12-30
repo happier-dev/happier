@@ -1123,7 +1123,7 @@ describe('apiProviderAccountUsage', () => {
         const enteredPrice = { amount: 25, currency: 'USD', enteredAtMs: 1 };
         const price = createDeferred<typeof enteredPrice>();
         const progress: ConnectedServiceQuotaGetResultV1[] = [];
-        const options = { accountMode, material, writePolicy, nowMs: 1, includePendingWork: false,
+        const options: Parameters<typeof getProviderAccountUsageQuota>[2] = { accountMode, material, writePolicy, nowMs: 1, includePendingWork: false,
             readEnteredMonthlyPrice: () => price.promise,
             readAllHistory: { onProgress: (value: ConnectedServiceQuotaGetResultV1) => {
                 progress.push(value);

@@ -289,13 +289,9 @@ const SessionFollowDefaultRulesV1Schema = lazyZodSchema(() => z.strictObject({
     team: z.boolean(),
     group: z.boolean(),
 }));
-/** Current writes name defaultRules; legacy flat reads normalize to the same operational owner. */
+/** Complete preferences accept the named and legacy flat relationship shapes. */
 export const SessionAutoFollowPreferencesV1Schema = lazyZodSchema(() => {
-  const creationPolicyFields = {
-    managerPolicy: z.optional(FollowPolicyV1Schema),
-    runReportPolicy: z.optional(FollowPolicyV1Schema),
-    discussionReceivePolicy: z.optional(FollowPolicyV1Schema),
-  };
+  const creationPolicyFields = z.partial(SessionFollowCreationPoliciesV1Schema).shape;
   const flatSchema = z.strictObject({ ...SessionFollowDefaultRulesV1Schema.shape, ...creationPolicyFields });
   return z.codec(
     z.union([
@@ -314,6 +310,26 @@ export const SessionAutoFollowPreferencesV1Schema = lazyZodSchema(() => {
   );
 });
 export type SessionAutoFollowPreferencesV1 = z.infer<typeof SessionAutoFollowPreferencesV1Schema>;
+
+/** Writes name only the default choices the requester deliberately changed. */
+export const SessionAutoFollowPreferencesPatchV1Schema = lazyZodSchema(() => {
+  const defaultRules = z.strictObject(z.partial(SessionFollowDefaultRulesV1Schema).shape);
+  const creationPolicyFields = z.partial(SessionFollowCreationPoliciesV1Schema).shape;
+  const flatSchema = z.strictObject({ ...defaultRules.shape, ...creationPolicyFields });
+  return z.codec(
+    z.union([z.strictObject({ defaultRules, ...creationPolicyFields }), flatSchema]),
+    flatSchema.check(z.refine(patch => Object.values(patch).some(value => value !== undefined))),
+    {
+      decode: value => {
+        if (!('defaultRules' in value)) return value;
+        const { defaultRules, ...policies } = value;
+        return { ...defaultRules, ...policies };
+      },
+      encode: value => value,
+    },
+  );
+});
+export type SessionAutoFollowPreferencesPatchV1 = z.infer<typeof SessionAutoFollowPreferencesPatchV1Schema>;
 
 export const DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1: SessionAutoFollowPreferencesV1 =
   Object.freeze({

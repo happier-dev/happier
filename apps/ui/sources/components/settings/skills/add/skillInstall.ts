@@ -13,7 +13,7 @@ import type { RegistrySkillContentRefV1 } from '@happier-dev/protocol/registries
 import { skillSourceIdentityV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
-import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
+import { describeRegistrySourceStatus, readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { readReachRulesAcknowledgment } from '@/sync/domains/capabilities/reach/reachRulesAcknowledgment';
 import { t } from '@/text';
 import { readSkillActionFailure, readSkillActionRefusal } from '../skillActionResult';
@@ -61,6 +61,19 @@ export type SkillInstallOutcome = SkillInstallEffects & (
     }>
 );
 
+async function executeSkillInstall(
+  execute: MountedAuthoringActionExecute,
+  input: SkillInstallRequest & Readonly<{ dryRun?: true }>,
+): Promise<ActionExecuteResult> {
+  try {
+    return await execute('skills.install', input);
+  } catch (error) {
+    const cause = readSkillActionFailure(error);
+    const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+    return { ok: false, errorCode: cause.code, error: cause.message, details };
+  }
+}
+
 /** A failure keeps the registry's typed status when it has one ("Try again at 14:05"). */
 function failure(result: Readonly<{ errorCode?: string; error: string; details?: unknown }>) {
   const status = readRegistryFailureStatus(result.details);
@@ -82,7 +95,7 @@ export async function installSkills(
   execute: MountedAuthoringActionExecute,
   input: SkillInstallRequest,
 ): Promise<SkillInstallOutcome> {
-  const result = await execute('skills.install', {
+  const result = await executeSkillInstall(execute, {
     source: input.source,
     ...(input.selectPaths ? { selectPaths: [...input.selectPaths] } : {}),
     ...(input.where ? { where: input.where } : {}),
@@ -123,10 +136,7 @@ export async function previewSkillInstall(
   | Readonly<{ ok: true; items: readonly SkillInstallPreviewV1[]; source: SkillInstallSource }>
   | Readonly<{ ok: false; error: string; status?: RegistryFailureStatus }>
 > {
-  const result = await execute('skills.install', { source, dryRun: true }).catch((error: unknown) => {
-    const cause = readSkillActionFailure(error);
-    return { ok: false as const, errorCode: cause.code, error: cause.message };
-  });
+  const result = await executeSkillInstall(execute, { source, dryRun: true });
   if (!result.ok) return failure(result);
   const parsed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].safeParse(
     result.result,
@@ -278,6 +288,10 @@ export async function retrySkillInstall(
 
 /** One recovery message for Link, Upload, Browse and the shelf, using their existing notice anatomy. */
 export function describeSkillInstallIncomplete(outcome: SkillInstallAcknowledgment): string {
+  if (!outcome.ok && outcome.skillIds.length === 0) {
+    return outcome.status ? describeRegistrySourceStatus(outcome.status)
+      : describeSkillActionFailure({ code: outcome.error, error: outcome.errorMessage ?? outcome.error });
+  }
   const names = !outcome.ok ? outcome.previews?.filter(item => item.inLibrary === undefined
     && (!outcome.request.selectPaths || outcome.request.selectPaths.includes(item.path))).map(item => item.name) ?? []
     : [];

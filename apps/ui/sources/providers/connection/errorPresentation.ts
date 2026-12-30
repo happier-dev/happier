@@ -17,6 +17,8 @@ import { isMachineCustodyRefusal, resolveApprovalNotSupportedDescriptionKey } fr
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
 
+export const PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY = 'session.runtimeFailure.providerCreditRequired';
+
 export type ProviderErrorPresentation = Readonly<{
     titleKey: TranslationKeyNoParams;
     descriptionKey: TranslationKeyNoParams;
@@ -153,9 +155,13 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'settingsProviders.errors.machineUnavailableTitle',
         descriptionKey: 'settingsProviders.errors.machineUnavailableDescription',
     },
+    provider_gateway_machine_offline: {
+        titleKey: 'settingsProviders.errors.gatewayMachineOfflineTitle',
+        descriptionKey: 'settingsProviders.errors.gatewayMachineOfflineDescription',
+    },
     machine_offline: {
         titleKey: 'settingsProviders.errors.machineOfflineTitle',
-        descriptionKey: 'settingsProviders.errors.machineOfflineDescription',
+        descriptionKey: 'errors.machineNotAnswering',
     },
     agent_unavailable: {
         titleKey: 'settingsProviders.errors.machineUnavailableTitle',
@@ -320,8 +326,17 @@ function severityFor(error: ProviderErrorV1): ProviderErrorPresentation['severit
     return error.retryable ? 'neutral' : 'warning';
 }
 
+export function isProviderRequesterSettingsWithheld(error: ProviderErrorV1 | null | undefined): boolean {
+    const cause = error?.failureCause;
+    return cause !== undefined && 'nativeErrorReason' in cause
+        && cause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1;
+}
+
 /** A refusal no Provider setting can fix: the reason itself, without a repair. */
-function resolveRefusalDescriptionKey({ code, failureCause }: ProviderErrorV1): TranslationKeyNoParams | null {
+function resolveRefusalDescriptionKey(error: ProviderErrorV1): TranslationKeyNoParams | null {
+    if (isProviderRequesterSettingsWithheld(error)) return 'settingsProviders.errors.encryptedProviderOnSharedMachine';
+    const { code, failureCause, savedSecretReason } = error;
+    if (savedSecretReason === 'reference_forbidden') return 'settingsProviders.errors.secretNotSharedDescription';
     // Nothing about the connection helps here: the sentence says which computer to choose.
     if (code === 'provider_own_machine_required') return PRESENTATIONS[code].descriptionKey;
     return isMachineCustodyRefusal(undefined, failureCause) ? 'errors.custodianOnly'
@@ -372,6 +387,11 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         titleKey: 'common.unavailable', descriptionKey: refusalDescriptionKey,
         action: null, severity: 'warning', scope: null, context,
     };
+    if (error.failureCause?.httpStatus === 402) return {
+        titleKey: 'session.runtimeFailure.providerCreditExhausted',
+        descriptionKey: PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY,
+        action: null, severity: 'warning', scope: null, context,
+    };
     const vaultReadDescriptionKey = resolveVaultReadDescriptionKey(error);
     return {
         ...PRESENTATIONS[error.code],
@@ -411,10 +431,6 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         } : {}),
         // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
         ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
-        // Somebody else's computer holds none of this person's Account.
-        ...(error.failureCause && 'nativeErrorReason' in error.failureCause
-            && error.failureCause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 ? {
-                titleKey: 'common.unavailable' as const, descriptionKey: 'settingsProviders.errors.ownComputerNeededDescription' as const } : {}),
         ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),
         ...(error.failureCause?.phase === 'execution_authorization'
             && 'nativeErrorReason' in error.failureCause

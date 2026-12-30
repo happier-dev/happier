@@ -72,7 +72,9 @@ describe('W87 useNewSessionConnectedServiceOptions O(A+G+M+S) scaling cost contr
       });
     });
 
+    const scope = { serverId: 'srv-w87', accountId: 'acc-w87-scaling' };
     storage.setState({
+      profileScope: scope,
       profile: {
         ...profileDefaults,
         id: 'acc-w87-scaling',
@@ -91,7 +93,7 @@ describe('W87 useNewSessionConnectedServiceOptions O(A+G+M+S) scaling cost contr
         {
           connectedAccounts: [],
           supportedServiceIds: [serviceKey],
-          scope: null,
+          scope,
           resolveServiceTitle: () => 'OpenAI Codex',
         },
         selectedTargets,

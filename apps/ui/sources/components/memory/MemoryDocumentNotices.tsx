@@ -5,21 +5,22 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { MemoryDocumentSource } from './useMemoryDocument';
+import type { useMemoryOffline } from './useMemoryOffline';
 
 /** A retained offline view replaces its read failure; without a view the failure keeps Retry. */
 export function MemoryDocumentNotices(props: Readonly<{
   testID: string;
-  offline: boolean;
-  since: number | null;
+  connection: ReturnType<typeof useMemoryOffline>;
   source: Pick<MemoryDocumentSource, 'view' | 'status' | 'refresh'>;
   notice: 'pending' | 'conflict' | 'refused' | null;
   onReviewConflict?: () => void;
 }>) {
-  const { testID, source, notice } = props;
-  const showingOffline = props.offline && source.view !== null;
+  const { testID, source, notice, connection } = props;
+  const offlineNotice = source.view ? connection.notice : null;
+  const showingOffline = offlineNotice !== null;
   return <>
     {showingOffline ? <SurfaceFreshnessLine testID={`${testID}.offline`} glyph="cloud-slash"
-      asOf={props.since} reason={t('memoryContext.memory.offlineHeld')} /> : null}
+      asOf={connection.since} reason={t(offlineNotice)} /> : null}
     {notice === 'pending' ? <SurfaceFreshnessLine testID={`${testID}.pending`} busy
       reason={t('memoryContext.memory.pending')} />
       : notice === 'conflict' ? <SurfaceFreshnessLine testID={`${testID}.conflict`} tone="warning"

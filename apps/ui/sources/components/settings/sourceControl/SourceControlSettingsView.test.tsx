@@ -5,13 +5,16 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { withPopoverWebGlobals } from '@/dev/testkit';
 import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
 import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import { getFirstPartyScmBackendQualifiedId } from '@/scm/registry/firstPartyScmBackendIdentity';
 import type { ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
-import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 const COMMIT_MESSAGE_RUNNER = { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } } satisfies LlmTaskRunnerConfigV1;
 const HOME_IDENTITY = 'srv_source_control_target';
@@ -73,7 +76,7 @@ function segmentedControl(row: ReactTestInstance | null): SegmentedControlProps 
 }
 
 // Home HTTP and daemon Socket RPC are the boundaries; settings, selection, projection and Actions stay real.
-const { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderConnectionsCatalogHttpBoundary, installProviderSettingsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
 const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
@@ -139,15 +142,9 @@ afterEach(async () => {
     await account.reset();
 });
 
-const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
-    import('@/components/reviews/detail/ReviewDetailHost'),
-    import('@/components/reviews/detail/ReviewDetailView'),
-]);
 const { SourceControlSettingsView } = await import('./SourceControlSettingsView');
 const { Item } = await import('@/components/ui/lists/Item');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
-const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
-const { LLM_TASK_RUNNER_AUTO_OPTION_ID } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
 
 describe('SourceControlSettingsView', () => {
     it('keeps off-Home commit repair from writing the active Account identity', async () => {
@@ -213,68 +210,6 @@ describe('SourceControlSettingsView', () => {
             await vi.waitFor(() => expect(storage.getState().settings.scmGitIdentity).toBeNull());
         } finally { await screen.unmount(); }
     });
-    it('discovers the Review quality preference through the Settings Action', async () => {
-        await restoreViewAccount();
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const scope = storage.getState().settingsScope!;
-        const result = await createDefaultActionExecutor().execute('settings.list', {
-            pageId: 'sourceControl',
-        }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
-        expect(result).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
-            expect.objectContaining({ anchor: 'sourceControl.reviewQualityAggregation', readable: true, writable: true,
-                allowedValues: ['lowest', 'median'] }),
-        ]) } });
-    });
-
-    it('shows why changing the Review quality preference is refused when the Settings Action is off', async () => {
-        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
-        await account.restore({ currentAccount: true, serverIdentityId: HOME_IDENTITY, machines: [machine], settings: {
-            ...viewSettings(), reviewQualityAggregation: 'lowest', actionsSettingsV1: ActionsSettingsV1Schema.parse({
-                v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
-            }),
-        } });
-        accountRestored = true;
-        const { Modal } = await import('@/modal');
-        const alert = vi.spyOn(Modal, 'alert');
-        const screen = await renderView(<SourceControlSettingsView />);
-        try {
-            await screen.pressByTestIdAsync('settings.sourceControl.reviewQualityAggregation:median');
-            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
-            expect(storage.getState().settings.reviewQualityAggregation).toBe('lowest');
-        } finally {
-            await screen.unmount();
-            alert.mockRestore();
-        }
-    });
-
-    it('changes the open Review Host from the lowest score to the median through the mounted Settings control', async () => {
-        const artifact: DecryptedArtifact = {
-            id: 'quality-review', title: 'Quality Review', isDecrypted: true,
-            header: { kind: 'review.v1', v: 1, reviewId: 'quality-review', title: 'Quality Review' },
-            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
-                reviewerIds: ['a', 'b'], runs: [], reviewerQuality: [
-                    { reviewerId: 'a', score: 1, rationale: 'Problems remain' },
-                    { reviewerId: 'b', score: 5, rationale: 'Ready' },
-                ] }] }),
-            access: 'owner', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-        };
-        await restoreViewAccount();
-        const addressedScope = captureActiveServerAccountScopeLifetime()?.scope;
-        if (!addressedScope) throw new Error('Expected the mounted Settings Account');
-        rpc.intercept(RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST, async () => ({ success: true, results: [], count: 0, bytes: 0 }));
-        const screen = await renderView(<>
-            <SourceControlSettingsView />
-            <ReviewDetailHost artifact={artifact} addressedScope={addressedScope} bodyState="ready" onRetry={() => {}} />
-        </>);
-        const readQuality = () => screen.tree.findByType(ReviewDetailView).props.quality;
-        expect(readQuality()).toMatchObject({ aggregation: 'lowest', score: 1 });
-        await screen.pressByTestIdAsync('settings.sourceControl.reviewQualityAggregation:median');
-        await vi.waitFor(() => {
-            expect(storage.getState().settings.reviewQualityAggregation).toBe('median');
-            expect(readQuality()).toMatchObject({ aggregation: 'median', score: 3 });
-        });
-    });
-
     it('keeps contributed resource opening available with SCM writes disabled', async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'scm.writeOperations');
         try {
@@ -306,21 +241,27 @@ describe('SourceControlSettingsView', () => {
             vi.unstubAllEnvs();
         }
     });
-    it('turns the Walkthrough controls off together while Explain changes is off', async () => {
-        const screen = await renderView(React.createElement(SourceControlSettingsView));
+    it('reveals each Files preference from settings search when SCM writes are disabled', async () => {
+        const { SOURCE_CONTROL_SETTINGS } = await import('./sourceControlSettings');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'scm.writeOperations');
         try {
-            expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBe(true);
-            screen.pressRowByTitle('walkthroughSettings.enabled');
-            await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.enabled']).toEqual(true));
-            await vi.waitFor(() => expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBeFalsy());
-        } finally { await screen.unmount(); }
-    });
-    it('writes explicit explain preferences but does not offer prefetch without an eligible selected model', async () => {
-        const screen = await renderView(React.createElement(SourceControlSettingsView));
-        screen.pressRowByTitle('walkthroughSettings.enabled');
-        screen.pressRowByTitle('walkthroughSettings.prefetch');
-        await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.enabled']).toEqual(true));
-        expect(storage.getState().settings['scm.diffSummary.prefetch']).toBe(false);
+            const { trackAgentEdits, askWithoutSessionTarget, imageBackground } = SOURCE_CONTROL_SETTINGS.settings;
+            for (const setting of [trackAgentEdits, askWithoutSessionTarget, imageBackground]) {
+                searchParamsState.value = { setting: setting.anchor };
+                const screen = await renderView(<SourceControlSettingsView />);
+                try {
+                    expect(screen.findRowByTitle(setting.titleKey)).not.toBeNull();
+                    expect(screen.findAllHostsByTestId(`setting-reveal.${setting.anchor}`)).toHaveLength(1);
+                    expect(screen.findRowByTitle('settingsSourceControl.page.commitStrategy.title')).toBeNull();
+                    expect(screen.findRowByTitle('settingsAppearance.showLineNumbersInDiffs')).toBeNull();
+                } finally {
+                    await screen.unmount();
+                }
+            }
+        } finally {
+            searchParamsState.value = {};
+            vi.unstubAllEnvs();
+        }
     });
     beforeEach(async () => {
         filesDiffPresentationStyleValue = 'split';
@@ -336,9 +277,54 @@ describe('SourceControlSettingsView', () => {
         rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () => {
             if (projectionPending) return new Promise<never>(() => {});
             if (projectionFailure) throw new Error('Projection read failed');
-            if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+            if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             return { protocolVersion: 1, projection };
         });
+    });
+
+    it('offers and saves editor suggestion providers from the Account settings Home', async () => {
+        await restoreViewAccount();
+        const settingsScope = storage.getState().settingsScope;
+        const contributionKey = 'happier.provider.ollama/ollama';
+        const focused = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_focused',
+            source: { kind: 'contribution', contributionKey }, role: 'named',
+            displayName: 'Focused Ollama', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+        const other = ProviderConnectionV1Schema.parse({ ...focused, id: 'pc_other', displayName: 'Other Ollama' });
+        const catalog = (connection: typeof focused) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+        });
+        const otherServerId = await account.addHome({ name: 'Other Home', serverUrl: 'https://files-provider-other.test',
+            serverIdentityId: 'srv_files_provider_other', accountId: 'other-account', active: false, machines: [machine] });
+        installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId, catalog: catalog(focused) });
+        installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: otherServerId, catalog: catalog(other) });
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => createProviderConnectionsDescribeFixture({
+            connections: [createProviderConnectionViewFixture({ connectionId: other.id, contributionKey,
+                displayName: other.displayName, providerName: 'Ollama', revision: 1 })],
+        }));
+        await account.selectMachine(otherServerId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl);
+
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SOURCE_CONTROL_SETTINGS } = await import('./sourceControlSettings');
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const screen = await renderSettingsScreen(<SourceControlSettingsView />);
+        try {
+            const providerMenu = () => screen.findAllByType(DropdownMenu).find(menu =>
+                menu.props.itemTrigger?.itemProps?.testID === SOURCE_CONTROL_SETTINGS.settings.aiSuggestionsProvider.anchor)!;
+            await act(async () => providerMenu().props.onOpenChange(true));
+            await vi.waitFor(() => expect(providerMenu().props.items.map((row: { id: string }) => row.id)).toEqual([focused.id]));
+            expect(providerMenu().props.items[0].disabled).toBe(false);
+            expect(rpc.state.requests.some(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)).toBe(false);
+            const previousPolicy = storage.getState().settings.filesEditorAiSuggestionsV1;
+            await act(async () => providerMenu().props.onSelect(other.id));
+            expect(storage.getState().settings.filesEditorAiSuggestionsV1).toEqual(previousPolicy);
+            await act(async () => providerMenu().props.onSelect(focused.id));
+            await vi.waitFor(() => expect(storage.getState().settings.filesEditorAiSuggestionsV1.connectionId).toBe(focused.id));
+            expect(storage.getState().settingsScope).toEqual(settingsScope);
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+        }
     });
 
     it('reads the SCM contribution catalog from the Administration-selected exact target', async () => {
@@ -435,8 +421,8 @@ describe('SourceControlSettingsView', () => {
         expect(screen.findRowByTitle('Acme Forge Enterprise')).toBeTruthy();
         screen.pressRowByTitle('Acme Forge Enterprise');
         expect(routerPush).toHaveBeenCalledWith({
-            pathname: '/(app)/settings/connected-services/[serviceId]',
-            params: { serviceId: 'forge-cloud' },
+            pathname: '/(app)/settings/connected-services/connect',
+            params: { service: 'acme.scm/forge-account', serverIdentityId: HOME_IDENTITY, machineId: machine.id },
         });
 
     });
@@ -605,11 +591,20 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('only renders backend-supported default diff modes', async () => {
-        const screen = await renderView(React.createElement(SourceControlSettingsView));
-        const git = await vi.waitFor(() => segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.git.defaultDiff') ?? null));
-        expect(git.tabs.map((tab) => tab.id)).toContain('included');
-        // When no snapshot/capabilities are available yet, Sapling conservatively only advertises "pending".
-        const sapling = screen.findAllByType(Item).find(node => node.props.testID === 'settings.sourceControl.backend.sapling.defaultDiff');
+        const gitId = getFirstPartyScmBackendQualifiedId('git')!;
+        const saplingId = getFirstPartyScmBackendQualifiedId('sapling')!;
+        projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, installedPackagesById: {}, actionsById: {}, resourcesById: {}, settingsById: {},
+            familiesById: { scmBackends: { family: 'scmBackends', entriesById: {
+                [gitId]: { id: gitId, localId: 'git', title: 'Git', capabilities: ['detect', 'status', 'diff'] },
+                [saplingId]: { id: saplingId, localId: 'sapling', title: 'Sapling', capabilities: ['detect', 'status', 'diff'] },
+            } } }, diagnostics: [],
+        });
+        const screen = await renderView(<SourceControlSettingsView />);
+        const git = await vi.waitFor(() => segmentedControl(screen.findAllByType(Item).find(node => node.props.testID === `settings.sourceControl.backend.${gitId}.defaultDiff`) ?? null));
+        expect(git.tabs.map((tab) => tab.id)).toEqual(['pending', 'both', 'included']);
+        const sapling = screen.findAllByType(Item).find(node => node.props.testID === `settings.sourceControl.backend.${saplingId}.defaultDiff`);
+        expect(sapling).toBeDefined();
         expect(sapling?.props.rightElement).toBeFalsy();
         expect(sapling?.props.detail).toBe('settingsSourceControl.diffMode.pending');
     });
@@ -703,16 +698,11 @@ describe('SourceControlSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings['scmCommitMessageGeneratorEnabled']).toEqual(false));
     });
 
-    it('opens Background tasks for the commit runner and still edits the walkthrough runner locally', async () => {
+    it('opens Background tasks for the commit runner', async () => {
         const screen = await renderView(<SourceControlSettingsView />);
         screen.pressRowByTitle('settingsBackgroundTasks.commitMessageRunner');
         expect(routerPush).toHaveBeenLastCalledWith('/settings/background-tasks?setting=sourceControl.commitMessageAgent');
         expect(storage.getState().settings.scmCommitMessageGeneratorRunnerV1).toEqual(COMMIT_MESSAGE_RUNNER);
-        const summaryPicker = screen.findAll(node => node.props?.task === 'scm_diff_summary' && typeof node.props?.onChange === 'function')[0]!
-            .findAll(node => node.type === AgentInputChipPickerPopover)[0]!;
-        await act(async () => { summaryPicker.props.onSelect(LLM_TASK_RUNNER_AUTO_OPTION_ID); });
-        await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.runnerV1'])
-            .toEqual({ v: 1, mode: 'auto', permissionMode: 'read_only' }));
         // No Agent-only dropdown or free-text field remains for the commit-message runner.
         expect(screen.findAll((node) => node.props?.itemTrigger?.itemProps?.testID === 'settings.sourceControl.commitMessageAgent')).toHaveLength(0);
     });
@@ -748,7 +738,7 @@ describe('SourceControlSettingsView', () => {
     it('draws an opened runner as a labelled row of its group, not a bare select', async () => {
         const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
         const screen = await renderView(<BackgroundTasksSettingsView />);
-        const runnerRows = () => screen.findAll((node) => /^background-tasks-session_title-.+-row$/.test(String(node.props?.testID ?? '')));
+        const runnerRows = () => screen.findAll((node) => /^background-tasks-default-runner-.+-row$/.test(String(node.props?.testID ?? '')));
         expect(runnerRows()).toHaveLength(0);
         await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
         expect(runnerRows().length).toBeGreaterThan(0);

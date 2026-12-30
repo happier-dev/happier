@@ -1,3 +1,4 @@
+import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveWorkspaceSyncRelationshipEndpointRoles, resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceRefV1, WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
@@ -24,6 +25,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
   localProfileId: string;
   serverId: string;
   serverHttpBaseUrl: string;
+  installedAccount: Readonly<{ id: string; credentials: StoredCredentials }> | null;
   boundary: RequesterSessionMachineAdmissionBoundary;
   privateCheckout?: PrivateProjectCheckoutOpenRuntime;
   adapter: WorkspaceSyncHandoffAdapter;
@@ -55,10 +57,13 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
     for (const { sessionId } of listed.unreadable ?? []) input.waitingLinks?.add(sessionId);
     for (const binding of listed.bindings) {
       const relationshipId = binding.sessionId;
-      matched = true;
-      if (input.adapter.resolvePrivateExecution?.({ relationshipId })) continue;
+      if (input.adapter.resolvePrivateExecution?.({ relationshipId })) {
+        matched = true;
+        continue;
+      }
       // Until it runs again or is gone from the rows, its session waits.
       let waits = true;
+      let useInstalledOwner = false;
       try {
         const scope = { happyHomeDir: input.happyHomeDir, relationshipId, attribution: binding.attribution,
           serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmissionBoundary: input.boundary,
@@ -116,6 +121,22 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
         const localWorkspace = endpointRole === 'source'
           || (!recovered.managedWorkspace && resolveWorkspaceSyncExecutionMachineIdV1(target) !== input.boundary.machineId) ? source : target;
         if (resolveWorkspaceSyncExecutionMachineIdV1(localWorkspace) !== input.boundary.machineId) continue;
+        const installed = input.installedAccount;
+        if (endpointRole === 'source' && !sourceAdmission && !recovered.executionIdentity
+          && !isManagedWorkspaceRefV2(source) && !isManagedWorkspaceRefV2(target) && installed?.id === accountId) {
+          const [machine] = await listCurrentAccountMachines({ token: installed.credentials.token, credentials: installed.credentials,
+            machineIds: [resolveWorkspaceSyncExecutionMachineIdV1(target)], projection: 'hostFacts',
+            serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.boundary.signal }).catch(() => {
+            input.boundary.signal?.throwIfAborted();
+            return [];
+          });
+          if (machine?.access?.custodian.accountId === installed.id) {
+            // The installed Account's relationship owner resumes its own physical link.
+            useInstalledOwner = true;
+            waits = false;
+            continue;
+          }
+        }
         const executionInput = { operationId: relationshipId, accountServerId: input.serverId,
           action: { kind: 'relationship' as const, relationshipId, flushBeforeCommit: false },
           sourceMachineId: resolveWorkspaceSyncExecutionMachineIdV1(source), targetMachineId: resolveWorkspaceSyncExecutionMachineIdV1(target),
@@ -172,6 +193,7 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
         logger.warn('[Workspace Sync] A Sync link stays stopped because it could not be recovered', {
           relationshipId, failureCause: projectActionFailureCauseV1(error) });
       } finally {
+        if (!useInstalledOwner) matched = true;
         if (waits) input.waitingLinks?.add(relationshipId);
         else input.waitingLinks?.delete(relationshipId);
       }

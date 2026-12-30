@@ -26,6 +26,7 @@ import {
 
 import {
     executeSessionHandoffAction,
+    isSessionHandoffExistingStateRefusal,
     SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED,
     SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED,
     type ExecuteSessionHandoffActionResult,
@@ -110,10 +111,10 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         ...(selection.targetMachineId ? { targetMachineId: selection.targetMachineId } : {}),
         ...(route ? { route } : {}),
         ...(creationProgress ? { machineCreation: { name: machineName, progress: creationProgress } } : {}),
-        onDismiss: () => {
+        onDismiss: (operation) => {
             progressDismissed = true;
-            // A Session that moved leaves nothing to choose here, even when its start there failed.
-            if (result?.ok || result && hasSessionChangedPlace(movedFrom, readPlace())) closePicker();
+            // The operation can confirm the move before the request reply reaches this App.
+            if (operation?.state === 'succeeded' || result?.ok || result && hasSessionChangedPlace(movedFrom, readPlace())) closePicker();
         },
         // Creation failed before the handoff began: the same selection retries with its retained acquisition.
         ...(selection.managedTarget ? { onRetry: () => {
@@ -245,7 +246,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             },
         });
         setAwaitingAdmission(false);
-        if (!result.ok && selection.stateTransfer === 'existing' && result.errorCode === 'existing_session_state_unavailable') {
+        if (!result.ok && selection.stateTransfer === 'existing' && isSessionHandoffExistingStateRefusal(result.errorCode)) {
             if (isPickerOpen()) setInlineError(result.errorCode);
             return result;
         }
@@ -282,10 +283,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     } finally {
         disposeScope();
         unsubscribeAdmission();
-        // Workspace outcomes and failures remain visible through the canonical
-        // Action operation result. Only an ordinary handoff with no workspace
-        // result retains the compact auto-close behavior.
-        if (result?.ok && 'result' in result && result.result.workspace?.kind === 'none') {
+        if (result?.ok && 'result' in result && result.result.workspace?.kind === 'none' && !result.result.warning) {
             currentProgress()?.close();
             closePicker();
         }

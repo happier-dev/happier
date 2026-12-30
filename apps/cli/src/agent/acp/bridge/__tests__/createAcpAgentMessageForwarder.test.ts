@@ -3,6 +3,71 @@ import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { createAcpAgentMessageForwarder } from '../createAcpAgentMessageForwarder';
 
 describe('createAcpAgentMessageForwarder', () => {
+  it.each(['stopped', 'error'] as const)('settles a turn-scoped helper with only a launch acknowledgement on %s', status => {
+    const sent: ACPMessageData[] = [];
+    const forwarder = createAcpAgentMessageForwarder({
+      sendAcp: (_provider, body) => { sent.push(body); },
+      provider: 'qwen',
+      sidechainId: 'run',
+      makeId: () => 'row',
+    });
+    const callId = 'helper';
+    forwarder.forward({ type: 'tool-call', callId, toolName: 'SubAgent', args: {} });
+    forwarder.forward({ type: 'tool-result', callId, result: { status: 'async_launched' } });
+    forwarder.forward({ type: 'status', status });
+
+    expect(sent[2]).toMatchObject({
+      type: 'tool-result', callId: 'sc:run:helper', sidechainId: 'run', isError: true,
+      output: { status: status === 'error' ? 'failed' : 'cancelled' },
+    });
+  });
+
+  it('settles an acknowledged helper when a kept Run retires, and accepts a later result', () => {
+    const sent: ACPMessageData[] = [];
+    let id = 0;
+    const forwarder = createAcpAgentMessageForwarder({
+      sendAcp: (_provider, body) => { sent.push(body); },
+      provider: 'opencode',
+      sidechainId: 'run',
+      makeId: () => String(++id),
+      keepSessionScopedCallsOnTurnEnd: true,
+    });
+    const callId = 'helper';
+    const acknowledgement = { status: 'async_launched', agentId: 'helper-session' };
+    forwarder.forward({ type: 'tool-call', callId, toolName: 'task', args: {}, sessionScoped: true });
+    forwarder.forward({ type: 'tool-result', callId, result: acknowledgement, sessionScoped: true });
+    forwarder.forward({ type: 'status', status: 'stopped' });
+    expect(sent[1]).toMatchObject({ type: 'tool-result', output: acknowledgement });
+    expect(sent).toHaveLength(2);
+
+    forwarder.settleUnansweredTools('cancelled');
+    forwarder.forward({ type: 'tool-result', callId, result: acknowledgement, sessionScoped: true });
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({
+      type: 'tool-result', callId: 'sc:run:helper', sidechainId: 'run', isError: true,
+      output: { status: 'cancelled' },
+    });
+
+    const result = { status: 'completed', answer: 'Found it' };
+    forwarder.forward({ type: 'tool-result', callId, result, sessionScoped: true });
+    expect(sent[3]).toMatchObject({ type: 'tool-result', callId: 'sc:run:helper', output: result });
+  });
+
+  it('settles a session-scoped helper when the one-time turn ends', () => {
+    const sent: ACPMessageData[] = [];
+    const forwarder = createAcpAgentMessageForwarder({
+      sendAcp: (_provider, body) => { sent.push(body); },
+      provider: 'codex',
+      sidechainId: 'run',
+      makeId: () => 'row',
+    });
+    forwarder.forward({ type: 'tool-call', callId: 'helper', toolName: 'SubAgent', args: {}, sessionScoped: true });
+    forwarder.forward({ type: 'status', status: 'stopped' });
+    expect(sent[1]).toMatchObject({
+      type: 'tool-result', callId: 'sc:run:helper', sidechainId: 'run', output: { status: 'cancelled' },
+    });
+  });
+
   it.each([{ textDelta: 'Reviewing slice 1/2: authentication\n' }, { text: 'Reviewed slice 1/2: authentication\n' }])(
     'preserves native review progress as sidechain thinking (%j)', payload => {
       const sent: ACPMessageData[] = [];

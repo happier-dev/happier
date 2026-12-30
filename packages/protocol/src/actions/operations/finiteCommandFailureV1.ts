@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineSetupOperationReferenceV1Schema } from '../../machines/setup/machineSetupOperationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { WorkflowRunnerReadingV1Schema } from '../../workflows/commandOutputV1.js';
 import { ActionOperationAddressV1Schema } from './addressV1.js';
 import { ActionOperationIdentifierV1Schema } from './identifierV1.js';
 import { ActionOperationProgressPhaseV1Schema } from './progressV1.js';
@@ -18,6 +19,8 @@ export const FiniteCommandFailureDetailsV1Schema = lazyZodSchema(() => z.strictO
   })),
   // Combined receiver Setup already carries its parent recovery receipt here.
   setupOperation: z.optional(MachineSetupOperationReferenceV1Schema),
+  report: z.optional(WorkflowRunnerReadingV1Schema),
+  reportCleanup: z.optional(z.literal('failed')),
 }));
 export type FiniteCommandFailureDetailsV1 = Readonly<z.infer<typeof FiniteCommandFailureDetailsV1Schema>>;
 

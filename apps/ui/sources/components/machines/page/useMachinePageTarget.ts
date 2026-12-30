@@ -158,10 +158,11 @@ export function useMachinePageTarget(
         setIsServerSwitching(true);
         fireAndForget((async () => {
             try {
-                await setActiveServerAndSwitch({
+                const result = await setActiveServerAndSwitch({
                     serverId: requestedServerId,
                     scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
                 });
+                if (!cancelled && result === 'blocked') setIsHydratingMachine(false);
             } finally {
                 if (!cancelled) setIsServerSwitching(false);
             }

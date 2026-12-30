@@ -11,7 +11,9 @@ import { SessionLookupByTagsRequestV2Schema, V2SessionByIdResponseSchema } from 
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -32,6 +34,141 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 describe('Pending recovery after Machine endpoint publication', () => {
+  it.each(['enabled', 'disabled', 'retired during acceptor startup'] as const)(
+    'handles a late Home features answer when peer mediation is %s', async mode => {
+    await withConfiguredDaemonTestHome({ prefix: 'peer-features-recovery-' }, async ({ homeDir }) => {
+      const home = fastify();
+      const releaseFeatures = createDeferred<void>();
+      const featuresRequested = createDeferred<void>();
+      let available = false;
+      let featureRequests = 0;
+      home.get('/v1/features', async (_request, reply) => {
+        featureRequests++;
+        if (!available) return reply.code(503).send({});
+        featuresRequested.resolve();
+        await releaseFeatures.promise;
+        if (mode === 'disabled') return FeaturesResponseSchema.parse({ features: { machines: { enabled: false } }, capabilities: {} });
+        return FeaturesResponseSchema.parse({
+          features: { machines: { enabled: true, rpc: { enabled: true, directPeer: { enabled: true } },
+            tunnel: { enabled: true, serverRouted: { enabled: true } } } },
+          capabilities: { machines: { peerMediation: { grantSigningKeys: [{
+            keyId: 'home-key', publicKey: 'A'.repeat(43), expiresAt: null,
+          }] } } },
+        });
+      });
+      const origin = await home.listen({ host: '127.0.0.1', port: 0 });
+      const featureStore = createServerUrlServerFeaturesSnapshotStore({ serverUrl: origin });
+      type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+      const fixture = createApiMachineTransportFixture();
+      const connect = vi.fn<MachineClient['connect']>();
+      const closeRelay = vi.fn();
+      fixture.onPeerTcpTunnelRelayEnvelope.mockReturnValue(closeRelay);
+      const endpoint = { endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] };
+      const releaseAcceptor = createDeferred<void>();
+      const acceptor = vi.fn(async () => {
+        if (mode === 'retired during acceptor startup') await releaseAcceptor.promise;
+      });
+      const stopAcceptor = vi.fn(async () => {});
+      let publishedEndpoint: unknown;
+      const transport = {
+        ...fixture,
+        connect,
+        setRPCHandlers: () => ({}),
+        registerLiveStreamRelayRoutes: () => {},
+        getPeerMediationMachineRpcHandlerManager: () => fixture.getMachineRoleRpcHandlerManager(),
+        updateDaemonState: async (reduce: Parameters<MachineClient['updateDaemonState']>[0]) => {
+          publishedEndpoint = reduce({ status: 'running' })?.peerMediation?.iroh?.endpoint;
+          return 'published' as const;
+        },
+        updateMachineMetadata: async () => 'published' as const,
+      };
+      const machineId = 'peer-features-recovery';
+      let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
+      let connecting: Promise<unknown> | undefined;
+      try {
+        expect(await featureStore.refresh()).toMatchObject({ status: 'error' });
+        runtime = await runWithServerHttpBaseUrl(origin, () => bootstrapMachineSyncRuntime({
+          getServerFeaturesSnapshot: featureStore.getSnapshot,
+          subscribeServerFeaturesSnapshot: featureStore.subscribe,
+          cliVersion: 'test', machineId,
+          machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+          preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir, filesystemAccessPolicy: { kind: 'osUser' },
+          takeoverRequested: false, isShuttingDown: () => false,
+          createConnectedApiMachine: () => transport as unknown as MachineClient,
+          attachTransferRuntimeStatePublisher: async () => {},
+          startAutomationWorkerForMachine: () => null, startMemoryWorkerForMachine: async () => null,
+          startVoiceInferenceWorkerForMachine: async () => null,
+          spawnSessionForInternalResume: async () => ({ type: 'success', sessionId: 'unused' }),
+          spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+          stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+          loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+          directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+          connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+          daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
+          onMachineConnectionOnline: async () => { await featureStore.refresh(); },
+          peerMediationMachineRpc: { accountId: 'account-1' },
+          machineIrohRuntime: {
+            available: true, endpoint, startAttemptAcceptor: acceptor, stopAttemptAcceptor: stopAcceptor,
+            stopActiveTunnels: async () => {}, openTunnel: vi.fn(), openHttpTunnel: vi.fn(), openTransport: vi.fn(), shutdown: async () => {},
+          },
+        }));
+        const onConnect = connect.mock.calls[0]?.[0]?.onConnect;
+        if (!onConnect) throw new Error('Expected the Machine to connect before features are available');
+        expect(publishedEndpoint).toBeUndefined();
+        expect(acceptor).not.toHaveBeenCalled();
+        const online = () => {
+          for (const [listener] of fixture.onConnectionStateChange.mock.calls) {
+            listener({ phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+              lastConnectedAt: 1, lastDisconnectedAt: null, lastErrorMessage: null });
+          }
+        };
+        available = true;
+        online();
+        connecting = Promise.resolve(onConnect());
+        await featuresRequested.promise;
+        expect(publishedEndpoint).toBeUndefined();
+        releaseFeatures.resolve();
+        await connecting;
+        if (mode === 'retired during acceptor startup') {
+          await vi.waitFor(() => expect(acceptor).toHaveBeenCalledOnce());
+          const retiring = retireMachineSyncRuntimeAttempt(runtime);
+          runtime = undefined;
+          releaseAcceptor.resolve();
+          await retiring;
+          expect(stopAcceptor).toHaveBeenCalledOnce();
+        }
+        if (mode !== 'enabled') {
+          await onConnect();
+          expect(publishedEndpoint).toBeUndefined();
+          expect(fixture.onPeerTcpTunnelRelayEnvelope).not.toHaveBeenCalled();
+          if (mode === 'disabled') expect(acceptor).not.toHaveBeenCalled();
+          expect(featureRequests).toBe(2);
+          return;
+        }
+        await vi.waitFor(() => expect(publishedEndpoint).toEqual(endpoint));
+        expect(featureRequests).toBe(2);
+        expect(fixture.onPeerTcpTunnelRelayEnvelope).toHaveBeenCalledOnce();
+
+        online();
+        await onConnect();
+        expect(acceptor).toHaveBeenCalledOnce();
+        expect(fixture.onPeerTcpTunnelRelayEnvelope).toHaveBeenCalledOnce();
+        if (!runtime) throw new Error('Expected the enabled Machine sync runtime to be active');
+        await retireMachineSyncRuntimeAttempt(runtime);
+        runtime = undefined;
+        expect(stopAcceptor).toHaveBeenCalledOnce();
+        expect(closeRelay).toHaveBeenCalledOnce();
+        expect(publishedEndpoint).toBeUndefined();
+      } finally {
+        releaseFeatures.resolve();
+        releaseAcceptor.resolve();
+        await connecting;
+        if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
+        await home.close();
+      }
+    });
+  });
+
   it.each([
     ...(['automation-read', 'transfer-ack', 'orphan-capture', 'admission-drain'] as const)
       .flatMap(heldBoundary => (['connect', 'resume'] as const).map(entry => ({ heldBoundary, entry }))),

@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { RuntimeInputRejectionError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type {
@@ -19,8 +20,10 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
   ProviderConnectionIdSchema,
   withParticipantRecipientV1,
@@ -35,6 +38,54 @@ source_kind="legacyUnknown"
 </happier_input_context>`;
 
 describe('registerPermissionModeMessageQueueBinding', () => {
+  it.each(['standalone', 'attachment mirror', 'mixed', 'pre-rendered'] as const)(
+    'dispatches %s forge evidence exactly once from retained input',
+    async (kind) => {
+      const standalone = { source: { kind: 'pullRequest', label: 'PR #42' }, author: { kind: 'bot' },
+        text: 'Standalone review event' } as const;
+      const attached = { ...standalone, text: 'Distinct attached check result' };
+      const withAttachment = kind !== 'standalone';
+      const hasStandalone = kind !== 'attachment mirror';
+      const forgeEvidence = SessionInputForgeEvidenceV1Schema.parse({
+        v: 1, items: hasStandalone ? [standalone] : [attached],
+      });
+      const task = 'Investigate the pull request';
+      const text = kind === 'pre-rendered'
+        ? renderSessionInputContextPromptV1({ transformedUserText: task, forgeEvidence })
+        : task;
+
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+        batcher: combinePermissionModeQueuedPrompts,
+      });
+      const harness = createSessionHarness();
+      registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+      harness.emit({ role: 'user', localId: 'forge-input', content: { type: 'text', text }, meta: {
+        forgeEvidence,
+        ...(withAttachment ? { happierStructuredInputV1: { v: 1, composerAttachments: [{
+          v: 1, instanceId: 'pr-details', attachment: { pluginId: 'acme.entries', localId: 'entry' },
+          key: 'pr-42', value: { number: 42 }, presentation: { label: 'PR #42', typeLabel: 'Entry' },
+        }] } } : {}),
+      } });
+      const batch = (await queue.waitForMessagesAndGetAsString())!;
+      const prepared = await prepareSessionInputForProviderDispatch({ prompt: batch.message,
+        transformedUserText: batch.message.text, providerNativeCommand: false,
+        signal: new AbortController().signal, localId: batch.message.localId ?? null,
+        services: { sessionId: 'receiver',
+          resolveComposerAttachmentForDispatch: async ({ request }) => ({
+            attachments: request.attachments.map(({ instanceId }) => ({
+              instanceId, status: 'ready',
+              forgeEvidence: { v: 1, items: kind === 'pre-rendered' ? [standalone, attached] : [attached] },
+            })),
+          }),
+        },
+      });
+      expect(prepared.requiredPrompt).toContain(task);
+      expect(prepared.requiredPrompt.split(standalone.text)).toHaveLength(hasStandalone ? 2 : 1);
+      expect(prepared.requiredPrompt.split(attached.text)).toHaveLength(withAttachment ? 2 : 1);
+    },
+  );
+
   it('keeps the sealed Git name of a message with that message alone', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,
@@ -412,7 +463,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
   it.each([
     { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'member-a' },
     { kind: 'agent_team_broadcast' as const, teamId: 'team-a' },
-  ])('refuses retained $kind input before config changes, steer or primary batching', async (recipient) => {
+  ])('refuses retained $kind input without a team message tool before config changes, steer or primary batching', async (recipient) => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
     const harness = createSessionHarness();
     let current: PermissionMode | undefined = 'default';
@@ -437,8 +488,8 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(current).toBe('default');
     expect(harness.getMetadata().permissionMode).toBe('default');
     expect(rejected.mock.calls.map(([info]) => info)).toMatchObject([
-      { localIds: ['native-false'], reason: 'unsupported_action' },
-      { localIds: ['native-true'], reason: 'unsupported_action' },
+      { localIds: ['native-false'], reason: 'session_input_target_unavailable' },
+      { localIds: ['native-true'], reason: 'session_input_target_unavailable' },
     ]);
     expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
       text: 'primary before\nprimary after', localIds: ['primary-before', 'primary-after'],
@@ -725,8 +776,10 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     { name: 'the model the owner took the choice back to', resend: true, owner: true, sameRoute: true, expected: 'working' },
     { name: 'its carried model when the message only waited', resend: false, owner: true, sameRoute: true, expected: 'refused' },
     { name: 'its carried model when a collaborator wrote it', resend: true, owner: false, sameRoute: true, expected: 'refused' },
-    { name: 'its carried model when the active gateway differs', resend: true, owner: true, sameRoute: false, expected: 'refused' },
-  ])('queues a held Connected Account message on $name', ({ resend, owner, sameRoute, expected }) => {
+    { name: 'the model chosen on another gateway', resend: true, owner: true, sameRoute: false, expected: 'working' },
+    { name: "its carried model when the owner's limited token sent it", resend: true, owner: true, sameRoute: false, writer: 'limitedToken', expected: 'refused' },
+    { name: 'its carried model when an Agent wrote it', resend: true, owner: true, sameRoute: false, writer: 'agent', expected: 'refused' },
+  ])('queues a held Connected Account message on $name', ({ resend, owner, sameRoute, writer, expected }) => {
     const ref = {
       source: 'connected_account',
       purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
@@ -735,20 +788,130 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       modelId: 'refused',
     } as const;
     const harness = createHarness({ ...ref, endpointTemplateId: sameRoute ? ref.endpointTemplateId : 'other', modelId: 'working' });
-    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+    const callerInputConstraints = writer === 'limitedToken'
+      ? { models: null, permissionModes: [...NON_BYPASSING_SESSION_PERMISSION_MODES] } : undefined;
+    const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse(writer === 'agent' ? { v: 1, issuer: 'authenticatedMachine' } : {
       v: 1, issuer: 'authenticatedAccount', actorAccountId: owner ? 'owner' : 'editor',
       sessionRelationship: owner ? 'owner' : 'sharedEditor',
+      ...(callerInputConstraints ? { callerInputConstraints } : {}),
     });
     const meta = withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, { v: 2, updatedAt: 42, ref }), settleSessionInputRequestV1({
-      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      request: writer === 'agent' ? { ...request, producer: 'sessionAction',
+        sourceSession: { sourceSessionId: 'helper', sourceTurnId: 'helper-turn', via: 'action' } } : request,
       currentSessionPermissionCeiling: 'default',
       inputAdmissionReceipt,
     }));
     harness.emit({ role: 'user', content: { type: 'text', text: 'held input' }, localId: 'held',
-      meta, inputAdmissionReceipt, ...(resend ? { sentAgainAfterRefusal: true } : {}) });
+      meta, inputAdmissionReceipt, ...(callerInputConstraints ? { callerInputConstraints } : {}), ...(resend ? { sentAgainAfterRefusal: true } : {}) });
     expect(harness.queueCalls).toMatchObject([
-      { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected } } },
+      { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected, ...(expected === 'working' && !sameRoute ? { endpointTemplateId: 'other' } : {}) } } },
     ]);
+  });
+
+  it('queues an owner message from a stale gateway copy on the newer Session choice during replacement', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const gateway = {
+      source: 'connected_account',
+      purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'inference',
+      agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'gateway-model',
+    } as const;
+    const native = { agentTargetKey: gateway.agentTargetKey, providerConnectionId: null, modelId: 'native-model' };
+    const stale = { v: 2, updatedAt: 42, ref: gateway } as const;
+    let currentChoice: SessionModelSelection = stale;
+    const inFlightSteer = {
+      readSessionModelSelectionIntent: () => currentChoice,
+      readSavedNativeModelSelection: () => native,
+      readActiveModelSelection: () => null,
+      isTurnInFlight: () => false,
+      supportsInFlightSteer: () => false,
+      steerText: async () => {},
+      registerProviderAcceptedEffect: () => {},
+    };
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: gateway.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {}, inFlightSteer,
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+    });
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+    });
+
+    // The replacement has committed its choice and the previous runtime no longer has an active model.
+    currentChoice = { v: 1, updatedAt: 43, ref: native };
+    const later = { ...stale, updatedAt: 44, ref: { ...gateway, modelId: 'picked-after-replacement' } };
+    for (const [localId, selection, sentAgainAfterRefusal] of [
+      ['stale-device', stale, false],
+      ['later-choice', later, true],
+    ] as const) {
+      harness.emit({
+        role: 'user', content: { type: 'text', text: localId }, localId, inputAdmissionReceipt,
+        meta: withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, selection), authority),
+        ...(sentAgainAfterRefusal ? { sentAgainAfterRefusal: true } : {}),
+      });
+    }
+
+    expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({
+      message: { localIds: ['stale-device'] }, mode: { modelSelection: native },
+    });
+    expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({
+      message: { localIds: ['later-choice'] }, mode: { modelSelection: later.ref },
+    });
+  });
+
+  it.each([1, 2] as const)('delivers an explicitly retried native ACP V%i input with the newly chosen model before the next queued input', async (version) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const refused = {
+      agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:qa-fixture',
+      providerConnectionId: null,
+      modelId: 'retired',
+    } as const;
+    const chosen = { ...refused, modelId: 'local' };
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: refused.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        readActiveModelSelection: () => refused, readArmedModelSelection: () => chosen,
+        isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {},
+      },
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+    });
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+    });
+    const next = { ...refused, modelId: 'another-queued-model' };
+    const nativeSelection = (ref: typeof refused | typeof next) => version === 1
+      ? { v: 1 as const, updatedAt: 42, ref }
+      : { v: 2 as const, updatedAt: 42, ref: { source: 'native' as const, agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } };
+    for (const [localId, ref, retried] of [['held', refused, true], ['later', next, false]] as const) {
+      harness.emit({
+        role: 'user', content: { type: 'text', text: localId }, localId, inputAdmissionReceipt,
+        meta: withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, nativeSelection(ref)), authority),
+        ...(retried ? { sentAgainAfterRefusal: true } : {}),
+      });
+    }
+
+    expect((await queue.waitForMessagesAndGetAsString())).toMatchObject({
+      message: { localIds: ['held'] }, mode: { modelSelection: chosen },
+    });
+    expect((await queue.waitForMessagesAndGetAsString())).toMatchObject({
+      message: { localIds: ['later'] }, mode: { modelSelection: nativeSelection(next).ref },
+    });
   });
 
   it('queues regular messages with the current permission mode', () => {
@@ -1363,13 +1526,50 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     ]);
   });
 
-  it('passes the user message local id when steering an in-flight turn', async () => {
+  it('steers ordinary input while the saved native default has a different opened model id', async () => {
+    const harness = createSessionHarness();
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode');
+    const active = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'opened-model' } as const;
+    const unexpectedTransition = async (): Promise<never> => { throw new Error('Expected to steer the running turn'); };
+    const coordinator = createSessionModelTransitionCoordinator({
+      runId: 'receiver', agentTargetKey: active.agentTargetKey, initialActiveTargetConfirmed: true,
+      initialActiveTarget: {
+        selection: active, policy: 'live', providerBinding: null,
+        sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true,
+      },
+      readModelSelectionIntent: () => ({ v: 1, ref: { ...active, modelId: 'default' }, updatedAt: 1 }),
+      isCurrentRun: () => true, checkCurrentPublisherAuthority: unexpectedTransition,
+      authorize: unexpectedTransition, publishIntent: unexpectedTransition, applyRuntime: unexpectedTransition,
+      publishActive: unexpectedTransition, revokeActiveSelectionProof: unexpectedTransition,
+      fencePromptAdmission: unexpectedTransition, clearPromptAdmission: unexpectedTransition,
+      transferPromptAdmission: unexpectedTransition,
+    });
+    const steerText = vi.fn(async () => {});
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: active.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        readActiveModelSelection: coordinator.readEffectiveModelSelection,
+        readArmedModelSelection: coordinator.readArmedSelection,
+        readSavedNativeModelSelection: coordinator.readSavedNativeSelection,
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
+        registerProviderAcceptedEffect: () => {},
+      },
+    });
+    harness.emit({ role: 'user', localId: 'nudge', content: { type: 'text', text: 'continue this turn' }, meta: {} });
+    expect(queue.size()).toBe(0);
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('continue this turn'), expect.objectContaining({ localId: 'nudge' }),
+    ));
+  });
+
+  it.each([false, true])('passes the exact occurrence to a managed Session only while steering (managed: %s)', async (managed) => {
     const sessionHarness = createSessionHarness();
     const queueCalls: PermissionModeQueuedPrompt[] = [];
     const steerCalls: Array<Readonly<{ text: string; localId: string | null | undefined }>> = [];
 
     registerPermissionModeMessageQueueBinding({
-      session: sessionHarness.session,
+      session: { ...sessionHarness.session, hasSessionManager: () => managed },
       queue: {
         getContextOnlyMessages: () => [],
         push: (message: PermissionModeQueuedPrompt) => {
@@ -1408,7 +1608,8 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(queueCalls).toEqual([]);
     expect(steerCalls).toEqual([
       {
-        text: `${LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK}\n\nnudge active turn`,
+        text: `${managed ? LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK.replace('</happier_input_context>',
+          'reportsOccurrence={"kind":"steer","localId":"local-steer-1"}\n</happier_input_context>') : LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK}\n\nnudge active turn`,
         localId: 'local-steer-1',
       },
     ]);

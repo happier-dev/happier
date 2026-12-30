@@ -10,15 +10,15 @@ import {
 } from './workspaceCheckoutRealization';
 import type {
     ScmBackendContext,
-    ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput,
+    ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput,
 } from '../types';
 
 async function realizeWorkspaceCheckoutWithResolvedScmSelection(input: Readonly<{
     sourcePath: string;
     targetPath?: string;
     checkoutCreation: Pick<
-        ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput['workspaceCheckoutMaterialization'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode'
+        ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
     >;
     context: ScmBackendContext;
     selection: ScmBackendSelection;
@@ -77,8 +77,8 @@ export async function realizeWorkspaceCheckoutWithScmWorkspace(input: Readonly<{
     sourcePath: string;
     targetPath?: string;
     checkoutCreation: Pick<
-        ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput['workspaceCheckoutMaterialization'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode'
+        ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
     >;
     registry?: ScmBackendRegistry;
 }>): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult | null> {
@@ -95,8 +95,8 @@ export async function realizeWorkspaceCheckoutWithScmWorkspaceSource(input: Read
     sourcePath: string;
     targetPath?: string;
     checkoutCreation: Pick<
-        ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput['workspaceCheckoutMaterialization'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode'
+        ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
     >;
     registry?: ScmBackendRegistry;
 }>): Promise<Readonly<{

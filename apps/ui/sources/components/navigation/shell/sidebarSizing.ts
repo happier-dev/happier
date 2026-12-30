@@ -6,6 +6,7 @@ import {
     resolveSessionListRowTitleTextMetrics,
 } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { BUILTIN_COLUMN_MINIMUM_WIDTH_PX } from './appRail/appShellColumnSizing';
+import { resolveSidebarInsetSplit, type HorizontalSafeArea } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
 import type { WindowFoldMetrics } from '@/utils/platform/windowFoldMetrics';
 
 export const SIDEBAR_DEFAULT_WIDTH_PX = HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX;
@@ -32,12 +33,13 @@ export function resolveSidebarDockMaxWidthPx(windowWidthPx: number): number {
 
 /**
  * Keep the expanded navigation column's trailing edge on a single full-height vertical crease.
- * The start includes the window's leading safe inset and the app rail; derived geometry never
+ * The start follows the rail's inset ownership; derived geometry never
  * changes the saved sidebar preference. Native floating-point edges compare at whole-point precision.
  */
 export function resolveFoldAlignedSidebarWidthPx(params: Readonly<{
     foldMetrics: WindowFoldMetrics | null;
-    sidebarStartPx: number;
+    horizontalSafeArea: HorizontalSafeArea;
+    railWidthPx: number;
 }>): number | null {
     const metrics = params.foldMetrics;
     if (!metrics || metrics.divisions.length !== 1) return null;
@@ -46,7 +48,8 @@ export function resolveFoldAlignedSidebarWidthPx(params: Readonly<{
         || Math.round(division.y + division.height) !== Math.round(metrics.height)
         || division.width >= division.height) return null;
 
-    const widthPx = division.x - params.sidebarStartPx;
+    const { sidebar } = resolveSidebarInsetSplit(params.horizontalSafeArea, { sidebarShown: params.railWidthPx > 0 });
+    const widthPx = division.x - (params.railWidthPx + sidebar.padding);
     if (widthPx < SIDEBAR_DOCK_MIN_WIDTH_PX || widthPx > resolveSidebarDockMaxWidthPx(metrics.width)) return null;
     return widthPx;
 }

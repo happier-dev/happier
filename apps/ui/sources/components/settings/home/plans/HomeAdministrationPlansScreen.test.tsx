@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Own testkit modules, not the barrel: the barrel binds the real transports before the Home boundaries exist. */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { homePlansFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
   homePlanLimitPath,
   homePlansEditorPreviewFixture,
@@ -35,6 +35,16 @@ const modal = vi.hoisted(() => ({
 
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/homeGovernanceTranslations.shared');
+    const base = createTextModuleMock();
+    return createTextModuleMock({ translate: (key, params) => {
+      if (key === 'homeGovernance.plansEditor.review.keepsWaiting') return en.plansEditor.review.keepsWaiting(params as { date: string });
+      if (key === 'homeGovernance.plansEditor.waiting.body') return en.plansEditor.waiting.body;
+      return base.t(key, params);
+    } });
+  },
   router: async () => ({
     useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -102,7 +112,7 @@ const COUNTED = homePlansEditorPreviewFixture({
 });
 
 async function addHome(
-  options: Readonly<{ paid?: boolean; owner?: boolean }> = {},
+  options: Readonly<{ paid?: boolean; owner?: boolean; catalogue?: boolean }> = {},
 ): Promise<string> {
   const home = await harness.addHome({
     name: 'Happier Cloud',
@@ -124,6 +134,12 @@ async function addHome(
             },
           }
         : projection,
+  });
+  const catalogue = homePlansFixture(options.catalogue === false ? { planIds: [] } : undefined);
+  harness.answer(home, '/v1/plans', {
+    body: options.paid === false
+      ? { ...catalogue, plans: catalogue.plans.map((plan) => ({ ...plan, prices: [] })) }
+      : catalogue,
   });
   return home;
 }
@@ -304,8 +320,24 @@ describe('HomeAdministrationPlansScreen', () => {
     expect(ids(screen).some((id) => id.endsWith('.reset'))).toBe(false);
   });
 
-  it('asks a Home that sells no plans nothing about its plan limits', async () => {
+  it('opens the direct Plans address for an owner of a Home with unpriced plans', async () => {
     const home = await addHome({ paid: false });
+    harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture() });
+    const screen = await renderLoaded(home);
+    expect(field(screen, PRO_PINS)).toBeDefined();
+  });
+
+  it('opens the editor when only the plan list could not be read', async () => {
+    const home = await addHome({ paid: false });
+    harness.answer(home, '/v1/plans', { status: 503, body: { error: 'unavailable' } });
+    harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture() });
+    const screen = await renderLoaded(home);
+    expect(field(screen, PRO_PINS)).toBeDefined();
+    expect(ids(screen)).not.toContain('home-plans-unavailable');
+  });
+
+  it('does not open a plan editor for a Home with only basic limits', async () => {
+    const home = await addHome({ paid: false, catalogue: false });
     const screen = await renderPlans(home);
     await waitForHomeGovernance(() =>
       expect(ids(screen)).toContain('home-plans-unavailable'),
@@ -314,8 +346,12 @@ describe('HomeAdministrationPlansScreen', () => {
     expect(editorRequests()).toHaveLength(0);
   });
 
-  it('asks nothing for an administrator who is not an owner', async () => {
-    const home = await addHome({ owner: false });
+  it.each([
+    { paid: true, catalogue: true },
+    { paid: false, catalogue: true },
+    { paid: false, catalogue: false },
+  ])('refuses the direct Plans address for an admin (paid=$paid, catalogue=$catalogue)', async (mode) => {
+    const home = await addHome({ ...mode, owner: false });
     const screen = await renderPlans(home);
     await waitForHomeGovernance(() =>
       expect(ids(screen)).toContain('home-plans-forbidden'),
@@ -377,9 +413,14 @@ describe('HomeAdministrationPlansScreen', () => {
       expect(inputs(PREVIEW_PATH)).toHaveLength(1),
     );
 
-    expect(inputs(PREVIEW_PATH)).toEqual([
-      { changes: [{ path: PRO_PINS, value: 750 }], resetAll: true },
-    ]);
+    // The Home gets a reset for each limit the review names, not its full reset.
+    const [input] = inputs(PREVIEW_PATH) as { changes: unknown[] }[];
+    expect(Object.keys(input!)).toEqual(['changes']);
+    expect(input!.changes).toHaveLength(5);
+    expect(input!.changes).toEqual(expect.arrayContaining([
+      { path: PRO_PINS, value: 750 },
+      ...Object.keys(OVERRIDES).map((path) => ({ path, reset: true })),
+    ]));
     await sheet.unmount();
   });
 
@@ -439,6 +480,38 @@ describe('HomeAdministrationPlansScreen', () => {
     );
     expect(field(screen, PRO_MONITORS)).toMatchObject({ value: '20' });
     expect(ids(screen)).not.toContain('home-plans-review');
+    await sheet.unmount();
+  });
+
+  it('shows the pin limit from the preview and keeps the existing schedule when applying now', async () => {
+    const home = await addHome();
+    const effectiveAt = '2099-02-01T00:00:00.000Z';
+    harness.answer(home, READ_PATH, { body: homePlansEditorReadFixture({
+      revision: 7, scheduled: { effectiveAt, overrides: { [PRO_MONITORS]: 20 } },
+    }) });
+    const result = homePlansEditorReadFixture({
+      revision: 8,
+      overrides: { [PRO_PINS]: 1000 },
+      scheduled: { effectiveAt, overrides: { [PRO_PINS]: 1000, [PRO_MONITORS]: 20 } },
+    });
+    harness.answer(home, PREVIEW_PATH, { body: { ...COUNTED, candidate: result.effective } });
+    harness.answer(home, APPLY_PATH, { body: result });
+    const screen = await renderLoaded(home);
+    await type(screen, PRO_PINS, '1500');
+
+    const { sheet, onClose, primary } = await openReview(screen);
+    await waitForHomeGovernance(() => expect(ids(sheet)).toContain('home-plans-review-reach:pro'));
+    expect(textOf(sheet, 'home-plans-review-plan:pro')).toMatch(/1[,. ]?000/);
+    expect(textOf(sheet, 'home-plans-review-plan:pro')).not.toMatch(/1[,. ]?500/);
+    expect(textOf(sheet, 'home-plans-review-keeps-waiting')).toContain('stays in place');
+    await primary();
+    await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalled());
+    expect(inputs(APPLY_PATH)).toEqual([
+      { expectedRevision: 7, changes: [{ path: PRO_PINS, value: 1500 }] },
+    ]);
+    expect(ids(screen)).toContain('home-plans-waiting');
+    expect(textOf(screen, 'home-plans-waiting')).toContain('Applying changes now keeps this date');
+    expect(field(screen, PRO_PINS)).toMatchObject({ value: '1,000' });
     await sheet.unmount();
   });
 
@@ -606,6 +679,8 @@ describe('HomeAdministrationPlansScreen', () => {
     );
     // Nothing is applied without the count.
     harness.answer(home, PREVIEW_PATH, { body: COUNTED });
+    // Without the Home's count the line still names the value that was typed.
+    expect(textOf(sheet, 'home-plans-review-plan:pro')).not.toContain('—');
     await primary();
     await waitForHomeGovernance(() =>
       expect(ids(sheet)).toContain('home-plans-review-reach:pro'),

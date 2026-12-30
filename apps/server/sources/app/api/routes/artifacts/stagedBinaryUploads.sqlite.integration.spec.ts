@@ -1,13 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
+import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
+import { logger } from '@/utils/logging/log';
+import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { decodeBase64 } from 'privacy-kit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
@@ -18,14 +22,35 @@ import { createAttachmentApp } from '../discussions/discussionAttachments.testki
 import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
-const staging = vi.hoisted(() => ({ fullReads: 0 }));
+const staging = vi.hoisted(() => ({
+    fullReads: 0, fullStoragePrefix: '', failUploadRemoval: false,
+    afterPrivateWrite: undefined as ((path: string) => void) | undefined,
+    failRemovalPath: '', failedCandidateRemovals: 0,
+}));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof fs>();
     const readFile: typeof actual.readFile = (async (...args: Parameters<typeof actual.readFile>) => {
         if (String(args[0]).endsWith('.upload')) staging.fullReads += 1;
         return actual.readFile(...args);
     }) as typeof actual.readFile;
-    return { ...actual, readFile };
+    const writeFile: typeof actual.writeFile = async (path, data, options) => {
+        if (staging.fullStoragePrefix && String(path).startsWith(staging.fullStoragePrefix)) {
+            throw Object.assign(new Error('Storage full'), { code: 'ENOSPC' });
+        }
+        await actual.writeFile(path, data, options);
+        staging.afterPrivateWrite?.(String(path));
+    };
+    const rm: typeof actual.rm = async (path, options) => {
+        if (staging.failUploadRemoval && String(path).endsWith('.upload')) {
+            throw Object.assign(new Error('Scratch file busy'), { code: 'EBUSY' });
+        }
+        if (staging.failRemovalPath && String(path) === staging.failRemovalPath) {
+            staging.failedCandidateRemovals += 1;
+            throw Object.assign(new Error('Candidate file busy'), { code: 'EBUSY' });
+        }
+        await actual.rm(path, options);
+    };
+    return { ...actual, readFile, writeFile, rm };
 });
 
 const profile = process.env.HAPPIER_TEST_PROFILE_STAGED_BINARY_UPLOAD;
@@ -52,7 +77,35 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('uses the verified requester when replacing a shared Team Design Blob', async () => {
+    it('returns the committed artifact when scratch cleanup fails', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        registerArtifactUploadRoutes(app);
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const metadata = {
+            kind: 'create', t: 'plain', artifactId, blobId, sizeBytes,
+            header: encodePlainArtifactStoredContent({ title: 'Upload fixture' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        };
+        try {
+            staging.failUploadRemoval = true;
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), ...payload()]),
+            });
+            expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } }))
+                .toEqual({ currentBlobId: blobId });
+            expect(response.statusCode, response.body).toBe(200);
+        } finally {
+            staging.failUploadRemoval = false;
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('replaces a shared Team Design Blob for an Agent of its editor', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Design' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
@@ -64,8 +117,7 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         })).toMatchObject({ ok: true });
         await db.artifactGrant.create({ data: { artifactId, principalKind: 'team', teamId: team.id,
             accessLevel: 'edit', createdByAccountId: account.id } });
-        let authority: 'account_automation' | 'present_user' = 'account_automation';
-        const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = authority; } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = 'account_automation'; } });
         artifactsRoutes(app);
         const blobId = randomUUID();
         const body = encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } });
@@ -81,9 +133,6 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         };
         try {
             expect(await list('/v1/artifacts?includeBinaryBodyPresence=true')).not.toHaveProperty('hasBinaryBody');
-            expect(await upload()).toMatchObject({ statusCode: 403 });
-            expect(await db.artifactBlob.count({ where: { id: blobId } })).toBe(0);
-            authority = 'present_user';
             const response = await upload();
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
@@ -93,7 +142,156 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             expect(metadataRow).toMatchObject({ id: artifactId, hasBinaryBody: true });
             expect(metadataRow).not.toHaveProperty('currentBlobId');
             expect(metadataRow).not.toHaveProperty('body');
+
+            const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+            await db.artifactGrant.updateMany({ where: { artifactId, teamId: team.id }, data: { accessLevel: 'view' } });
+            const { app: viewerApp, restoreEnvironment: restoreViewerEnvironment } = createAttachmentApp(() => viewer.id, {
+                authenticate: request => { request.authAuthority = 'account_automation'; },
+            });
+            artifactsRoutes(viewerApp);
+            try {
+                const rejectedBlobId = randomUUID();
+                const denied = await viewerApp.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                    headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                    payload: Buffer.concat([Buffer.from(JSON.stringify({ ...metadata, blobId: rejectedBlobId, expectedBodyVersion: 2,
+                        body: encodePlainArtifactStoredContent({ body: { blobId: rejectedBlobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+                    }) + '\n'), ...payload()]),
+                });
+                expect.soft(denied.statusCode, denied.body).toBe(403);
+                expect.soft(denied.json()).toEqual({ error: 'artifact_view_only' });
+                expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
+                    .toEqual({ currentBlobId: blobId, bodyVersion: 2 });
+            } finally {
+                await viewerApp.close();
+                restoreViewerEnvironment();
+            }
         } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('preserves the original blob and upload failure across conversion staging and cancellation faults', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        let interruptConversion = false;
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id, {
+            authenticate: request => {
+                if (!interruptConversion) return;
+                const prefix = join(resolveLocalPrivateFilesDir(), 'artifacts', artifactId, blobId) + sep;
+                staging.afterPrivateWrite = path => {
+                    if (!path.startsWith(prefix)) return;
+                    staging.failRemovalPath = path;
+                    request.raw.emit('aborted');
+                };
+            },
+        });
+        artifactsRoutes(app);
+        const original = Buffer.from('original blob');
+        const replacement = Buffer.from([2, 1, 2]);
+        const warnings = vi.spyOn(logger, 'warn');
+        const upload = (metadata: object, bytes: Buffer) => app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+            payload: Buffer.concat([Buffer.from(JSON.stringify({ artifactId, blobId, sizeBytes: bytes.length, ...metadata }) + '\n'), bytes]),
+        });
+        try {
+            const created = await upload({
+                kind: 'create', t: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ title: 'Source' }),
+                body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream',
+                    sizeBytes: original.length, sha256: createHash('sha256').update(original).digest('hex') } }),
+            }, original);
+            expect(created.statusCode, created.body).toBe(200);
+            const convert = () => upload({ kind: 'encryption-conversion', t: 'encrypted' }, replacement);
+            const staged = await convert();
+            expect(staged.statusCode, staged.body).toBe(200);
+            expect((await app.inject({ method: 'DELETE', url: '/v1/artifacts/content/uploads/' + staged.json().uploadId })).statusCode).toBe(200);
+
+            staging.fullStoragePrefix = join(resolveLocalPrivateFilesDir(), 'artifacts', artifactId, blobId) + sep;
+            const refused = await convert();
+            expect.soft(refused.statusCode, refused.body).toBe(503);
+            expect.soft(refused.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });
+
+            staging.fullStoragePrefix = '';
+            interruptConversion = true;
+            const canceled = await convert();
+            expect(staging.failedCandidateRemovals).toBeGreaterThan(0);
+            expect.soft(canceled.statusCode, canceled.body).toBe(400);
+            expect.soft(canceled.json()).toEqual({ error: 'artifact_upload_failed' });
+            const entries = warnings.mock.calls.map(([entry]) => entry);
+            expect(entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ module: 'artifact-upload',
+                    failureCause: expect.objectContaining({ errorCode: 'EBUSY' }) }),
+                expect.objectContaining({ module: 'artifact-upload', statusCode: 400,
+                    failureCause: expect.objectContaining({ errorCode: null }) }),
+            ]));
+            const read = await app.inject({ url: '/v1/artifacts/' + artifactId + '/blobs/' + blobId });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ blobId, content: { t: 'plain', v: original.toString('base64') } });
+        } finally {
+            staging.fullStoragePrefix = '';
+            staging.afterPrivateWrite = undefined;
+            staging.failRemovalPath = '';
+            warnings.mockRestore();
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('returns the Discussion storage refusal for a full store during attachment or conversion finalization', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        const blobId = randomUUID();
+        const original = Buffer.from('original attachment');
+        const replacement = Buffer.from(frameSessionDataKeyBundleV0(
+            await sealAesGcmPayloadWebCrypto(original, randomBytes(32)),
+        ));
+        const create = { operation: 'create', input: { creationLocalId: randomUUID(),
+            titleContent: { t: 'plain', v: { v: 1, title: 'Attachment' } },
+            participants: [{ kind: 'account', accountId: reader.id }],
+            firstMessage: { localId: randomUUID(), mentionedAccountIds: [], attachments: [{ blobId, t: 'plain' }],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'attachment', attachment: {
+                    kind: 'file', id: blobId, name: 'attachment.txt', file: { blobId, mime: 'text/plain',
+                        sizeBytes: original.length, sha256: createHash('sha256').update(original).digest('hex') },
+                } }] } },
+            },
+        }, attachments: [{ blobId, t: 'plain', storedSizeBytes: original.length }] };
+        const upload = (metadata: object, bytes: Buffer) => app.inject({ method: 'POST', url: '/v1/discussions/upload',
+            headers: { 'content-type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1 },
+            payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), bytes]),
+        });
+        const storagePrefix = join(resolveLocalPrivateFilesDir(), 'discussions', blobId) + sep;
+        const expectStorageRefusal = (response: Awaited<ReturnType<typeof upload>>) => {
+            expect.soft(response.statusCode, response.body).toBe(409);
+            expect.soft(response.json()).toEqual({ error: 'discussion_content_unavailable' });
+        };
+        try {
+            staging.fullStoragePrefix = storagePrefix;
+            const malformed = await upload(create, original.subarray(0, -1));
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toEqual({ error: 'discussion_invalid_content' });
+            expectStorageRefusal(await upload(create, original));
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            expect(await db.discussionAttachment.count({ where: { blobId } })).toBe(0);
+
+            staging.fullStoragePrefix = '';
+            const created = await upload(create, original);
+            expect(created.statusCode, created.body).toBe(200);
+            const { discussion, firstMessage } = created.json();
+            const conversion = { operation: 'encryption-conversion', input: {
+                discussionId: discussion.id, messageId: firstMessage.id, blobId,
+            }, attachments: [{ blobId, t: 'encrypted', storedSizeBytes: replacement.length }] };
+            staging.fullStoragePrefix = storagePrefix;
+            expectStorageRefusal(await upload(conversion, replacement));
+            const stored = await db.discussionAttachment.findUniqueOrThrow({ where: { blobId } });
+            expect(await openDiscussionAttachmentBytes(stored)).toEqual(new Uint8Array(original));
+            expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
+        } finally {
+            staging.fullStoragePrefix = '';
             await app.close();
             restoreEnvironment();
         }

@@ -23,7 +23,8 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceSpeechStageSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 
 const LOCAL_NEURAL_TTS_SETTINGS = Object.entries(VOICE_CONVERSATIONS_SETTINGS.settings)
   .filter(([id, setting]) => id.startsWith('tts') && id !== 'ttsProvider'
@@ -54,6 +55,10 @@ export function LocalVoiceTtsGroup(props: {
   const [testStatus, setTestStatus] = React.useState<'idle' | 'speaking'>('idle');
 
   const cfg = props.cfgTts;
+  const neuralExecution = cfg.provider === 'local_neural'
+    ? resolveLocalNeuralExecutionPolicy({ requestedExecution: cfg.localNeural.execution })
+    : null;
+  const sampleUnavailable = neuralExecution?.preferredExecution === 'device' && !neuralExecution.allowDeviceSelection;
   const providerSpec = providerSpecs.find(spec => spec.id === cfg.provider);
   const setCfg = (patch: Partial<VoiceLocalTtsSettings>) => props.setTts({ ...cfg, ...patch });
 
@@ -104,14 +109,15 @@ export function LocalVoiceTtsGroup(props: {
       )}
 
       {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
-        searchPrerequisite({ settings: [...(spec.id === props.otherSpeechProviderId ? [] : getVoiceContributedSettingRefs(declarations, spec.id)),
+        searchPrerequisite({ settings: [...getVoiceSpeechStageSettingRefs(declarations, spec.id, props.cfgTts.provider, props.otherSpeechProviderId),
             ...(spec.id === 'local_neural' ? LOCAL_NEURAL_TTS_SETTINGS : [])], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.pages.conversations.voiceEngineTitle') }) })
       ))}
 
       <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.testTts}>
       <Item
         title={t('settingsVoice.local.testTts')}
-        subtitle={testStatus === 'speaking' ? t('settingsVoice.local.speaking') : t('settingsVoice.local.testTtsSubtitle')}
+        subtitle={sampleUnavailable ? t('settingsVoice.local.kokoro.runtime.unsupportedSubtitle')
+          : testStatus === 'speaking' ? t('settingsVoice.local.speaking') : t('settingsVoice.local.testTtsSubtitle')}
         showChevron={false}
         rightElementOutsidePressable
         rightElement={<IconButton
@@ -119,7 +125,7 @@ export function LocalVoiceTtsGroup(props: {
           iconName="play"
           accessibilityLabel={t('settingsVoice.local.testTts')}
           tooltip={t('settingsVoice.local.testTts')}
-          disabled={testStatus === 'speaking'}
+          disabled={sampleUnavailable || testStatus === 'speaking'}
           onPress={() => {
           fireAndForget((async () => {
             try {

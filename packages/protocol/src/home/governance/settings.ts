@@ -1,7 +1,9 @@
+import { WorkosBrokerPlatformBindingV1Schema } from '../../teams/identity/workosBrokerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { FeatureDecisionSchema } from '../../features/decision.js';
+import { normalizeVerifiedEmail } from '../../auth/verifiedEmail.js';
 
 /**
  * Home settings: the persisted, owner-editable values of the server configuration registry
@@ -96,6 +98,7 @@ export const HomeSettingsProjectionV1Schema = lazyZodSchema(() => z.strictObject
   /** When the running server process applied its startup configuration (ISO time), if known. */
   startedAt: z.nullable(z.string().check(z.minLength(1))),
   entries: z.array(HomeSettingEntryV1Schema),
+  workosBroker: z.optional(z.strictObject({ binding: z.nullable(WorkosBrokerPlatformBindingV1Schema) })),
   /**
    * Why each server feature is on or off right now (§3.8): one decision per server-represented
    * feature, computed by the canonical engine from the Home's effective configuration — build
@@ -143,26 +146,7 @@ export const HomeSettingsSetInputV1Schema = lazyZodSchema(() => z.strictObject({
 
 export type HomeSettingsSetInputV1 = z.infer<typeof HomeSettingsSetInputV1Schema>;
 
-export const HomeMtlsMappingReviewV1Schema = lazyZodSchema(() => z.strictObject({
-  error: z.literal('home_mtls_mapping_review'),
-  confirmation: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
-  impact: z.strictObject({
-    counts: z.strictObject({
-      automatic: z.number().check(z.int(), z.minimum(0)),
-      needsAttention: z.number().check(z.int(), z.minimum(0)),
-      blocked: z.number().check(z.int(), z.minimum(0)),
-    }),
-    items: z.array(z.strictObject({
-      accountId: z.string().check(z.minLength(1)),
-      displayName: z.nullable(z.string()),
-      status: z.enum(['automatic', 'needs_attention', 'blocked']),
-      reason: z.nullable(z.enum(['relink_required', 'collision', 'last_login', 'team_required'])),
-    })),
-    teamRequiresCertificate: z.optional(z.literal(true)),
-    nextCursor: z.nullable(z.string()),
-  }),
-}));
-export type HomeMtlsMappingReviewV1 = z.infer<typeof HomeMtlsMappingReviewV1Schema>;
+export { HomeMtlsMappingReviewV1Schema, type HomeMtlsMappingReviewV1 } from './mtlsMappingReviewV1.js';
 
 export const HomeSettingsInvalidReasonV1Schema = lazyZodSchema(() => z.enum([
   'invalid_type',
@@ -209,7 +193,7 @@ export const HomeMailDeliveryReadinessV1Schema = lazyZodSchema(() => z.strictObj
 export type HomeMailDeliveryReadinessV1 = z.infer<typeof HomeMailDeliveryReadinessV1Schema>;
 
 export const HomeMailDeliveryTestInputV1Schema = lazyZodSchema(() => z.strictObject({
-  to: z.string().check(z.trim(), z.minLength(3), z.maxLength(320), z.email()),
+  to: z.string().check(z.trim(), z.refine((value) => normalizeVerifiedEmail(value) !== null)),
 }));
 
 export type HomeMailDeliveryTestInputV1 = z.infer<typeof HomeMailDeliveryTestInputV1Schema>;

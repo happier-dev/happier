@@ -23,6 +23,7 @@ import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/servi
 import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { NativeComposeStartFirstRoutes } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createOwnServerDeploymentExecutor } from './ownServerDeploymentExecutor';
+import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 
 export type OwnServerDeploymentRequest = Exclude<DeploymentReceiptDispatchV1, { actionId: 'deployments.teardown' }>;
 /** Opened only after the stored target source admits the native host target. */
@@ -110,6 +111,7 @@ export type OwnServerDomainCaddyRequest = Readonly<{
     environment: DeploymentEnvironmentContentV1;
     replicas: readonly Readonly<{ containerName: string; networkNames: readonly string[] }>[];
     retainedCaddy?: Extract<import('@happier-dev/cli-common/machineSetup').NativeCaddyObservationResult, { status: 'ready' }>;
+    stoppedPublicBindings?: import('@happier-dev/cli-common/machineSetup').NativeCaddySetupInput['publicBindings'];
     privateNetworks: readonly import('@happier-dev/protocol/plugins/contributions/accessProviders').MachinePrivateNetworkObservationV1[];
     /** From `chooseNativeCaddyPublicAddress`. */
     publicAddress: string;
@@ -146,7 +148,7 @@ export type OwnServerDeploymentRuntime = Readonly<{
                 keys: readonly MachineNativeEffectKey[]): Promise<void>;
             retireEnvironmentObservers(scope: Readonly<{ homeServerIdentityId: string; environmentId: string }>): Promise<void>;
         }>>;
-    acquireTeardownReview?(request: Readonly<{ machineId: string; installationId: string;
+    acquireNativeRead?(request: Readonly<{ machineId: string; installationId: string;
         request: Readonly<{ input: Readonly<{ serverId: string }>; context: ActionExecutorContext }> }>, assertCurrent: () => Promise<void>):
         ReturnType<NonNullable<OwnServerDeploymentRuntime['acquireRetention']>>;
     acquireCandidate?(request: Readonly<{ environmentId: string; targetLinkId: string;
@@ -232,15 +234,17 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
-    readEnvironment(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentDetailV1>;
+    readEnvironment(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentDetailV1 & Pick<OpenedDeploymentEnvironmentDetailV1, 'plainContent'>>;
     readTelemetryCollectorPlacement?(machineId: string, context: ActionExecutorContext):
         Promise<import('./domainRouteSelection').TelemetryCollectorPlacement>;
     readTelemetryCollectorDomain?(request: OwnServerDeploymentReadContext & Readonly<{
         targetLinkId: string; collectorMachineId: string; deployment: DeploymentReceiptHeaderV1;
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'];
     }>): Promise<import('./domainRouteSelection').TelemetryCollectorDomainEndpoint>;
     readPreviewDomain?(request: Parameters<typeof import('../../previewDomainForHost').readPreviewDomainForHost>[0]
         & Readonly<{ context: ActionExecutorContext }>): ReturnType<typeof import('../../previewDomainForHost').readPreviewDomainForHost>;
-    readExpectedDownDomains?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string; affectedServices: readonly string[] }>):
+    readExpectedDownDomains?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string; affectedServices: readonly string[];
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'] }>):
         Promise<readonly import('@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1').MachineDeploymentDomainReferenceV1[] | null>;
     readEnvironmentMetadata?(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentHeaderV1>;
     readRetentionHeaders?(request: OwnServerDeploymentReadContext & Readonly<{ deploymentId: string; targetLinkId: string }>): Promise<Readonly<{
@@ -268,8 +272,11 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     reviewMember?(request: OwnServerDeploymentMemberReviewRequest): Promise<OwnServerDeploymentReview>;
     readMemberVersions?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string }>,
         environment: DeploymentEnvironmentDetailV1): Promise<readonly DeploymentMachineResultV1[]>;
-    readStartFirstRoutes?(request: OwnServerDeploymentRequest, input: Readonly<{
+    readStartFirstRoutes?(request: Pick<OwnServerDeploymentRequest, 'context'> & Readonly<{
+        input: Pick<OwnServerDeploymentRequest['input'], 'environmentId' | 'targetLinkId'>;
+    }>, input: Readonly<{
         docker: ProjectNativeDockerPort; installationId: string; affectedServices: readonly string[];
+        environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner'];
         context: MachineNativeEffectContext; signal: AbortSignal;
     }>): Promise<NativeComposeStartFirstRoutes>;
     settlePrivateWorkloadFirewall?(request: OwnServerDeploymentRequest, input: Readonly<{
@@ -324,6 +331,8 @@ export type OwnServerBackupRequestForHost = {
 }[OwnServerNativeBackupActionId];
 
 export type OwnServerDeploymentTargetForHost = Readonly<{
+    setServiceCopies(job: import('@happier-dev/protocol').DeploymentServiceCopiesChildRpcV1,
+        context: ActionExecutorContext): Promise<Readonly<{ running: number } | { checked: true }> | import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure>;
     backup(request: OwnServerBackupRequestForHost): Promise<DeploymentBackupActionResultV1>;
     restore(request: OwnServerRestoreRequestForHost): Promise<OwnServerRestoreResultForHost>;
     review(request: OwnServerDeploymentReviewRequest): Promise<OwnServerDeploymentReview>;

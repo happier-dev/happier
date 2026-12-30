@@ -4,6 +4,9 @@ import type { TerminalPtyMachineCustody, TerminalPtySessionManager } from '@/ter
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { DaemonPersonTerminalPresentationV1 } from '@happier-dev/protocol/daemon/terminal';
 
+/** Docker's client reports Ctrl-P, Ctrl-Q as an error: this line, then exit code 1. */
+const DOCKER_DETACH_NOTICE = 'read escape sequence';
+
 type Registration = Awaited<ReturnType<TerminalPtySessionManager['ensure']>>;
 
 /** Consumes the current service owner's launch within withServiceShell. The
@@ -50,6 +53,7 @@ export async function consumeServiceShellTerminal(input: Readonly<{
         rows: input.rows,
         personShell: input.personShell,
         launchProcess: { file: input.launch.command, args: input.launch.args, env: input.launch.env,
+            detachNotice: DOCKER_DETACH_NOTICE,
             ...(input.launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) },
         authorizedProjectLaunch: input.launch,
         ...(input.launch.secretRedactionLease ? { outputRedaction: input.launch.secretRedactionLease } : {}),

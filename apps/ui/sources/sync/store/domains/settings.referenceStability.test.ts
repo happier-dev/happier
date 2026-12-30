@@ -172,17 +172,17 @@ describe('createSettingsDomain settings projection reference stability', () => {
 
     it('preserves equal local collections alongside a real setting change', () => {
         const api = createTestStore();
-        api.getState().applyLocalSettings({ collectionRailWidthsV1: { sessions: 300 } });
+        api.getState().applyLocalSettings({ pluginsCollectionViewV1: { installed: 'list' } });
         const previous = api.getState();
         const notified = vi.fn();
         api.subscribe(notified);
 
-        api.getState().applyLocalSettings({ collectionRailWidthsV1: { sessions: 300 } });
+        api.getState().applyLocalSettings({ pluginsCollectionViewV1: { installed: 'list' } });
         expect(api.getState()).toBe(previous);
         expect(notified).not.toHaveBeenCalled();
 
-        api.getState().applyLocalSettings({ collectionRailWidthsV1: { sessions: 300 }, uiFontScale: 1.1 });
-        expect(api.getState().localSettings.collectionRailWidthsV1).toBe(previous.localSettings.collectionRailWidthsV1);
+        api.getState().applyLocalSettings({ pluginsCollectionViewV1: { installed: 'list' }, uiFontScale: 1.1 });
+        expect(api.getState().localSettings.pluginsCollectionViewV1).toBe(previous.localSettings.pluginsCollectionViewV1);
         expect(api.getState().localSettings.uiFontScale).toBe(1.1);
         expect(notified).toHaveBeenCalledTimes(1);
     });

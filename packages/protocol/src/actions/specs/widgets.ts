@@ -108,6 +108,11 @@ function sentenceCaseIdentifier(value: unknown, fallback: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A name the person or agent chose, exactly as it is saved. */
+function authoredName(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function widgetSurfaceApprovalLabel(surface: ReturnType<typeof readWidgetActionSurfaceV1>, context?: ApprovalPresentationContext,
   presentation?: ApprovalPresentationContext['widgetPresentation']): string {
   if (!surface) return phrase(context, 'the selected surface');
@@ -160,7 +165,7 @@ function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1,
   const item = widgetName ? phrase(context, '“{widgetName}”', { widgetName })
     : WidgetDefinitionRefV1Schema.safeParse(instance.definition).data?.kind === 'artifact'
       ? phrase(context, 'a saved widget') : phrase(context, 'the widget');
-  const groupName = sentenceCaseIdentifier(value.title ?? group.title, '') || phrase(context, 'group');
+  const groupName = authoredName(value.title ?? group.title) || phrase(context, 'group');
   const size = typeof value.size === 'string'
     ? context?.formatFieldChoice?.(sizeField.path, value.size)?.label ?? value.size
     : null;
@@ -177,7 +182,7 @@ function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1,
     case 'widgets.item.rename': return value.displayName === null
       ? phrase(context, 'Rename {widget} to its default name on {surface}.', { widget: item, surface: target })
       : phrase(context, 'Rename {widget} to “{newName}” on {surface}.', {
-        widget: item, newName: sentenceCaseIdentifier(value.displayName, '') || phrase(context, 'widget'), surface: target,
+        widget: item, newName: authoredName(value.displayName) || phrase(context, 'widget'), surface: target,
       });
     case 'widgets.item.size.set': {
       if (size !== null) return phrase(context, 'Resize {widget} to {size} on {surface}.', { widget: item, size, surface: target });
@@ -206,10 +211,10 @@ function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1,
       : phrase(context, 'Change “{group}” on {surface}.', { group: groupName, surface: target });
     case 'widgets.group.inputs.set': return phrase(context, 'Change shared settings for “{group}” on {surface}.', { group: groupName, surface: target });
     case 'widgets.area.layout.create': return phrase(context, 'Create “{dashboard}” on {surface}.', {
-      dashboard: sentenceCaseIdentifier(value.name, '') || phrase(context, 'dashboard'), surface: target,
+      dashboard: authoredName(value.name) || phrase(context, 'dashboard'), surface: target,
     });
     case 'widgets.area.layout.rename': return phrase(context, 'Rename the dashboard to “{dashboard}” on {surface}.', {
-      dashboard: sentenceCaseIdentifier(value.name, '') || phrase(context, 'dashboard'), surface: target,
+      dashboard: authoredName(value.name) || phrase(context, 'dashboard'), surface: target,
     });
     case 'widgets.area.layout.delete': return phrase(context, 'Delete the selected view from {surface}.', { surface: target });
     case 'widgets.area.layout.reorder': return phrase(context, 'Reorder the selected dashboard on {surface}.', { surface: target });

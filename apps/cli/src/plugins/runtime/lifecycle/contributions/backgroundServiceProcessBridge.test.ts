@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createBackgroundServiceProcessServiceClient, createBackgroundServiceProcessServiceHost, type BackgroundServiceProcessBridgeMessage } from './backgroundServiceProcessBridge';
 
@@ -44,6 +44,16 @@ describe('background process service bridge', () => {
             const error = await pair.client.services.actions.execute(refused).catch((cause: unknown) => cause);
             expect(error).toMatchObject({ name: 'RpcError', message: 'Storage is unavailable' });
             expect(readRpcErrorCode(error)).toBe('project_trust_storage_unavailable');
+        } finally { await pair.client.dispose(); await pair.host.dispose(); }
+    });
+
+    it('delivers a code-only PluginError to the plugin after a service callback refuses', async () => {
+        const pair = connect({ actions: { execute: async (run: () => Promise<unknown>) => run() } });
+        const refused = async () => { throw new PluginError({ code: 'approval_required' }); };
+        try {
+            const error = await pair.client.services.actions.execute(refused).catch((cause: unknown) => cause);
+            expect(isPluginError(error)).toBe(true);
+            expect(error).toMatchObject({ data: { code: 'approval_required' } });
         } finally { await pair.client.dispose(); await pair.host.dispose(); }
     });
 

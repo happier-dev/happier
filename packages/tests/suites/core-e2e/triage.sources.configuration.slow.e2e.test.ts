@@ -109,13 +109,17 @@ async function reconnect(restart = false) {
   await waitFor(() => client!.isAccountReady(), { context: 'source configuration Account readiness' });
 }
 
-async function invoke(localId: string, input: unknown, mutation = false) {
+async function settle(localId: string, input: unknown, mutation = false) {
   if (!client) throw new Error('Configuration Account client unavailable');
   const context = { surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: client.serverId };
   const args = { action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId }, input };
-  const result = mutation ? await client.executeConfirmed('action.invoke', args, context)
+  return mutation ? await client.executeConfirmed('action.invoke', args, context)
     : await client.execute('action.invoke', args, context);
+}
+
+async function invoke(localId: string, input: unknown, mutation = false) {
+  const result = await settle(localId, input, mutation);
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   if (!result.ok) throw new Error(`Source configuration ${localId} refused (${result.errorCode})`);
   return result.result;
@@ -181,10 +185,10 @@ it('adds, edits, removes and restores a source without provider reads or losing 
   await reconnect(true);
   expect(await read()).toMatchObject([{ lifecycle: 'retired', configured: expectedConfigured }]);
   await expectRetainedPin();
-  // Retirement prevents authoritative detail reads while preserving the pin
-  // and the Session relation for explicit reactivation of this same instance.
-  expect(TriageReadEntryDetailResultV1Schema.parse(await invoke(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1,
-    { v: 1, entryRef, sourceInstanceId }))).toEqual({ kind: 'unavailable' });
+  // Retirement refuses authoritative detail reads with its own cause while preserving
+  // the pin and the Session relation for explicit reactivation of this same instance.
+  expect(await settle(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, { v: 1, entryRef, sourceInstanceId }))
+    .toMatchObject({ ok: false, errorCode: 'triage_source_retired' });
   expect(await write({ v: 1, kind: 'reactivate', sourceInstanceId, draft: edited }))
     .toEqual({ kind: 'reactivated', sourceInstanceId });
   await reconnect(true);

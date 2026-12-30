@@ -1,8 +1,10 @@
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { AccessibilityInfo, View } from 'react-native';
-import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotPreviewV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type WidgetSnapshotPreviewV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
+import { resolveSessionBoardFailurePresentation } from '@/components/sessions/board/sessionBoardFailurePresentation';
 import { SessionBoardDeclarativeContent } from '@/components/sessions/board/SessionBoardDeclarativeContent';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -15,24 +17,9 @@ import { WidgetFlowPanel, WidgetPreviewWell, widgetFlowText } from '@/components
 
 import { runWidgetDefinitionCommand } from './widgetDefinitionCommands';
 import { WidgetSnapshotNote } from './WidgetSnapshotNote';
-import type { WidgetSnapshotCapture } from './widgetSnapshotCapture';
+import { buildWidgetSnapshotPreview, type WidgetSnapshotCapture } from './widgetSnapshotCapture';
 
-/**
- * The frozen preview, built once from what the card shows when the person opens the confirm: the
- * numbers cannot change under them while they decide, and Post sends exactly this payload. A card
- * still refreshing, stale or failed yields nothing — a snapshot posts current numbers or none.
- */
-export function buildWidgetSnapshotPreview(capture: WidgetSnapshotCapture | null, sourceLabel: string, now: number): WidgetSnapshotPreviewV1 | null {
-    if (!capture || !capture.current || !capture.readAuthorized) return null;
-    return projectWidgetSnapshotPreviewV1({
-        document: capture.document,
-        frozenByPath: capture.frozenByPath,
-        asOf: new Date(now).toISOString(),
-        provenance: capture.digests.length > 0
-            ? capture.digests.map((digest) => ({ label: sourceLabel, digest }))
-            : [{ label: sourceLabel }],
-    });
-}
+export { buildWidgetSnapshotPreview } from './widgetSnapshotCapture';
 
 /**
  * Post a snapshot (lab `dashboards` dscope VS): who will see it, the exact card they will see with
@@ -60,6 +47,7 @@ export function WidgetSnapshotConfirmPanel(props: Readonly<{
 }>): React.ReactElement {
     const [opened, setOpened] = React.useState(() => freeze(props.capture(), props.sourceLabel));
     const [state, setState] = React.useState<'idle' | 'refreshing' | 'busy' | 'pending' | 'failed'>('idle');
+    const unconfirmed = React.useRef<{ preview: WidgetSnapshotPreviewV1; itemId: string } | null>(null);
     const time = formatAsOfTime(opened.at);
     const { capture, sourceLabel, watch } = props;
     // Freshness never replaces a frozen preview. Disclosure retirement does:
@@ -95,16 +83,43 @@ export function WidgetSnapshotConfirmPanel(props: Readonly<{
         setState('idle');
     }, [capture, sourceLabel, state, watch]);
     const post = React.useCallback(async () => {
-        if (!opened.preview || state === 'busy' || !sameReadAuthority(opened, capture())) return;
+        const { preview } = opened;
+        const { surface } = props;
+        if (!preview || state === 'busy' || !sameReadAuthority(opened, capture()) || surface.owner.kind !== 'sessionBoard') return;
         setState('busy');
-        const outcome = await runWidgetDefinitionCommand('widgets.snapshot.post', {
-            surface: props.surface, itemId: randomUUID(), title: props.title, preview: opened.preview, placement: {},
-            // This panel is the confirmation the policy asks for: the person read the frozen card and pressed Post.
-        }, props.surface, undefined, undefined, { confirmed: true });
-        if (outcome.kind === 'applied') {
+        const finish = () => {
             AccessibilityInfo.announceForAccessibility?.(t('widgetDefinition.snapshotPosted'));
             props.onDone();
+        };
+        const prior = unconfirmed.current?.preview === preview ? unconfirmed.current : null;
+        const itemId = prior?.itemId ?? randomUUID();
+        if (prior) {
+            const read = await runWidgetDefinitionCommand('session.board.get', {
+                sessionId: surface.owner.sessionId, itemIds: [itemId],
+            }, surface);
+            if (read.kind !== 'applied' || !('items' in read.result)) {
+                setState('failed');
+                return;
+            }
+            if (read.result.items.some(item => item.itemId === itemId)) {
+                finish();
+                return;
+            }
+            if (!sameReadAuthority(opened, capture())) {
+                setState('failed');
+                return;
+            }
+        }
+        const outcome = await runWidgetDefinitionCommand('widgets.snapshot.post', {
+            surface, itemId, title: props.title, preview, placement: {},
+            // This panel is the confirmation the policy asks for: the person read the frozen card and pressed Post.
+        }, surface, undefined, undefined, { confirmed: true });
+        if (outcome.kind === 'applied') {
+            finish();
             return;
+        }
+        if (outcome.kind === 'refused' && isActionOutcomeUnknownErrorCodeV1(outcome.errorCode)) {
+            unconfirmed.current = { preview, itemId };
         }
         setState(outcome.kind === 'approvalPending' ? 'pending' : 'failed');
     }, [opened, capture, props, state]);
@@ -114,7 +129,11 @@ export function WidgetSnapshotConfirmPanel(props: Readonly<{
             title={t('widgetDefinition.snapshotTitle')}
             hint={t('widgetDefinition.snapshotHint', { widget: props.title, time })}
             testID={props.testID}
-            error={state === 'failed' ? t('widgetDefinition.snapshotFailed') : null}
+            error={state === 'failed'
+                ? unconfirmed.current?.preview === opened.preview
+                    ? resolveSessionBoardFailurePresentation('outcome_unknown').message
+                    : t('widgetDefinition.snapshotFailed')
+                : null}
             note={state === 'pending' ? t('widgetDefinition.snapshotAwaitingApproval') : null}
             onCancel={props.onCancel}
             primary={state === 'pending'

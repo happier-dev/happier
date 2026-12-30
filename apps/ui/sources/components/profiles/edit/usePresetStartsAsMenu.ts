@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { readTeamArtifactReferenceChoiceV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 
@@ -24,18 +24,20 @@ const STARTS_AS_KINDS = [ROLE_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1] as const;
 export function usePresetStartsAsMenu(input: Readonly<{
     serverId?: string | null;
     scope?: ServerAccountScope | null;
+    addressed?: ServerAccountScopeLifetime;
     teamId?: string;
     startsAs: StartsAs | null;
     readOnly: boolean;
     onChange: (startsAs: StartsAs | null) => void;
 }>): DropdownMenuProps {
-    const { serverId, scope, teamId, startsAs, readOnly, onChange } = input;
+    const { serverId, scope, addressed, teamId, startsAs, readOnly, onChange } = input;
     const [open, onOpenChange] = React.useState(false);
     const roleId = startsAs?.kind === 'role' ? startsAs.roleId : null;
     const crewId = startsAs?.kind === 'crew' ? startsAs.crewId : null;
-    const personalRoleServer = !teamId && (open || roleId) ? serverId : null;
-    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, personalRoleServer);
-    const roleEntries = useRoleCatalog(personalRoleServer).entries;
+    const personalRolesActive = !teamId && (open || roleId !== null);
+    const personalRoleServer = personalRolesActive ? serverId : null;
+    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, personalRoleServer, undefined, false, addressed, personalRolesActive);
+    const roleEntries = useRoleCatalog(personalRoleServer, addressed, personalRolesActive).entries;
     const { api, ready } = useScopedCrewActions(serverId, !teamId && (open || crewId !== null));
     const crewCatalog = useCrewCollection(api, open && ready);
     const { result: selectedCrew } = useCrewDetail(api, crewId, ready);
@@ -60,12 +62,12 @@ export function usePresetStartsAsMenu(input: Readonly<{
     const teamChoices: Choice[] = teamCatalog.rows.flatMap((row): Choice[] => {
         const choice = readTeamArtifactReferenceChoiceV1(row);
         if (!choice) return [];
-        const { id, title, kind } = choice;
+        const { id, title, kind, canStart } = choice;
         if (kind === ROLE_ARTIFACT_KIND_V1) return [{
             item: { id: `role:${id}`, title, category: roleSourceTitle },
             value: { kind: 'role', roleId: id },
         }];
-        if (kind === CREW_ARTIFACT_KIND_V1 && row.header.startable === true) return [{
+        if (kind === CREW_ARTIFACT_KIND_V1 && canStart) return [{
             item: { id: `crew:${id}`, title, category: crewSourceTitle, testID: `${triggerTestId}:crew:${id}` },
             value: { kind: 'crew', crewId: id },
         }];

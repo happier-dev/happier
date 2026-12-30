@@ -13,9 +13,10 @@ import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import { createWorkBoardWidgetActionPortV1 } from './workBoardWidgetActionPortV1.js';
 import { createWidgetDefinitionArtifactPortV1 } from './widgetDefinitionArtifactV1.js';
 import { createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
-import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
+import { buildWidgetSurfaceArtifactIdV1, createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
 import { WidgetDefinitionV1Schema } from './widgetDefinitionV1.js';
 import { createSessionWidgetDefinitionSourceReaderV1 } from './widgetDefinitionPromotionV1.js';
+import { projectSessionBoardGetResultV1 } from '../sessions/board/actions.js';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
@@ -28,6 +29,8 @@ import { readUsagePeriodOptions } from '../inputs/usageQuery.js';
 describe('shared widget publication purpose admission', () => {
     it('promotes Session declarative, installed, HTML and builtin content then adds independent copies with captured policy', async () => {
         const account = { serverId: 'home', accountId: 'viewer' };
+        const otherAccountId = 'author';
+        let sourceAccountId = account.accountId;
         const boundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'board', name: 'Destination' })]);
         const accountTransport = boundary.forAccount(account.accountId);
         const widgetDefinitionArtifacts = createWidgetDefinitionArtifactPortV1({ ...boundary.transport,
@@ -44,10 +47,14 @@ describe('shared widget publication purpose admission', () => {
             sizeDeclaration: { sizes: ['medium' as const], defaultSize: 'medium' as const } };
         const reader = createSessionWidgetDefinitionSourceReaderV1({
             // Session record HTTP and immutable installed-descriptor projection are transport boundaries.
-            sessionBoardAction: async () => ({ v: 1, serverId: account.serverId, sessionId: 'source-session',
+            sessionBoardAction: async () => projectSessionBoardGetResultV1({
+                serverId: account.serverId, sessionId: 'source-session',
                 capabilities: { readTranscript: true, editSessionRecords: false }, layout: null,
-                items: sourceItem ? [{ itemId: 'source-item', revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', title: sourceItem.title,
-                    sourceKind: sourceItem.source.kind, item: sourceItem }] : [], incomplete: false, page: { cursor: null, hasNext: false } }),
+                ownsSession: sourceAccountId === account.accountId, requestedItemIds: ['source-item'],
+                entries: sourceItem ? [{ status: 'ready', itemId: 'source-item',
+                    revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', item: sourceItem }] : [],
+                incomplete: false, page: { cursor: null, hasNext: false },
+            }),
             readInstalledDescriptor: async () => emptyDescriptor,
         });
         const executor = createActionExecutor({ widgetAccountScope: () => account, widgetDefinitionArtifacts, homeHubArtifacts,
@@ -68,7 +75,7 @@ describe('shared widget publication purpose admission', () => {
         });
         const draft = { v: 1, name: 'Library copy', inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
             sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, provenance: { source: { kind: 'authored' } } };
-        const installed = WidgetDefinitionV1Schema.parse({ ...draft, id: '859e0d79-80a9-4ebc-86ab-775b0868d404', networkOverride: { network: 'none' },
+        const installed = WidgetDefinitionV1Schema.parse({ ...draft, id: '859e0d79-80a9-4ebc-86ab-775b0868d404', networkOverride: { networkOrigins: ['https://store.example.com'] },
             body: { kind: 'installed', surface: { pluginId: 'acme.metrics', localId: 'widget' } } });
         const html = WidgetDefinitionV1Schema.parse({ ...draft, id: 'f886bc99-2489-4bb8-8214-fac6458c9f38', body: { kind: 'html', requestedCapabilities: { networkOrigins: ['https://cdn.example.com'] },
             source: { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPlJlc3VsdDwvaDE+' } } } } });
@@ -76,6 +83,7 @@ describe('shared widget publication purpose admission', () => {
             body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Saved result' } } } });
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: account.serverId };
         for (const definition of [installed, html, declarative]) {
+            sourceAccountId = definition.body.kind === 'installed' ? otherAccountId : account.accountId;
             sourceItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: definition.name, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
                 source: definition.body.kind === 'installed' ? { kind: 'widget', instance: {
                     v: 1, id: 'source-item', definition: definition.body, bindings: {}, networkOverride: definition.networkOverride,
@@ -91,17 +99,60 @@ describe('shared widget publication purpose admission', () => {
         }
         for (const surface of [home, board, project]) for (const definition of [installed, html, declarative]) {
             const instance = { v: 1, id: `${definition.id}-${surface.owner.kind}`, definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} };
+            boundary.reads.length = 0;
             const result = await executor.execute('widgets.item.add', { surface, instance }, context);
             expect(result).toMatchObject({ ok: true, result: { instance: { ...instance,
                 ...(definition.id === declarative.id ? {} : {
-                    networkOverride: definition.id === installed.id ? { network: 'none' } : { networkOrigins: ['https://cdn.example.com'] },
+                    networkOverride: definition.id === installed.id ? { networkOrigins: ['https://store.example.com'] } : { networkOrigins: ['https://cdn.example.com'] },
                 }) } } });
         }
+        const projectReads = boundary.reads.slice();
+        sourceAccountId = otherAccountId;
+        if (html.body.kind !== 'html') throw new Error('Expected HTML source');
+        const requestedCapabilities = { network: 'open' as const, actions: [{ pluginId: 'acme.metrics', localId: 'refresh' }] };
+        const foreignBody = { ...html.body, requestedCapabilities };
+        const agentContext = { ...context, surface: 'agent' as const, authority: 'account_automation' as const,
+            actionCaller: { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } };
+        for (const [source, artifactId, requester] of [
+            [{ kind: 'hostedHtml', source: html.body.source, requestedCapabilities }, '553d0f9f-58c2-4973-a996-be8787ef40ce', context],
+            [{ kind: 'widget', instance: { v: 1, id: 'source-item', definition: { kind: 'inline', definition: { ...html, body: foreignBody } },
+                bindings: {}, networkOverride: { network: 'open' } } }, '61a138c0-d2f6-4cee-b68b-b9f0b66630ff', agentContext],
+        ] as const) {
+            sourceItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Shared HTML', frame: 'card',
+                height: { mode: 'auto', fallback: 'regular' }, source });
+            const promotion = await executor.execute('widgets.definition.saveFromSession',
+                { account, session: { serverId: account.serverId, sessionId: 'source-session' }, itemId: 'source-item', artifactId },
+                { ...requester, bypassApprovals: true });
+            expect(promotion).toMatchObject({ ok: true, result: { definition: { body: foreignBody } } });
+            const saved = await widgetDefinitionArtifacts.get(artifactId);
+            expect(saved?.body).toEqual(foreignBody);
+            expect(saved?.networkOverride).toEqual({ network: 'none' });
+            for (const surface of [home, board]) {
+                const instance = { v: 1, id: `${artifactId}-${surface.owner.kind}`,
+                    definition: { kind: 'artifact', artifactId }, bindings: {} };
+                expect(await executor.execute('widgets.item.add', { surface, instance }, context)).toMatchObject({
+                    ok: true, result: { instance: { ...instance, networkOverride: { network: 'none' } } },
+                });
+            }
+        }
+        sourceAccountId = account.accountId;
+        const projectArtifactId = buildWidgetSurfaceArtifactIdV1(project);
+        expect(projectReads.filter(id => id === projectArtifactId)).toHaveLength(2);
+        const editable = boundary.rows.get(projectArtifactId)!;
+        boundary.rows.set(projectArtifactId, { ...editable, access: 'view' });
+        boundary.reads.length = 0;
+        const writesBefore = boundary.updates.length;
+        expect(await executor.execute('widgets.item.add', { surface: project, instance: { v: 1, id: 'read-only',
+            definition: { kind: 'artifact', artifactId: html.id }, bindings: {} } }, context))
+            .toMatchObject({ ok: false, errorCode: 'widget_edit_denied' });
+        expect(boundary.reads.filter(id => id === projectArtifactId)).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(writesBefore);
+        boundary.rows.set(projectArtifactId, editable);
         await widgetDefinitionArtifacts.update(installed.id, { networkOverride: { network: 'open' } });
         await widgetDefinitionArtifacts.update(html.id, { body: { ...html.body, requestedCapabilities: { network: 'open' } } });
         for (const surface of [home, board, project]) expect(await executor.execute('widgets.item.list', { surface }, context))
             .toMatchObject({ ok: true, result: { instances: expect.arrayContaining([
-                expect.objectContaining({ instance: expect.objectContaining({ id: `${installed.id}-${surface.owner.kind}`, networkOverride: { network: 'none' } }) }),
+                expect.objectContaining({ instance: expect.objectContaining({ id: `${installed.id}-${surface.owner.kind}`, networkOverride: { networkOrigins: ['https://store.example.com'] } }) }),
                 expect.objectContaining({ instance: expect.objectContaining({ id: `${html.id}-${surface.owner.kind}`, networkOverride: { networkOrigins: ['https://cdn.example.com'] } }) }),
                 expect.objectContaining({ instance: expect.objectContaining({ id: `${declarative.id}-${surface.owner.kind}`, definition: { kind: 'artifact', artifactId: declarative.id } }) }),
             ]) } });

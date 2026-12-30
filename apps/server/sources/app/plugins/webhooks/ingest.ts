@@ -1,9 +1,11 @@
+import { PluginWebhookBrokerSealedContentV2Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, PrivateWebhookVerificationV1Schema,
-    PrivateWebhookVerificationResultV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
+    BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -15,6 +17,7 @@ import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
 import { releaseVerifiedPluginWebhookInstallationV1 } from "./endpointStore";
 import { extractVerifiedGitHubInstallationIdV1 } from "./githubInstallationRouting";
+import { requiresPrivateSlackWebhookVerification, resolveHomeSlackInstallationRoute } from "./homeSlackWebhookInstallation";
 import { publishHostedTelegramStatusNotice } from "./hostedTelegramStatusNotice";
 import { PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1 } from "./policy";
 import {
@@ -27,7 +30,7 @@ import {
     createPluginWebhookStoredEnvelopeV1,
     type PluginWebhookStoredEnvelopeReadyV1,
 } from "./storedEnvelope";
-import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1, readPluginWebhookSignatureHeadersV1, readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { decidePluginWebhookSenderV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
@@ -35,6 +38,7 @@ import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
+import { checkAdmittedResendDeliveryForWake } from "./resendEmailWake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
 const CONTENT_TYPE_PATTERN_V1 = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u;
@@ -62,7 +66,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         routeId: string;
         verifierKind: PluginWebhookVerifierV1['kind'];
         credentialVersionId?: string;
-        privateCredential?: PrivateWebhookBrokerReferenceV1;
+        privateCredential?: StoredPrivateWebhookReferenceV1;
         providerDeliveryId?: string;
         sep3415ReplayCursor?: string;
         deliveryIdentityDigest: string;
@@ -123,7 +127,8 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
     providerDeliveryId: string;
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
+    brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     installation?: VerifiedBodyInstallationV1;
     providerParentInstallationId?: string;
     sender?: VerifiedPluginWebhookSenderV1;
@@ -149,6 +154,7 @@ export type PluginWebhookSignaturePreparationResultV1 =
 export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     opaqueRouteId: string;
     method?: string;
+    env?: NodeJS.ProcessEnv;
     headers: Readonly<Record<string, unknown>>;
     signal?: AbortSignal;
     now?: Date;
@@ -188,9 +194,20 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         ? readSingleHeader(params.headers, signed.deliveryIdHeader)
         : undefined;
     const signatureHeader = readSingleHeader(params.headers, signed.signatureHeader);
-    if (route.privateCredential !== undefined) {
+    const env = params.env ?? process.env;
+    if (route.verifierKind === 'telegram_secret_token_v1' && readPrivateDeploymentBrokerOrigin(env)) {
+        return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
+    }
+    const privateSlack = route.verifierKind === 'slack_events_hmac_v1' && requiresPrivateSlackWebhookVerification(env);
+    if (privateSlack && (route.routingKind !== 'providerInstallation'
+        || env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim() !== params.opaqueRouteId)) {
+        return { kind: "rejected", statusCode: 503, code: "unavailable" };
+    }
+    if (route.privateCredential !== undefined || privateSlack) {
         const binding = route.privateCredential;
-        if (!binding || route.verifierKind !== "github_hmac_sha256_v1" || route.routingKind !== "accountEndpoint" || binding.routeId !== route.routeId) {
+        const pin = binding && ('endpoint' in binding ? binding.endpoint : binding);
+        if (!privateSlack && (!pin || signed.evidence.kind !== 'signed'
+            || route.routingKind !== "accountEndpoint" || pin.routeId !== route.routeId)) {
             return { kind: "rejected", statusCode: 401, code: "unauthorized" };
         }
         const signal = params.signal ?? AbortSignal.timeout(PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1);
@@ -198,12 +215,40 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         return { kind: "ready", verifier: { route, update() {}, async verify(rawBody) {
             if (finalized) return null;
             finalized = true;
-            const parsed = PrivateWebhookVerificationV1Schema.safeParse({ ...binding, signature: signatureHeader,
-                rawBodyBase64: encodeBase64(rawBody, "base64") });
-            if (!parsed.success) return null;
-            const verified = await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, parsed.data,
-                PrivateWebhookVerificationResultV1Schema, signal);
-            if (verified.ok) return { route, providerDeliveryId: verified.occurrenceId, privateCredential: binding };
+            const rawBodyBase64 = encodeBase64(rawBody, "base64");
+            const ordinary = binding && 'endpoint' in binding;
+            const signatureHeaders = () => readPluginWebhookSignatureHeadersV1(signed, params.headers);
+            const pilot = !binding || ordinary ? undefined : PrivateWebhookVerificationV1Schema.safeParse({
+                ...binding, rawBodyBase64, signature: signatureHeader,
+            }).data;
+            const event = !privateSlack && ordinary && route.eventPermissions
+                ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...binding, rawBodyBase64, headers: signatureHeaders(), eventPermissions: route.eventPermissions,
+                }, BrokerWebhookEventResultV1Schema, signal) : undefined;
+            const verified = privateSlack
+                ? (await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    operator: 'slack', opaqueRouteId: params.opaqueRouteId, rawBodyBase64, headers: signatureHeaders(),
+                }, BrokerWebhookVerificationResultV1Schema, signal, env)).body
+                : event ?? (ordinary ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...binding, rawBodyBase64, headers: signatureHeaders(),
+                }, BrokerWebhookVerificationResultV1Schema, signal)
+                    : pilot && await submitPrivateBrokerRequest(
+                        PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, pilot, PrivateWebhookVerificationResultV1Schema, signal,
+                    ));
+            if (!verified) return null;
+            if (verified.ok) {
+                const body = ordinary || privateSlack ? signed.readVerifiedBody?.(rawBody, now) : null;
+                if (privateSlack && !body) return null;
+                if (privateSlack && route.hasHomeVerifier && !await resolveHomeSlackInstallationRoute(env, 'brokerInstallation')) {
+                    return { kind: "rejected", statusCode: 503, code: "unavailable" };
+                }
+                if (body && 'challenge' in body) return { kind: "challenge", challenge: body.challenge };
+                return { route, providerDeliveryId: verified.occurrenceId, ...(binding && !privateSlack ? { privateCredential: binding } : {}),
+                    ...(ordinary ? { brokerWorkflowTriggers: event?.ok ? event.workflowTriggers : [] } : {}),
+                    ...(body?.installation ? { installation: body.installation } : {}),
+                    ...(body?.sender ? { sender: body.sender } : {}),
+                };
+            }
             if (verified.errorCode === 'webhook_signature_refused') return null;
             return { kind: "rejected", statusCode: 503, code: "unavailable" };
         } } };
@@ -288,6 +333,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     }
     let providerDeliveryId = params.verification.providerDeliveryId;
     let sep3415ReplayCursor: string | undefined;
+    let brokerWorkflowTriggers: readonly BrokerEventWorkflowTriggerV1[] | undefined;
     const credentialVersionId = params.verification.credentialVersionId;
 
     const installation = requiresProviderInstallationIdV1(route.routingKind)
@@ -346,10 +392,12 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 endpoint,
                 rawBody: params.rawBody,
                 now,
+                brokerTriggers: params.verification.brokerWorkflowTriggers,
                 ...(params.io ? { io: params.io } : {}),
             });
             const afterSep3415 = unavailableIfAborted();
             if (afterSep3415) return afterSep3415;
+            if (sep3415Result.kind === "receiptAccepted") return sep3415Result;
             if (sep3415Result.kind === "control") {
                 const subscriptionId = readSingleHeader(params.headers, "x-mcp-subscription-id");
                 if (!subscriptionId) return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
@@ -377,6 +425,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             // A provider can sign the same MCP event with a different HTTP delivery ID.
             providerDeliveryId = buildSep3415EventDedupeKeyV1(endpoint.sourceInstanceId, sep3415Result.eventId);
             sep3415ReplayCursor = sep3415Result.cursor;
+            brokerWorkflowTriggers = sep3415Result.brokerWorkflowTriggers;
         }
         const recipient = await dependencies.readSealRecipient(endpoint.accountId);
         const afterAccount = unavailableIfAborted();
@@ -407,7 +456,12 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(storedCredentialVersionId ? { credentialVersionId: storedCredentialVersionId } : {}),
             },
         });
-        const stored = await createPluginWebhookStoredEnvelopeV1({ recipient, content });
+        const stored = await createPluginWebhookStoredEnvelopeV1({
+            recipient,
+            content: brokerWorkflowTriggers === undefined ? content : PluginWebhookBrokerSealedContentV2Schema.parse({
+                v: 2, delivery: content, brokerWorkflowTriggers,
+            }),
+        });
         if (!stored.ok) return { kind: "rejected", statusCode: 503, code: "unavailable" };
 
         // The verifier authenticates the body; this header correlates that verified
@@ -437,6 +491,15 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.onCommittedWake ? { onCommittedWake: params.onCommittedWake } : {}),
         });
+        if (route.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1
+            && (admitted.kind === "admitted" || (admitted.kind === "duplicate" && admitted.retryEmailWake))) {
+            const wake = await checkAdmittedResendDeliveryForWake({
+                endpoint, deliveryId: admitted.deliveryId, rawBody: params.rawBody,
+                accountEncryptionMode: recipient.kind === "plain" ? "plain" : "e2ee",
+                now, deadlineAtMs: params.deadlineAtMs, signal: params.signal,
+            });
+            if (wake === "retry") return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        }
         const afterAdmission = unavailableIfAborted();
         if (afterAdmission) return afterAdmission;
         if (admitted.kind === "admitted" || admitted.kind === "duplicate") {
@@ -463,6 +526,7 @@ export async function ingestPluginWebhookV1(params: Readonly<{
     opaqueRouteId: string;
     rawBody: Uint8Array;
     headers: Readonly<Record<string, unknown>>;
+    env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
@@ -477,6 +541,7 @@ export async function ingestPluginWebhookV1(params: Readonly<{
     const prepared = await preparePluginWebhookSignatureVerifierV1({
         opaqueRouteId: params.opaqueRouteId,
         headers: params.headers,
+        ...(params.env ? { env: params.env } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.now ? { now: params.now } : {}),
         dependencies,

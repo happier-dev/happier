@@ -15,6 +15,7 @@ import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTyp
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
+import type { PluginDetailsDestinationLaunchStageInput } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import type {
     PluginUiOpenableContentViewerProjection,
     PluginUiProjectionModel,
@@ -74,9 +75,8 @@ const openableContentViewerState = vi.hoisted(() => ({
 }));
 
 vi.mock('@/components/appShell/panes/details/surfaces/pluginDetailsDestination', () => ({
-    PluginDetailsViewerChoiceChrome: (props: any) => React.createElement('PluginDetailsViewerChoiceChrome', props),
     createPluginDetailsDestinationTab: (input: any) => ({
-        key: `plugin-details:${input.destination.pluginId}:${input.destination.localId}`,
+        key: input.tabKey ?? `plugin-details:${input.destination.pluginId}:${input.destination.localId}`,
         kind: 'plugin-details-destination',
         title: input.title,
         resource: input.destination,
@@ -191,6 +191,7 @@ vi.mock('@/hooks/workspaces/scm/useWorkspaceFileScmStageActions', () => ({
 
 const markdownBuffer = vi.hoisted(() => ({ text: '# Title\n\nbody', listeners: new Set<() => void>() }));
 const editorState = vi.hoisted(() => ({
+    documentId: 'document',
     editorSurfaceEnabled: true,
     editorResetKey: 0,
     editorOriginalText: '# Title\n\nbody',
@@ -209,6 +210,7 @@ const editorState = vi.hoisted(() => ({
     isEditingFile: true,
     isSavingEdits: false,
     fileChangedExternally: false,
+    onEditorReady: vi.fn(),
     startEditingFile: vi.fn(),
     cancelEditingFile: vi.fn(),
     saveFileEdits: vi.fn(),
@@ -297,10 +299,10 @@ beforeEach(() => {
     editorState.editorHandleRef.current = null;
     editorState.isEditingFile = true;
     openableContentViewerState.stage.mockReset();
-    openableContentViewerState.stage.mockReturnValue({
+    openableContentViewerState.stage.mockImplementation((input: PluginDetailsDestinationLaunchStageInput) => ({
         resource: { destination: { pluginId: 'plugin.preview', localId: 'text-viewer' } },
-        tabKey: 'plugin-details:plugin.preview:text-viewer',
-    });
+        tabKey: input.tabKey ?? 'plugin-details:plugin.preview:text-viewer',
+    }));
     openableContentViewerState.createBinding.mockReset();
     openableContentViewerState.stat.mockReset();
     openableContentViewerState.stat.mockResolvedValue({
@@ -317,7 +319,7 @@ beforeEach(() => {
     openableContentViewerState.settingsVersion = 7;
 });
 
-function createOpenableContentViewerHost(): WorkspaceFileOpenableContentViewerHost {
+function createOpenableContentViewerHost(filePath = 'README.txt'): WorkspaceFileOpenableContentViewerHost {
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: 'plugin.preview',
         destinationId: 'text-viewer',
@@ -357,16 +359,16 @@ function createOpenableContentViewerHost(): WorkspaceFileOpenableContentViewerHo
     };
     const details = {
         tab: {
-            key: 'file:README.txt',
+            key: `file:${filePath}`,
             kind: 'workspace-file',
-            title: 'README.txt',
-            resource: { filePath: 'README.txt' },
+            title: filePath,
+            resource: { filePath },
             isPreview: true,
             isPinned: false,
         },
         descriptor: {
             surfaceId: 'workspace-file',
-            resourceKey: 'file:README.txt',
+            resourceKey: `file:${filePath}`,
             scope: {
                 kind: 'project',
                 workspaceRefId: 'workspace:srv1:m1:/workspace',
@@ -439,6 +441,25 @@ async function mountView(filePath = 'README.md') {
     return screen.tree;
 }
 
+const TABLE = '| Fruit | Count |\n| --- | --- |\n| Pear | 2 |\n';
+const PIPE_TABLES_REASON = 'settingsSourceControl.markdownEditMode.disabledReason.pipeTables';
+
+/** The sentence a person reads beside the Rich / Raw switch; null when none is shown. */
+function shownRawReason(tree: Awaited<ReturnType<typeof mountView>>): unknown {
+    const lines = tree.findAll((node) => typeof node.type === 'string' && node.props.testID === 'markdown-raw-reason');
+    expect(lines.length).toBeLessThanOrEqual(1);
+    return lines[0]?.props.children ?? null;
+}
+
+async function typeInRaw(doc: string) {
+    await act(async () => {
+        webViewBoundary.doc = doc;
+        webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docChanged', payload: { doc } }) } });
+        // The native editor's existing default change debounce is 250 ms.
+        await vi.advanceTimersByTimeAsync(250);
+    });
+}
+
 describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
     it('does not coat the containing material plane while keeping file details mounted', async () => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
@@ -480,7 +501,6 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                 filePath: 'README.txt',
             }));
             expect(screen.findByType('FileContentPanel' as never).props.fileContent).toBe('# Title\n\nbody');
-            expect(screen.findAllByType('PluginDetailsViewerChoiceChrome' as never)).toEqual([]);
             expect(openableContentViewerState.createBinding).not.toHaveBeenCalled();
             expect(openableContentViewerState.stat).not.toHaveBeenCalled();
             expect(openableContentViewerState.read).not.toHaveBeenCalled();
@@ -564,11 +584,10 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
 
             expect(openableContentViewerState.createBinding).toHaveBeenCalledTimes(1);
             expect(openableContentViewerState.stat).toHaveBeenCalledTimes(1);
-            const viewerChoice = screen.findByType('PluginDetailsViewerChoiceChrome' as never).props.model;
-            expect(viewerChoice.candidates).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'builtin', selected: true }),
+            expect(fileActionToolbarProps.current.menuActions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ testID: 'file-menu-viewer:builtin', checked: true }),
                 expect.objectContaining({
-                    id: 'unavailable:plugin.unavailable:text',
+                    testID: 'file-menu-viewer:unavailable:plugin.unavailable:text',
                     disabled: true,
                 }),
             ]));
@@ -577,7 +596,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
-    it('qualifies matching and temporarily unavailable viewer choices for the fixed chooser chrome', async () => {
+    it('qualifies matching and temporarily unavailable viewer choices for the file menu', async () => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
         const host = createOpenableContentViewerHost();
         editorState.isEditingFile = false;
@@ -608,37 +627,45 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                 await Promise.resolve();
             });
 
-            const viewerChoice = screen.findByType('PluginDetailsViewerChoiceChrome' as never).props.model;
-            const matching = viewerChoice.candidates.find((candidate: { id: string }) => (
-                candidate.id === 'openableContentViewer:plugin.preview:text'
-            ));
-            const unavailable = viewerChoice.candidates.find((candidate: { id: string }) => (
-                candidate.id === 'unavailable:plugin.unavailable:text'
-            ));
             const { t } = await import('@/text');
+            const { menuActions } = fileActionToolbarProps.current;
 
-            expect(matching).toEqual(expect.objectContaining({ label: 'Text preview' }));
-            // This projection declares no display name for the plugin, and a raw plugin id is never shown.
-            expect(matching?.detail).toBeUndefined();
-            expect(unavailable).toEqual(expect.objectContaining({
-                detail: t('common.unavailable'),
-                disabled: true,
-            }));
+            expect(menuActions).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    testID: 'file-menu-viewer:openableContentViewer:plugin.preview:text',
+                    title: 'Text preview',
+                    subtitle: undefined,
+                }),
+                expect.objectContaining({
+                    testID: 'file-menu-viewer:unavailable:plugin.unavailable:text',
+                    subtitle: t('common.unavailable'),
+                    disabled: true,
+                }),
+            ]));
         } finally {
             await screen.unmount();
         }
     });
 
-    it('stages the selected viewer with an opaque binding before replacing the built-in details tab', async () => {
+    it.each(['a.cast', 'b.cast'])('keeps the original %s file title when the selected viewer replaces the details tab', async filePath => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
-        const host = createOpenableContentViewerHost();
+        const host = createOpenableContentViewerHost(filePath);
+        const tabKey = host.details.tab.key;
         editorState.isEditingFile = false;
         selectTextViewerInSettings();
+        openableContentViewerState.stat.mockResolvedValue({
+            status: 'ready',
+            contentClass: 'text',
+            mimeType: 'text/plain',
+            extension: '.cast',
+            sizeBytes: 5,
+            revision: 'workspace-file:5:1',
+        });
         const screen = await renderScreen(
             <WorkspaceFileDetailsView
                 scopeId="workspace:srv1:m1:/workspace"
                 scope={{ serverId: 'srv1', machineId: 'm1', rootPath: '/workspace' }}
-                filePath="README.txt"
+                filePath={filePath}
                 sessionIdForAugmentation={null}
                 openableContentViewer={host}
             />,
@@ -652,6 +679,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             expect(openableContentViewerState.stage).toHaveBeenCalledTimes(1);
             const stageInput = openableContentViewerState.stage.mock.calls[0]?.[0];
             expect(openableContentViewerState.stage).toHaveBeenCalledWith(expect.objectContaining({
+                tabKey,
                 targetKind: 'project',
                 scopedLaunchFacts: {
                     serverId: 'srv1',
@@ -665,11 +693,12 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                     }),
                 }),
             }));
-            expect(JSON.stringify(stageInput)).not.toContain('README.txt');
             expect(openableContentViewerState.replaceTab).toHaveBeenCalledWith(
-                'file:README.txt',
+                tabKey,
                 expect.objectContaining({
+                    key: tabKey,
                     kind: 'plugin-details-destination',
+                    title: filePath,
                     resource: { pluginId: 'plugin.preview', localId: 'text-viewer' },
                 }),
                 { intent: 'preview', restoreSourceOnRehydrate: true },
@@ -678,10 +707,11 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             openableContentViewerState.replaceTab.mockClear();
             stageInput.unavailableFallback({ details: host.details });
             expect(openableContentViewerState.replaceTab).toHaveBeenCalledWith(
-                'file:README.txt',
+                tabKey,
                 expect.objectContaining({
                     kind: 'workspace-file',
-                    resource: { filePath: 'README.txt' },
+                    title: filePath,
+                    resource: { filePath },
                 }),
                 { intent: 'preview' },
             );
@@ -690,8 +720,8 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
-    it('renders the RichMarkdownEditorPanel when mode is rich and the file is eligible', async () => {
-        const tree = await mountView();
+    it.each(['README.md', 'README.mdown'])('offers rich editing for %s', async (filePath) => {
+        const tree = await mountView(filePath);
         expect(tree.findAllByType(MarkdownCodeEditorField).length).toBe(1);
         expect(tree.findAllByType(RichMarkdownEditorPanel).length).toBe(1);
         expect(tree.findAllByType('FileEditorPanel' as any).length).toBe(0);
@@ -720,6 +750,48 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         expect(tree.findByType(MarkdownEditModeMenu).props.richDisabledReason).toBe('footnotes');
     });
 
+    it('says in one sentence why a file with a table opens as text, until the table is gone', async () => {
+        vi.useFakeTimers();
+        try {
+            editorState.editorSeedText = TABLE;
+            markdownBuffer.text = TABLE;
+            const tree = await mountView();
+            expect(shownRawReason(tree)).toBe(PIPE_TABLES_REASON);
+            // Pressing the segment that is already current chooses nothing.
+            await act(async () => { tree.findByType(MarkdownEditModeMenu).props.onChange('raw'); });
+            expect(shownRawReason(tree)).toBe(PIPE_TABLES_REASON);
+            await typeInRaw('No table any more');
+            expect(tree.findByType(MarkdownEditModeMenu).props.richEligible).toBe(true);
+            expect(shownRawReason(tree)).toBeNull();
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('gives no reason in an ordinary file, or where the person prefers or chose Raw', async () => {
+        vi.useFakeTimers();
+        try {
+            const ordinary = await mountView();
+            expect(shownRawReason(ordinary)).toBeNull();
+            await act(async () => {
+                webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'ready', payload: { ok: true } }) } });
+            });
+            await act(async () => {
+                ordinary.findByType(MarkdownEditModeMenu).props.onChange('raw');
+                await vi.advanceTimersByTimeAsync(250);
+            });
+            expect(ordinary.findByType(MarkdownEditModeMenu).props.mode).toBe('raw');
+            await typeInRaw(TABLE);
+            expect(ordinary.findByType(MarkdownEditModeMenu).props).toMatchObject({ mode: 'raw', richDisabledReason: 'pipe-tables' });
+            expect(shownRawReason(ordinary)).toBeNull();
+
+            settingsStorage.setState((state) => ({ settings: { ...state.settings, markdownDefaultEditMode: 'raw' } }));
+            editorState.editorSeedText = TABLE;
+            markdownBuffer.text = TABLE;
+            const preferred = await mountView();
+            expect(preferred.findByType(MarkdownEditModeMenu).props.richDisabledReason).toBe('pipe-tables');
+            expect(shownRawReason(preferred)).toBeNull();
+        } finally { vi.useRealTimers(); }
+    });
+
     it('preserves raw edits when they become eligible and switches only on an explicit Rich request', async () => {
         vi.useFakeTimers();
         try {
@@ -744,10 +816,11 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         } finally { vi.useRealTimers(); }
     });
 
-    it('retains the active rich document when live eligibility changes', async () => {
+    it('retains the active rich document when its editor publishes unsupported text', async () => {
         vi.useFakeTimers();
         try {
             const tree = await mountView();
+            await act(async () => { webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'ready', payload: { ok: true } }) } }); });
             const edited = 'A note[^1]\n\n[^1]: still in the rich buffer\n';
             await act(async () => {
                 webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docChanged', payload: { doc: edited } }) } });
@@ -755,7 +828,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             });
             expect(tree.findAllByType(RichMarkdownEditorPanel)).toHaveLength(1);
             expect(editorState.editorHandleRef.current?.getValue()).toBe(edited);
-            expect(tree.findByType(MarkdownEditModeMenu).props.richEligible).toBe(false);
+            expect(tree.findByType(MarkdownEditModeMenu).props.richEligible).toBe(true);
         } finally { vi.useRealTimers(); }
     });
 

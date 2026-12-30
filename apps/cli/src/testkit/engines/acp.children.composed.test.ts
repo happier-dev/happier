@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 
 import { withGrokEngine, withKiroEngine } from './acp';
-import { openSession, startRun } from './host';
+import { openSession, startRun, withRuntimeObserver } from './host';
 
 const parentText = 'The parent answer';
 const message = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -114,6 +114,60 @@ describe.each(['Session', 'Run'] as const)('ACP children in a %s', surface => {
           const secondSidechain = expectChild(stored, events, surface, second.text, second.id);
           expect(firstSidechain).not.toBe(secondSidechain);
         }, { timeout: 5_000 });
+      } finally {
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
+describe.each(['Session', 'Run'] as const)('Grok helper in a %s after the foreground answer', surface => {
+  it.each(['finished', 'process exits'] as const)('keeps the helper row running until the vendor %s', async end => {
+    await withGrokEngine(async engine => {
+      const { vendor } = engine;
+      const events: Parameters<Parameters<typeof withRuntimeObserver>[1]>[0][] = [];
+      const watched = withRuntimeObserver(engine, event => { events.push(event); });
+      const conversation = await (surface === 'Session' ? openSession : startRun)(watched, 'First message');
+      const child = '6ed28395-ed3d-44fd-9574-2bdd7538c886';
+      const lifecycle = (update: object) => ({ method: '_x.ai/session_notification',
+        params: { sessionId: '$conversation', update } });
+      const chunk = (sessionId: string, text: string) => ({ method: 'session/update',
+        params: { sessionId, update: message(text) } });
+      const result = () => events.find(event => event.kind === 'tool-result' && event.toolCallId === child);
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        // The F4 recording sends typed child lifecycle outside the foreground prompt.
+        await vendor.replay!([
+          lifecycle({ sessionUpdate: 'subagent_spawned', subagent_id: child, child_session_id: child,
+            parent_session_id: '$conversation', subagent_type: 'general-purpose', description: 'Look it up' }),
+          chunk('$conversation', parentText),
+          { id: '$prompt', result: { stopReason: 'end_turn' } },
+          chunk(child, 'Still working on the helper task.'),
+        ]);
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        expect(conversation.shown()).toContain(parentText);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: child, toolName: 'SubAgent' }));
+        expect(result()).toBeUndefined();
+        if (surface === 'Session') await expect(conversation.stop()).resolves.toBeUndefined();
+        else await expect(conversation.stop()).rejects.toThrow();
+        expect(vendor.stops).toBe(0);
+        expect(result()).toBeUndefined();
+
+        await conversation.send('Second message');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+        if (end === 'process exits') {
+          vendor.exitProgram();
+          await vi.waitFor(() => expect(events).toContainEqual(
+            expect.objectContaining({ kind: 'runtime-ended', cause: 'processExited' })), { timeout: 5_000 });
+        } else {
+          await vendor.replay!([lifecycle({ sessionUpdate: 'subagent_finished', subagent_id: child,
+            child_session_id: child, status: 'completed', will_wake: false }),
+          chunk('$conversation', 'Second answer'), { id: '$prompt', result: { stopReason: 'end_turn' } }]);
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+          expect(conversation.shown()).toContain('Second answer');
+          await vi.waitFor(() => expect(result()).toMatchObject({ isError: false }), { timeout: 5_000 });
+        }
+        expect(events.some(event => event.kind === 'runtime-activity-snapshot' && event.state === 'active')).toBe(false);
       } finally {
         await conversation.dispose();
       }

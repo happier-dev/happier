@@ -29,7 +29,8 @@ vi.mock('@/components/settings/usage/UsageWidgetPage', () => ({
 }));
 
 vi.mock('@/hooks/session/useHydrateSessionForRoute', () => ({
-    useHydrateSessionForRoute: (sessionId: string | null) =>
+    SessionRouteHydrationPublication: () => null,
+    useReadSessionRouteHydration: (sessionId: string | null) =>
         sessionId
             ? { kind: 'available', sessionId }
             : { kind: 'loading', sessionId: '', reason: 'store-miss' },

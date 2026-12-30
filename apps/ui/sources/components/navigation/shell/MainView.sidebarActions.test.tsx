@@ -77,21 +77,10 @@ vi.mock('@/hooks/server/useAutomationsSupport', () => ({
     useAutomationsSupport: () => ({ enabled: true }),
 }));
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: (featureId: string) => (
-        featureId === 'sessions.direct'
-            ? {
-                state: externalSessionsFeatureState.enabled ? 'enabled' : 'disabled',
-                blockerCode: externalSessionsFeatureState.enabled ? 'none' : 'feature_disabled',
-                blockedBy: externalSessionsFeatureState.enabled ? null : 'local_policy',
-                diagnostics: [],
-                evaluatedAt: 0,
-                featureId: 'sessions.direct',
-                scope: { scopeKind: 'main_selection' },
-            }
-            : null
-    ),
-}));
+vi.mock('@/hooks/server/useFeatureDecision', async () => {
+    const { createServerFeatureDecisionMock } = await import('@/dev/testkit/mocks/serverFeatureDecisions');
+    return createServerFeatureDecisionMock(featureId => featureId === 'sessions.direct' && externalSessionsFeatureState.enabled);
+});
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => false,

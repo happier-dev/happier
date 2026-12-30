@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SpawnCapabilitiesPreviewOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -34,6 +35,9 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { McpSignInSection } = await import('./McpSignInSection');
 const { useMcpServerSignIn } = await import('./useMcpServerSignIn');
 const { Modal } = await import('@/modal');
+const { buildSessionCapabilitiesModel } = await import('@/components/sessions/capabilities/sessionCapabilitiesModel');
+const { SessionCapabilitiesContent } = await import('@/components/sessions/capabilities/SessionCapabilitiesContent');
+const { useSessionCapabilitiesDetail } = await import('@/components/sessions/capabilities/useSessionCapabilitiesDetail');
 
 const server = McpServerCatalogEntryV1Schema.parse({ id: 'linear', name: 'linear', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
   remote: { url: 'https://mcp.linear.app/mcp', headers: {}, auth: { kind: 'oauth' } } });
@@ -145,6 +149,64 @@ describe('MCP signing display lifecycle', () => {
     }
     // The one question about this server was the only one.
     expect(Modal.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens and cancels the pending Session sign-in when the automatic window is blocked', async () => {
+    const authorizationUrl = new URL('/authorize', 'https://issuer.test').href;
+    boundary.open.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const attemptId = 'session-attempt';
+    const attempts: string[] = [];
+    const cancellations: string[] = [];
+    boundary.rpc.mockImplementation(async request => {
+      const command = request.payload.command;
+      if (command.operation === 'describeService') return { status: 'described', service, descriptor: { id: service.localId,
+        title: 'MCP sign-in', authentication: { defaultModeId: 'oauth', modes: [
+          { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl, pkce: 'required', outcomeReconciliation: 'none' },
+        ] } }, accounts: [], operationTransport: { kind: 'v4' }, occurrenceId: 'session-signing', sourceCustody: { kind: 'host' } };
+      if (command.operation === 'beginConnect') {
+        attempts.push(attemptId);
+        const now = Date.now();
+        const expiresAtMs = now + 60_000;
+        harness.answer(harnessHomeId, `GET /v2/connect/connected-account-attempt-transactions/${attemptId}`, { body: {
+          kind: 'oauth', revision: 1, content: { t: 'plain', v: {} }, expiresAtMs,
+          scope: { machineId: 'mcp-machine', service, modeId: 'oauth', intent: 'connect', phase: 'awaitingOAuth', createdAtMs: now },
+        } });
+        return { status: 'awaitingOAuth', attemptId, authorizationUrl, callbackUrl, expiresAtMs };
+      }
+      if (command.operation === 'cancel') {
+        cancellations.push(command.attemptId);
+        return { status: 'cancelled', attemptId: command.attemptId };
+      }
+      throw new Error(`Unexpected sign-in operation: ${command.operation}`);
+    });
+    const view = SpawnCapabilitiesPreviewOutputV1Schema.parse({ ok: true, machinePlatform: 'posix',
+      mcp: { strictMode: false, items: [{ kind: 'mcp_server', id: server.id, name: server.name, selected: true,
+        selectable: true, reason: 'rule_on', decidedBy: null, sessionOverride: null, source: 'catalog' }], detected: [] },
+      skills: { items: [], plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
+      applyTiming: { mcp: { t: 'next_turn' }, skills: { t: 'applied_now' } },
+    });
+    if (!view.ok) throw new Error('Expected successful capability preview');
+    const modelInput = { view, selection: {}, state: 'ready' as const, readOnly: false };
+    const target = { sessionId: 'c123456789012345678901288', metadata: { path: '/repo', host: 'This computer',
+      machineId: 'mcp-machine', flavor: 'codex' } };
+    function SessionSheet() {
+      const { detail } = useSessionCapabilitiesDetail(harnessHomeId, true, () => {}, target, modelInput, 'This computer');
+      return <SessionCapabilitiesContent model={buildSessionCapabilitiesModel({ ...modelInput, ...detail })}
+        testID="session-capabilities" onChange={async () => {}} />;
+    }
+    const tree = await renderScreen(<SessionSheet />);
+    const row = 'session-capabilities:row:mcp_server:linear';
+    await waitForHomeGovernance(() => expect(tree.findByTestId(`${row}:fix`)).not.toBeNull());
+    await tree.pressByTestIdAsync(`${row}:fix`);
+    await waitForHomeGovernance(() => expect(boundary.open.mock.calls.length).toBe(1));
+    expect(tree.findByTestId(`${row}:signing:open`)).not.toBeNull();
+    await tree.pressByTestIdAsync(`${row}:signing:open`);
+    expect(boundary.open.mock.calls.length).toBe(2);
+    expect(boundary.open.mock.calls.every(([url]) => url === authorizationUrl)).toBe(true);
+    expect(attempts).toEqual([attemptId]);
+    await tree.pressByTestIdAsync(`${row}:signing:cancel`);
+    await waitForHomeGovernance(() => expect(cancellations).toEqual([attemptId]));
+    expect(tree.findByTestId(`${row}:signing:open`)).toBeNull();
   });
 
   it('starts sign-in with selected scopes and automatic client registration', async () => {

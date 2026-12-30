@@ -6,6 +6,9 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, resolveEffectiveProfileSecretBindingsV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createCliProfileStore, ProfileAccountTransportError } from '@/settings/profiles/profileStore';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createProviderCatalogAdmissionError } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createCliProviderConnectionsStore } from './catalogStore';
 import { composeProviderSettingsV1, splitProviderSettingsV1, sealProviderConnectionsContentV1,
   listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -31,13 +34,34 @@ import {
   clearAuthoringMemoryLastUsedProfileIfEqual,
 } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 
-async function readActiveMigrationSource(credentials: StoredCredentials) {
+/** Nothing is written here, so an unreachable Home means Retry and never an uncertain outcome. */
+export async function readActiveMigrationSource(credentials: StoredCredentials) {
+  return await captureActiveMigrationSource(credentials).catch((error: unknown) => {
+    if (error instanceof ProfileAccountTransportError && error.code === 'unreachable') {
+      throw createProviderErrorV1('provider_catalog_unavailable', {
+        failureCause: projectActionFailureCauseV1(error, 'profiles.catalog', { allowUnknownErrorCode: true }),
+      });
+    }
+    throw error;
+  });
+}
+
+async function captureActiveMigrationSource(credentials: StoredCredentials) {
   const store = createCliProfileStore({ credentials });
   const catalog = await store.readProfileCatalog();
-  if (catalog.status !== 'ready') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
+  if (catalog.status !== 'ready') {
+    const reason = catalog.status === 'unavailable' ? catalog.reason : catalog.status;
+    const code = reason === 'unauthorized' || reason === 'forbidden' || reason === 'scope-retired'
+      ? 'provider_authorization_changed'
+      : reason === 'unreachable' || reason === 'unsupported' || reason === 'loading' || reason === 'failed'
+        ? 'provider_catalog_unavailable' : 'provider_settings_invalid';
+    throw createProviderErrorV1(code, {
+      failureCause: { phase: 'profiles.catalog', errorClass: 'Error', errorCode: reason, httpStatus: null },
+    });
+  }
   const providerStore = createCliProviderConnectionsStore({ credentials });
   const providerCatalog = await providerStore.readCatalog();
-  if (providerCatalog.status !== 'ready') throw new ProviderSettingsMigrationError('provider_catalog_unavailable');
+  if (providerCatalog.status !== 'ready') throw createProviderCatalogAdmissionError(providerCatalog);
   const providerStorage = await providerStore.readStorageContext();
   const source = await store.readSourceSnapshot(providerStorage);
   store.assertCurrent();
@@ -192,7 +216,7 @@ export class ProviderSettingsMigrationError extends Error {
     ReturnType<typeof migrateLegacyAiLaunchProfilesV1>,
     { ok: true }
   >['reason'] | 'legacy_profile_source_changed' | 'migration_conflict_changed' | 'migration_conflict_resolution_invalid'
-    | 'profile_catalog_unavailable' | 'provider_catalog_unavailable' | 'migration_outcome_unknown' | 'migration_authorization_changed';
+    | 'profile_catalog_unavailable' | 'migration_outcome_unknown' | 'migration_authorization_changed';
 
   constructor(reason: ProviderSettingsMigrationError['reason'], options?: ErrorOptions) {
     super(`Provider settings migration refused: ${reason}`, options);
@@ -234,6 +258,7 @@ export async function migrateProviderSettings(params: Readonly<{
     latestRawSettings: Readonly<Record<string, unknown>>,
     acceptedRegistry: unknown,
     providerSettings: ProviderSettingsV1,
+    authoringMemory: Readonly<{ lastUsedProfile: string | null }>,
   ) => ProviderAccountSettingsMigrationContextV1 | Promise<ProviderAccountSettingsMigrationContextV1>;
   deps?: AccountSettingsUpdateV2Deps;
 }>): Promise<Readonly<{
@@ -245,7 +270,7 @@ export async function migrateProviderSettings(params: Readonly<{
   try {
     const authoringMemory = { lastUsedProfile: await readAuthoringMemoryLastUsedProfile(params.credentials) };
     const captured = await readActiveMigrationSource(params.credentials);
-    const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings);
+    const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings, authoringMemory);
     const migrated = migrateLegacyAiLaunchProfilesV1(captured.raw, captured.providerSettings, context, authoringMemory, captured.recordContext);
     if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
     const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });

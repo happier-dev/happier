@@ -152,7 +152,8 @@ export type CreateReviewCommentFingerprintInput = Readonly<{
     engineId?: string | null;
 }>;
 
-const SENSITIVE_ASSIGNMENT_PATTERN = /\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH)[A-Z0-9_]*)\s*=\s*([^\s,;]+)/gi;
+// `author`, `tokenCount`, `tokenizer` and a numeric `maxTokens` are ordinary code, not credentials.
+const SENSITIVE_ASSIGNMENT_PATTERN = /\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN(?!_?COUNT|I[SZ]ER|S\s*=\s*\d+(?![^\s,;]))|PASSWORD|CREDENTIAL|AUTH(?!OR(?!I[SZ])))[A-Z0-9_]*)\s*=\s*([^\s,;]+)/gi;
 const SENSITIVE_FLAG_PATTERN = /(^|[\s,;])(--(?:api-?key|secret|token|password|credential|auth)(?:=|\s+))([^\s,;]+)/gi;
 
 function normalizeOptionalText(value: string | null | undefined): string | undefined {
@@ -233,6 +234,7 @@ export { createReviewCommentLinkedIssueIdV1 };
 export { buildReviewCommentPublicationEntryV1 };
 export {
     buildReviewPublicationSummaryV1,
+    FORGE_REVIEW_PUBLICATION_ACTIONS_V1,
     indexReviewCommentPublicationMarkersV1,
     serializeReviewPublicationSummaryForForgeV1,
     type ReviewPublicationSummaryInputV1,

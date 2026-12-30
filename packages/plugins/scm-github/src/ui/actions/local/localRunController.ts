@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure } from '@happier-dev/plugin-sdk/ui';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
@@ -148,6 +149,7 @@ export function createLocalRunControllerV1(options: Readonly<{
       publish({ permissionResult: execution });
       try {
         if (!execution.ok) {
+          if (isActionApprovalDeclinedErrorCode(execution.errorCode)) return;
           publish({ error: execution.errorCode, permissionNeedsObservation: execution.errorCode !== 'action_not_admitted' });
           return;
         }
@@ -202,6 +204,10 @@ export function createLocalRunControllerV1(options: Readonly<{
       publish({ lastResult: execution });
       if (!execution.ok) {
         const code = execution.errorCode;
+        if (isActionApprovalDeclinedErrorCode(code)) {
+          publish({ error: null, runState: 'idle' });
+          return;
+        }
         publish({ error: code, runState: code === 'action_not_admitted' || code === 'ad_hoc_disabled' || code === 'preferences_unavailable' ? 'idle' : 'uncertain' });
         if (code === 'ad_hoc_disabled' && !signal.aborted) await controller.observePermission();
         return;

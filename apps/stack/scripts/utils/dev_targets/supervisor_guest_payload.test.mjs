@@ -1,15 +1,12 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 await import('../../../bin/localSourceRuntimeBootstrap.mjs');
 const { prepareStackDevTargetSourceReload } = await import('./supervisor.mjs');
 const { spawnProc } = await import('../proc/proc.mjs');
-const { resolveDevTargetMutagenRuntime } = await import('./mutagen_runtime.mjs');
-const { renderMutagenProject, resolveMutagenSessionName } = await import('./mutagen_project.mjs');
+const { resolveMutagenSessionName } = await import('./mutagen_project.mjs');
 const { createTempFixture } = await import('../../testkit/core/temp_fixture.mjs');
 
 test('source reload supplies guest payload input to split Home and daemon workers', async t => {
@@ -22,9 +19,6 @@ test('source reload supplies guest payload input to split Home and daemon worker
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_DAEMON: '1',
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite',
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: guestPayloadRoot };
-  const mutagen = resolveDevTargetMutagenRuntime({ stackBaseDir: producerStackBaseDir, sourceDir: repoDir, env });
-  await mkdir(dirname(mutagen.projectFile), { recursive: true });
-  await writeFile(mutagen.projectFile, renderMutagenProject({ sourceDir: repoDir, targets, ownerId: 'producer' }));
   const syncReady = { code: 0, out: JSON.stringify(targets.map(target => ({
     name: resolveMutagenSessionName(target.name), paused: false, status: 'watching', conflicts: [],
     excludedConflicts: 0, successfulCycles: 1,
@@ -39,7 +33,7 @@ test('source reload supplies guest payload input to split Home and daemon worker
       ({ target, services: { server: target.name === 'server', daemon: target.name === 'daemon', expo: false } })) },
     args: ['--ui=export'], env, signal: new AbortController().signal, serverRequested: true,
     sourceStartRequestId: 'guest-input',
-  }, { runProcess: async () => syncReady, executorDependencies: {
+  }, { executorDependencies: {
     runCaptureResult: async () => ({ ok: true, out: syncReady.out, err: '', exitCode: 0 }),
     spawnProcess: input => {
       preparedWorkers.add(targets.find(target => input.args.includes(target.ssh))?.name);

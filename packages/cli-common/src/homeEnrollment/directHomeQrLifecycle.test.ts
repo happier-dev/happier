@@ -414,6 +414,13 @@ describe('runDirectHomeQrCompletion (approver completion for a requester-display
     });
   }
 
+  it.each([
+    [15_000, 'completed'], [30_000, 'completed'], [30_001, 'invalid_request'],
+  ] as const)('reads a code from a device whose clock is %i ms ahead as %s', async (aheadMs, kind) => {
+    const h = harness({ status: [requesterDisplayed()], now: () => NOW - aheadMs });
+    await expect(approverRun(h).completion).resolves.toMatchObject({ kind });
+  });
+
   it('completes the exact requested device with the requester-displayed direction', async () => {
     const h = harness({ status: [requesterDisplayed()] });
 

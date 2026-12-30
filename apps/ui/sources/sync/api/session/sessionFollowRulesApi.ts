@@ -97,13 +97,16 @@ export async function readSessionFollowRuleCensus(params: Readonly<{
     readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     request(path: string, init?: RequestInit): Promise<Response>;
     conditionalScope?: ResolvedHttpConditionalScope | null;
+    inventory?: ListSessionFollowRulesResponseV1;
     assertCurrent(): void;
     signal?: AbortSignal;
 }>): Promise<readonly OpenedSessionFollowRule[]> {
     params.assertCurrent();
     const scope = params.conditionalScope ?? null;
     let value: ListSessionFollowRulesResponseV1;
-    if (!scope) {
+    if (params.inventory) {
+        value = params.inventory;
+    } else if (!scope) {
         const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, { method: 'GET', signal: params.signal });
         params.assertCurrent();
         if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'

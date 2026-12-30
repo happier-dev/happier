@@ -1,6 +1,6 @@
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import type { PreparedTransferRpcRequestV1, PreparedTransferRpcResponseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { bindTransferEnvelope, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, type FiniteCarrierAdmission, type FiniteTransferRecipient, type TransferEnvelope } from '@happier-dev/transfers';
 
 import {
   buildDirectPeerTransferEndpointPath,
@@ -23,7 +23,7 @@ import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/res
 import type { TransferUploadInitAttachmentDeps } from '@/transfers/targets/resolveTransferUploadInitTarget';
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import { startFirstBytesLocalCapabilityProxy, type FirstBytesLocalCapabilityProxy } from '@/daemon/peer/mediation/loopback/firstBytesLocalCapability';
-import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+import { assertMachineCarrierEndpointIdentity, machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 
 type TransferCarrierActor = Omit<FiniteCarrierAdmission, 'grantId'>;
 
@@ -42,7 +42,7 @@ export type DirectTransferServerLifecycle = Readonly<{
   activity: LiveWorkProducerV1;
   /** Starts/reuses the canonical loopback listener and returns its actual bound port. */
   ensureListening: () => Promise<number>;
-  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: TransferCarrierActor) =>
+  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: TransferCarrierActor, authenticatedRemoteEndpointId?: string) =>
     Promise<Readonly<{ port: number; localCapability?: string }>>;
   requestPreparedTransfer: (input: PreparedTransferRpcRequestV1, admission?: FiniteCarrierAdmission) => Promise<PreparedTransferRpcResponseV1>;
   publishTransfer: (input: PublishDirectPeerTransferInput) => PublishedDirectPeerTransfer;
@@ -65,6 +65,7 @@ export type DirectTransferServerLifecycle = Readonly<{
   requestPayloadFile: (input: Readonly<{
     transferId: string;
     envelope?: TransferEnvelope | null;
+    recipient?: FiniteTransferRecipient;
     endpointCandidates: readonly TransferEndpointCandidate[];
     destinationPath: string;
     expectedSizeBytes?: number;
@@ -339,7 +340,10 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     lifecycleTimer.unref?.();
   };
 
-  const carrierConnections = new Map<number, TransferEnvelope>();
+  const carrierConnections = new Map<number, Readonly<{
+    envelope: TransferEnvelope;
+    authenticatedRemoteEndpointId?: string;
+  }>>();
   const carrierProxies = new Map<FirstBytesLocalCapabilityProxy, string | undefined>();
   const registry: DirectPeerTransferRegistry = createDirectPeerTransferRegistry({
     // The same registry survives lazy listener restarts; port zero is only a bind request.
@@ -348,7 +352,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     beforeDisposePayloadSource: async transferToken => { await server?.releasePublishedTransferHandles?.(transferToken); },
     onPublishedTransfersChanged: () => {
       for (const [proxy, grantId] of carrierProxies) {
-        if (grantId !== undefined && registry.readCarrierPublicationEnvelopeFormat(grantId) === undefined) void proxy.close();
+        if (grantId !== undefined && registry.readCarrierPublication(grantId) === undefined) void proxy.close();
       }
       scheduleLifecycleTimer();
       void emitState(server ? 'running' : startPromise ? 'starting' : 'stopped');
@@ -371,8 +375,15 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         admissionDrain: params.admissionDrain,
         ...(params.attachmentUpload ? { attachmentUpload: params.attachmentUpload } : {}),
         readPublishedTransfer: (input) => registry?.readPublishedTransfer(input) ?? null,
-        readTransferEnvelope: socket => socket.remoteAddress === '127.0.0.1' && socket.remotePort !== undefined
-          ? carrierConnections.get(socket.remotePort) : undefined,
+        readTransferEnvelope: socket => {
+          if (socket.remoteAddress !== '127.0.0.1' || socket.remotePort === undefined) return undefined;
+          const connection = carrierConnections.get(socket.remotePort);
+          if (!connection) return undefined;
+          // A carrier can be admitted before the exporter publishes its receiver pin.
+          const publication = registry.readCarrierPublication(connection.envelope.admission.grantId);
+          const expected = publication?.expectedRemoteEndpointId;
+          return expected === undefined || expected === connection.authenticatedRemoteEndpointId ? connection.envelope : undefined;
+        },
         completeFilesystemExport: (input) => registry.completeFilesystemExport(input),
         ...(typeof params.bindPort === 'number' && params.bindPort >= 0
           ? { bindPort: params.bindPort }
@@ -466,28 +477,31 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       }
     },
     ensureListening: async () => (await ensureServerStarted()).port,
-    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor) => {
+    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor, authenticatedRemoteEndpointId) => {
       const { port } = await ensureServerStarted();
       signal.throwIfAborted();
-      const publicationFormat = registry.readCarrierPublicationEnvelopeFormat(grantId);
+      const publication = registry.readCarrierPublication(grantId);
+      assertMachineCarrierEndpointIdentity(authenticatedRemoteEndpointId ?? '', publication?.expectedRemoteEndpointId);
       const envelope = bindTransferEnvelope(actor && { ...actor, grantId });
       if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
+      const connection = { envelope, authenticatedRemoteEndpointId };
       let sourcePort: number | undefined;
       const proxy = await startFirstBytesLocalCapabilityProxy({
         targetPort: port, abortSignalUntilClaimed: signal,
         onTargetConnected: ({ localPort }) => {
           sourcePort = localPort;
-          carrierConnections.set(localPort, envelope);
+          carrierConnections.set(localPort, connection);
         },
       });
-      if (terminalStopped || (publicationFormat !== undefined && registry.readCarrierPublicationEnvelopeFormat(grantId) !== publicationFormat)) {
+      if (terminalStopped || (publication && registry.readCarrierPublication(grantId) !== publication)) {
         await proxy.close();
+        if (publication?.expectedRemoteEndpointId !== undefined) throw machineCarrierUnavailableError();
         return { port };
       }
-      carrierProxies.set(proxy, publicationFormat !== undefined ? grantId : undefined);
+      carrierProxies.set(proxy, publication !== undefined ? grantId : undefined);
       void proxy.closed.then(() => {
         carrierProxies.delete(proxy);
-        if (sourcePort !== undefined && carrierConnections.get(sourcePort) === envelope) carrierConnections.delete(sourcePort);
+        if (sourcePort !== undefined && carrierConnections.get(sourcePort) === connection) carrierConnections.delete(sourcePort);
       });
       return { port: proxy.port, localCapability: proxy.localCapability };
     },

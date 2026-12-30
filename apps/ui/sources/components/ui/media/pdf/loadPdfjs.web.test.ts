@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolvePdfjsAssetPaths } from './pdfjsAssets';
-import { loadPdfjs, createWebPdfDocumentLoader, readPdfBlobBytes } from './loadPdfjs.web';
+import { readPdfBlobBytes } from './loadPdfjs.web';
 
 const boundary = vi.hoisted(() => ({
     version: '6.4.299', worker: { workerSrc: '' }, getDocument: vi.fn((_options: Readonly<Record<string, unknown>>) => ({
@@ -10,12 +10,19 @@ const boundary = vi.hoisted(() => ({
 // pdf.js is the actual third-party boundary. The loader, admission and lifetime remain real.
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ version: boundary.version, GlobalWorkerOptions: boundary.worker, getDocument: boundary.getDocument }));
 
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
 describe('legacy PDF library loading', () => {
-    it('uses the library version for every vendored asset and sends bytes rather than a document URL', async () => {
+    it.each(['', '/app'])('loads versioned assets from export base %j and passes document bytes', async (basePath) => {
+        vi.stubEnv('EXPO_BASE_URL', basePath);
+        vi.stubGlobal('location', { origin: 'https://app.example' });
+        vi.resetModules();
+        boundary.getDocument.mockClear();
+        const { loadPdfjs, createWebPdfDocumentLoader } = await import('./loadPdfjs.web');
         const library = await loadPdfjs();
         const assets = resolvePdfjsAssetPaths(library.version);
-        expect(boundary.worker.workerSrc).toBe(`/pdfjs/${library.version}/pdf.worker.min.js`);
-        for (const path of Object.values(assets)) expect(path.startsWith(`/pdfjs/${library.version}/`)).toBe(true);
+        expect(boundary.worker.workerSrc).toBe(`https://app.example${basePath}/pdfjs/${library.version}/pdf.worker.min.js`);
+        for (const path of Object.values(assets)) expect(path.startsWith(`https://app.example${basePath}/pdfjs/${library.version}/`)).toBe(true);
         const loader = await createWebPdfDocumentLoader(() => {});
         await loader.load(new TextEncoder().encode('%PDF-1.7'));
         const options = boundary.getDocument.mock.calls[0]?.[0] as unknown as Record<string, unknown>;

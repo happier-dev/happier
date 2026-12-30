@@ -109,6 +109,8 @@ type DropdownMenuCapturedItem = {
 };
 
 type DropdownMenuCapture = {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
     items?: DropdownMenuCapturedItem[];
     selectedId?: string;
     showCategoryTitles?: boolean;
@@ -423,6 +425,19 @@ describe('SessionsList (inline reorder)', () => {
         unsubscribe();
         expect(layoutTransitions).toEqual(['recent_activity']);
         expect(home.requests.filter(request => /^\/v[12]\/sessions(?:\?|$)/.test(request.path))).toHaveLength(sessionReadsBefore);
+    });
+
+    it('keeps View options open when it is reopened while the last choice is still being saved', async () => {
+        await renderSessionsList();
+        const menu = () => [...dropdownMenuCaptures].reverse().find(captured => captured.items?.some(item => item?.id === 'layout:projects'));
+        await act(async () => menu()?.onOpenChange?.(true));
+        let saved: unknown;
+        act(() => { saved = menu()?.onSelect?.('layout:recent_activity'); });
+        expect(menu()?.open).toBe(false);
+        act(() => { menu()?.onOpenChange?.(true); });
+        await act(async () => { await saved; });
+        expect(storage.getState().settings.sessionListLayoutV1).toBe('recent_activity');
+        expect(menu()?.open).toBe(true);
     });
 
     it('refuses retired view option choices without writing settings', async () => {

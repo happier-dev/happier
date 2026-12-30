@@ -5,6 +5,7 @@ import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevi
 
 import { publishWorkflowPostWriteFailure, publishWorkflowScheduleOlderVersionNotice } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { HappyError } from '@/utils/errors/errors';
+import { randomUUID } from '@/platform/randomUUID';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from './callWorkflowAction';
@@ -13,7 +14,11 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { WorkflowDefinitionExportResultV1Schema, type WorkflowDefinitionExportResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
-    type WorkflowDefinitionCaptureRequestV1, type WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+    WorkflowReviewCaptureRequestV1Schema, WorkflowReviewCaptureResultV1Schema,
+    WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Schema, WorkflowSessionCaptureSourcesV1Schema,
+    type WorkflowSessionCaptureRequestV1,
+    type WorkflowDefinitionCaptureRequestV1, type WorkflowDefinitionCaptureResultV1,
+    type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
 /** Read/transform only; persistence and start remain their existing Actions. */
 export async function captureWorkflowDefinition(params: WorkflowDefinitionCaptureRequestV1 & Readonly<{
@@ -23,6 +28,31 @@ export async function captureWorkflowDefinition(params: WorkflowDefinitionCaptur
     return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowDefinitionCaptureRequestV1Schema.parse(input),
         parseResult: value => WorkflowDefinitionCaptureResultV1Schema.parse(value), ...signalOption(signal),
         ...(accountLifetime === undefined ? {} : { accountLifetime }) });
+}
+
+export async function captureReviewWorkflowDefinitions(input: WorkflowReviewCaptureRequestV1,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<WorkflowReviewCaptureResultV1> {
+    return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowReviewCaptureRequestV1Schema.parse(input),
+        parseResult: value => WorkflowReviewCaptureResultV1Schema.parse(value), accountLifetime, ...signalOption(signal) });
+}
+
+export type WorkflowSessionCaptureSelection = Extract<WorkflowSessionCaptureRequestV1, { itemIds: readonly string[] }>;
+
+export function listWorkflowSessionCaptureSources(session: WorkflowSessionCaptureRequestV1['session'],
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    return callSessionCaptureAction({ kind: 'session', session }, value => WorkflowSessionCaptureSourcesV1Schema.parse(value),
+        accountLifetime, signal);
+}
+
+export function captureWorkflowSessionDefinition(input: WorkflowSessionCaptureSelection,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    return callSessionCaptureAction(input, value => WorkflowSessionCaptureResultV1Schema.parse(value), accountLifetime, signal);
+}
+
+function callSessionCaptureAction<TResult>(input: WorkflowSessionCaptureRequestV1, parseResult: (value: unknown) => TResult,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<TResult> {
+    return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowSessionCaptureRequestV1Schema.parse(input),
+        parseResult, context: { serverId: input.session.serverId }, accountLifetime, ...signalOption(signal) });
 }
 
 /** Export reads the saved Artifact once at the canonical document owner. The platform owns delivery. */
@@ -104,6 +134,7 @@ export async function listWorkflowDefinitions(params: Readonly<{
 export async function getWorkflowDefinition(params: Readonly<{
     definitionId: string;
     signal?: AbortSignal;
+    context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowDefinitionGetResultV1> {
     const input = WorkflowDefinitionGetRequestV1Schema.parse({ definitionId: params.definitionId });
@@ -112,6 +143,7 @@ export async function getWorkflowDefinition(params: Readonly<{
         input,
         parseResult: (value) => WorkflowDefinitionGetResultV1Schema.parse(value),
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
+        ...(params.context === undefined ? {} : { context: params.context }),
         ...signalOption(params.signal),
     });
 }
@@ -149,8 +181,19 @@ export async function readWorkflowDefinitionRevision(params: Readonly<{
  * canonical ingress dialect; the request schema and the Action owner normalize
  * it, so the caller never invents a second serialization.
  */
+/** Reserve the identity when the caller must keep it through a save retry. */
+export async function allocateWorkflowDefinitionId(
+    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal,
+): Promise<string> {
+    if (owner?.kind === 'team') return randomUUID();
+    const { scope } = lifetime;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    return account.allocateLibraryArtifactId(undefined, signal).finally(() => account.dispose());
+}
+
 export async function createWorkflowDefinition(params: Readonly<{
-    definitionId: string;
+    definitionId?: string;
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
     intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
@@ -160,7 +203,7 @@ export async function createWorkflowDefinition(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
     const input = WorkflowDefinitionCreateRequestV1Schema.parse({
-        definitionId: params.definitionId,
+        ...(params.definitionId === undefined ? {} : { definitionId: params.definitionId }),
         definition: params.definition,
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
@@ -217,6 +260,15 @@ export async function updateWorkflowDefinition(params: Readonly<{
         if (lifetime.isCurrent()) publishWorkflowScheduleOlderVersionNotice(params.definitionId, failed);
     }).catch(() => undefined);
     return saved;
+}
+
+/** Take the saved link to its Discussion away. Everything else about the Workflow is saved as it stands. */
+export async function unlinkWorkflowDefinitionDiscussion(params: Readonly<{
+    definitionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+}>): Promise<void> {
+    const { definition, revision, metadata: { captureProvenance: _link, ...metadata } } = await getWorkflowDefinition(params);
+    await updateWorkflowDefinition({ ...params, expectedRevision: revision, definition, metadata });
 }
 
 /**

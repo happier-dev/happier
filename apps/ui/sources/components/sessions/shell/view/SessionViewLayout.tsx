@@ -3,10 +3,12 @@ import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, useWindowDimensions } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import type { EmbeddedComposerKeyboardLayout } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
 import { useFullScreenLandscapeKeyboard } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { usePaneMainBodyPresentation } from '@/components/ui/panels/paneMainComposerAnchor';
 import { useSessionViewContentBottomSpacing } from './useSessionViewContentBottomSpacing';
@@ -20,6 +22,7 @@ export type SessionViewLayoutProps = Readonly<{
     deviceType: string;
     onBackPress: () => void;
     chatBottomSpacing?: 'default' | 'none';
+    composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
     /** Viewer-local Session Companion placement. It reserves width as a flex sibling. */
     companion?: React.ReactNode;
     /**
@@ -48,6 +51,8 @@ function SessionLandscapeBackButton({ onPress }: Readonly<{ onPress: () => void 
             <HappierPressable
                 onPress={onPress}
                 testID="session-view-landscape-back-button"
+                accessibilityLabel={t('common.back')}
+                accessibilityRole="button"
                 style={{
                     width: 44,
                     height: 44,
@@ -108,6 +113,7 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
                             </>
                         ) : props.corner}
                         bottomInsetPx={contentPaddingBottom}
+                        composerKeyboardLayout={props.composerKeyboardLayout}
                     />
                 </View>
                 {props.companion}

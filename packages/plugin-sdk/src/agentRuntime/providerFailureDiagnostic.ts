@@ -3,10 +3,7 @@ import type { PluginDiagnosticData } from '../diagnostics.js';
 export type AgentProviderLimitDiagnosticInput = Readonly<{
   /** The provider's own wording, shown to the user and matched by nothing downstream. */
   message: string;
-  /**
-   * `capacity` (provider load) and `plan_invalid` (the plan or membership excludes the request) are not usage
-   * limits: they report as an Agent status failure the host never attributes to the selected account's allowance.
-   */
+  /** Throttles, provider load and plan refusals report as Agent status failures. */
   limitCategory: 'usage_limit' | 'rate_limit' | 'capacity' | 'plan_invalid';
   /** Only evidenced metering scope; `unknown` never rotates a pool. */
   quotaScope?: 'account' | 'workspace' | 'organization' | 'model' | 'provider' | 'unknown';
@@ -26,19 +23,19 @@ function nonNegativeInteger(value: number | null | undefined): number | null {
 /**
  * The one diagnostic shape the host classifies as a provider limit for a terminal failure:
  * the connected-account classifier reads `details.usageLimit`, scope and timing included.
- * Capacity and plan refusals keep the same facts under an Agent status source.
+ * Other limits keep the same facts under an Agent status source.
  */
 export function buildAgentProviderLimitDiagnostic(input: AgentProviderLimitDiagnosticInput): PluginDiagnosticData {
-  const status = input.limitCategory === 'capacity' ? 'capacity' : input.limitCategory === 'plan_invalid' ? 'plan' : null;
+  const failureReason = input.limitCategory === 'plan_invalid' ? 'plan' : input.limitCategory;
   return {
-    code: status ? `provider_${status}` : 'provider_usage_limit',
+    code: failureReason === 'rate_limit' ? 'provider_endpoint_rate_limited' : `provider_${failureReason}`,
     severity: 'error',
     message: input.message,
     details: {
       v: 1,
-      source: status ? 'agent_status_error' : 'usage_limit',
+      source: failureReason === 'usage_limit' ? 'usage_limit' : 'agent_status_error',
       ...(input.usageLimitEvidence ? { usageLimitEvidence: input.usageLimitEvidence } : {}),
-      failureCause: { phase: 'turn', failureReason: status ?? 'usage_limit', providerErrorMessage: input.message },
+      failureCause: { phase: 'turn', failureReason, providerErrorMessage: input.message },
       usageLimit: {
         v: 1,
         resetAtMs: nonNegativeInteger(input.resetAtMs),

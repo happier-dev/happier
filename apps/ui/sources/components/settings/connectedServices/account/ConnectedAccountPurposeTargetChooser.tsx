@@ -28,10 +28,10 @@ import {
   useProjectedConnectedServicesRegistry,
   useProjectedPluginLocalizedTextResolver,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { getConnectedAccountAuthentication, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
-import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { useServerFeaturesRuntimeSnapshot, useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -43,6 +43,15 @@ import {
   resolveSelectedConnectedAccountPurposeTargetChoice,
   type ConnectedAccountPurposeTargetChoicesInput,
 } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
+
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+export type AddressedConnectedAccountInventory = Readonly<{
+  lifetime: ServerAccountScopeLifetime | null;
+  accounts: Readonly<AccountProfile['connectedAccountsV4']> | undefined;
+  groups?: Readonly<AccountProfile['connectedAccountGroupsV4']>;
+}>;
 
 const SUMMARY_ACCOUNT_PROFILE_KEYS = ['connectedAccountsV4'] as const;
 const SUMMARY_GROUP_PROFILE_KEYS = ['connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
@@ -65,22 +74,29 @@ function usePurposeTargetProfile(
   transport: ConnectedAccountPurposeTargetChoicesInput['sourceNegotiation'] | undefined,
   accountsOnly?: boolean,
   teamResourcesOnly?: boolean,
+  addressed?: AddressedConnectedAccountInventory,
 ) {
-  const profileKeys = transport !== 'advertised-v4' || teamResourcesOnly
+  const profileKeys = addressed || transport !== 'advertised-v4' || teamResourcesOnly
     ? SUMMARY_NO_PROFILE_KEYS : accountsOnly ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_GROUP_PROFILE_KEYS;
   return useStorage(useShallow(state => ({
-    accounts: profileKeys.length > 0 ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
-    groups: profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+    accounts: addressed
+      ? transport === 'advertised-v4' && !teamResourcesOnly ? addressed.accounts ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS
+      : profileKeys.length > 0 ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
+    groups: addressed
+      ? transport === 'advertised-v4' && !accountsOnly && !teamResourcesOnly ? addressed.groups ?? EMPTY_GROUPS : EMPTY_GROUPS
+      : profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
   })), { profile: profileKeys });
 }
 
-function usePurposeTargetAccountTransport() {
-  const profileId = useStorage(state => state.profile.id, { profile: ['id'] });
-  const serverFeatures = useServerFeaturesRuntimeSnapshot({ enabled: true });
-  const accountTransport = resolveConnectedAccountUiNegotiation(serverFeatures);
+function usePurposeTargetAccountTransport(addressed?: AddressedConnectedAccountInventory) {
+  const profileId = useStorage(state => addressed ? null : state.profile.id, { profile: addressed ? [] : ['id'] });
+  const focusedFeatures = useServerFeaturesRuntimeSnapshot({ enabled: !addressed });
+  const addressedFeatures = useServerFeaturesSnapshotForServerId(addressed?.lifetime?.scope.serverId,
+    { enabled: Boolean(addressed?.lifetime) });
+  const accountTransport = resolveConnectedAccountUiNegotiation(addressed ? addressedFeatures : focusedFeatures);
   const activeAccountScope = useActiveServerAccountScope();
   // The feature bit identifies the transport. The matching profile identifies whose targets it contains.
-  const profileHydrated = typeof profileId === 'string'
+  const profileHydrated = addressed ? addressed.accounts !== undefined : typeof profileId === 'string'
     && Boolean(activeAccountScope?.accountId)
     && profileId.trim() === activeAccountScope?.accountId;
   return accountTransport === 'advertised-v4' && !profileHydrated ? 'indeterminate' : accountTransport;
@@ -90,9 +106,10 @@ function usePurposeTargetAccountTransport() {
 export function useSoleConnectedAccountPurposeTarget(
   declarations: readonly Readonly<{ purpose: string; service: PluginContributionIdentityV1; required?: boolean }>[],
   registry: ConnectedServiceRegistrySnapshot,
+  addressed: AddressedConnectedAccountInventory,
 ) {
-  const transport = usePurposeTargetAccountTransport();
-  const profile = usePurposeTargetProfile(transport);
+  const transport = usePurposeTargetAccountTransport(addressed);
+  const profile = usePurposeTargetProfile(transport, false, false, addressed);
   return React.useMemo(() => {
     if (transport !== 'advertised-v4') return undefined;
     const choices = declarations.flatMap(declaration => buildConnectedAccountPurposeTargetChoices({
@@ -120,6 +137,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   /** Injected by `ItemGroup` (or the section composing the rows) and drawn by the row. */
   showDivider?: boolean;
   registry?: ConnectedServiceRegistrySnapshot;
+  /** A Home-owned form supplies the inventory for its captured Account. */
+  addressedAccounts?: AddressedConnectedAccountInventory;
   /** Plugin that authored the localized purpose title. */
   localizedTextPluginId: string;
   declaration: Readonly<{
@@ -188,15 +207,20 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const { present } = useConnectedAccountIdentityPrivacy();
   const locale = getPreferredLanguage();
   const focusedRegistry = useProjectedConnectedServicesRegistry();
-  const registry = props.registry ?? focusedRegistry;
+  const addressed = props.addressedAccounts;
+  const addressedScope = addressed?.lifetime?.scope;
+  const addressedRegistry = React.useMemo(() => addressedScope ? getConnectedServiceRegistrySnapshot(addressedScope) : undefined,
+    [addressedScope, focusedRegistry]);
+  const registry = props.registry ?? addressedRegistry ?? focusedRegistry;
   // Refresh also re-reads the descriptors of the registry this chooser follows; an explicit
   // registry is another scope's snapshot and is never reloaded as a substitute.
   const reloadConnectedAccountProjection = useAppShellPluginUiProjection(value => value.reloadConnectedAccountProjection);
-  const reloadDescriptors = props.registry ? undefined : reloadConnectedAccountProjection;
+  const reloadDescriptors = props.registry || addressed ? undefined : reloadConnectedAccountProjection;
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const effectiveAccountTransport = usePurposeTargetAccountTransport();
+  const effectiveAccountTransport = usePurposeTargetAccountTransport(addressed);
   const activeServer = useActiveServerSnapshot();
-  const metadataScope = useActiveServerAccountScope(activeServer.serverId);
+  const focusedMetadataScope = useActiveServerAccountScope(activeServer.serverId);
+  const metadataScope = addressed ? addressedScope ?? null : focusedMetadataScope;
   const [open, setOpen] = React.useState(false);
   const [reloading, setReloading] = React.useState(false);
   const reloadingRef = React.useRef(false);
@@ -237,7 +261,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const canPreselect = Boolean(onSelectSingleEligible) && !props.disabled && !hasSelection
     && (props.teamResourcesOnly || effectiveAccountTransport !== 'indeterminate');
   const preselectionProfile = usePurposeTargetProfile(canPreselect ? effectiveAccountTransport : undefined,
-    props.accountsOnly, props.teamResourcesOnly);
+    props.accountsOnly, props.teamResourcesOnly, addressed);
   React.useEffect(() => {
     if (hasSelection) selectionMade.current = true;
     if (selectionMade.current || !canPreselect || !onSelectSingleEligible) return;
@@ -250,7 +274,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   }, [canPreselect, choiceInput, hasSelection, onSelectSingleEligible, preselectionProfile]);
   const selectedInventory = !props.teamResourceValue && effectiveAccountTransport === 'advertised-v4'
     ? props.value?.kind ?? null : null;
-  const summaryProfileKeys = selectedInventory === 'group' ? SUMMARY_GROUP_PROFILE_KEYS
+  const summaryProfileKeys = addressed ? SUMMARY_NO_PROFILE_KEYS : selectedInventory === 'group' ? SUMMARY_GROUP_PROFILE_KEYS
     : selectedInventory === 'account' ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_NO_PROFILE_KEYS;
   const subscribeSummary = React.useCallback((listener: () => void) => {
     const unsubscribeProfile = summaryProfileKeys.length
@@ -262,9 +286,9 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     const choice = resolveSelectedConnectedAccountPurposeTargetChoice({
       ...choiceInput,
       accounts: selectedInventory !== null && !props.teamResourcesOnly
-        ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
+        ? (addressed ? addressed.accounts : state.profile.connectedAccountsV4) ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
       groups: selectedInventory === 'group' && !props.accountsOnly && !props.teamResourcesOnly
-        ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+        ? (addressed ? addressed.groups : state.profile.connectedAccountGroupsV4) ?? EMPTY_GROUPS : EMPTY_GROUPS,
       labelsByKey: getConnectedMetadataCatalog(metadataScope).labelsByKey,
     });
     // Flat presentation values give the store owner a stable selected summary even
@@ -324,8 +348,9 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const onChangeRef = React.useRef(props.onChange);
   onChangeRef.current = props.onChange;
   // Inventory and label demand exist only while the menu is open: a closed row reads its selected summary alone.
-  const profile = usePurposeTargetProfile(open ? choiceInput.sourceNegotiation : undefined, props.accountsOnly, props.teamResourcesOnly);
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: open });
+  const profile = usePurposeTargetProfile(open ? choiceInput.sourceNegotiation : undefined,
+    props.accountsOnly, props.teamResourcesOnly, addressed);
+  const labelsByKey = useConnectedMetadataCatalog(metadataScope, selectConnectedMetadataLabels, { enabled: open });
   const choices = React.useMemo(() => open ? buildConnectedAccountPurposeTargetChoices({
     ...choiceInput,
     ...profile,
@@ -402,11 +427,19 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     if (signsInAgain(choice) && choice.target?.kind === 'account') {
       const target = choice.target;
       // The connect sheet's own sign-in-again (Settings › Connected services uses it); the picker owns no second flow.
-      void import('../setup/ConnectedServiceSetupModal').then(({ presentConnectSheet }) => presentConnectSheet({
-        intent: 'reconnect', service: target.account.service, account: target.account,
-      })).then(result => { if (result.kind !== 'dismissed') select({ kind: 'account', account: result.account }, null); });
+      const lifetime = addressed?.lifetime;
+      if (addressed && !lifetime?.isCurrent()) return;
+      void import('../setup/ConnectedServiceSetupModal').then(({ presentConnectSheet }) => {
+        if (lifetime && !lifetime.isCurrent()) return;
+        return presentConnectSheet({ intent: 'reconnect', service: target.account.service, account: target.account,
+          ...(lifetime ? { scope: lifetime.scope } : {}) });
+      }).then(result => {
+        if (!result || result.kind === 'dismissed' || (lifetime && !lifetime.isCurrent())) return;
+        select({ kind: 'account', account: result.account }, null);
+        if (lifetime) void onReload?.();
+      });
     }
-  }, [choices, reload, select]);
+  }, [addressed, choices, onReload, reload, select]);
   const onOpenChange = React.useCallback((next: boolean) => {
     setOpen(next && !props.disabled);
   }, [props.disabled]);

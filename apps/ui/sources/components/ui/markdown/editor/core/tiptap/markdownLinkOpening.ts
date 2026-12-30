@@ -21,11 +21,11 @@ const NATIVE_OPENABLE_PROTOCOLS = new Set<string>(
 );
 
 const ALLOWED_LINK_URI_PATTERN = new RegExp(
-    `^(?:(?:${NATIVE_OPENABLE_SCHEMES.join('|')}):|[^a-z]|[a-z0-9+.-]+(?:[^a-z+.-:]|$))`,
+    `^(?:(?:${NATIVE_OPENABLE_SCHEMES.join('|')}):|[^a-z]|[a-z0-9+.-]+(?:[^a-z+.\\-:]|$))`,
     'i',
 );
 
-function isAllowedMarkdownLinkUri(uri: string): boolean {
+export function isAllowedMarkdownLinkUri(uri: string): boolean {
     return !uri || ALLOWED_LINK_URI_PATTERN.test(uri.replace(UNICODE_WHITESPACE_REGEX_GLOBAL, ''));
 }
 

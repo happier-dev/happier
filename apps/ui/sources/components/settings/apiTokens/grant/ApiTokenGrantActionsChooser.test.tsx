@@ -10,6 +10,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,7 +29,7 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 await loadSyncSingletonForTests();
-const { ApiTokenGrantEditor } = await import('./ApiTokenGrantEditor');
+const { ApiTokenGrantEditor, ApiTokenGrantPickerBody } = await import('./ApiTokenGrantEditor');
 const { ModalProvider } = await import('@/modal');
 
 const CHOICE = 'api-token-grant-actions-choice';
@@ -89,6 +90,19 @@ describe('where a key’s Actions come from', () => {
         expect(grant()).toEqual(machineOnly);
         await screen.pressByTestIdAsync(`${CHOICE}:readOnly`);
         expect(grant()).toEqual({ ...machineOnly, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } });
+    });
+
+    it('says how much each of the person’s profiles holds and which keys use it, and offers no unlimited row', async () => {
+        storeProfile('external', 'External assistants');
+        const key = (tokenId: string, label: string, profileId: string): ApiTokenSettingsToken => ({ tokenId, label, displayPrefix: 'hap_v1_', createdAt: '2026-12-15T00:00:00.000Z',
+            lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+            grant: { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId, profileRevision: { headerVersion: 3, bodyVersion: 4 } } } });
+        const screen = await renderScreen(<ModalProvider><ApiTokenGrantPickerBody picker="actions" name="Zed" value={{ ...machineOnly, actions: { families: [], ids: [] } }}
+            onChange={() => {}} onPickerChange={() => {}} tokens={[key('1', 'Claude', 'external'), key('2', 'Grok Bot', 'external'), key('3', 'Zed', 'other')]} /></ModalProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId(`${CHOICE}:profile:external`)).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('apiTokenActions.profileActions(count=1) · apiTokenActions.profileUsedBy(names=Claude and Grok Bot,count=2)');
+        expect(screen.findByTestId(`${CHOICE}:all`)).toBeNull();
     });
 
     it('opens the Action list for a selection of the key’s own, starting empty', async () => {

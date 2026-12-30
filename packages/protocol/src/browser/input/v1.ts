@@ -94,6 +94,11 @@ export const BROWSER_VIEWPORT_PRESETS = {
 export const BrowserViewportEmulationV1Schema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('fitViewer') }),
   z.strictObject({ kind: z.literal('preset'), presetId: BrowserViewportPresetIdV1Schema }),
+  z.strictObject({
+    kind: z.literal('custom'),
+    width: z.number().check(z.int(), z.positive()),
+    height: z.number().check(z.int(), z.positive()),
+  }),
 ]);
 export type BrowserViewportEmulationV1 = z.infer<typeof BrowserViewportEmulationV1Schema>;
 

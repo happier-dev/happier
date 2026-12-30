@@ -3,6 +3,7 @@ import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/teams'
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationOverviewPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { Item } from '@/components/ui/lists/Item';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -25,8 +26,6 @@ import {
 import { teamsCreateRefusalText } from '../collection/teamsCreateGuidanceText';
 import { useTeamsCollection } from '../collection/useTeamsCollection';
 import { TeamMemberRow } from './TeamMemberRow';
-import { matchesPeopleQuery } from '@/components/friends/peopleQuery';
-import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 
 /**
  * The People page's teammates: one section per Team you belong to, drawn from the same Teams
@@ -77,7 +76,7 @@ export const TeamPeopleSections = React.memo(function TeamPeopleSections(props: 
             reason={directory.multiHome ? teamsUnavailableHomeReason(home) : undefined}
             action={
               home.retryable
-                ? { label: t('common.retry'), onPress: directory.refresh }
+                ? { label: t('common.retry'), onPress: () => directory.refreshHome(home.serverId) }
                 : undefined
             }
           />
@@ -266,6 +265,7 @@ const TeamPeopleRoster = React.memo(function TeamPeopleRoster(
     scope,
     address: row.address,
     filter: 'all',
+    query: props.query,
     enabled: true,
   });
   const language = getPreferredLanguage();
@@ -275,19 +275,7 @@ const TeamPeopleRoster = React.memo(function TeamPeopleRoster(
     },
     [router, row.address],
   );
-  const others = roster.rows.filter(
-    (membership) =>
-      membership.accountId !== scope.accountId &&
-      matchesPeopleQuery(
-        props.query,
-        resolveAccountDisplayName({
-          profile: membership.account,
-          accountId: membership.accountId,
-          viewerAccountId: scope.accountId,
-        }).name,
-        membership.account.username,
-      ),
-  );
+  const others = roster.rows.filter((membership) => membership.accountId !== scope.accountId);
 
   if (roster.rows.length === 0) {
     if (roster.error) {
@@ -305,17 +293,29 @@ const TeamPeopleRoster = React.memo(function TeamPeopleRoster(
     }
     if (roster.status === 'loading') return props.frame(props.loadingRows);
   }
-  if (others.length === 0)
+  if (others.length === 0 && !roster.hasMore)
     return props.query.trim().length > 0 ? null : props.frame(null, 'none');
   return props.frame(
-    others.map((membership) => (
-      <TeamMemberRow
-        key={membership.id}
-        membership={membership}
-        viewerAccountId={scope.accountId}
-        language={language}
-        onOpen={openMember}
-      />
-    )),
+    <>
+      {others.map((membership) => (
+        <TeamMemberRow
+          key={membership.id}
+          membership={membership}
+          viewerAccountId={scope.accountId}
+          language={language}
+          onOpen={openMember}
+        />
+      ))}
+      {roster.hasMore && (
+        <Item
+          testID={`people-team-load-more:${props.teamKey}`}
+          title={t('homeGovernance.loadMore')}
+          loading={roster.status === 'loading_more'}
+          disabled={roster.status === 'loading_more'}
+          onPress={roster.loadMore}
+          showChevron={false}
+        />
+      )}
+    </>,
   );
 });

@@ -5,6 +5,28 @@ export const DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1 = {
     localId: 'connections/read-personal-secret',
 } as const;
 
+export const DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/save-for-team-in-app',
+    secretId: 'database-connection',
+    purpose: 'database-connection-for-team',
+} as const;
+
+export const DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/create-read-only-for-team-in-app',
+} as const;
+
+export const DATABASE_CONNECTION_UNSHARE_IN_APP_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/unshare-in-app',
+} as const;
+
+export const DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/provision-read-only',
+} as const;
+
 export {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
@@ -58,7 +80,9 @@ export {
     TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
     TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
     isTelemetryCollectorDestructiveActionV1,
+    TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,
@@ -66,6 +90,7 @@ export {
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
     TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
+    TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1,
     TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
     DATABASE_ACTION_IDS_V1,
     type DatabaseActionIdV1,

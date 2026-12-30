@@ -57,6 +57,15 @@ describe('bounded composer options projection', () => {
             sessionConfigOptionOverridesV1: overrides('effort'), acpConfigOptionOverridesV1: overrides('effort'),
         });
     });
+    it('retains the saved model catalog when it includes older runner fields', () => {
+        const model = { id: 'local/model', name: 'Local model' };
+        const catalog = { v: 1, agentId: 'opencode', updatedAt: 1, currentModelId: model.id, availableModels: [model] };
+        expect(projectComposerOptionsInputV1({
+            sessionModelsV1: { ...catalog, provider: 'opencode' },
+            permissionMode: 'read-only',
+        })).toEqual({ sessionModelsV1: catalog, permissionMode: 'read-only' });
+    });
+
     it('retains existing alias inputs without exporting the complete owner view', () => {
         const override = { v: 1, updatedAt: 10, overrides: { thinking: { value: true, updatedAt: 10 } } };
         const owner = projectComposerOptionsInputV1({

@@ -1,5 +1,5 @@
 import { MachineSetupCombinedPlanResultV1Schema, MachineSetupRemoveInputV1Schema, type MachineSetupCombinedPlanResultV1, type MachineSetupPlanInputV1, type MachineSetupPlanUnavailableTargetV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { isMachineSetupRecipeItemV1, readMachineSetupRecipeIdentityV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { machineSetupItemKeyV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,7 +38,8 @@ export async function readMachineSetupSoftwareCurrentPlan(params: SoftwarePlanRe
 /** Direct Software changes the implicit source; preset copies and literal scripts stay untouched. */
 export async function prepareMachineSetupSoftwareApplyInput(params: SoftwarePlanReadParams & Readonly<{
     setup: MachineSetupV1; currentPlan?: MachineSetupCombinedPlanResultV1;
-    intent?: 'install' | 'remove'; removeItemKeys?: Readonly<Record<string, string[]>>;
+    /** An edit replaces the direct item of the same recipe; an install with other inputs stays a conflict. */
+    intent?: 'install' | 'edit' | 'remove'; removeItemKeys?: Readonly<Record<string, string[]>>;
 }>): Promise<MachineSetupPreparedApply> {
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
@@ -67,7 +68,13 @@ export async function prepareMachineSetupSoftwareApplyInput(params: SoftwarePlan
                 items: (source.setup.items ?? []).filter(item => !isMachineSetupRecipeItemV1(item) || !detachedKeys.has(machineSetupItemKeyV1(item))
                     || attachedKeys.has(machineSetupItemKeyV1(item))) } };
             const items = [...source.setup.items ?? []];
-            for (const item of params.setup.items ?? []) if (!items.some(existing => sameStrictJsonValue(existing, item))) items.push(item);
+            for (const item of params.setup.items ?? []) {
+                const edited = params.intent === 'edit' && isMachineSetupRecipeItemV1(item)
+                    ? items.findIndex(existing => isMachineSetupRecipeItemV1(existing)
+                        && readMachineSetupRecipeIdentityV1(existing.selection.ref) === readMachineSetupRecipeIdentityV1(item.selection.ref)) : -1;
+                if (edited >= 0) items[edited] = item;
+                else if (!items.some(existing => sameStrictJsonValue(existing, item))) items.push(item);
+            }
             return { ...source, setup: { ...source.setup,
                 ...(params.setup.toolchain === undefined ? {} : { toolchain: params.setup.toolchain }),
                 ...(params.setup.items === undefined ? {} : { items }) } };
@@ -102,7 +109,9 @@ export async function prepareMachineSetupSoftwareRemoveInput(params: Omit<Parame
         }
     }
     const target = prepared.input.targets[0]!;
-    return { ...prepared, input: MachineSetupRemoveInputV1Schema.parse({
+    // Removing applies nothing new for the computer's owner to see.
+    const facts = prepared.facts.map(({ appliedSetupVisibleToOwner: _visible, ...fact }) => fact);
+    return { ...prepared, facts, input: MachineSetupRemoveInputV1Schema.parse({
         homeId: target.homeId, machineId: target.machineId, sources: target.sources,
         desiredRevision: target.desiredRevision, exclusions: target.exclusions,
         removeItemKeys: target.removeItemKeys, removalPlans: target.removalPlans,

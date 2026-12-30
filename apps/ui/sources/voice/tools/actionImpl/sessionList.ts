@@ -23,6 +23,7 @@ import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForId
 import { HappyError } from '@/utils/errors/errors';
 import { StaleServerGenerationError } from '@/sync/http/client';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { readAwarenessPresence } from '@/sync/domains/session/attention/runtimePresentation';
 
@@ -33,7 +34,7 @@ import {
   toRoleAndText,
 } from './shared';
 import { acquireAdmittedSessionReferenceCorpusOptions } from './admittedSessionReferenceCorpus';
-import { collectVoiceSessionCorpus } from './voiceSessionRows';
+import { collectVoiceSessionCorpus, type VoiceSessionCorpusOptions, type VoiceSessionRow } from './voiceSessionRows';
 
 type VoiceSessionListCursorKey = Readonly<{
   updatedAt: number;
@@ -96,6 +97,39 @@ function isVoiceSessionListKeyAfterCursor(
   return cursor.kind === 'qualified' ? key.serverId < cursor.key.serverId : false;
 }
 
+function readVoiceSessionSummaryPage(
+  rows: readonly VoiceSessionRow[],
+  requestedLimit?: number,
+  cursor: ParsedVoiceSessionListCursor | null = null,
+) {
+  const limit = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.min(100, Math.floor(requestedLimit)))
+    : 100;
+  const remainingRows = rows.filter(row => !cursor || isVoiceSessionListKeyAfterCursor(row, cursor))
+    .sort(compareVoiceSessionListKeysDesc);
+  const pageRows = remainingRows.slice(0, limit);
+  const nextCursor = remainingRows.length > pageRows.length
+    ? formatVoiceSessionListCursor(pageRows.at(-1) ?? null)
+    : null;
+  return { pageRows, nextCursor };
+}
+
+function readSharedVoiceSessionTitle(row: ReturnType<typeof readSessionListRowForServerId>) {
+  return readSessionDisplayTitleField(row).value ?? row?.metadata?.name;
+}
+
+export function readVoiceSessionTitlePage(
+  state: ReturnType<typeof storage.getState>,
+  options: VoiceSessionCorpusOptions,
+): ReadonlyArray<Readonly<{ title: string }>> {
+  if (!readVoicePrivacySettings(state.settings).shareSessionSummary) return [];
+  const { pageRows } = readVoiceSessionSummaryPage(collectVoiceSessionCorpus(state, options).rows);
+  return pageRows.flatMap(({ id, serverId }) => {
+    const title = readSharedVoiceSessionTitle(readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, id));
+    return title ? [{ title }] : [];
+  });
+}
+
 function readRetainedPreview(state: ReturnType<typeof storage.getState>, serverId: string, sessionId: string) {
   if (!areServerProfileIdentifiersEquivalent(serverId, getActiveServerSnapshot().serverId)) return undefined;
   const messages = readStoredSessionMessages(state, sessionId);
@@ -128,7 +162,7 @@ function projectMountedSessionSummary(
 
 export async function listSessionsForVoiceTool(params: Readonly<{
   context?: Pick<ActionExecutorContext, 'sessionListAccess'>;
-  project?: QualifiedProjectKeyV1;
+  project?: QualifiedProjectKeyV1 | 'current';
   limit?: number;
   cursor?: string | null;
   includeLastMessagePreview?: boolean;
@@ -137,6 +171,9 @@ export async function listSessionsForVoiceTool(params: Readonly<{
   serverId?: string | null;
   signal?: AbortSignal;
 }>) {
+  if (params.project === 'current') {
+    return { ok: false as const, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+  }
   if (params.serverId || params.view === 'awareness' || params.query || params.project) {
     const serverId = params.serverId ?? params.project?.serverId ?? getActiveServerSnapshot().serverId;
     const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -279,10 +316,6 @@ export async function listSessionsForVoiceTool(params: Readonly<{
     }
   }
   const initialState = storage.getState();
-  const limit =
-    typeof params.limit === 'number' && Number.isFinite(params.limit)
-      ? Math.max(1, Math.min(100, Math.floor(params.limit)))
-      : 100;
   const includeLastMessagePreview = params.includeLastMessagePreview === true;
   const cursorKey = parseVoiceSessionListCursor(params.cursor ?? null);
 
@@ -301,68 +334,41 @@ export async function listSessionsForVoiceTool(params: Readonly<{
     addresses: [],
     coverage: 'incomplete',
   });
-  const visibleSessionRows = corpus.rows;
-  const rows = visibleSessionRows
-    .map((row) => {
-      const updatedAt = row.updatedAt;
-      return {
-        id: row.id,
-        key: { updatedAt, id: row.id, serverId: row.serverId } satisfies VoiceSessionListCursorKey,
-        active: row.active,
-        presence: row.presence,
-        updatedAt,
-        title: row.title ?? row.id,
-        locationLabel: normalizeNonEmptyString(row.locationLabel),
-        serverId: row.serverId,
-        serverName: normalizeNonEmptyString(row.serverName),
-      };
-    })
-;
-
-  const privacy = readVoicePrivacySettings(state?.settings);
-
-  const remainingRows = rows
-    .sort((a, b) => compareVoiceSessionListKeysDesc(a.key, b.key))
-    .filter((s) => (cursorKey ? isVoiceSessionListKeyAfterCursor(s.key, cursorKey) : true));
-  const pageRows = remainingRows.slice(0, limit);
+  const privacy = readVoicePrivacySettings(state.settings);
+  const { pageRows, nextCursor } = readVoiceSessionSummaryPage(corpus.rows, params.limit, cursorKey);
 
   const sessions = pageRows
     .map((s) => {
       const preview = includeLastMessagePreview ? readRetainedPreview(state, s.serverId, s.id) : undefined;
+      const serverName = normalizeNonEmptyString(s.serverName);
+      const locationLabel = normalizeNonEmptyString(s.locationLabel);
       if (params.context?.sessionListAccess === 'mounted_ui') {
         // The admitted corpus contains the exact hydrated, Home-qualified list rows.
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, s.serverId, s.id)!;
         return { ...projectMountedSessionSummary(row, s.serverId, s.presence),
-          ...(s.serverName ? { serverName: s.serverName } : {}), ...(preview ? { lastMessagePreview: preview } : {}) };
+          ...(serverName ? { serverName } : {}), ...(preview ? { lastMessagePreview: preview } : {}) };
       }
-      // The session `title` is the session summary text, so it is gated by `shareSessionSummary`.
-      // Location labels are repo/workspace path tails, so they are gated by `shareFilePaths`.
+      const row = readSessionListRowForServerId(state.sessionListRowsByServerId, s.serverId, s.id);
+      const title = privacy.shareSessionSummary
+        ? readSharedVoiceSessionTitle(row)
+        : null;
       const out: { id: string; active: boolean; presence: string | null; updatedAt: number; title?: string; locationLabel?: string; serverId?: string; serverName?: string; lastMessagePreview?: { role: string; text: string; createdAt: number | null } } & ReturnType<typeof projectSessionSummaryIdentityV1> = {
         id: s.id,
         active: s.active,
         presence: s.presence,
         updatedAt: s.updatedAt,
-        ...projectSessionSummaryIdentityV1(readSessionListRowForServerId(state.sessionListRowsByServerId, s.serverId ?? '', s.id)?.metadata),
+        ...projectSessionSummaryIdentityV1(row?.metadata),
+        ...(title ? { title } : {}),
       };
-      if (privacy.shareSessionSummary && typeof s.title === 'string' && s.title.trim().length > 0) {
-        out.title = s.title;
-      }
-      if (privacy.shareFilePaths && typeof s.locationLabel === 'string' && s.locationLabel.trim().length > 0) {
-        out.locationLabel = s.locationLabel;
-      }
+      if (privacy.shareFilePaths && locationLabel) out.locationLabel = locationLabel;
       if (typeof s.serverId === 'string' && s.serverId.trim().length > 0) {
         out.serverId = s.serverId;
       }
-      if (typeof s.serverName === 'string' && s.serverName.trim().length > 0) {
-        out.serverName = s.serverName;
-      }
+      if (serverName) out.serverName = serverName;
       if (preview) out.lastMessagePreview = preview;
       return out;
     });
 
-  const nextCursor = remainingRows.length > pageRows.length
-    ? formatVoiceSessionListCursor(pageRows.at(-1)?.key ?? null)
-    : null;
   // This summary enumerates the retained ordinary corpus. Read its omission
   // observations from the same per-Home lifecycle, never from a filtered pane.
   const serverIds = new Set([

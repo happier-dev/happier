@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
-import { cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
-    retireSiteTriggers, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+import { cleanUpSiteTriggers, cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
+    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { enrollMissingSiteTriggers, prepareDeployWatcher, triggerProject } from './siteTriggerEnrollment.js';
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
@@ -33,7 +33,9 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
     const gscConnectedAccountId = input.gscConnectedAccountId ?? null;
-    const cloudGscSecret = input.cloudGscSecret ?? (gscConnectedAccountId === old?.gscConnectedAccountId ? old?.cloudGscSecret : undefined);
+    const useBroker = input.gscCredential?.accountId === gscConnectedAccountId;
+    const cloudGscSecret = useBroker ? undefined
+        : input.cloudGscSecret ?? (gscConnectedAccountId === old?.gscConnectedAccountId ? old?.cloudGscSecret : undefined);
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
     const checkPolicy = input.checkPolicy ?? old?.checkPolicy;
@@ -71,41 +73,75 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
     if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
     const placement = hasSiteTriggerWork(site, old?.workflowTriggers)
-        ? (await readHistoryPlacement(site.id, context)).placement : null;
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+        ? (await readHistoryPlacement(site.id, context, 'write')).placement : null;
     const placementKind = placement?.placement.kind === 'cloud' ? 'cloud' : 'machine';
-    return reconcileSiteSettings(site, previous, context, placementKind, now);
+    return reconcileSiteSettings(site, previous, context, placementKind, now, useBroker);
 }
 
 async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
-    context: PluginInvocationContext, placementKind: 'cloud' | 'machine', now: number) {
+    context: PluginInvocationContext, placementKind: 'cloud' | 'machine', now: number, useBroker: boolean) {
     const old = previous?.value;
     const project = triggerProject(site);
     const refs: SiteTriggers = { ...old?.workflowTriggers };
+    const superseded: SiteTriggers = {};
     const cloud = placementKind === 'cloud';
-    const store = siteCollection(context);
-    const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },
-        { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
-    let pending = old;
+    for (const kind of triggerKinds) {
+        const ref = refs[kind];
+        if (old && ref && (!wantsTrigger(old, kind) || !matchesSiteTriggerPlacement(site, kind, ref, placementKind)
+            || !isDeepStrictEqual(triggerProject(old), project)
+            || !isDeepStrictEqual(triggerScope(old, kind, cloud), triggerScope(site, kind, cloud)))) {
+            superseded[kind] = ref;
+            delete refs[kind];
+        }
+    }
+
+    async function save() {
+        // An Off save keeps custody until the trigger owner confirms removal.
+        const savedRefs = { ...refs };
+        for (const kind of triggerKinds) {
+            const ref = superseded[kind];
+            if (ref && !wantsTrigger(site, kind)) savedRefs[kind] = ref;
+        }
+        const desired = { ...site, ...(Object.keys(savedRefs).length || old?.workflowTriggers ? { workflowTriggers: savedRefs } : {}) };
+        const row = previous && isDeepStrictEqual(desired, old) ? previous
+            : await putSiteWithTriggerCleanup({ ...desired, updatedAt: now }, previous, superseded, context);
+        if (old?.workflowTriggers && Object.keys(superseded).length) {
+            const surviving = { ...old.workflowTriggers };
+            try {
+                await retireSiteTriggers(surviving, context, kind => Boolean(superseded[kind]));
+            } catch (error) {
+                await cleanUpSiteTriggers(unreferencedTriggers(refs, old.workflowTriggers), context);
+                try {
+                    await enrollMissingSiteTriggers(old, surviving, context, placementKind, () => prepareDeployWatcher(old, context), useBroker && !old.cloudGscSecret);
+                } catch (enrollError) {
+                    context.services.logger.warn('SEO site trigger restore failed', {
+                        siteId: site.id, code: isPluginError(enrollError) ? enrollError.code : 'unknown',
+                    });
+                }
+                try {
+                    await putSiteWithTriggerCleanup({ ...old, workflowTriggers: surviving }, row, {}, context);
+                } catch (restoreError) {
+                    context.services.logger.warn('SEO site settings restore failed', {
+                        siteId: site.id, code: isPluginError(restoreError) ? restoreError.code : 'unknown',
+                    });
+                }
+                throw error;
+            }
+        }
+        const saved = await updateSavedSiteTriggers(row, context, async retained => {
+            for (const kind of triggerKinds) {
+                if (!wantsTrigger(site, kind)) delete retained[kind];
+            }
+        });
+        return { site: saved.value };
+    }
+
     try {
-        await retireSiteTriggers(refs, context, (kind, ref) => !matchesSiteTriggerPlacement(site, kind, ref, placementKind)
-            || !isDeepStrictEqual(old && triggerProject(old), project)
-            || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud)));
-        pending = site;
-        await enrollMissingSiteTriggers(site, refs, context, placementKind, () => prepareDeployWatcher(site, context));
+        await enrollMissingSiteTriggers(site, refs, context, placementKind, () => prepareDeployWatcher(site, context), useBroker);
     } catch (error) {
-        // A failed Add has no Site ID to retry. Undo its successful enrollments before returning.
-        if (!old) {
-            try { await retireSiteTriggers(refs, context); } catch { /* Preserve the original enrollment failure. */ }
-        }
-        // Preserve refs that still exist so a retry can reconcile them.
-        if (!isDeepStrictEqual(refs, old?.workflowTriggers ?? {})) {
-            try { await save(pending ?? site); } catch { /* The original child failure is the Action outcome. */ }
-        }
+        // Nothing is saved or removed yet: undoing the new enrollments leaves the site as it was.
+        await cleanUpSiteTriggers(unreferencedTriggers(refs, old?.workflowTriggers), context);
         throw error;
     }
-    const desired = { ...site, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}) };
-    if (old && isDeepStrictEqual(desired, old)) return { site: old };
-    const row = await save(site);
-    return { site: row.value };
+    return save();
 }

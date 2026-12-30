@@ -277,8 +277,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         expect(stdoutListeners.size).toBe(0);
     });
 
-    it('runs the shared bootstrap recipe over native SSH for remotes with an installed Happier CLI', async () => {
-
+    it.each(['registered', 'unavailable'] as const)('handles %s auth status without a Home descriptor', async (status) => {
         const commands: string[] = [];
         const nativeModule = {
             getAvailability: () => ({
@@ -294,9 +293,23 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                 const installation = readInstallationTextResult(request.command);
                 if (installation) return { exitCode: installation.status, stdout: installation.stdout, stderr: installation.stderr };
                 if (request.command.includes('auth status')) {
+                    if (status === 'unavailable') {
+                        return {
+                            exitCode: 1,
+                            stdout: JSON.stringify({
+                                v: 1,
+                                kind: 'auth_status',
+                                ok: false,
+                                error: { code: 'auth_status_unavailable', credentialState: 'unknown' },
+                            }),
+                            stderr: '',
+                        };
+                    }
                     return {
                         exitCode: 0,
                         stdout: JSON.stringify({
+                            v: 1,
+                            kind: 'auth_status',
                             ok: true,
                             data: {
                                 authenticated: true,
@@ -321,13 +334,17 @@ describe('runNativeRemoteSshBootstrapTask', () => {
             cancelRequest: vi.fn(async () => undefined),
         } satisfies NativeSshModule;
 
-        await expect(runNativeRemoteSshBootstrapTask({
+        const task = runNativeRemoteSshBootstrapTask({
             taskId: 'task-a',
             nativeModule,
             spec: createRemoteBootstrapSpec(),
-        })).resolves.toEqual({
-            machineId: 'machine-a',
         });
+        if (status === 'unavailable') {
+            await expect(task).rejects.toMatchObject({ code: 'auth_status_unavailable' });
+            expect(commands.some((command) => command.includes('enroll'))).toBe(false);
+        } else {
+            await expect(task).resolves.toEqual({ machineId: 'machine-a' });
+        }
         expect(commands.some((command) => command.includes('server set'))).toBe(true);
         expect(commands.some((command) => command.includes('http://localhost.:3005'))).toBe(false);
         expect(commands.some((command) => command.includes('auth status'))).toBe(true);
@@ -429,7 +446,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         } finally { await payload.cleanup(); await rm(home, { recursive: true, force: true }); }
     });
 
-    it('approves local terminal auth after the user accepts remote provisioning', async () => {
+    it('pairs a signed-out remote without a Home descriptor after the user accepts provisioning', async () => {
         const pairingWindow = { createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 };
 
         const nativeModule = {
@@ -451,7 +468,12 @@ describe('runNativeRemoteSshBootstrapTask', () => {
         const commandRunner = {
             runJsonCommand: vi.fn(async ({ command }: { command: string }) => {
                 if (command.includes('auth status')) {
-                    return { ok: false, data: { code: 'not_authenticated' } };
+                    return {
+                        v: 1,
+                        kind: 'auth_status',
+                        ok: false,
+                        error: { code: 'not_authenticated', credentialState: 'missing' },
+                    };
                 }
                 if (command.includes('auth request')) {
                     return {

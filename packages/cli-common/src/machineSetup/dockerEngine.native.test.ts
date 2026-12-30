@@ -11,6 +11,7 @@ it.skipIf(process.platform !== 'linux').each([false, true])('checks the daemon u
     try {
         // Docker is the external process boundary; the shell/user selection stays real.
         await writeFile(join(root, 'docker'), `#!/bin/sh\nif [ "$1" = --context ]; then printf '%s\\n' name=rootless; else printf '%s\\n' name=${rootless ? 'rootless' : 'seccomp'}; fi\n`, { mode: 0o755 });
+        await writeFile(join(root, 'systemctl'), "#!/bin/sh\ntest \"$*\" = '--user is-enabled docker.service' && echo enabled\n", { mode: 0o755 });
         const declarations = createDockerEngineSetupSteps({ distribution: 'ubuntu', daemonUsername: userInfo().username, enginePresent: true, mode: 'rootless' });
         const file = declarations.find(step => step.id === 'docker-rootless-launcher');
         if (!file || file.kind !== 'file' || file.content?.kind !== 'literal') throw new Error('Missing concrete launcher');

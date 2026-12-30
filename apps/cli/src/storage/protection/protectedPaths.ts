@@ -27,8 +27,8 @@ export type StorageProtectionFacts = Readonly<{
   inUsePaths?: readonly string[];
   /** Process cwd/workspace holds protect the folder, its ancestors and ordinary descendants. */
   inUseCwds?: readonly string[];
-  /** SCM-resolved child worktree roots; only the exact root may bypass an ancestor cwd hold. */
-  cwdExemptWorktreePaths?: readonly string[];
+  /** SCM-resolved child worktree roots and Agent Session logs; only the exact path may bypass an ancestor cwd hold. */
+  cwdExemptPaths?: readonly string[];
   /** Session bindings projected from the canonical process ownership roots. */
   inUseSessions?: readonly Readonly<{ path: string; sessionId: string; tree?: boolean }>[];
   agentHomes?: readonly string[];
@@ -231,7 +231,7 @@ function classifyAgainstRules(path: string, facts: StorageProtectionFacts, rules
   const inside = (root: string, child: string) => comparator.contains(key(root), key(child));
   const equal = (left: string, right: string) => comparator.equal(key(left), key(right));
   const managed = facts.managedItemPath && equal(normalized, facts.managedItemPath);
-  const exemptAncestorCwd = (cwdExemptKeys ?? new Set((facts.cwdExemptWorktreePaths ?? []).map(key))).has(normalized);
+  const exemptAncestorCwd = (cwdExemptKeys ?? new Set((facts.cwdExemptPaths ?? []).map(key))).has(normalized);
   const matches: StoragePathClassification[] = [];
   let inUse = false;
   for (const rule of rules) {
@@ -319,6 +319,19 @@ export function createStoragePathClassifier(facts: StorageProtectionFacts) {
   };
 }
 
+/**
+ * The same decision for the person's own folders alone, for an owner that already cleans its own
+ * files: `protected` lies in such a folder, `contains` has one somewhere below it.
+ */
+export function createUserProtectedPathCheck(folders: readonly string[]) {
+  const facts: StorageProtectionFacts = { homeDir: homedir(), userProtectedFolders: folders };
+  let compiled: ReturnType<typeof compileStoragePathClassifier> | undefined;
+  return async (paths: readonly string[]): Promise<('protected' | 'contains' | undefined)[]> =>
+    (await (await (compiled ??= compileStoragePathClassifier(facts,
+      storageProtectionRules(facts).filter(rule => rule.code === 'user_protected'))))(paths.map(path => ({ path })))).map(({ reason }) =>
+      reason?.code === 'user_protected' ? 'protected' : reason?.code === 'contains' ? 'contains' : undefined);
+}
+
 function isOpaqueDependencyPathError(error: unknown): boolean {
   return isPermissionError(error) || (error as NodeJS.ErrnoException | null)?.code === 'ENAMETOOLONG';
 }
@@ -333,7 +346,7 @@ async function resolveOpaqueDependencyBoundary(path: string, failure: unknown): 
   }
 }
 
-async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
+async function compileStoragePathClassifier(facts: StorageProtectionFacts, rules: readonly Rule[] = storageProtectionRules(facts)) {
   const platform = facts.platform ?? process.platform;
   const env = { ...(facts.env ?? process.env), HOME: facts.homeDir, USERPROFILE: facts.homeDir };
   const expand = (value: string) => {
@@ -342,7 +355,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
     if (!absolute) throw Object.assign(new Error('Storage path must be absolute'), { code: 'invalid_storage_path' });
     return absolute.path;
   };
-  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(storageProtectionRules(facts), STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
+  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(rules, STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
     const path = expand(rule.path);
     let leaf: string;
     let target: string;
@@ -357,11 +370,11 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
         target = leaf;
       }
     } catch (error) {
-      if (rule.code !== 'in_use' || rule.cwd || !isOpaqueDependencyPathError(error)) throw error;
-      // Protect the physical branch of an unresolved process dependency while
-      // serving unrelated rows. Candidate and explicit policy paths stay strict.
+      if (rule.code !== 'in_use' || !isOpaqueDependencyPathError(error)) throw error;
+      // Protect the physical branch of an unresolved process hold while
+      // serving unrelated rows. An unresolved hold cannot grant a cwd exemption.
       const boundary = await resolveOpaqueDependencyBoundary(path, error);
-      return [{ ...rule, path: boundary, tier: 'forbidden' }];
+      return [{ ...rule, path: boundary, tier: 'forbidden', cwd: false }];
     }
     const except = rule.except ? await realpathWithAbsentSuffix(expand(rule.except)) : undefined;
     return [...new Set([leaf, target])].map(path => ({ ...rule, path, except }));
@@ -392,8 +405,8 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
       managedItemPath: candidate.managedItemPath ?? facts.managedItemPath }));
     const paths = await physicalStoragePathsWithoutFollowingLeaf(expanded.flatMap(candidate => [candidate.path,
       ...(candidate.managedItemPath ? [expand(candidate.managedItemPath)] : [])]).concat(
-        (facts.cwdExemptWorktreePaths ?? []).map(expand)));
-    const cwdExemptKeys = new Set((facts.cwdExemptWorktreePaths ?? []).map(path => readKey(paths.get(expand(path))!)));
+        (facts.cwdExemptPaths ?? []).map(expand)));
+    const cwdExemptKeys = new Set((facts.cwdExemptPaths ?? []).map(path => readKey(paths.get(expand(path))!)));
     return mapBounded(expanded, STORAGE_FS_WALK_CONCURRENCY, async (candidate): Promise<StoragePathClassification> => {
       const physical = paths.get(candidate.path)!;
       const candidateFacts = { ...resolved, managedItemPath: candidate.managedItemPath

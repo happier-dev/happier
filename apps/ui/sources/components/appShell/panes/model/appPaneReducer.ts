@@ -79,6 +79,8 @@ export type PaneScopeState = Readonly<{
     };
 }>;
 
+export type RightPaneSelection = Readonly<Pick<PaneScopeState['right'], 'activeTabId' | 'selectedDestination'>>;
+
 /** Used only when activation creates a scope; retained state always wins. */
 export type InitialRightPaneState = Readonly<Pick<PaneScopeState['right'], 'isOpen' | 'activeTabId'>
     & Partial<Pick<PaneScopeState['right'], 'selectedDestination'>>>;
@@ -107,7 +109,7 @@ export type AppPaneAction =
     | { type: 'setMainTab'; scopeId: string; tabId: string | null }
     /** An open that reaches Details through the route (the shared file opener) names its region first. */
     | { type: 'recordDetailsOpener'; scopeId: string; origin: DetailsOpenerRegion }
-    | { type: 'openRight'; scopeId: string; tabId?: string }
+    | { type: 'openRight'; scopeId: string; tabId?: string; selection?: RightPaneSelection }
     | { type: 'closeRight'; scopeId: string }
     | { type: 'setRightTab'; scopeId: string; tabId: string }
     | { type: 'selectRightDestination'; scopeId: string; destination: SelectedPaneDestinationV1 }
@@ -161,7 +163,7 @@ export type AppPaneAction =
         placement?: DetailsWorkspacePlacement;
     }
     | { type: 'setDetailsSplitRatio'; scopeId: string; splitId: string; ratio: number }
-    | { type: 'moveDetailsTabToGroup'; scopeId: string; tabKey: string; targetGroupId: string }
+    | { type: 'moveDetailsTabToGroup'; scopeId: string; tabKey: string; targetGroupId: string; beforeTabKey?: string | null }
     | { type: 'focusDetailsGroup'; scopeId: string; groupId: string }
     | { type: 'setMaximizedDetailsGroup'; scopeId: string; groupId: string | null }
     | { type: 'closeDetailsGroup'; scopeId: string; groupId: string };
@@ -415,9 +417,10 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
         }
         case 'openRight': {
             const prev = state.scopes[action.scopeId] ?? createEmptyScopeState();
-            const nextTabId = action.tabId ?? prev.right.activeTabId;
-            const nextDestination = action.tabId === undefined
-                ? prev.right.selectedDestination
+            const selection = action.selection;
+            const nextTabId = selection ? selection.activeTabId : action.tabId ?? prev.right.activeTabId;
+            const nextDestination = selection ? selection.selectedDestination
+                : action.tabId === undefined ? prev.right.selectedDestination
                 : createBuiltinPaneDestination(action.tabId);
             const docked = moveTerminalWorkspaceToPane(prev, nextDestination, 'right');
             if (
@@ -755,7 +758,7 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             ));
         case 'moveDetailsTabToGroup':
             return updateScopeDetails(state, action.scopeId, (details) => (
-                applyMoveDetailsTabToGroup(details, { tabKey: action.tabKey, targetGroupId: action.targetGroupId })
+                applyMoveDetailsTabToGroup(details, { tabKey: action.tabKey, targetGroupId: action.targetGroupId, beforeTabKey: action.beforeTabKey })
             ));
         case 'focusDetailsGroup':
             return updateScopeDetails(state, action.scopeId, (details) => (

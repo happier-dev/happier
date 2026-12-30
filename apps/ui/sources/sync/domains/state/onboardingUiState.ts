@@ -25,7 +25,7 @@ export const homesJourneyAcknowledgementsState = createPersistentUiState('homes-
 export const cliVersionAcknowledgementsState = createPersistentUiState('cli-version-acknowledgements-v1',
     value => z.catch(VersionsSchema, EMPTY_VERSIONS).parse(value));
 export const petActivityDismissalsState = createPersistentUiState('pet-activity-dismissals-v1',
-    value => z.catch(DismissalKeysSchema, EMPTY_IDS).parse(value));
+    value => z.catch(DismissalKeysSchema, EMPTY_IDS).parse(value), { syncWebKeys: true });
 
 export function readPersonalizeProgress(): StoredPersonalizeProgress {
     return personalizeProgressState.read('progress') ?? EMPTY_PROGRESS;
@@ -44,12 +44,7 @@ export function readOpeningSeenAt(): number | null {
 }
 
 export function recordOpeningSeen(at: number): void {
-    try {
-        onboardingHistoryState.set('openingSeenAt', at);
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[ui-state] Could not remember the opening.');
-    }
+    onboardingHistoryState.set('openingSeenAt', at);
 }
 
 export function useHasCompletedAuthOnce(): boolean {
@@ -68,12 +63,7 @@ export const lastSignInMethodState = createPersistentUiState('last-sign-in-metho
 
 /** An Account this device erased or forgot must not be offered again as "like last time"; not being able to forget it never undoes the erasure. */
 export function forgetLastSignInMethod(): void {
-    try {
-        lastSignInMethodState.remove('method');
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[ui-state] Could not forget the last sign-in method.');
-    }
+    lastSignInMethodState.remove('method');
 }
 
 export function useLastSignInMethod(): string | null {
@@ -109,7 +99,7 @@ export function migrateProgressHealthUiState(input: unknown): unknown {
         }
         try {
             // Explicit null, false and empty destination values are authoritative too.
-            if (state.readStrict(key, parse) === undefined) state.set(key, value);
+            if (state.readStrict(key, parse) === undefined) state.setStrict(key, value);
         } catch (error) {
             if (!(error instanceof UiStatePersistenceError)) throw error;
             refused = true;

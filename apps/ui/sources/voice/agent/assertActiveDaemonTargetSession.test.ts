@@ -79,13 +79,10 @@ describe('assertActiveDaemonTargetSession', () => {
             .resolves.toBeUndefined();
     });
 
-    it('still reports inactive and offline targets', async () => {
-        seedTargetSession({ active: false });
+    it('refuses an archived target, which takes no message', async () => {
+        seedTargetSession({ active: false, archivedAt: 1 });
         await expect(assertActiveDaemonTargetSession({ serverId: targetHome.id, sessionId: 'target-1' }))
             .rejects.toMatchObject({ code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' });
-        seedTargetSession({ presence: 0 });
-        await expect(assertActiveDaemonTargetSession({ serverId: targetHome.id, sessionId: 'target-1' }))
-            .rejects.toMatchObject({ code: 'VOICE_AGENT_TARGET_SESSION_OFFLINE' });
     });
 
     it('admits a running target before its live presence is observed (fresh client)', async () => {
@@ -100,20 +97,16 @@ describe('assertActiveDaemonTargetSession', () => {
         expect(resolveVoiceAgentSessionFromState({ serverId: targetHome.id, sessionId: 'target-1' })).toBeNull();
     });
 
-    it('does not borrow online presence from another Home or admit a newer offline observation', async () => {
+    it('does not borrow whether it runs from another Home, and takes a newer stop', () => {
         const session = seedTargetSession({ active: false, presence: undefined, activeAt: 100 });
+        const target = { serverId: targetHome.id, sessionId: session.id };
         sessionRuntimeObservations.observe({ serverId: focusedHome.id, sessionId: session.id },
             { active: true, activeAt: 200, presence: 'online' });
-        await expect(assertActiveDaemonTargetSession({ serverId: targetHome.id, sessionId: session.id }))
-            .rejects.toMatchObject({ code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' });
-        sessionRuntimeObservations.observe({ serverId: targetHome.id, sessionId: session.id },
-            { active: true, activeAt: 200, presence: 'online' });
-        await expect(assertActiveDaemonTargetSession({ serverId: targetHome.id, sessionId: session.id }))
-            .resolves.toBeUndefined();
-        sessionRuntimeObservations.observe({ serverId: targetHome.id, sessionId: session.id },
-            { active: false, activeAt: 201, presence: 201 });
-        await expect(assertActiveDaemonTargetSession({ serverId: targetHome.id, sessionId: session.id }))
-            .rejects.toMatchObject({ code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' });
+        expect(resolveVoiceAgentSessionFromState(target)).toMatchObject({ active: false });
+        sessionRuntimeObservations.observe(target, { active: true, activeAt: 200, presence: 'online' });
+        expect(resolveVoiceAgentSessionFromState(target)).toMatchObject({ active: true, presence: 'online' });
+        sessionRuntimeObservations.observe(target, { active: false, activeAt: 201, presence: 201 });
+        expect(resolveVoiceAgentSessionFromState(target)).toMatchObject({ active: false });
     });
 
     it('fails closed when a bare Session ID is present on more than one Home', () => {

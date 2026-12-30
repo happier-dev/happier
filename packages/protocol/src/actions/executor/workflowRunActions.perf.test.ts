@@ -47,7 +47,7 @@ function createProgressFixture(params: Readonly<{ runId: string; id: string; seq
 }
 
 describe('workflowRunActions perf contracts (W3-08)', () => {
-  it('parses workflow.run.invocations.list output schema once (not twice) when includeContent is true and omits knownProgressRevisions', async () => {
+  it('parses the content-bearing invocation list once with known progress revisions', async () => {
     const runId = '11111111-1111-4111-8111-111111111111';
     const first = createProgressFixture({
       runId,
@@ -92,7 +92,7 @@ describe('workflowRunActions perf contracts (W3-08)', () => {
           };
         },
       },
-      resolveEncryption: async () => ({ kind: 'available', mode: 'plain', version: 1, contentKeyFingerprint: null }),
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     });
 
     const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema, 'parse');
@@ -127,7 +127,7 @@ describe('workflowRunActions perf contracts (W3-08)', () => {
           parentRevision: 1,
         }),
       },
-      resolveEncryption: async () => ({ kind: 'available', mode: 'plain', version: 1, contentKeyFingerprint: null }),
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     });
 
     await expect(owner.execute({

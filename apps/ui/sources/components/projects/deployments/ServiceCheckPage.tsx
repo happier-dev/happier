@@ -13,6 +13,8 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -20,7 +22,7 @@ import { readServiceCheckRouteParams, type ServiceCheckAddress } from './deploym
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { SharedServiceCheckState } from './SharedServiceCheckState';
-import { serviceCheckRowForCheck, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
+import { useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
 import { serviceCheckListFacts } from './serviceCheckPresentation';
 
 const CHECK_KINDS = ['configuredCheck'] as const;
@@ -32,19 +34,37 @@ const NO_OPEN = () => {};
  */
 export function ServiceCheckPage() {
   const address = readServiceCheckRouteParams(useLocalSearchParams<Record<string, string | string[] | undefined>>());
-  return address?.environmentId === undefined ? <SavedServiceCheckPage address={address} />
-    : <SharedServiceCheckPage address={address} environmentId={address.environmentId} />;
+  const active = useActiveServerAccountScopeLifetime(address?.serverId === undefined);
+  const credential = useServerCredentialAccountScopeBinding(address?.serverId ?? null);
+  const { binding, resolution } = credential;
+  const lifetime = address?.serverId === undefined ? active : binding;
+  if (address?.serverId !== undefined && !lifetime) {
+    return (
+      <ItemList testID="services.check.page">
+        <MainScreenHeader testID="services.check.page.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
+        {resolution.kind === 'resolving' ? (
+          <ItemGroup surface="none" testID="services.check.page.loading"><SkeletonRows rows={4} /></ItemGroup>
+        ) : <CheckPageUnavailable />}
+      </ItemList>
+    );
+  }
+  const page = address?.environmentId === undefined ? <SavedServiceCheckPage address={address} lifetime={lifetime} />
+    : <SharedServiceCheckPage address={address} environmentId={address.environmentId} lifetime={lifetime} />;
+  return binding ? <ServerCredentialAccountScopeBindingProvider serverId={binding.scope.serverId} state={credential}>
+    {page}
+  </ServerCredentialAccountScopeBindingProvider> : page;
 }
 
-function SharedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress; environmentId: string }>) {
-  const { address, environmentId } = props;
-  const lifetime = useActiveServerAccountScopeLifetime();
+function SharedServiceCheckPage(props: Readonly<{
+  address: ServiceCheckAddress; environmentId: string; lifetime: ServerAccountScopeLifetime | null;
+}>) {
+  const { address, environmentId, lifetime } = props;
   const presented = useLayoutPresentationActive();
   const shared = useSharedServiceChecks(lifetime, environmentId, presented);
-  const source = shared.rows.find((row) => row.automationId === address.automationId && row.triggerId === address.triggerId);
-  const row = source && address.checkId !== undefined ? serviceCheckRowForCheck(source, address.checkId) : source ?? null;
+  const row = shared.rows.find((row) => row.automationId === address.automationId && row.triggerId === address.triggerId
+    && (address.checkId === undefined || row.checkId === address.checkId));
   const reading = !lifetime || shared.pending;
-  if (!row && !reading && shared.issues.length === 0) return <SavedServiceCheckPage address={address} />;
+  if (!row && !reading && shared.issues.length === 0) return <SavedServiceCheckPage address={address} lifetime={lifetime} />;
   return (
     <ItemList testID="services.check.page">
       {row ? <SharedServiceCheckPageBody key={row.key} row={row} /> : (
@@ -71,9 +91,10 @@ export function SharedServiceCheckPageBody(props: Readonly<{ row: SharedServiceC
  * One saved Check as its own Services page (pfc-redesign rdDet-chk / chkp): the same detail body the details pane
  * shows, under the Check's name, found in the Account's managed inventory (the Checks list's own read).
  */
-function SavedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress | null }>) {
-  const { address } = props;
-  const lifetime = useActiveServerAccountScopeLifetime();
+function SavedServiceCheckPage(props: Readonly<{
+  address: ServiceCheckAddress | null; lifetime: ServerAccountScopeLifetime | null;
+}>) {
+  const { address, lifetime } = props;
   const presented = useLayoutPresentationActive();
   const scope = lifetime?.scope ?? null;
   const automationId = address?.automationId;
@@ -118,7 +139,7 @@ function SavedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress | 
         return (
           <ItemList testID="services.check.page">
             {selection.kind === 'found' ? (
-              <ServiceCheckPageBody key={JSON.stringify([selection.row.key, checkId])} row={selection.row} {...(selection.checkId === undefined ? {} : { checkId: selection.checkId })} />
+              <ServiceCheckPageBody key={JSON.stringify([selection.row.key, checkId])} row={selection.row} accountLifetime={lifetime} {...(selection.checkId === undefined ? {} : { checkId: selection.checkId })} />
             ) : (
               <MainScreenHeader
                 testID="services.check.page.header"
@@ -133,13 +154,7 @@ function SavedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress | 
                 <SkeletonRows rows={4} />
               </ItemGroup>
             ) : selection.kind === 'unavailable' ? (
-              <EmptyState
-                testID="services.check.page.unavailable"
-                layout="page"
-                scene="noMatch"
-                title={t('projects.deployments.services.checkPageTitle')}
-                subtitle={t('projects.deployments.services.checkEditSourceUnreachable')}
-              />
+              <CheckPageUnavailable />
             ) : (
               <EmptyState
                 testID="services.check.page.missing"
@@ -154,6 +169,12 @@ function SavedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress | 
       }}
     </MachineManagedInventorySection>
   );
+}
+
+function CheckPageUnavailable() {
+  return <EmptyState testID="services.check.page.unavailable" layout="page" scene="noMatch"
+    title={t('projects.deployments.services.checkPageTitle')}
+    subtitle={t('projects.deployments.services.checkEditSourceUnreachable')} />;
 }
 
 /** Settings addresses one check, while older links and source list rows can still open the whole source. */
@@ -186,11 +207,11 @@ function selectServiceCheckPageRow(row: ManagedConfiguredCheckRow | null, checkI
  * cadence, Machine) as its description, right under the name.
  */
 /** A found Check as its page shows it: its header (name and what it is), then the one detail body. */
-export function ServiceCheckPageBody(props: Readonly<{ row: ManagedConfiguredCheckRow; checkId?: string }>) {
+export function ServiceCheckPageBody(props: Readonly<{ row: ManagedConfiguredCheckRow; checkId?: string; accountLifetime?: ServerAccountScopeLifetime | null }>) {
   return (
     <>
       {/* The detail owns the check's actions; it hands them to the header's end (lab A3: Check now and ⋯). */}
-      <ServiceCheckDetail row={props.row} {...(props.checkId === undefined ? {} : { checkId: props.checkId })} metaInHeader
+      <ServiceCheckDetail row={props.row} accountLifetime={props.accountLifetime} {...(props.checkId === undefined ? {} : { checkId: props.checkId })} metaInHeader
         renderHeader={(actions) => <CheckPageHeader row={props.row} actions={actions} />} />
     </>
   );

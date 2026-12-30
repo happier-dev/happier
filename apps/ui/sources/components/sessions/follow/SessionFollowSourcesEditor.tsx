@@ -41,11 +41,13 @@ import { describeSessionListFilterFacts } from '@/components/sessions/shell/sear
 import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { usePlainSessionWaitsForResume } from '@/components/sessions/pending/usePlainSessionWaitsForResume';
 import { useActiveServerAccountScope, useServerScopedMachine, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
@@ -57,6 +59,7 @@ import {
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 
 import {
+    canRetrySessionFollowSourceKeyPreparation,
     refineSessionFollowSourceStateWithPreparationReason,
     resolveSessionFollowSourceRuntimeState,
     sessionFollowSourceRuntimeStateLabel,
@@ -219,11 +222,17 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const currentScope = selectActiveServerAccountScopeForServer(activeScope, props.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(currentScope ? null : props.serverId);
     const accountScope = currentScope ?? (binding?.isCurrent() ? binding.scope : null);
+    const serverId = props.serverId;
+    // The scoped Machine row also carries the installation used for key preparation.
+    const destinationMachine = useServerScopedMachine(serverId, props.destinationMachineId ?? '');
+    const guestDestination = readForeignMachineRole(destinationMachine, accountScope?.accountId) !== undefined;
     const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
     // One census per destination: a host that already reads it passes it in, and this read stays idle.
     const ownFollowing = useSessionFollowing(props.serverId && !props.following ? { serverId: props.serverId, sessionId: props.destination.id } : null, enabled && !props.following);
     const following = props.following ?? ownFollowing;
     const sources = following.projection?.sources ?? EMPTY_SOURCES;
+    const waitsForResume = usePlainSessionWaitsForResume(props.destination.id,
+        sources.some(source => isSessionSource(source) && source.hasPendingUpdates === true) ? accountScope : null);
     // Subscribe only to the exact Session rows referenced by this editor's followed sources
     // so unrelated Session updates elsewhere in the Home cause 0 re-renders.
     const followedSessionIdsKey = React.useMemo(() => {
@@ -277,7 +286,9 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     // The pane's "+" is an IconButton, which hands out its control through a callback ref.
     const paneAddRef = React.useRef<Readonly<{ focus: () => void }> | null>(null);
     const targetKey = `${props.serverId ?? ''}\u0000${accountScope?.accountId ?? ''}\u0000${props.destination.id}`;
-    const preparationTargetKey = `${targetKey}\u0000${props.destinationMachineId ?? ''}`;
+    const preparationTargetKey = [
+        targetKey, props.destinationMachineId ?? '', guestDestination ? destinationMachine?.installationId ?? '' : '',
+    ].join('\u0000');
     const targetKeyRef = React.useRef(targetKey);
     const preparationTargetKeyRef = React.useRef(preparationTargetKey);
     const activeMutationRequestRef = React.useRef<SessionFollowSourceMutationRequest | null>(null);
@@ -469,20 +480,15 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         setSavingId(null);
     }, [online, preparationTargetKey, props.serverId, refresh, rules, savingId]);
 
-    const serverId = props.serverId;
-    // Exact qualified Machine currentness belongs to the canonical scoped
-    // selector. The picker-oriented Machine list intentionally filters records
-    // and is not an authority for an already-bound destination Runner.
-    const destinationMachine = useServerScopedMachine(serverId, props.destinationMachineId ?? '');
     const nowMs = useMachinePresenceNowMs(destinationMachine ? [destinationMachine] : []);
     const destinationPresence = destinationMachine
         ? resolveMachinePickerPresence(destinationMachine, nowMs, accountScope).status
         : null;
     const canPrepareSource = accountScope !== null && destinationMachine !== null
-        && destinationMachine.availability?.kind !== 'locked'
+        && (guestDestination || destinationMachine.availability?.kind !== 'locked')
         && destinationPresence !== 'revoked' && destinationPresence !== 'replaced';
     const destinationReachable = destinationMachine !== null && isMachineReachable(accountScope, destinationMachine, nowMs);
-    const preparationNeedsActivity = enabled && online && canPrepareSource && sources.some((source) => {
+    const preparationNeedsActivity = !guestDestination && enabled && online && canPrepareSource && sources.some((source) => {
         if (!isSessionSource(source)) return false;
         const session = followedSessionsById[source.sourceSessionId];
         return resolveSessionFollowSourceRuntimeState({ accountScope, nowMs, machine: destinationMachine,
@@ -544,13 +550,15 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     }, [canPrepareSource, preparationTargetKey, props.destination.id, props.serverId, targetKey]);
 
     const preparationReadinessSignature = [
-        targetKey,
+        preparationTargetKey,
         online ? 'online' : 'offline',
-        destinationReachable ? 'reachable' : 'unreachable',
-        props.destinationMachineId ?? '',
-        destinationMachine?.active === true ? 'active' : 'inactive',
-        String(destinationActivity?.activeAt ?? ''),
-        String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        canPrepareSource ? 'preparable' : 'unavailable',
+        ...(guestDestination ? [] : [
+            destinationReachable ? 'reachable' : 'unreachable',
+            destinationMachine?.active === true ? 'active' : 'inactive',
+            String(destinationActivity?.activeAt ?? ''),
+            String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        ]),
         ...sources.filter(isSessionSource).map((source) => {
             const session = followedSessionsById[source.sourceSessionId];
             return `${source.sourceSessionId}:${source.deliveryState}:${session?.encryptionMode ?? 'unknown'}`;
@@ -560,7 +568,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     React.useEffect(() => {
         if (lastPreparationReadinessSignatureRef.current === preparationReadinessSignature) return;
         lastPreparationReadinessSignatureRef.current = preparationReadinessSignature;
-        if (!online || !destinationReachable) return;
+        if (!online || !canPrepareSource || (!guestDestination && !destinationReachable)) return;
         for (const source of sources.filter(isSessionSource)) {
             const sourceSession = followedSessionsById[source.sourceSessionId];
             const runtimeState = resolveSessionFollowSourceRuntimeState({
@@ -577,7 +585,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
                 void prepareSource(source.sourceSessionId);
             }
         }
-    }, [destinationMachine, destinationReachable, followedSessionsById, online, preparationReadinessSignature, preparationTargetKey, prepareSource, preparedSourceKeys, preparingFlightKeys, sources, accountScope, nowMs, reachabilityRevision]);
+    }, [destinationMachine, destinationReachable, followedSessionsById, online, preparationReadinessSignature, preparationTargetKey, prepareSource, preparedSourceKeys, preparingFlightKeys, sources, accountScope, nowMs, reachabilityRevision, canPrepareSource, guestDestination]);
 
     // Non-Session sources are named by their own owners' projections: a Discussion's title, a Workflow Run's
     // Account-private name, and an Execution Run by the Session it runs in.
@@ -637,8 +645,9 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     });
 
     const sessionTitle = (sessionId: string) => {
-        const session = followedSessionsById[sessionId];
-        return { session, title: !isSessionVisible({ sessionId, serverId }) ? t('message.sessionReferenceUnavailable')
+        const visible = isSessionVisible({ sessionId, serverId });
+        const session = visible ? followedSessionsById[sessionId] : undefined;
+        return { session, visible, title: !visible ? t('message.sessionReferenceUnavailable')
             : session ? getSessionName(session, serverId) : sessionId };
     };
     const sourceIdentity = (source: FollowSourceRelationV1): Readonly<{
@@ -650,9 +659,9 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         const glyph = (name: IconName) => <Icon name={name} size={18} color={theme.colors.text.secondary} />;
         switch (ref.kind) {
             case 'session': {
-                const { session, title } = sessionTitle(ref.sessionId);
+                const { session, title, visible } = sessionTitle(ref.sessionId);
                 return { key, ref, session, sourceTitle: title, icon: 'stack',
-                    mark: <FollowSessionMark session={isSessionVisible({ sessionId: ref.sessionId, serverId }) ? session ?? null : null} serverId={serverId} /> };
+                    mark: <FollowSessionMark session={session ?? null} serverId={serverId} rowGlyph={!visible} /> };
             }
             case 'discussion': {
                 return { key, ref, session: undefined, icon: 'chats-circle', mark: glyph('chats-circle'),
@@ -704,8 +713,8 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     />;
 
     // One source's panel (lab P2-S): who it hears from and how much, Stop updates quiet at the left, Done.
-    const panelPartsFor = (source: FollowSourceRelationV1): FollowSourcePanelParts => {
-        const { key, ref, sourceTitle, mark } = sourceIdentity(source);
+    const panelPartsFor = (source: FollowSourceRelationV1, identity = sourceIdentity(source)): FollowSourcePanelParts => {
+        const { key, ref, sourceTitle, mark } = identity;
         return panelParts({ key, ref, sourceTitle, mark, title: t('session.follow.sources.row', { title: sourceTitle }), policy: source.policy });
     };
     // A rule's panel is the same one: which sessions it follows (and the projects it leaves to others, each with its
@@ -883,7 +892,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const levelText = (preset: FollowPolicyV1['preset']) => (pane ? describeSessionFollowLevel(preset) : t(`session.follow.policy.${preset}`));
     // A Session source's line: its level once delivery is ready, else what its encrypted access is waiting for.
     const sessionSourceStatus = (source: SessionFollowSourceV1) => {
-        const { session } = sessionTitle(source.sourceSessionId);
+        const session = followedSessionsById[source.sourceSessionId];
         const runtimeState = resolveSessionFollowSourceRuntimeState({
             accountScope,
             nowMs,
@@ -898,14 +907,10 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         const preparing = preparingFlightKeys.has(currentFlightKey);
         const preparationWaitingReason = preparationWaitingReasons.get(preparationSourceKey);
         const presentedRuntimeState = refineSessionFollowSourceStateWithPreparationReason(runtimeState, preparationWaitingReason);
-        // An unavailable SOURCE key can still become available (the Session is unlocked
-        // in this client), so it keeps its retry; only an unavailable Runner key cannot.
-        const canRetryPreparation = presentedRuntimeState === 'waiting_for_source_key'
-            || presentedRuntimeState === 'waiting_for_runtime'
-            || presentedRuntimeState === 'source_key_unavailable'
-            || preparationWaitingReason === 'runner_unreachable';
+        const canRetryPreparation = canRetrySessionFollowSourceKeyPreparation(presentedRuntimeState, guestDestination);
         return {
-            text: presentedRuntimeState === 'eligible' ? levelText(source.policy.preset) : sessionFollowSourceRuntimeStateLabel(presentedRuntimeState),
+            text: presentedRuntimeState === 'catch_up_pending' && waitsForResume ? t('session.pendingActivation.messageWaitingForResume')
+                : presentedRuntimeState === 'eligible' ? levelText(source.policy.preset) : sessionFollowSourceRuntimeStateLabel(presentedRuntimeState),
             preparing,
             retry: canRetryPreparation ? {
                 disabled: !canPrepareSource || savingId !== null || preparing,
@@ -929,7 +934,8 @@ export function SessionFollowSourcesEditor(props: Readonly<{
                 ? <View style={styles.paneEmpty}><EmptyState testID="session-follow-sources-empty" layout="line" title={t('session.follow.sources.empty')} /></View>
                 : <Item {...rowLook} testID="session-follow-sources-empty" title={t('session.follow.sources.empty')} showChevron={false} mode="info" />) : null}
             {sources.map((source) => {
-                const { key, ref, session, sourceTitle, icon } = sourceIdentity(source);
+                const identity = sourceIdentity(source);
+                const { key, ref, session, sourceTitle, icon } = identity;
                 const status = isSessionSource(source) ? sessionSourceStatus(source) : {
                     // Another source kind has no key to prepare: it is current, paused while archived, or gone.
                     text: source.sourceAvailability === 'unavailable' ? t('session.follow.sources.sourceUnavailable')
@@ -972,7 +978,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
                         /> : undefined}
                     />}
                     panel={open ? ({ anchorRef, triggerRef }) => {
-                        const parts = panelPartsFor(source);
+                        const parts = panelPartsFor(source, identity);
                         return <FollowEditorPanel anchorRef={anchorRef} focusReturnRef={triggerRef} onRequestClose={closePanel}
                             testID={`session-follow-source-${key}-panel`}
                             accessibilityLabel={parts.title}

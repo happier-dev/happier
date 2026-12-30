@@ -130,7 +130,6 @@ describe('W30-M CLI realtime encryption / socket message / work scheduler cost c
                 lastObservedUserMessageSeq: 0,
                 emit: (event, payload) => emitted.push({ event, payload }),
                 debug: () => {},
-                debugLargeJson: () => {},
             });
             expect(result.handled).toBe(true);
             lastSeq = result.lastObservedMessageSeq;
@@ -180,7 +179,6 @@ describe('W30-M CLI realtime encryption / socket message / work scheduler cost c
             lastObservedUserMessageSeq: 0,
             emit: (event, payload) => emitted.push({ event, payload }),
             debug: () => {},
-            debugLargeJson: () => {},
         });
         expect(emitted[emitted.length - 1]?.event).toBe('user-message');
         expect(userMsgSpy).toHaveBeenCalledTimes(1);

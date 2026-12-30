@@ -1,12 +1,19 @@
 import { ExecutionRunStartFailureDetailsV1Schema, readExecutionRunStartRunCreation,
     type ExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
-import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import type { ExecutionRunTeamCredentialModelChoice } from './useExecutionRunTeamCredentialModel';
+
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { projectReviewRunnerOptionContextV1, readHiddenReviewRunnerOptionPathsV1, ReviewEngineInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ExecutionRunProfileCapability } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 
 import { reviewLauncherEngineConfiguration, reviewLauncherMachineLogin, updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 
@@ -39,12 +46,13 @@ export function readExecutionRunFanoutMembers(result: ActionExecuteResult): read
 }
 
 export type ExecutionRunChildSelection = 'agentDefault' | PersonalSessionModelRef
-    | Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1 }>;
+    | ExecutionRunTeamCredentialModelChoice;
 
 /** A start input with no model, model options or route of its own: the session's (attached omission inherits at admission). */
 function clearChildConfiguration(input: Record<string, unknown>): Record<string, unknown> {
     const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _team, teamCredentialSessionBindingConsent: _consent,
         connectedServices: _connected, connectedServicesDefaultServiceIds: _defaults, connectedServicesByBackendTargetKey: _byTarget,
+        teamCredentialBindings: _teamBindings,
         childSelection: _child, sessionConfigOptionOverrides: _options, ...rest } = input;
     return rest;
 }
@@ -72,9 +80,38 @@ export function setExecutionRunOptionValue(input: Record<string, unknown>, optio
 }
 
 /** Switching runners drops the preceding Agent's model, account and native options. */
-export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null): Record<string, unknown> {
+export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null,
+    optionsInputHints?: ExecutionRunProfileCapability['optionsInputHints']): Record<string, unknown> {
+    const current = AgentExecutionTargetV1Schema.safeParse(input.runnerAgentTarget);
+    if (runnerAgentTarget && current.success && backendTargetKeysMatch(current.data, runnerAgentTarget)) return input;
     const { runnerAgentTarget: _runner, ...rest } = clearChildConfiguration(input);
-    return { ...rest, ...(runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin) };
+    const selection = runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin;
+    if (!optionsInputHints || rest.options === undefined) return { ...rest, ...selection };
+    const options = ReviewEngineInputSchema.safeParse(projectNativeJsonValueForTransport(rest.options));
+    if (!options.success) return { ...rest, ...selection };
+    const hidden = readHiddenReviewRunnerOptionPathsV1(optionsInputHints, options.data,
+        projectReviewRunnerOptionContextV1(runnerAgentTarget ? { runnerAgentTarget } : {}));
+    return { ...rest, ...selection, ...(hidden.length ? {
+        options: projectNativeJsonValueForTransport(hidden.reduce<Record<string, unknown>>(
+            (current, path) => writeInputPath(current, path, undefined), options.data)),
+    } : {}) };
+}
+
+/** The model picker's Automatic row only changes the model. */
+export function applyExecutionRunModelPickerSelection(input: Record<string, unknown>, agentTargetKey: string,
+    selection: PersonalSessionModelRef | null, connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1): Record<string, unknown> {
+    if (selection) return applyExecutionRunChildSelection(input, selection, connectedAccountBinding);
+    const apply = (configuration: Record<string, unknown>) => {
+        const { modelId: _modelId, modelSelection, teamCredentialModel: _team, connectedServices,
+            teamCredentialSessionBindingConsent: _consent, childSelection: _child, sessionConfigOptionOverrides: _options, ...rest } = configuration;
+        const previous = PersonalSessionModelRefSchema.safeParse(modelSelection);
+        // An exact native model can supply null on its own. The account control records own sign-in as a native binding.
+        const modelOnlyAccount = connectedServices === null && previous.success && !('source' in previous.data)
+            && previous.data.providerConnectionId === null && !isNativeAutomaticModelSelectionInputV1(previous.data);
+        return { ...rest, ...(connectedServices !== undefined && !modelOnlyAccount ? { connectedServices } : {}),
+            modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } };
+    };
+    return Array.isArray(input.reviewers) ? updateReviewLauncherEngineConfiguration(input, apply) : apply(input);
 }
 
 /** A start input carrying exactly one child choice: the Agent's Account default or an exact model. */
@@ -83,7 +120,7 @@ export function applyExecutionRunChildSelection<T extends Record<string, unknown
     const apply = (configuration: Record<string, unknown>) => {
         const rest = clearChildConfiguration(configuration);
         if (selection === 'agentDefault') return { ...rest, childSelection: 'agentDefault' };
-        if ('teamCredentialModel' in selection) return { ...rest, teamCredentialModel: selection.teamCredentialModel };
+        if ('teamCredentialModel' in selection) return { ...rest, ...selection };
         return { ...rest, modelSelection: selection, ...(connectedAccountBinding ? {
             connectedServices: projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{
                 ...connectedAccountBinding,

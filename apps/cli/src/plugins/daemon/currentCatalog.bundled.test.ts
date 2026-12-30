@@ -30,9 +30,49 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
+import { createDaemonPluginChangeService } from './changeService';
 import { readCurrentDaemonPluginCatalogSnapshot } from './currentCatalog';
+import { createRequiredPluginInstaller } from './requiredPlugins';
 
 describe('current daemon bundled plugin catalog', () => {
+  it('exposes an unavailable required plugin and its installation reason in the App catalog', async () => {
+    await withTempDir('happier-required-plugin-catalog-', async (happyHomeDir) => {
+      const pluginId = 'acme.required';
+      const originalPolicy = configuration.organizationPolicy;
+      const reloadController = createPluginReloadController({ happyHomeDir });
+      const changeService = createDaemonPluginChangeService({
+        prepare: async () => { throw new Error('A marketplace request needs an organization catalog'); },
+      });
+      try {
+        Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+          schemaVersion: 4, organization: 'Example', plugins: { required: [pluginId] },
+        })) });
+        await createRequiredPluginInstaller({ happyHomeDir, changeService })();
+
+        const read = () => readCurrentDaemonPluginCatalogSnapshot({ reloadController, happyHomeDir, includeRequiredRefusals: true });
+        expect((await read()).plugins.find(entry => entry.pluginId === pluginId)).toMatchObject({
+          enabled: false,
+          organizationPolicy: { rule: 'required' },
+          desiredGeneration: null,
+          diagnostics: [expect.objectContaining({
+            details: { reason: 'no_organization_catalog' },
+            message: expect.stringContaining('has not configured a plugin catalog'),
+          })],
+        });
+        expect((await readCurrentDaemonPluginCatalogSnapshot({ reloadController, happyHomeDir })).plugins
+          .some(entry => entry.pluginId === pluginId)).toBe(false);
+
+        Object.assign(configuration, { organizationPolicy: originalPolicy });
+        expect((await read()).plugins.some(entry => entry.pluginId === pluginId)).toBe(false);
+      } finally {
+        Object.assign(configuration, { organizationPolicy: originalPolicy });
+        await reloadController.shutdown();
+      }
+    });
+  });
+
   it('projects publication failures without admitting them in a source runtime', async () => {
     const bundled = loadCurrentBundledPluginLocatorResult();
     const publishedEntries = projectBundledPluginCatalogEntries({

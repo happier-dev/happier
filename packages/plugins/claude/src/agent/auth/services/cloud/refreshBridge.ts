@@ -5,8 +5,7 @@ const connectedServiceProfileIdSchema = zLazy(() => zString().check(zMinLength(1
 const connectedServiceAuthGroupIdSchema = zLazy(() => zString().check(zTrim(), zMinLength(1)));
 
 /**
- * Daemon access-token bridge schema for the OpenCode Claude broker plugin. Sibling of the Codex
- * bridge schemas (`@happier-dev/plugins-codex/.../openai/cloud/refreshBridge`).
+ * Daemon access-token bridge schema for the OpenCode Claude broker plugin.
  * The broker (running in OpenCode's Bun runtime) POSTs here to obtain a fresh Anthropic ACCESS token;
  * the daemon remains the SOLE refresher and only the access token (never the refresh token) leaves the
  * daemon.

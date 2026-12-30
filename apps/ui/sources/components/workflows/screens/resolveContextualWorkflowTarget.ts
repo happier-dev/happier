@@ -1,8 +1,10 @@
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
 
 /**
@@ -68,4 +70,22 @@ export function resolveWorkflowProjectTargetOnMachine(params: Readonly<{
     if (directory.length === 0) return null;
 
     return { machineId, directory };
+}
+
+/**
+ * Where a saved Workflow runs when the person has remembered no place for it, or the remembered computer is gone:
+ * the place its triggers name comes before the contextual guess, and a gone computer is never replaced by a guess.
+ * A Pool is only its triggers' own place; the Workflow itself runs on one computer.
+ */
+export function resolveUnrememberedWorkflowProject(params: Readonly<{
+    triggerPlace: WorkflowRunsOnTargetV1 | null | undefined;
+    removedMachineId?: string;
+    machines: readonly Machine[];
+    scope?: MachineReachabilityScope | null;
+    recentMachinePaths: readonly RecentMachinePath[];
+}>): WorkflowTriggerProjectV1 | null {
+    const { triggerPlace, removedMachineId } = params;
+    if (triggerPlace && !isWorkflowPoolProject(triggerPlace)
+        && (removedMachineId === undefined || triggerPlace.machineId !== removedMachineId)) return triggerPlace;
+    return removedMachineId === undefined ? resolveContextualWorkflowProjectTarget(params) : null;
 }

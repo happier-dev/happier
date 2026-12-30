@@ -27,6 +27,9 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
+import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createLiveDeploymentEnvironmentDetailFixture } from '@/deployments/deploymentEnvironmentForHost.testkit';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createMachineAdminAccessHost } from '@/machines/adminAccess/machineAdminAccessHost';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
@@ -59,9 +62,44 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
 });
 
+/** Everything a shared Machine runs for its owner and for a guest, under the real services owner. */
+async function superviseSharedServices(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'], serverId: string, installationId: string) {
+    const machineId = 'machine', rootPath = process.cwd();
+    const lifecycle = { inspect: async () => ({ phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null }),
+        stop: async () => { throw new Error('A restart must not stop a Service'); } };
+    const mode = { kind: 'native' as const, builtinLifecycle: lifecycle };
+    for (const accountId of ['owner', 'guest']) {
+        const id = `${accountId}-workspace`;
+        await owner.superviseProject({ kind: 'workspace', workspace: { id, serverId, machineId, rootPath, createdAtMs: 1 },
+            declaration: { workspaceRefId: id, selection: { kind: 'manifest', name: 'web' } },
+            requester: { serverId, accountId, machineId, installationId }, cwd: rootPath, serviceId: `${accountId}/web`,
+            specIdentity: 'web', isCurrent: () => true, processSpec: { mode },
+            authorizeLaunch: ({ signal }) => authorizeResolvedProjectExecLaunchForHost({ signal, assertCurrent() {},
+                projectLaunch: { status: 'ready', reviewedEffectDigest: 'web', toolchain: { selection: { kind: 'host' }, root: rootPath,
+                    platform: process.platform, io: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }) } },
+                launch: { command: process.execPath, args: [], cwd: rootPath, env: {}, release() {} } }) });
+        const environmentId = `${accountId}-environment`, environmentInstanceId = `${environmentId}-machine`;
+        await owner.superviseProject({ kind: 'environment', serverId, machineId, environmentId, environmentInstanceId,
+            deploymentId: 'deploy', composeService: 'web', serviceId: `${environmentInstanceId}/web`, specIdentity: 'deploy',
+            isCurrent: () => true, releaseObservation: async () => {},
+            release: { environmentId, environmentInstanceId, deploymentId: 'deploy', machineId, installationId, rootPath,
+                manifestFingerprint: 'exact', assertCurrent: async () => {}, commit: async () => {}, abort: async () => {} },
+            nativeEffects: { keys: [] }, processSpec: { mode: { ...mode, observationOnly: true } } });
+    }
+    await owner.superviseMachine({ serverId, machineId, watch: { v: 1, watchId: 'machine-watch', name: 'Database',
+        adapter: { pluginId: 'fixture.systemd', localId: 'systemd' }, nativeResourceId: 'database.service', lifecyclePurpose: 'deployment' }, lifecycle, isCurrent: () => true, releaseObservation: async () => {} });
+    await owner.reconcileInfrastructureServices({ serverId, machineId, sourceId: 'proxy' }, [{ name: 'Proxy', signal: new AbortController().signal,
+        identity: { kind: 'infrastructure', machineId, serviceId: 'proxy', declarationRevision: 'one' },
+        lifecycle: { inspect: lifecycle.inspect, observe: async listener => {
+            listener(await lifecycle.inspect()); return { async dispose() {} };
+        } } }]);
+    return owner.listMachineServices().map(handle => handle.serviceId);
+}
+
 async function setupReboot(options: Readonly<{ busyStartup?: boolean; spawn?: MachineElevationSpawn;
     readReferences?: () => Promise<void>; workflowRunId?: string; callerWorkflowRunId?: string; machineWorkflowCaller?: boolean;
-    unadmittedWorkflowCaller?: boolean }> = {}) {
+    unadmittedWorkflowCaller?: boolean; sharedServices?: boolean; actorAccountId?: 'owner' | 'guest' }> = {}) {
+        const actorAccountId = options.actorAccountId ?? 'owner';
         const profile = await addServerProfile({ name: 'reboot', serverUrl: 'https://home.invalid', webappUrl: 'https://home.invalid' });
         // Captured Home descriptor through its actual profile-adoption owner.
         // Raw capability admission must not invent custody from Account equality.
@@ -98,6 +136,8 @@ async function setupReboot(options: Readonly<{ busyStartup?: boolean; spawn?: Ma
             readActivity: async () => { throw new Error('No started Session exists'); } });
         const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, runtimeOptions: { pluginIds: [] } });
         const services = runtime.registry.projectManagedServices;
+        const machineServiceIds = options.sharedServices
+            ? await superviseSharedServices(services, configuration.activeServerId, installation.installationId) : [];
         const workflowEntered = createDeferred(), releaseWorkflow = createDeferred();
         const workflow = options.workflowRunId ? createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
             resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
@@ -165,6 +205,25 @@ async function setupReboot(options: Readonly<{ busyStartup?: boolean; spawn?: Ma
             return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
                 data: { mode: 'plain', updatedAt: 1 } };
         });
+        // The Home's current Environment access of the asking Account; each person reads only their own.
+        const environmentReads: string[] = [];
+        if (options.sharedServices) vi.spyOn(axios, 'request').mockImplementation(async request => {
+            const url = String(request?.url);
+            const allowed = `${actorAccountId}-environment`;
+            if (url.endsWith('/v1/deployments/environments/access')) {
+                const ids: readonly string[] = (request.data as { environmentIds: string[] }).environmentIds;
+                environmentReads.push(...ids);
+                return { status: 200, data: { ok: true, items: ids.filter(id => id === allowed)
+                    .map(environmentId => ({ environmentId, read: true, deploy: true })) } };
+            }
+            const environmentId = decodeURIComponent(/\/v1\/deployments\/environments\/([^/?]+)/u.exec(url)?.[1] ?? '');
+            if (!environmentId) throw new Error(`Unexpected Home request ${url}`);
+            environmentReads.push(environmentId);
+            const { environment } = createLiveDeploymentEnvironmentDetailFixture();
+            return environmentId === allowed
+                ? { status: 200, data: { ok: true, environment: { ...environment, id: environmentId }, targetLinks: [] } }
+                : { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
+        });
         const api = await ApiClient.create(credentials);
         api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features: FeaturesResponseSchema.parse({
             features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_machine_reboot' } },
@@ -221,10 +280,10 @@ async function setupReboot(options: Readonly<{ busyStartup?: boolean; spawn?: Ma
         });
         const lifetime = new AbortController();
         const context: RpcHandlerContext = { signal: lifetime.signal, callerAuthority: 'present_user',
-            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+            machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
                 installationId: installation.installationId, role: 'manage', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: () => verifyMachineRpcAdmissionCurrent({ context: {
-                actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+                actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
                 installationId: installation.installationId, role: 'manage', encryptionMode: 'plain',
             }, method: 'machine:machines.reboot', privateKey: Buffer.from(installation.privateKey, 'base64url'),
                 daemonToken: token, serverHttpBaseUrl: 'https://home.invalid', signal: context.signal }),
@@ -299,7 +358,7 @@ async function setupReboot(options: Readonly<{ busyStartup?: boolean; spawn?: Ma
             const replacement = await readOrCreateInstallationIdentity(join(directory, 'replacement-installation.json'));
             await writeFile(configuration.installationIdentityFile, JSON.stringify(replacement), { mode: 0o600 });
         };
-        return { client, context, contextForActor, drain, nativeAdmission, startup, startPending, control, prompt, snapshots, invoke, replaceInstallation,
+        return { client, context, machineServiceIds, environmentReads, contextForActor, drain, nativeAdmission, startup, startPending, control, prompt, snapshots, invoke, replaceInstallation,
             admissionVerifications: () => homePosts.mock.calls.filter(([url]) => String(url).endsWith('/admission/verify')).length,
             maintenanceReads: () => inventoryReads.mock.calls.length,
             elevationProcesses: () => elevationProcesses, close };
@@ -457,6 +516,58 @@ describe('installed reboot public Action admission', () => {
         } finally { releasePublication.resolve(); await f.close(); await invocation; }
     });
 
+    // The Services list and the restart follow one disclosure decision, whoever asks and by whichever way.
+    it.each([
+        ['a person in the App', 'owner'], ['a person in the CLI', 'owner'], ['a Workflow step', 'owner'],
+        ['the maintenance window', 'owner'], ['a guest who may manage the Machine', 'guest'],
+    ] as const)('names in the restart what %s sees in the Services list', async (caller, actorAccountId) => {
+        const boundary = rebootProcessBoundary();
+        const f = await setupReboot({ spawn: boundary.spawn, sharedServices: true, actorAccountId,
+            ...(caller === 'a Workflow step' ? { workflowRunId: 'active-workflow', callerWorkflowRunId: 'active-workflow' } : {}) });
+        const input = { serverId: configuration.activeServerId, machineId: 'machine',
+            expectedInstallationId: f.context.machineAdmission!.installationId };
+        const admitted = { surface: 'rpc' as const, actionRequestId: 'admitted-restart', signal: f.context.signal, serverId: input.serverId,
+            machineAdmission: f.context.machineAdmission, verifyMachineAdmissionCurrent: f.context.verifyMachineAdmissionCurrent };
+        const { localActionContext: _local, ...fromTheApp } = f.context;
+        const start = {
+            'a person in the App': () => f.client.invokeLocalMachineAction('machines.reboot', input, { signal: f.context.signal, rpcContext: fromTheApp }),
+            'a person in the CLI': f.invoke,
+            'a Workflow step': f.invoke,
+            // The window has no person and no Action transport: it enters at the installed restart itself.
+            'the maintenance window': () => f.client.executeMachineRebootAction({ input, signal: f.context.signal, context: admitted }),
+            // The guest's own signed Environment read is the Home boundary here; its answer names only their Environment.
+            'a guest who may manage the Machine': () => f.client.executeMachineRebootAction({ input, signal: f.context.signal, context: admitted,
+                canReadEnvironments: async ids => { f.environmentReads.push(...ids); return new Set(ids.filter(id => id === 'guest-environment')); } }),
+        } satisfies Record<typeof caller, () => Promise<unknown>>;
+        // What this person can open about their own restart, never another Account's.
+        const readRestart = async () => {
+            const listed = ActionOperationListV1ResponseSchema.parse(await f.client.invokeLocalMachineAction(
+                ACTION_OPERATION_RPC_METHODS_V2.list, {}, { signal: f.context.signal, rpcContext: f.context }));
+            const restart = listed.items.find(item => item.actionId === 'machines.reboot')?.domainRef;
+            if (restart?.kind !== 'machineReboot') throw new Error('The restart is not listed yet');
+            return restart;
+        };
+        const invocation = start[caller]();
+        try {
+            const question = await Promise.race([vi.waitFor(async () => {
+                const restart = await readRestart();
+                expect(restart.task.prompt).toBeDefined();
+                return restart;
+            }), invocation.then(result => { throw new Error(`Reboot returned before Ask: ${JSON.stringify(result)}`); })]);
+            expect(await answerReboot(f, question)).toMatchObject({ ok: true });
+            expect(await invocation).toMatchObject({ kind: 'accepted' });
+            const { basis } = await readRestart();
+            expect(f.machineServiceIds).toHaveLength(1);
+            expect([...basis!.expectedRunningServiceIds].sort()).toEqual([...f.machineServiceIds, ...(actorAccountId === 'owner'
+                ? ['owner/web', 'guest/web', 'proxy', 'owner-environment-machine/web']
+                : ['guest/web', 'guest-environment-machine/web'])].sort());
+            expect(basis!.expectedRunningServicesKnown).toBe(true);
+            expect([...new Set(f.environmentReads)].sort()).toEqual(['guest-environment', 'owner-environment']);
+            // Whoever is told, the restart itself is the same.
+            expect(boundary.commands).toEqual([{ executable: 'systemctl', args: ['--no-block', 'reboot'], signal: expect.any(AbortSignal) }]);
+        } finally { await f.close(); await invocation; }
+    });
+
     it('cancels an actual unanswered Ask through its public operation owner without reopening a neighbor drain', async () => {
         const boundary = rebootProcessBoundary();
         const f = await setupReboot({ spawn: boundary.spawn });
@@ -493,6 +604,31 @@ describe('installed reboot public Action admission', () => {
             expect(boundary.passwords).toEqual([]);
             expect(boundary.commands).toEqual([]);
             expect(f.elevationProcesses()).toBe(1);
+        } finally { await f.close(); await invocation; }
+    });
+
+    it('reports the missing Home acknowledgement without dispatching an automatic reboot', async () => {
+        const boundary = rebootProcessBoundary();
+        const f = await setupReboot({ spawn: boundary.spawn });
+        const admission = f.context.machineAdmission!;
+        const homeReport = vi.fn<NonNullable<Parameters<typeof f.client.executeMachineRebootAction>[0]['automaticRestart']>>(async () => false);
+        const invocation = f.client.executeMachineRebootAction({
+            input: { serverId: configuration.activeServerId, machineId: 'machine', expectedInstallationId: admission.installationId },
+            signal: f.context.signal,
+            context: { surface: 'rpc', actionRequestId: 'automatic-restart', signal: f.context.signal,
+                serverId: configuration.activeServerId, machineAdmission: admission,
+                verifyMachineAdmissionCurrent: f.context.verifyMachineAdmissionCurrent },
+            automaticRestart: homeReport,
+        });
+        try {
+            const question = await Promise.race([f.prompt.promise, invocation.then(result => { throw new Error(`Reboot returned before Ask: ${JSON.stringify(result)}`); })]);
+            expect(await answerReboot(f, question)).toMatchObject({ ok: true });
+            expect(await invocation).toMatchObject({ ok: false, errorCode: 'required_fact_unavailable',
+                failureCause: { phase: 'reboot.confirm_dispatch' } });
+            expect(homeReport).toHaveBeenNthCalledWith(1, { phase: 'dispatch', operationId: expect.any(String), bootedAt: expect.any(Number) });
+            expect(homeReport).toHaveBeenNthCalledWith(2, { phase: 'cancel', operationId: homeReport.mock.calls[0]?.[0].operationId });
+            expect(boundary.commands).toEqual([]);
+            expect(f.drain.isQuiescing()).toBe(false);
         } finally { await f.close(); await invocation; }
     });
 

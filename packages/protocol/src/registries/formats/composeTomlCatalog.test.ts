@@ -111,6 +111,28 @@ describe('Compose and TOML catalog through the registered owner', () => {
       variables: expect.arrayContaining([expect.objectContaining({ key: 'PUBLIC', default: 'value=with=equals' })]),
     } } } });
   });
+  it.each([
+    ['${TOKEN}', '${password}'], ['$TOKEN', '${password}'], ['${TOKEN:?required}', '${password:?required}'],
+    ['${TOKEN:-unused}', '${password:-unused}'], ['${OVERRIDE:-$TOKEN}', '${OVERRIDE:-${password}}'],
+  ])('gives %s the generated secret that the template binds to its name', async (token, bound) => {
+    const { host } = harness('[variables]\npassword = "${password:64}"\n[config]\nenv = ["TOKEN=${password}"]\nmounts = []\n',
+      `services:\n  web:\n    image: example/app:1\n    environment:\n      TOKEN: "${token}"\n      LITERAL: "$$TOKEN"\n`);
+    const result = await host.fetchRequest({ op: 'read', kind: 'app', sourceId: 'toml-catalog', itemId: 'example', version: commit });
+    if (result.op !== 'read' || result.item.payload.kind !== 'app' || result.item.payload.state !== 'ready') throw new Error(JSON.stringify(result));
+    const { app } = result.item.payload;
+    expect(app.variables.map(({ key }) => key).filter(key => key !== 'OVERRIDE')).toEqual(['password']);
+    expect(app.generatedSecrets).toMatchObject([{ key: 'password' }]);
+    expect(parse(app.compose.document).services.web.environment).toEqual({ TOKEN: bound, LITERAL: '$$TOKEN' });
+  });
+  it('leaves the address open for an app that never reads its own name', async () => {
+    const { host } = harness('[variables]\nmain_domain = "${domain}"\n[config]\nenv = []\nmounts = []\n[[config.domains]]\nserviceName = "web"\nport = 80\nhost = "${main_domain}"\n',
+      'services:\n  web:\n    image: nginx:alpine\n');
+    const result = await host.fetchRequest({ op: 'read', kind: 'app', sourceId: 'toml-catalog', itemId: 'example', version: commit });
+    expect(result).toMatchObject({ op: 'read', item: { payload: { state: 'ready', app: {
+      domains: [{ key: 'main_domain', service: 'web', containerPort: 80, required: false }],
+      variables: [{ key: 'main_domain', required: false }],
+    } } } });
+  });
   it('lists metadata only and maps the exact selected pair, shared variables, domains and contained public files', async () => {
     const { calls, host } = harness();
     expect(await host.fetchRequest({ op: 'list', kind: 'app', sourceId: 'toml-catalog' })).toMatchObject({ op: 'list', page: { total: 1, items: [{ itemId: 'example' }] } });

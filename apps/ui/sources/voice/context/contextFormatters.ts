@@ -1,5 +1,5 @@
 import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
-import { buildAgentRequestSemanticSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, type AgentRequestQuestionSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { Session } from "@/sync/domains/state/storageTypes";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
@@ -9,7 +9,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { resolveSessionListPreferredSessionMetadataFromState } from '@/sync/domains/session/listing/sessionListLookupState';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { trimIdent } from "@/utils/strings/trimIdent";
+import { trimIdent } from "@happier-dev/protocol/strings/trimIdent";
 import { formatVoiceToolDescription, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { resolveVoiceSessionLabel } from "@/voice/context/resolveVoiceSessionLabel";
 import { resolveVoiceToolResultHumanSummary } from "@/voice/context/resolveVoiceToolResultHumanSummary";
@@ -52,16 +52,12 @@ function maybeRedactVoiceString(value: string, shareFilePaths: boolean): string 
     return shareFilePaths ? value : redactVoicePathLikeString(value);
 }
 
+export const ANSWER_USER_ACTION_IN_APP = 'Please answer that question in the App.';
+
 function collectUserActionSummary(
-    toolName: string,
-    toolArgs: unknown,
+    questions: readonly AgentRequestQuestionSummary[],
     prefs: Readonly<{ voiceShareFilePaths: boolean }>,
 ): string | null {
-    const questions = buildAgentRequestSemanticSummary({
-        kind: 'user_action',
-        toolName,
-        toolInput: toolArgs,
-    }).questions;
     if (questions.length === 0) return null;
 
     const lines: string[] = [];
@@ -70,16 +66,16 @@ function collectUserActionSummary(
             ? maybeRedactVoiceString(questionSummary.header, prefs.voiceShareFilePaths)
             : null;
         const question = maybeRedactVoiceString(questionSummary.question, prefs.voiceShareFilePaths);
-        const options = questionSummary.choices.map((choice) => {
-            const label = maybeRedactVoiceString(choice.label, prefs.voiceShareFilePaths);
-            const description = choice.description
-                ? maybeRedactVoiceString(choice.description, prefs.voiceShareFilePaths)
-                : '';
-            return description ? `${label} — ${description}` : label;
-        });
+        const options = questionSummary.choices.map((choice) =>
+            [choice.label, choice.description, choice.pictureDescription]
+                .filter((value): value is string => Boolean(value))
+                .map(value => maybeRedactVoiceString(value, prefs.voiceShareFilePaths)).join(' — '));
 
         if (header) lines.push(`<question_header index="${index + 1}">${header}</question_header>`);
         if (question) lines.push(`<question_text index="${index + 1}">${question}</question_text>`);
+        for (const description of [questionSummary.pictureDescription, questionSummary.pageDescription]) {
+            if (description) lines.push(`<question_visual_description index="${index + 1}">${maybeRedactVoiceString(description, prefs.voiceShareFilePaths)}</question_visual_description>`);
+        }
         if (options.length > 0) {
             lines.push(`<question_options index="${index + 1}">${options.join(' | ')}</question_options>`);
         }
@@ -222,20 +218,21 @@ export function summarizeAgentRequestForVoiceHuman(
             ? `${announcement} ${t('voice.readiness.permissionLongCommand')}` : announcement;
     }
 
-    const summary = collectUserActionSummary(toolName, toolArgs, resolved);
-    if (summary) {
-        const firstQuestion = summary
-            .split('\n')
-            .find((line) => line.startsWith('<question_text '))
-            ?.replace(/^<question_text[^>]*>/, '')
-            ?.replace(/<\/question_text>$/, '')
-            ?.trim();
-        if (firstQuestion) {
-            return t('voice.readiness.userActionAnnouncement', { question: firstQuestion });
-        }
+    const questions = buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions;
+    if (hasSecretAgentRequestQuestion(questions)) return t('voice.readiness.userActionPrivate');
+    if (questions.length > 0) {
+        const spokenSentence = (text: string) => {
+            const shared = maybeRedactVoiceString(text, resolved.voiceShareFilePaths);
+            return /[.?!…]$/u.test(shared) ? shared : `${shared}.`;
+        };
+        const prompt = questions.map(({ question, pictureDescription, pageDescription, choices }) => [
+            question, pictureDescription, pageDescription,
+            ...choices.flatMap(choice => [choice.label, choice.pictureDescription]),
+        ].filter((text): text is string => text !== undefined).map(spokenSentence).join(' ')).join(' ');
+        return t('voice.readiness.userActionAnnouncement', { question: prompt });
     }
 
-  return t('voice.readiness.userActionFallback');
+    return t('voice.readiness.userActionFallback');
 }
 
 export function summarizeAssistantMessagesForVoiceHuman(
@@ -337,6 +334,17 @@ export function formatPermissionRequest(
     `);
 }
 
+/** The question alone, for going through the Inbox by Voice; nothing when the person keeps such requests out of Voice. */
+export function formatVoiceQuestionForReview(
+    toolName: string,
+    toolArgs: unknown,
+    prefs: VoiceContextFormatterPrefs,
+): string | null {
+    if (!prefs.voiceSharePermissionRequests) return null;
+    const { questions } = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName, toolInput: toolArgs });
+    return collectUserActionSummary(questions, resolvePrefs(prefs));
+}
+
 /**
  * Format a structured user-action request (for example AskUserQuestion) for natural language voice context.
  */
@@ -346,9 +354,15 @@ export function formatUserActionRequest(
     toolName: string,
     toolArgs: any,
     prefs?: VoiceContextFormatterPrefs,
+    presentation: 'ask' | 'answer_current_turn' = 'ask',
 ): string {
     const resolved = resolvePrefs(prefs);
-    const summary = collectUserActionSummary(toolName, toolArgs, resolved);
+    const questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName, toolInput: toolArgs }).questions;
+    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
+    if (hasSecretAgentRequestQuestion(questions)) {
+        return `A question is waiting in ${sessionReference}. Tell the person: "${ANSWER_USER_ACTION_IN_APP}"`;
+    }
+    const summary = collectUserActionSummary(questions, resolved);
     const argsObj = resolved.voiceShareToolArgs
         ? (resolved.voiceShareFilePaths ? (toolArgs ?? null) : redactVoicePathLikeData(toolArgs ?? null))
         : null;
@@ -357,18 +371,25 @@ export function formatUserActionRequest(
     const redactedActionGuidance = !summary && !args
         ? 'Review the request and approve, reject, or request changes based on the user intent.'
         : '';
-    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
+    const instructions = presentation === 'answer_current_turn'
+        ? 'An explicit instruction to tell or ask a named Session takes priority over this pending question. '
+            + 'A standalone question for Voice gets a spoken answer. '
+            + 'To answer this request, call answerUserActionRequest with the exact session_id and request_id below. '
+            + 'A plain yes or no can select a listed Yes or No label, and “the recommended one” can select a label marked Recommended. '
+            + 'In values, copy only the exact offered label before any “—” description. For an answer outside the choices, put the words you heard in freeText. '
+            + 'Never send an answer as a new message.'
+        : 'Interrupt your previous plan and present this request to the human now. Do not call other tools or send new coding-session work until the human answers. Ask the human for the missing input. Reply with answerUserActionRequest, never with a new message.';
     return trimIdent(`
         Coding assistant needs user input to continue in ${sessionReference}:
+        ${presentation === 'answer_current_turn' && typeof sessionId !== 'string' ? `<session_id>${sessionId.sessionId}</session_id>` : ''}
         <request_id>${requestId}</request_id>
         <request_kind>user_action</request_kind>
         ${sharedToolName ? `<tool_name>${sharedToolName}</tool_name>` : '<tool_name_redacted>true</tool_name_redacted>'}
         ${summary ? summary : ''}
         ${args ? `<request_payload>${args}</request_payload>` : '<request_payload_redacted>true</request_payload_redacted>'}
         ${redactedActionGuidance}
-        Interrupt your previous plan and present this request to the human now.
-        Do not call other tools or send new coding-session work until the human answers.
-        Ask the human for the missing input. Reply with answerUserActionRequest using structured question/values entries for this user_action request.
+        ${instructions}
+        Use the exact question and option labels in structured question/values entries. If the question has no options, use an empty values array and put the person's answer in freeText.
     `);
 }
 
@@ -475,14 +496,13 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
             break;
         }
     }
-    const startIndex = Math.max(0, sorted.length - resolved.voiceRecentMessagesCount);
     const formatted: string[] = [];
-    for (let index = startIndex; index < sorted.length; index += 1) {
+    for (let index = sorted.length - 1; index >= 0 && formatted.length < resolved.voiceRecentMessagesCount; index -= 1) {
         const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved, sessionRestart);
         if (line) formatted.push(line);
     }
     if (formatted.length === 0) return null;
-    return `Recent messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
+    return `Recent messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.reverse().join('\n\n')}`;
 }
 
 //
@@ -586,7 +606,7 @@ export function formatReadyAnswer(
     prefs?: VoiceContextFormatterPrefs,
 ): string {
     const sessionReference = formatSessionReference(sessionId, resolvePrefs(prefs));
-    return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(answer)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. It says nothing about any other request.`;
+    return `Coding assistant finished working in ${sessionReference}. Its latest answer: ${JSON.stringify(answer)}\nTell the human now what it answered, and nothing it doesn't say. If it leaves their question open, say so. This update only reports the assistant’s work. Carry out any next action the person already asked you to take.`;
 }
 
 export function formatReadyEvent(
@@ -600,5 +620,5 @@ export function formatReadyEvent(
         : null;
     if (summary) return formatReadyAnswer(sessionId, summary, resolved);
     const sessionReference = formatSessionReference(sessionId, resolved);
-    return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. It says nothing about any other request.`;
+    return `Coding assistant finished working in ${sessionReference}. You don't have its answer.\nTell the human now that it finished and that the answer is in the Session. Don't say or guess what it answered. This update only reports the assistant’s work. Carry out any next action the person already asked you to take.`;
 }

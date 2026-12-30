@@ -36,6 +36,10 @@ const LEGEND_LIST_WEB_CELL_STYLE: React.CSSProperties = {
     display: 'contents',
 };
 
+// Legend hides a scrollbar with `::-webkit-scrollbar` rules, which a browser ignores once the page sets
+// `scrollbar-width` (theme.css does, for every element).
+const LEGEND_LIST_WEB_NO_SCROLLBAR_STYLE = { scrollbarWidth: 'none' } as ViewStyle;
+
 // RN-web's public StyleSheet is also its DOM resolver; React Native's type
 // declaration omits that web-only call signature. Flatten first so registered
 // styles resolve to inline CSS rather than classes Legend cannot attach here.
@@ -111,6 +115,8 @@ function LegendListBackendInner<T>(
             ? resolveLegendWebContentStyle(flattenWebStyle(contentContainerStyle) ?? {})
             : contentContainerStyle
     ), [contentContainerStyle]);
+    const hidesScrollbar = (legendShared.horizontal ? legendShared.showsHorizontalScrollIndicator
+        : legendShared.showsVerticalScrollIndicator) === false;
     const platformIdentityAndKeyboardProps = Platform.OS === 'web'
         ? {
             'data-testid': testID,
@@ -255,6 +261,10 @@ function LegendListBackendInner<T>(
     // supersets of our neutral contract, mapped in one place here.
     const legendProps = {
         ...legendShared,
+        ...(virtualization.maintainScrollAtEnd ? {
+            maintainScrollAtEnd: { animated: false, isMaintainingScrollAtEnd: virtualization.maintainScrollAtEnd },
+            maintainScrollAtEndThreshold: 0,
+        } : {}),
         ...(webInitialOffset === undefined ? {} : {
             initialScrollOffset: undefined,
             onLoad: () => {
@@ -272,7 +282,7 @@ function LegendListBackendInner<T>(
         contentContainerStyle: legendContentContainerStyle,
         // Legend's web scroll view takes one level of style; a caller's own array must not reach the DOM nested.
         style: Platform.OS === 'web'
-            ? flattenWebStyle([LEGEND_LIST_WEB_FILL_STYLE, style])
+            ? flattenWebStyle([LEGEND_LIST_WEB_FILL_STYLE, style, hidesScrollbar && LEGEND_LIST_WEB_NO_SCROLLBAR_STYLE])
             : style,
         estimatedItemSize: virtualization.estimatedItemSize,
         drawDistance: virtualization.drawDistance,

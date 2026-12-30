@@ -14,7 +14,7 @@ import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema, QualifiedCon
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupIncarnationV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue, parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
@@ -73,6 +73,7 @@ import {
 } from "../providerAccountUsage/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { projectGroupPolicyForFeature } from './groupPolicyProjection';
+import { projectConnectedAccountCredentialDeleteResponse } from '../credentials/credentialDeleteResponse';
 import { projectQualifiedProviderAccountUsageHistoryPage, streamQualifiedProviderAccountUsageHistory } from './usageHistoryStream';
 
 const StructuredServiceQuerySchema = z.strictObject({
@@ -135,6 +136,7 @@ const GroupConflictResponseSchema = z.strictObject({
         "connect_group_runtime_state_revision_conflict",
         "connect_group_member_already_exists",
         "connect_group_member_not_found",
+        "connect_group_member_account_required",
         "connect_group_active_profile_not_member",
         "connect_group_source_revision_conflict",
         "connect_group_profile_runtime_cooldown",
@@ -143,20 +145,6 @@ const GroupConflictResponseSchema = z.strictObject({
     generation: z.optional(z.number().check(z.int(), z.nonnegative())),
     resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 });
-
-function parseOptionalCanonicalInteger(
-    value: string | undefined,
-): number | undefined {
-    if (value === undefined) return undefined;
-    if (!/^(0|[1-9]\d*)$/.test(value)) {
-        throw new Error("Expected canonical non-negative integer");
-    }
-    const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) {
-        throw new Error("Expected safe integer");
-    }
-    return parsed;
-}
 
 function parseOptionalQualifiedGroupIncarnation(
     value: string | undefined,
@@ -263,6 +251,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 }),
                 403: PresentUserRequiredResponseSchema,
                 409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -284,6 +273,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             ...write,
             ...(savedSecretResourceUpdates ? { savedSecretResourceUpdates: savedSecretResourceUpdates.filter(update => update !== null) } : {}),
         });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (result.status === 'account_scoped_write_policy_changed') {
             return reply.code(409).send({ error: result.status, currentness: result.currentness });
         }
@@ -425,6 +417,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     error: z.literal("connect_credential_not_found"),
                 }),
                 409: QualifiedConnectedAccountCredentialErrorV4Schema,
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -440,6 +433,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     request.body.replacementContentEnvelope,
                 ...(request.body.scopeChange ? { scopeChange: request.body.scopeChange } : {}),
             });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"
@@ -566,7 +562,6 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 error: "connect_credential_referenced_by_group",
             });
         }
-        if (result.status === "managed_resources_review_required") return reply.code(409).send({ error: result.status, resources: [...result.resources] });
         if (result.status === "ready") return reply.send({ status: "ready" });
         if (result.status === "superseded") {
             return reply.code(409).send({
@@ -576,7 +571,8 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 configurationRevision: result.configurationRevision,
             });
         }
-        return reply.send({ success: true });
+        const response = projectConnectedAccountCredentialDeleteResponse(result);
+        return response.statusCode === 200 ? reply.code(200).send(response.body) : reply.code(409).send(response.body);
     });
 
     app.post("/v4/connect/qualified/credential/refresh-lease", {
@@ -811,7 +807,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 QualifiedConnectedAccountGroupRefSchema,
                 request.query.group,
             );
-            expectedRuntimeStateRevision = parseOptionalCanonicalInteger(
+            expectedRuntimeStateRevision = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedRuntimeStateRevision,
             );
         } catch {
@@ -931,10 +927,10 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 QualifiedConnectedAccountGroupRefSchema,
                 request.query.group,
             );
-            expectedRuntimeStateRevision = parseOptionalCanonicalInteger(
+            expectedRuntimeStateRevision = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedRuntimeStateRevision,
             );
-            expectedGeneration = parseOptionalCanonicalInteger(
+            expectedGeneration = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedGeneration,
             );
             if (expectedGeneration === undefined) {
@@ -1058,6 +1054,11 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         if (result.status === "already_exists") {
             return reply.code(409).send({
                 error: "connect_group_member_already_exists",
+            });
+        }
+        if (result.status === "member_account_required") {
+            return reply.code(409).send({
+                error: "connect_group_member_account_required",
             });
         }
         if (result.status === "member_not_found") {
@@ -1338,7 +1339,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             expectedCredentialRevision,
             expectedConfigurationRevision,
             metadata,
-            refreshRequestedAt: _refreshRequestedAt,
+            refreshRequestedAt,
             ...write
         } = request.body;
         if (
@@ -1361,6 +1362,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     status: write.status,
                     fetchedAt: write.fetchedAt,
                     staleAfterMs: write.staleAfterMs,
+                    addressedRefreshRequestedAt: refreshRequestedAt,
                     ...(write.snapshot
                         ? { snapshot: write.snapshot }
                         : {}),

@@ -1,9 +1,10 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionNewSessionSeedOutcome } from '@happier-dev/protocol/plugins/ui';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { admitProjectAuthoringOrigin } from '@/components/projects/detail/projectRouteState';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
-import type { NewSessionTeamModelSeed } from './newSessionDraftSeed';
+import type { NewSessionDraftBotTemplateV1, NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
 type SeedAndOpenNewSessionInput = Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0];
 export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId'> & Readonly<{
@@ -11,6 +12,8 @@ export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'cre
     navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
     isCurrent?: () => boolean;
+    /** The template release this Bot draft is made from; its Send makes the Bot from it. */
+    botTemplate?: NewSessionDraftBotTemplateV1;
     /** The draft is the source Session going on: to the person it is the same Session. */
     continuation?: Readonly<{ waiting?: NonNullable<NewSessionDraft['continuedSession']>['waiting'] }>;
 }>;
@@ -48,11 +51,17 @@ export async function navigateToNewSessionSeedPage(input: NewSessionSeedNavigati
     }
 }
 
+type OpenedSeed = Extract<SessionNewSessionSeedOutcome, { kind: 'opened' }>;
+type OrdinaryNewSessionSeedOutcome = Exclude<SessionNewSessionSeedOutcome, OpenedSeed>
+    | (OpenedSeed & Readonly<{ attachmentSaveFailure?: Readonly<{ errorCode: string }> }>);
+
 /** Page-host navigation adapter shared by semantic Host API and authoring Actions. */
 export async function openOrdinaryNewSessionSeed(params: Readonly<{
     seed: unknown;
     configurationDraft?: NewSessionDraft;
     teamModelSeed?: NewSessionTeamModelSeed;
+    /** A host-owned identity for an existing draft or a fresh seed. */
+    reuseDraftId?: string;
     presentation?: SessionAuthoringPresentation;
     afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
@@ -65,7 +74,8 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked; a docked New Session seats in the pane that holds it. */
     origin?: unknown;
-}>): Promise<SessionNewSessionSeedOutcome> {
+    pageOwned?: true;
+}>): Promise<OrdinaryNewSessionSeedOutcome> {
     try {
         const [{ seedAndOpenNewSession }, { router }, { interceptNewSessionEntry }] = await Promise.all([
             import('./newSessionSeedComposer'),
@@ -74,7 +84,9 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
         ]);
         const outcome = seedAndOpenNewSession({
             seed: params.seed,
+            ...(params.reuseDraftId === undefined ? {} : { reuseDraftId: params.reuseDraftId }),
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
+            ...(params.presentation?.botTemplate ? { botTemplate: params.presentation.botTemplate } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),
             ...(params.media ? { media: params.media } : {}),
@@ -91,16 +103,22 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
                     return;
                 }
                 const href = buildNewSessionSeedRoute({ dataId, draftId, worktree, spawnServerId, machineId, directory }, params.scope, params.afterSend);
-                if (!interceptNewSessionEntry(href, params.origin)) router.push(href);
+                if (!interceptNewSessionEntry(href, params.origin, params.pageOwned)) router.push(href);
             },
         });
         if (outcome.kind === 'opened' && params.media) {
-            const [{ flushAttachmentDraftsForKey }, { newSessionAttachmentDraftKey }, { resolveNewSessionDraftAttachmentFlowId }] = await Promise.all([
-                import('@/components/sessions/attachments/attachmentDraftMemoryStore'),
-                import('./attachments/newSessionAttachmentDraftStore'),
-                import('./attachments/newSessionDraftAttachmentFlowId'),
-            ]);
-            await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(outcome.draftId), params.scope));
+            try {
+                const [{ flushAttachmentDraftsForKey }, { newSessionAttachmentDraftKey }, { resolveNewSessionDraftAttachmentFlowId }] = await Promise.all([
+                    import('@/components/sessions/attachments/attachmentDraftMemoryStore'),
+                    import('./attachments/newSessionAttachmentDraftStore'),
+                    import('./attachments/newSessionDraftAttachmentFlowId'),
+                ]);
+                await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(outcome.draftId), params.scope));
+            } catch (error) {
+                return { ...outcome, attachmentSaveFailure: {
+                    errorCode: readActionErrorCodeV1(error) ?? 'operation_unavailable',
+                } };
+            }
         }
         return outcome;
     } catch {

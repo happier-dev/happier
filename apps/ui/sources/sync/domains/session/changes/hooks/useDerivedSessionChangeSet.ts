@@ -81,7 +81,7 @@ export function useDerivedSessionChangeSet(
     const session = useSessionSelector(sessionId, undefined, useShallow(row => row && ({
         serverId: row.serverId,
         latestTurnId: row.latestTurnId,
-        turns: row.sessionTurns?.turns,
+        sessionTurns: row.sessionTurns,
         metadata: readSessionOwnerMetadataView(row),
     })));
     // Change sets read tool and user rows only; streamed agent text never changes them.
@@ -108,13 +108,13 @@ export function useDerivedSessionChangeSet(
 
     const turnChangeSets = React.useMemo(() => {
         if (presentedTurnOnly && !evidenceTurnId) return [];
-        return deriveTurnChangeSetsFromMessages(messages, evidenceTurnId);
-    }, [messages, evidenceTurnId, presentedTurnOnly]);
+        return deriveTurnChangeSetsFromMessages(messages, evidenceTurnId, exactSession?.sessionTurns);
+    }, [messages, evidenceTurnId, presentedTurnOnly, exactSession?.sessionTurns]);
 
     const turnRequestersById = React.useMemo(() => {
         if (presentedTurnOnly) return EMPTY_TURN_REQUESTERS;
-        return deriveTurnRequesters(exactSession?.turns ?? [], messages);
-    }, [exactSession?.turns, messages, presentedTurnOnly]);
+        return deriveTurnRequesters(exactSession?.sessionTurns?.turns ?? [], messages);
+    }, [exactSession?.sessionTurns?.turns, messages, presentedTurnOnly]);
 
     const latestTurnChangeSet = React.useMemo(() => {
         if (presentedTurnId) return turnChangeSets.find((turn) => turn.turnId === presentedTurnId) ?? null;

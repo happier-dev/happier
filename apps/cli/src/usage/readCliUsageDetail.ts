@@ -3,14 +3,15 @@ import { createExternalActionHeaderRefusalError } from '@/api/externalActionHead
 import type { Readable } from 'node:stream';
 import { MetadataSchema, AgentStateSchema } from '@happier-dev/session-core/state';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createUsageHistoryEvidenceAdmission, parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, type UsageHistoryEvidenceRead } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { createUsageHistoryEvidenceAdmission, openCurrentUsageHistoryRecords, openUsageHistorySummaries, parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, type UsageHistoryEvidenceRead } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { projectSessionUsageWorkEvidence, projectUsageQueryWorkEvidence, readUsageAccountingSessionMembership, selectUsageQueryWorkEvidenceSessionIds, usageQueryNeedsSessionCandidates, hasUsageActivitySessionPopulation,
     type OpenedUsageMessage, type OpenedUsageSession } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
+import { getUsageSessionFactKinds } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { USAGE_SESSION_EVIDENCE_PATH, USAGE_SESSION_EVIDENCE_STREAM_ACCEPT, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
     type UsageSessionEvidenceRequest, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { collectUsageWorkSources, resolveUsageWorkSessionTarget } from '@happier-dev/protocol/usage/usageWorkSources';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -25,7 +26,7 @@ import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/ac
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
-import { resolveCredentialSessionContentCrypto, tryDecryptSessionOwnerMetadataView, openSessionMessageContent, SessionStoredContentError } from '@/session/transport/encryption/sessionEncryptionContext';
+import { resolveCredentialSessionContentCrypto, tryDecryptSessionOwnerMetadataView, openSessionMessageContent, openSessionStoredContent, SessionStoredContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionStateReaders';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -130,16 +131,19 @@ export async function readCliUsageDetail(input: Readonly<{
                 : { errorCode: code ?? (httpStatus === undefined ? classifyServerEndpointError(error).kind
                     : readUsageHistoryHttpFailure(httpStatus).errorCode), httpStatus };
         };
-        try {
+        const invalid = () => createHttpStatusError(502, 'Invalid Usage Session evidence', 'invalid_response');
+        const kinds = getUsageSessionFactKinds({ includeCoach: evidenceQueries.some(query => query.includeCoach) });
+        const readEvidence = async (requests: UsageSessionEvidenceRequest['requests'], compact = false,
+            consume?: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>): Promise<UsageHistoryEvidenceRead> => {
             input.signal?.throwIfAborted();
-            const request = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
-                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...demand }) => demand) });
+            const request = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs, requests,
+                ...(compact ? { readWorkFacts: true, workFactKinds: kinds } : {}) });
             const body = adoptParsedNativeJsonValueForTransport(request);
             const headers = input.resolveHeaders({ method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body });
             if (!headers) throw createExternalActionHeaderRefusalError();
             const response = await axios.post<Readable>(`${input.serverHttpBaseUrl}${USAGE_SESSION_EVIDENCE_PATH}`, body, {
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
-                    'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+                    'Content-Type': 'application/json', Accept: compact ? USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson' },
                 ...(input.signal ? { signal: input.signal } : {}), timeout: configuration.sessionControlHttpTimeoutMs,
                 validateStatus: () => true, responseType: 'stream',
             });
@@ -159,25 +163,100 @@ export async function readCliUsageDetail(input: Readonly<{
                     const error = createHttpStatusError(response.status, 'Usage Session evidence unavailable', errorCode);
                     throw updateRequired ? Object.assign(error, { details: updateRequired }) : error;
                 }
-                const invalid = () => createHttpStatusError(502, 'Invalid Usage Session evidence', 'invalid_response');
                 const admission = createUsageHistoryEvidenceAdmission(request, invalid);
                 const ndjson = String(response.headers['content-type'] ?? '').toLowerCase().includes('application/x-ndjson');
                 if (ndjson) {
                     const streamed: UsageSessionEvidenceResponse = { requests: [], results: [] };
                     const interruption = await readCliUsageEvidenceStream({ body: response.data, admission, invalid, signal: input.signal,
                         onRequests: requests => { admission.selection(requests); streamed.requests = requests; },
-                        consume: row => { streamed.results.push(row); } });
+                        consume: consume ?? (row => { streamed.results.push(row); }) });
                     value = { ...streamed, interruption };
                 } else {
                     let json = '';
                     for await (const chunk of response.data.setEncoding('utf8')) json += chunk;
                     value = UsageSessionEvidenceResponseSchema.parse(JSON.parse(json));
                     admission.selection(value.requests);
-                    for (const row of value.results) admission.row(row);
+                    for (const row of value.results) {
+                        admission.row(row);
+                        await consume?.(row);
+                    }
                     admission.finish();
                 }
                 input.signal?.throwIfAborted();
             } finally { response.data.destroy(); }
+            return value;
+        };
+        try {
+            const demands = plans.map(({ evidence: _evidence, queryKey: _queryKey, ...demand }) => demand);
+            // The compact response is one projection per Session. Keep the ordinary batch for
+            // mixed summary/transcript demands, where summary consumers expect transcript-free facts.
+            const compact = plans.every(plan => plan.evidence && plan.query.includeTranscriptEvidence);
+            let value: UsageHistoryEvidenceRead;
+            if (compact) {
+                type OpenedRow = { detail: Detail } | { raw: UsageSessionEvidenceResponse['results'][number] };
+                let selected: UsageSessionEvidenceResponse['requests'] = [];
+                const opened = await openUsageHistorySummaries<OpenedRow>({
+                    read: async (consume, fallbackIds) => {
+                        if (!fallbackIds) {
+                            const result = await readEvidence(demands, true, consume);
+                            selected = result.requests;
+                            return result;
+                        }
+                        const missing = new Set(fallbackIds);
+                        const fallback = selected.flatMap(({ sessionIds }, index) => {
+                            const ids = sessionIds.filter(id => missing.has(id));
+                            return ids.length ? [{ query: demands[index]!.query, sessionIds: ids }] : [];
+                        });
+                        try { return await readEvidence(fallback, false, consume); }
+                        catch (error) {
+                            input.signal?.throwIfAborted();
+                            return { requests: [], results: [], interruption: { sessionIds: [...fallbackIds], error } };
+                        }
+                    },
+                    openCompact: async row => {
+                        const compact = row.workFacts!;
+                        const identity = compact.session;
+                        if (!identity.access.capabilities.readTranscript) throw createHttpStatusError(403, 'Usage Session transcript refused', 'forbidden');
+                        let crypto: NonNullable<ReturnType<typeof resolveCredentialSessionContentCrypto>['crypto']> | undefined;
+                        const records = await openCurrentUsageHistoryRecords(compact, kinds, async content => {
+                            if (!crypto) {
+                                const resolved = resolveCredentialSessionContentCrypto(input.credentials,
+                                    { ...identity, effectiveAccess: identity.access }, input.recipientEnvelopeReadiness);
+                                if (!resolved.crypto) throw createHttpStatusError(403, 'Usage Session content unavailable', resolved.errorCode);
+                                crypto = resolved.crypto;
+                            }
+                            try { return openSessionStoredContent({ ...crypto, content }); }
+                            catch (error) {
+                                if (error instanceof SessionStoredContentError) throw createHttpStatusError(403, 'Usage Session content unavailable', error.code);
+                                throw error;
+                            }
+                        }, invalid);
+                        const work = records?.find(record => record.kind === 'work');
+                        const coach = records?.find(record => record.kind === 'coach');
+                        if (!work?.session || kinds.includes('coach') && !coach || row.turns && row.turns.status !== 200) return null;
+                        const { ownerMetadata, agentTarget, ...context } = work.session;
+                        const session: OpenedUsageSession = { ...context, id: identity.id, seq: identity.seq, active: identity.active,
+                            createdAt: identity.createdAt, metadataVersion: identity.metadataVersion, agentStateVersion: identity.agentStateVersion,
+                            agentState: null, sessionTurns: row.turns?.status === 200 ? row.turns.body : undefined,
+                            usageWorkFactsV1: coach?.evidence ? { ...work, evidence: { ...work.evidence, coach: coach.evidence } } : work };
+                        return { detail: { session, evidence: projectSessionUsageWorkEvidence(session), messagesComplete: true,
+                            remedySession: { id: identity.id, serverId: input.serverId, active: identity.active,
+                                access: identity.access, ownerMetadata: ownerMetadata ?? null, agentTarget: agentTarget ?? null },
+                            workTarget: resolveUsageWorkSessionTarget(ownerMetadata ?? null),
+                            canReadWork: identity.viewerRole === 'owner' || identity.access.capabilities.submitAgentInput === true } };
+                    },
+                    openDetail: async row => ({ raw: row }),
+                });
+                value = { requests: opened.body.requests, results: [] };
+                for (const [id, row] of opened.inputs) {
+                    if ('error' in row) {
+                        const failure = readFailure(row.error);
+                        activityFailures.set(id, failure);
+                        workTargetFailures.set(id, failure);
+                    } else if ('detail' in row.value) sessions.set(id, row.value.detail);
+                    else value.results.push(row.value.raw);
+                }
+            } else value = await readEvidence(demands);
             value.requests.forEach((selection, index) => {
                 const plan = plans[index]!;
                 if (plan.evidence) {

@@ -12,6 +12,7 @@ import { usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi'
 import { bindGithubCiMountedViewV1 } from '../../actions/mounted.js';
 import type { GithubCheckActionsTargetV1 } from '../../triage/checks.js';
 import { useGithubCiBindingV1 } from '../actions/useGithubCiBinding.js';
+import { openGithubCiJob } from '../actions/openGithubCiJob.js';
 
 /**
  * The PR Checks drill-down (lab a8): a check that GitHub Actions ran opens its run in place, with Back to the
@@ -60,7 +61,7 @@ export function GithubChecksRunDrilldown({
       view={view}
       back={{ label: checksLabel, onPress: onBack }}
       selectedJobId={state?.job?.jobId ?? null}
-      onOpenJob={job => { void view?.invoke({ mountId: view.mountId, operation: { kind: 'selectJob', job } }); }}
+      onOpenJob={job => { void openGithubCiJob(view, job); }}
       onOpenSummary={() => view?.openSummary()}
     />
   );

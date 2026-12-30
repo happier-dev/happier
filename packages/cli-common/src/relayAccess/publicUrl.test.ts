@@ -103,7 +103,7 @@ describe('relayAccess publicUrl', () => {
             running: true, daemonReachable: true,
         });
         vi.mocked(runTailscaleFunnelStatus).mockResolvedValue(
-            'https://relay.example.test\n|-- / proxy http://127.0.0.1:3005',
+            'https://relay.example.test (Funnel on)\n|-- / proxy http://127.0.0.1:3005',
         );
 
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-access-'));

@@ -110,6 +110,9 @@ describe('buildMachineProcessesView', () => {
     expect(byKey(view.items, 'o:session:browser')).toMatchObject({ processCount: 4, memoryBytes: 190, cpuPercent: 4 });
     expect(buildMachineProcessesView({ answer, scope: 'happier', sort: { key: 'memory', direction: 'descending' }, query: 'playwright' })
       .items.some(item => item.key === 'p:browser')).toBe(true);
+    // Both match "chromium": the browser's 70 already include the helper's 60.
+    expect(buildMachineProcessesView({ answer, scope: 'happier', sort: { key: 'memory', direction: 'descending' }, query: 'chromium' })
+      .match).toMatchObject({ matched: 2, memoryBytes: 70, cpuPercent: 3 });
   });
   it('lists owners biggest first with their own totals, and nests what each started under it (the runner folds into its owner)', () => {
     const view = buildMachineProcessesView({
@@ -196,6 +199,22 @@ describe('buildMachineProcessesView', () => {
       matchCount: 1,
     });
     expect(view.leftBehind.count).toBe(0);
+    expect(view.match).toMatchObject({ matched: 1, cpuPercent: 0.5, memoryBytes: 480 * 1024 ** 2 });
+
+    const answer = createProcessesAnswer();
+    const session = answer.owners[0]!;
+    const ownerMatch = buildMachineProcessesView({
+      answer,
+      scope: 'happier',
+      sort: { key: 'memory', direction: 'descending' },
+      query: 'Refactor checkout',
+      ownerTitle: owner => owner === session ? 'Refactor checkout' : null,
+    });
+    expect(ownerMatch.match).toMatchObject({
+      matched: session.members.length,
+      cpuPercent: session.totals.cpuPercent,
+      memoryBytes: session.totals.memoryBytes,
+    });
     const dev = buildMachineProcessesView({
       answer: createProcessesAnswer(),
       scope: 'happier',

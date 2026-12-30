@@ -24,6 +24,7 @@ import type {
 import { bindGithubCiMountedViewV1 } from '../../../actions/mounted.js';
 import { GITHUB_PLUGIN_ID } from '../../../observations/githubProviderContracts.js';
 import { useGithubCiBindingV1 } from '../../actions/useGithubCiBinding.js';
+import { openGithubCiJob } from '../../actions/openGithubCiJob.js';
 import { GITHUB_ACTIONS_PAGE_ID_V1 } from '../surfaceIds.js';
 
 type Opened = Readonly<{
@@ -108,8 +109,11 @@ export function GithubSessionCiPanel({
   const opened: Opened | null = state?.selection ? { selection: state.selection, job: state.job } : null;
   const open = async (selection: ForgeCiSelectionV1, job?: ForgeCiJobRefV1) => {
     if (!view) return;
+    if (job) {
+      await openGithubCiJob(view, job, selection);
+      return;
+    }
     await view.invoke({ mountId: view.mountId, operation: { kind: 'selectAttempt', selection } });
-    if (job) await view.invoke({ mountId: view.mountId, operation: { kind: 'selectJob', job } });
   };
   const back = {
     label: t('plugins.github.ci.rail.back', 'CI'),
@@ -120,7 +124,7 @@ export function GithubSessionCiPanel({
     return (
       <ForgeCiRunDetailView ci={ci} selection={opened.selection} presentation="pane" back={back} view={view}
         selectedJobId={opened.job?.jobId ?? null}
-        onOpenJob={job => { void open(opened.selection, job); }}
+        onOpenJob={job => { void openGithubCiJob(view, job); }}
         onOpenSummary={() => view?.openSummary()} />
     );
   }

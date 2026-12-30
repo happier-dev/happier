@@ -66,9 +66,11 @@ export function usePluginDetailNavigation(input: Readonly<{
         item === pages[0] ? { ...item, allowedPlacements: undefined } : item), [items, pages]);
     const phoneDevice = useDeviceType() === 'phone';
     const cockpit = useSetting('mobileWorkspaceExperienceV1') === 'cockpit';
+    const phonePresented = navigation?.phonePresented !== false;
+    const cockpitChrome = phoneDevice && cockpit && phonePresented;
     const detail = usePresentedDetailNavigation({ pageKind, identity: input.identity, scope: input.scope,
         title: input.title, items, activeId: navigation?.value ?? '', phone: phoneDevice,
-        presented: input.live && input.presented && navigation !== null && (!phoneDevice || navigation.phonePresented !== false),
+        presented: input.live && input.presented && navigation !== null && (!phoneDevice || phonePresented),
         rootHosted: true, registerSide: false, selectPage: owner.select, ...(openedFrom ? { openedFrom } : {}),
         companion: { items: companions, activeId: null, close: () => {}, select: id => {
             const item = navigation?.items.find(item => item.value === id);
@@ -84,12 +86,14 @@ export function usePluginDetailNavigation(input: Readonly<{
     const projection = React.useMemo<PluginUiPageNavigationProjectionV1 | null>(() => navigation ? {
         pageKind: navigation.pageKind,
         items: navigation.items,
-        tabIds: (phoneDevice ? cockpit ? phone.pageTabs === 'top' ? phone.placements.pinned.filter(item => item.navigation.kind !== 'companion') : [] : pages : desktop.pinned).map(item => item.id),
+        tabIds: (cockpitChrome
+            ? (phone.pageTabs === 'top' ? phone.placements.pinned.filter(item => item.navigation.kind !== 'companion') : EMPTY_ITEMS)
+            : (phoneDevice ? pages : desktop.pinned)).map(item => item.id),
         overflowIds: phoneDevice ? [] : desktop.overflow.map(item => item.id),
-        presentation: phoneDevice && cockpit ? phone.pageTabs === 'top' ? 'top' : 'bottom' : 'local',
+        presentation: cockpitChrome ? phone.pageTabs : 'local',
         request: snapshot.request,
     } : null, [navigation?.pageKind.pluginId, navigation?.pageKind.localId, Boolean(navigation), snapshot.request,
-        phoneDevice, cockpit, phone.placements, phone.pageTabs, pages, desktop.pinned, desktop.overflow]);
+        phoneDevice, cockpitChrome, phone.placements, phone.pageTabs, pages, desktop.pinned, desktop.overflow]);
     const model = React.useMemo<PluginDetailNavigationModel | null>(() => navigation ? detail.model : null,
         [Boolean(navigation), detail.model]);
     return { owner, projection, model, readColumn: detail.readColumn };

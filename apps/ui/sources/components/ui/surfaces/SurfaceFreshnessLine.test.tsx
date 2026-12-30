@@ -8,9 +8,14 @@ import { createDeferred, renderScreen } from '@/dev/testkit';
 
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from './SurfaceFreshnessLine';
 
+const accessibility = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios', announce: vi.fn() }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ View: 'View' });
+    const base = await createReactNativeWebMock({ View: 'View' });
+    return { ...base,
+        AccessibilityInfo: { ...base.AccessibilityInfo, announceForAccessibility: accessibility.announce },
+        Platform: { ...base.Platform, get OS() { return accessibility.os; } },
+    };
 });
 
 function flattenStyle(style: unknown): Record<string, unknown> {
@@ -19,6 +24,23 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('SurfaceFreshnessLine content', () => {
+    it('speaks incomplete and failed readings once each on iOS', async () => {
+        accessibility.os = 'ios';
+        accessibility.announce.mockClear();
+        const screen = await renderScreen(<SurfaceFreshnessLine reason="Reading usage" busy />);
+        try {
+            expect(accessibility.announce).not.toHaveBeenCalled();
+            await screen.update(<SurfaceFreshnessLine reason="Usage is incomplete" />);
+            await screen.update(<SurfaceFreshnessLine reason="Could not refresh usage" />);
+            await screen.update(<SurfaceFreshnessLine reason="Could not refresh usage" action={{ label: 'Retry', onPress: () => {} }} />);
+            await screen.update(<SurfaceFreshnessLine asOf={Date.UTC(2026, 0, 1, 10, 42)} reason="Could not refresh usage" />);
+            expect(accessibility.announce.mock.calls).toEqual([['Usage is incomplete'], ['Could not refresh usage']]);
+        } finally {
+            await screen.unmount();
+            accessibility.os = 'web';
+        }
+    });
+
     it('announces one Machine outage and one localized retry while both surfaces keep their consequences', async () => {
         const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
         const previousLanguage = getPreferredLanguage();
@@ -184,6 +206,23 @@ describe('SurfaceFreshnessLine placement', () => {
     });
 });
 
+
+describe('SurfaceFreshnessLine with its recovery after the sentence', () => {
+    it('keeps the whole sentence, wrapping instead of cutting it, and its recovery in one run with it', async () => {
+        const reason = 'Uses your choices from 12 December';
+        const onPress = vi.fn();
+        const screen = await renderScreen(<SurfaceFreshnessLine testID="line" actionPlacement="after" reason={reason}
+            action={{ label: 'Update', onPress, testID: 'line-update' }} />);
+        const text = screen.findByTestId('line-text')!;
+        expect(text.props.numberOfLines).toBeUndefined();
+        const run = screen.root.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).flexWrap === 'wrap'
+            && node.props.testID !== 'line' && node.findAll(child => child.props?.testID === 'line-text').length > 0
+            && node.findAll(child => child.props?.testID === 'line-update').length > 0);
+        expect(run.length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('line-update');
+        expect(onPress).toHaveBeenCalledTimes(1);
+    });
+});
 
 describe('SurfaceFreshnessLine inline', () => {
     it('reads as a header facts line: no strip, no block height, its Retry right after the words with reach in its hit area (R139)', async () => {

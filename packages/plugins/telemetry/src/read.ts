@@ -1,7 +1,7 @@
 import type { DatabaseCaptureLogCorrelationV1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
-import type { createCaptureStore, CaptureListInput, CaptureSummary, CaptureEndpointListInput, CaptureEndpointSummary as StoredEndpointSummary } from './store/capture.js';
-import { analyzeRequestQueries, captureDatabaseExecutionEvidence, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
+import type { createCaptureStore, CaptureListInput, CaptureSummary, CaptureTraceSummary, CaptureEndpointListInput, CaptureEndpointSummary as StoredEndpointSummary } from './store/capture.js';
+import { analyzeRequestQueries, captureDatabaseExecutionEvidence, readSpanEvidence, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
 export type { CaptureEndpointCursor } from './store/capture.js';
 export type CaptureEndpointSummary = StoredEndpointSummary & Readonly<{ errorRate: number | null }>;
 
@@ -10,19 +10,13 @@ export function observedEndpointErrorRate(input: Pick<StoredEndpointSummary, 're
     return input.requestCount === 0 ? null : input.errorCount / input.requestCount;
 }
 
-function readSpanEvidence(summary: Pick<CaptureSummary, 'traceId' | 'spanId' | 'spanKind' | 'parentSpanId'>): RequestSpanEvidence | undefined {
-    if (!summary.traceId || !summary.spanId || summary.spanKind == null) return undefined;
-    return { traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
-        ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}) };
-}
-
-function evidence(summaries: readonly CaptureSummary[]): { spans: RequestSpanEvidence[]; queries: DatabaseExecutionEvidence[] } {
+function evidence(summaries: readonly CaptureTraceSummary[]): { spans: RequestSpanEvidence[]; queries: DatabaseExecutionEvidence[] } {
     const spans: RequestSpanEvidence[] = [];
     const queries: DatabaseExecutionEvidence[] = [];
     for (const summary of summaries) {
         const span = readSpanEvidence(summary);
         if (span) spans.push(span);
-        const query = captureDatabaseExecutionEvidence(summary);
+        const query = captureDatabaseExecutionEvidence(summary, summary.shapeRef ?? undefined);
         if (query) queries.push(query);
     }
     return { spans, queries };
@@ -55,12 +49,12 @@ export function analyzeCaptureWorktreeRepetitions(summaries: readonly CaptureSum
 }
 
 export function createCaptureReader(store: ReturnType<typeof createCaptureStore>) {
-    async function pages(input: Omit<CaptureListInput, 'limit' | 'before'>, pageSize: number, signal?: AbortSignal): Promise<CaptureSummary[]> {
-        const result: CaptureSummary[] = [];
+    async function tracePages(input: Omit<CaptureListInput, 'limit' | 'before'> & { traceId: string }, pageSize: number, signal?: AbortSignal): Promise<CaptureTraceSummary[]> {
+        const result: CaptureTraceSummary[] = [];
         let before: CaptureListInput['before'];
         do {
             signal?.throwIfAborted();
-            const page = await store.listPage({ ...input, limit: pageSize, before });
+            const page = await store.tracePage({ ...input, limit: pageSize, before });
             result.push(...page.items);
             before = page.nextCursor;
         } while (before);
@@ -73,12 +67,13 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
         },
         async trace(input: Pick<CaptureListInput, 'worktree' | 'databaseMember' | 'applicationEvidenceOnly'> & {
             traceId: string; pageSize: number; includeWorktreeRepetitions?: boolean;
-        }) {
+        }, signal?: AbortSignal) {
             const { worktree, traceId, databaseMember, applicationEvidenceOnly, pageSize } = input;
-            const summaries = await pages({ worktree, traceId, applicationEvidenceOnly, ...(databaseMember && { databaseMember, kind: 'query' }) }, pageSize);
+            const captured = await tracePages({ worktree, traceId, applicationEvidenceOnly, ...(databaseMember && { databaseMember, kind: 'query' }) }, pageSize, signal);
+            const { spans: visibleSpans, queries } = evidence(captured);
+            const summaries = captured.map(({ shapeRef: _shapeRef, ...summary }) => summary);
             // Database scope restricts visible SQL. Retention belongs to the whole trace in this source partition.
             const retained = summaries.length > 0 || (databaseMember !== undefined && await store.hasRetainedTrace(worktree, traceId));
-            const { spans: visibleSpans, queries } = evidence(summaries);
             // Scoped SQL can use the retained request identity and time. Its application fields stay outside the scope.
             const needRequestSpans = Boolean(databaseMember && queries.length);
             const needWireKeys = Boolean(input.includeWorktreeRepetitions && queries.some(query => query.source === 'wire'));

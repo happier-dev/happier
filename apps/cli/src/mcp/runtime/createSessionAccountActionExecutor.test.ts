@@ -392,7 +392,8 @@ describe('Session MCP Account routing', () => {
     }, uncertain: false },
     { actionId: 'workflow.run.start' as const, input: {
       runId: '11111111-1111-4111-8111-111111111111',
-      source: { kind: 'inline', definition: { version: 1, blocks: ['Work'] } },
+      source: { kind: 'saved', definitionId: '22222222-2222-4222-8222-222222222222', revision: { headerVersion: 1, bodyVersion: 1 } },
+      testSelection: { kind: 'exact', tests: [{ blockId: 'check' }] },
     }, uncertain: false },
     { actionId: 'plugins.install' as const, input: {
       path: '/workspace/plugin', machineId: 'shared-machine', dev: true,

@@ -18,11 +18,13 @@ export const DEPLOYMENT_TARGETS_TEST_EXECUTION = { target: 'account', account: {
 export async function answerDeploymentTargetInspectForHome(params: Readonly<{
   homes: HomeGovernanceHarness; serverId: string; accountId: string; machineId: string;
   plugin: ReturnType<typeof createDeploymentTargetsTestPlugin>;
+  additionalMachines?: readonly Readonly<{ machineId: string }>[];
 }>) {
   const kit = await createPluginTestkit({ manifest: params.plugin.manifest, module: params.plugin });
   await answerExternalActionAccountForHome(params.homes, params.serverId, {
     machineId: params.machineId, installationId: `${params.machineId}-installation`,
     actionId: 'action.invoke', tokenEpoch: 0,
+    additionalMachines: params.additionalMachines?.map(({ machineId }) => ({ machineId, installationId: `${machineId}-installation` })),
     execute: async (raw, context) => {
       const input = getActionSpec('action.invoke').inputSchema.parse(raw);
       if (input.action.pluginId !== params.plugin.manifest.id) throw new Error('Unexpected remote plugin');
@@ -168,6 +170,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
         ...declaredPlans,
         ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project',
           ...(options.createNameRule ? { nameRule: options.createNameRule } : {}) } } : {}),
+        ...(options.upload ? { sources: { gitIntegration: [], upload: true } } : {}),
         actions: { inspect: 'inspect-beta', link: 'link', deploy: 'deploy', observe: 'observe',
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),

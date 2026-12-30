@@ -245,7 +245,7 @@ async function stageRevisionBase({ repoDir, baseDir, staging, descriptor, marker
   } };
 }
 
-async function buildRevisionBase({ repoDir, baseDir, descriptor, components, preparePluginUi, marker, env = process.env, signal, requestBaseArchive, reportTiming, admitted }) {
+async function buildRevisionBase({ repoDir, baseDir, descriptor, components, preparePluginUi, marker, env = process.env, signal, requestBaseArchive, reportTiming }) {
   const installPins = [];
   const staging = `${baseDir}.tmp-${randomUUID()}`;
   try {
@@ -268,9 +268,8 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, components, pre
     if (components.includes('daemon') && !staged.components?.includes('daemon')) {
       await measureTreePhase(reportTiming, 'base-plugin-projections', () => deriveDaemonPluginPublication({ treeDir: baseDir, env, signal }));
     }
-    const pluginUiPrepared = preparePluginUi && await measureTreePhase(reportTiming, 'base-plugin-ui',
-      () => prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted,
-        cacheOnly: !admitted }));
+    if (preparePluginUi) await measureTreePhase(reportTiming, 'base-plugin-ui',
+      () => prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal }));
     const donor = mount && await newestPublishedRevisionDir(dirname(baseDir));
     if (donor) await measureTreePhase(reportTiming, 'base-payload-sharing',
       () => shareRevisionPayload({ source: donor, outputDir: baseDir, signal }));
@@ -279,9 +278,9 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, components, pre
     // The marker publishes the base; until it exists the next builder starts over.
     await chmod(baseDir, 0o755);
     await writeFile(join(baseDir, BASE_MARKER), JSON.stringify({ revision: descriptor.revision, installIdentity,
-      components, pluginUiPrepared, builtAt: new Date().toISOString() }));
+      components, pluginUiPrepared: preparePluginUi, builtAt: new Date().toISOString() }));
     await chmod(baseDir, 0o555);
-    return { installIdentity, pluginUiPrepared };
+    return installIdentity;
   } finally {
     await releaseRevisionInstallPins(installPins);
   }
@@ -296,40 +295,29 @@ const SUPPORT_STORE = 'daemon-support-store';
 
 /** Source locators read package-local graphs, just like the source CLI. Keep
  * compilation, retained-input reuse and publication failures with that owner. */
-async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal, admitted = false, cacheOnly = false }) {
+async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }) {
   const locators = join(treeDir, DAEMON_PLUGIN_UI_LOCATORS);
-  if (!existsSync(locators)) return true;
-  const cacheMissExit = 3;
+  if (!existsSync(locators)) return;
+  await prepareSourceCliPluginUiInOwnProcess({ repoDir: treeDir, compilerDir: treeDir, treesRoot, locators, env, signal });
+}
+
+/** The compiler checks today's manifests with the Protocol it loads. A Stack's supervisor runs for days and would
+ * keep the one of its start, so this always gets a process of its own. With `locators` it prepares the plugins
+ * named there, otherwise those whose inputs changed. */
+export async function prepareSourceCliPluginUiInOwnProcess({ repoDir, compilerDir, treesRoot, locators, env, signal }) {
   const code = `const { withSourcePluginUiInputCache } = await import(${JSON.stringify(new URL('./source_revision_install.mjs', import.meta.url).href)});
-const compiler = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
-const { BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } = await import(${JSON.stringify(pathToFileURL(locators).href)});
-const reuseOnly = process.argv[1] === 'reuse';
-const prepare = reuseOnly ? compiler.tryReuseSourceCliPluginUiArtifacts : compiler.prepareSourceCliPluginUiArtifacts;
-const reused = prepare && await withSourcePluginUiInputCache(${JSON.stringify(treesRoot)}, inputCacheDir =>
-  prepare({ repoRoot: ${JSON.stringify(treeDir)},
-  workspaceNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)),
-  inputCacheDir }));
-if (reuseOnly && !reused) process.exitCode = ${cacheMissExit};`;
+const compiler = await import(${JSON.stringify(pathToFileURL(join(compilerDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
+const selection = ${locators ? `{ workspaceNames: (await import(${JSON.stringify(pathToFileURL(locators).href)}))
+  .BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)) }` : '{ changedOnly: true }'};
+await withSourcePluginUiInputCache(${JSON.stringify(treesRoot)}, inputCacheDir =>
+  compiler.prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(repoDir)}, ...selection, inputCacheDir }));`;
   const buildEnv = process.platform === 'linux' ? env : {
     // The compiler used 1.9 cores on average over 54 runs (2026-11-21).
     ...env, GOMAXPROCS: '3',
   };
-  const args = sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] });
-  const runCompiler = args => run(process.execPath, args, { cwd: treeDir, env: buildEnv, signal,
+  const args = sourceBuildNodeArgs({ repoDir: compilerDir, scriptPath: '--input-type=module', args: ['-e', code] });
+  await run(process.execPath, args, { cwd: compilerDir, env: buildEnv, signal,
     stdio: ['ignore', 'inherit', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
-  if (admitted) {
-    await runCompiler(args);
-    return true;
-  }
-  try {
-    await runCompiler([...args, 'reuse']);
-    return true;
-  } catch (error) {
-    if (error.code !== 'EEXIT' || error.exitCode !== cacheMissExit || error.signal) throw error;
-  }
-  if (cacheOnly) return false;
-  await runCompiler(args);
-  return true;
 }
 
 function supportStoreDir(treesRoot) {
@@ -495,50 +483,41 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
   const components = preparePluginPublication || preparePluginUi ? BASE_COMPONENTS : ['server'];
   const baseDir = join(resolve(treesRoot), descriptor.revision);
   await mkdir(treesRoot, { recursive: true });
-  const prepare = (buildEnv, buildSignal, admitted) => {
-    const queuedAt = performance.now();
-    return withBaseLock(baseDir, buildSignal, async () => {
-      reportTiming?.('base-lock-wait', performance.now() - queuedAt);
-      const marker = await readJson(join(baseDir, BASE_MARKER));
-      // Upgrade legacy installations, missing component inputs and pre-compiler bases.
-      // Existing clones retain their own files and pinned installation.
-      const built = !marker?.installIdentity || !components.every(component => marker.components?.includes(component))
-        || (preparePluginUi && !marker.pluginUiPrepared);
-      if (!built && existsSync(join(baseDir, 'node_modules'))
-        && (await readJson(resolveDependencyRefreshMarkerPath(baseDir)))?.identity !== marker.installIdentity) {
-        // A base published before it carried its installation's marker: publish it in
-        // place (by rename, so clones keep their own copy) before the next clone.
-        const modules = join(baseDir, 'node_modules');
-        await chmod(modules, 0o755);
-        try {
-          await publishDependencyRefreshMarker({ installDir: baseDir, identity: marker.installIdentity });
-          await chmod(resolveDependencyRefreshMarkerPath(baseDir), 0o444);
-        } finally { await chmod(modules, 0o555); }
-      }
-      let installIdentity = marker?.installIdentity;
-      if (built) {
-        await assertSourceBundleWriteBudget(baseDir, buildEnv);
-        const publication = await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, components,
-          preparePluginUi, marker, env: buildEnv, signal: buildSignal, requestBaseArchive, reportTiming, admitted });
-        // A server can clone the prepared base while a daemon waits for
-        // admission. The admitted pass rechecks the marker under this lock.
-        if (preparePluginUi && !publication.pluginUiPrepared) return null;
-        installIdentity = publication.installIdentity;
-      }
-      // Another preparation can upgrade this base in place. Complete the clone
-      // under the same lock, before the old directory can be replaced.
-      if (cloneInto) await measureTreePhase(reportTiming, 'tree-copy',
-        () => cloneTree(baseDir, cloneInto, { base: baseDir, clone: treeDir }));
-      if (treeDir) {
-        await mkdir(`${baseDir}.refs`, { recursive: true });
-        await writeFile(referencePath(baseDir, treeDir), JSON.stringify({ treeDir, pid: process.pid, installIdentity }));
-      }
-      return { baseDir, built, installIdentity };
-    });
-  };
-  const existing = await prepare(env, signal, false);
-  if (existing) return existing;
-  return await prepare(env, signal, true);
+  const queuedAt = performance.now();
+  return withBaseLock(baseDir, signal, async () => {
+    reportTiming?.('base-lock-wait', performance.now() - queuedAt);
+    const marker = await readJson(join(baseDir, BASE_MARKER));
+    // Upgrade legacy installations, missing component inputs and pre-compiler bases.
+    // Existing clones retain their own files and pinned installation.
+    const built = !marker?.installIdentity || !components.every(component => marker.components?.includes(component))
+      || (preparePluginUi && !marker.pluginUiPrepared);
+    if (!built && existsSync(join(baseDir, 'node_modules'))
+      && (await readJson(resolveDependencyRefreshMarkerPath(baseDir)))?.identity !== marker.installIdentity) {
+      // A base published before it carried its installation's marker: publish it in
+      // place (by rename, so clones keep their own copy) before the next clone.
+      const modules = join(baseDir, 'node_modules');
+      await chmod(modules, 0o755);
+      try {
+        await publishDependencyRefreshMarker({ installDir: baseDir, identity: marker.installIdentity });
+        await chmod(resolveDependencyRefreshMarkerPath(baseDir), 0o444);
+      } finally { await chmod(modules, 0o555); }
+    }
+    let installIdentity = marker?.installIdentity;
+    if (built) {
+      await assertSourceBundleWriteBudget(baseDir, env);
+      installIdentity = await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, components,
+        preparePluginUi, marker, env, signal, requestBaseArchive, reportTiming });
+    }
+    // Another preparation can upgrade this base in place. Complete the clone
+    // under the same lock, before the old directory can be replaced.
+    if (cloneInto) await measureTreePhase(reportTiming, 'tree-copy',
+      () => cloneTree(baseDir, cloneInto, { base: baseDir, clone: treeDir }));
+    if (treeDir) {
+      await mkdir(`${baseDir}.refs`, { recursive: true });
+      await writeFile(referencePath(baseDir, treeDir), JSON.stringify({ treeDir, pid: process.pid, installIdentity }));
+    }
+    return { baseDir, built, installIdentity };
+  });
 }
 
 /** The payload's readers: a Home, or its clone's CLI unless that runs an agent
@@ -914,11 +893,6 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
       dependencyRootDir: revisionInstallDir(treesRoot, installIdentity), env, signal }));
   await writeOwnFile(join(treeDir, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir,
     revision: identity.revision, supportFingerprint }));
-  // A new base, or a Stack that moved to another base, can leave an unreferenced one.
-  await measureTreePhase(reportTiming, 'tree-retention', () => sweepSourceRevisionBases({ treesRoot, repoDir, signal }).catch(error => {
-    signal?.throwIfAborted();
-    console.error(`[source-revision] cleanup failed, the next one tries again: ${error.stack}`);
-  }));
   return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, ...identity, base: descriptor.revision, pluginPublication,
     installIdentity, supportFingerprint };
 }
@@ -1082,12 +1056,12 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
       const provider = dbProvider ?? (serverComponent === 'happier-server-light' ? 'sqlite' : 'postgres');
       const migrate = join(serverDir, 'scripts/migrate.mjs');
       const deployScript = script => pathToFileURL(join(serverDir, `scripts/migrate.${script}.deploy.ts`)).href;
-      // The PostgreSQL and MySQL deploy scripts run only as the process entry
+      // The PostgreSQL, MySQL and PGlite deploy scripts run only as the process entry
       // (a bundle rewrites their import.meta.url); a launcher calls their export.
       await writeOwnFile(migrate, sourceLauncher(t, {
         postgres: `await (await import(${JSON.stringify(deployScript('full'))})).runPostgresMigrationDeploy();`,
         mysql: `await (await import(${JSON.stringify(deployScript('mysql'))})).runMysqlMigrationDeployMain();`,
-        pglite: `await import(${JSON.stringify(deployScript('light'))});`,
+        pglite: `await (await import(${JSON.stringify(deployScript('light'))})).runPgliteMigrationDeploy();`,
       }[provider] ?? `const { runSqliteMigrationDeploy } = await import(${JSON.stringify(deployScript('sqlite'))});
 await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSchemaSync: async () => {} });`));
       record = { identity, entrypoint, runtimeCommand: entrypoint, args: [], runtimeDir: serverDir, serverDir, serverComponent, dbProvider: provider,
@@ -1192,7 +1166,7 @@ export async function releaseStackSourceTrees({ stackBaseDir, repoDir, component
     releaseError = error;
   }
   // Sweep once with fresh process evidence, even if a later tree failed to release.
-  if (released.length) {
+  if (released.length && !preparing) {
     await sweepSourceRevisionBases({ treesRoot: sourceRevisionTreesRoot(stackBaseDir), repoDir, signal }).catch(error => {
       if (!releaseError) throw error;
       console.error('[source-tree] base cleanup also failed', error);

@@ -1,15 +1,15 @@
-import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '@happier-dev/plugin-sdk/fs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOpenSshSignInFailure } from '@happier-dev/cli-common/ssh';
+import { readOpenSshSignInFailure } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { PluginError, type MachineProvisionersService, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import {
-    projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
+    disposeMachineProvisionerProcess, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
     runMachineProvisionerPosixCommandWithEofLifetime,
     type MachineProvisionerNativeExecResultV1, type MachineProvisionerNativeStreamResultV1,
     type MachineProvisionerObservationV1,
@@ -204,8 +204,12 @@ async function withRemoteHostSshInternal<T>(
         input.signal.throwIfAborted();
         return await effect({ target, port, knownHostsPath, knownHostsMode: 'app', auth, sshConfigFile: 'none' }, fingerprint);
     } finally {
-        try { await lease.dispose(); }
-        finally { await identity?.cleanup(); }
+        try {
+            await lease.dispose();
+        } catch {
+            process.stderr.write('[happier] SSH credential lease cleanup failed\n');
+        }
+        await identity?.cleanup().catch(reportTempDirCleanupFailure);
     }
 }
 
@@ -270,14 +274,15 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
     return withInvocationSshAndTool(context, SSH_CLIENT_TOOL_ID, remoteHostId, async (connection, executable, fingerprint) => {
         const scopeKey = remoteHostId ?? `${connection.target}:${connection.port ?? 22}`;
         const control = await acquireControlMaster(scopeKey, connection, fingerprint, { context, sshExecutable: executable });
-        const executeOnce = async (controlPath: string | undefined) => !probing && context.services.exec.spawn
+        // A guest can exit 255 after making changes. Only inspectSsh can retry its harmless probe.
+        const result = !probing && context.services.exec.spawn
             ? await runMachineProvisionerPosixCommandWithEofLifetime({
                 spawn: context.services.exec.spawn,
                 requestForArgv: wrappedArgv => {
                     const invocation = buildOpenSshCommand({
                         ...connection, sshBin: 'ssh', tty: false, remoteCommand: [wrappedArgv.map(quote).join(' ')],
                     });
-                    return { executable, args: withControlMasterArgs(invocation.args, controlPath), env: invocationEnv(invocation.env) };
+                    return { executable, args: withControlMasterArgs(invocation.args, control?.socketPath), env: invocationEnv(invocation.env) };
                 },
                 argv: value.argv,
                 stdin,
@@ -295,15 +300,9 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
                 return runOpenSshExecutable(context, executable, invocation, {
                     ...(stdin === undefined ? {} : { stdin }),
                     ...(value.timeoutMs == null ? {} : { timeoutMs: value.timeoutMs }),
-                    controlPath,
+                    controlPath: control?.socketPath,
                 });
             })();
-        let result = await executeOnce(control?.socketPath);
-        if (!context.signal.aborted && control && isControlMasterUnsupportedFailure(result.termination, result.stderr)) {
-            unsupportedControlFingerprints.add(fingerprint);
-            await disposeControlEntry(scopeKey, control, { context, sshExecutable: executable });
-            result = await executeOnce(undefined);
-        }
         let stdout = Buffer.from(result.stdout);
         let termination = result.termination;
         if (context.signal.aborted && termination.requestedBy.kind === 'abort'
@@ -373,6 +372,7 @@ export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileIn
     stagedPromise.catch(() => {});
     try {
         return await withInvocationSshAndTool(context, 'scp', remoteHostId, async (connection, executable, fingerprint) => {
+            const unavailable = () => ({ kind: 'unknown' as const, code: 'provider_unavailable' });
             try {
                 const scopeKey = remoteHostId ?? `${connection.target}:${connection.port ?? 22}`;
                 const control = await acquireControlMaster(scopeKey, connection, fingerprint, { context });
@@ -386,18 +386,19 @@ export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileIn
                     result = await runOpenSshExecutable(context, executable, invocation);
                 }
                 context.signal.throwIfAborted();
-                if (result.termination.requestedBy.kind === 'none' && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0) {
-                    return { kind: 'confirmed' as const };
+                if (result.termination.requestedBy.kind === 'none' && result.termination.observed.kind === 'exit') {
+                    if (result.termination.observed.exitCode === 0) return { kind: 'confirmed' as const };
+                    throwOpenSshSignInFailure(result, connection);
                 }
-                return { kind: 'unknown' as const, code: 'provider_unavailable' };
-            } catch {
+                return unavailable();
+            } catch (error) {
                 context.signal.throwIfAborted();
-                return { kind: 'unknown' as const, code: 'provider_unavailable' };
+                return projectMachineProvisionerActionFailure(error, unavailable);
             }
         });
     } finally {
         await stagedPromise.catch(() => {});
-        if (directory) await removeHappierTempDirAsync(directory);
+        if (directory) await removeHappierTempDirAsync(directory).catch(reportTempDirCleanupFailure);
     }
 }
 
@@ -414,6 +415,6 @@ export function streamSsh(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.pars
             if (isOpenSshFailure(termination)) throwOpenSshSignInFailure(await channel.wait(), connection);
             return { termination };
         }
-        finally { await channel.dispose(); }
+        finally { await disposeMachineProvisionerProcess(channel); }
     });
 }

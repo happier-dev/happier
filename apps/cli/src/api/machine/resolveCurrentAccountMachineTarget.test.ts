@@ -1,19 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 const boundaries = vi.hoisted(() => ({ axiosGet: vi.fn(), axiosPost: vi.fn() }));
 
 vi.mock('axios', async importOriginal => {
-  const { getUri, interceptors } = (await importOriginal<typeof import('axios')>()).default;
-  return { default: { defaults: {}, getUri, interceptors, get: boundaries.axiosGet, post: boundaries.axiosPost } };
+  const { getUri, interceptors, isAxiosError } = (await importOriginal<typeof import('axios')>()).default;
+  return { default: { defaults: {}, getUri, interceptors, isAxiosError, get: boundaries.axiosGet, post: boundaries.axiosPost } };
 });
 vi.mock('@/api/clientCompatibility/cliClientCompatibility', () => ({
   buildCurrentAccountStoredContentCompatibilityHttpHeaders: () => ({
     'X-Happier-Account-Content': 'current',
   }),
-}));
-vi.mock('@/api/client/serverHttpBaseUrl', () => ({
-  normalizeServerHttpBaseUrl: (serverUrl: string) => serverUrl.replace(/\/+$/, ''),
-  resolveServerHttpBaseUrl: () => 'https://api.example.test',
 }));
 
 import { listCurrentAccountAdministrationMachines, listCurrentAccountMachines, resolveCurrentAccountMachineTarget } from './resolveCurrentAccountMachineTarget';
@@ -36,7 +33,10 @@ function currentMachine(id: string, host?: string) {
   };
 }
 
+let releaseHome: () => void;
+afterEach(() => releaseHome());
 beforeEach(() => {
+  releaseHome = publishServerHttpRuntimeOrigin('https://api.example.test', 'https');
   boundaries.axiosGet.mockReset();
   boundaries.axiosPost.mockReset();
 });
@@ -86,6 +86,20 @@ describe('plugin-aware Account administration Machine selection', () => {
 });
 
 describe('resolveCurrentAccountMachineTarget', () => {
+  it('uses the admitted requester for the selected watcher’s current Home presence', async () => {
+    const machine = { ...currentMachine('watcher-b'), presenceProtocolVersion: 1 };
+    boundaries.axiosGet.mockResolvedValue({ status: 200, data: { machine } });
+    const requestHeaders = vi.fn(async () => ({ Authorization: 'Bearer requester' }));
+    await expect(listCurrentAccountMachines({ token: 'controller', machineIds: ['watcher-b'],
+      projection: 'hostFacts', requestHeaders })).resolves.toMatchObject([
+      { id: 'watcher-b', active: true, presenceProtocolVersion: 1 },
+    ]);
+    expect(boundaries.axiosGet).toHaveBeenCalledWith(
+      'https://api.example.test/v1/machines/watcher-b',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer requester' }) }),
+    );
+  });
+
   it('retains a Home sign-out through inventory reads and automatic target selection', async () => {
     boundaries.axiosGet.mockRejectedValue(Object.assign(new Error('Unauthorized'), {
       response: { status: 401, data: { error: 'invalid_token' } },

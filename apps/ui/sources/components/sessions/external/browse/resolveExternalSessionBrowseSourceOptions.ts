@@ -1,5 +1,5 @@
 import { materializeExternalSessionSourceInstances } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
-import { parseExternalSessionsSourceForDeclaration, resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { parseExternalSessionsSourceForDeclaration, resolveExternalSessionDeclarationSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { PluginBackendExternalSessionSourceDeclarationV1 } from '@happier-dev/protocol/plugins/backendDefinitionV1';
@@ -190,12 +190,12 @@ function enrichProjectedSourceOptions(params: Readonly<{
         if (!declaration) continue;
         const parsed = parseExternalSessionsSourceForDeclaration(declaration, option.source);
         if (!parsed) continue;
-        presentationBySourceKey.set(resolveExternalSessionsSourceKeyForDeclaration(declaration, parsed), option);
+        presentationBySourceKey.set(resolveExternalSessionDeclarationSourceKey(declaration, parsed), option);
     }
     return params.projectedOptions.map((projectedOption) => {
         const declaration = declarationByKind.get(projectedOption.source.kind);
         if (!declaration) return projectedOption;
-        const sourceKey = resolveExternalSessionsSourceKeyForDeclaration(declaration, projectedOption.source);
+        const sourceKey = resolveExternalSessionDeclarationSourceKey(declaration, projectedOption.source);
         const presentation = presentationBySourceKey.get(sourceKey);
         if (!presentation) return projectedOption;
         return { ...presentation,
@@ -253,12 +253,12 @@ export function resolveExternalSessionBrowseSourceOption(params: Readonly<{
     if (!declaration) return null;
     const parsedSource = parseExternalSessionsSourceForDeclaration(declaration, params.source);
     if (!parsedSource) return null;
-    const sourceKey = resolveExternalSessionsSourceKeyForDeclaration(declaration, parsedSource);
+    const sourceKey = resolveExternalSessionDeclarationSourceKey(declaration, parsedSource);
     return resolveExternalSessionBrowseSourceOptions(params).find((option) => {
         if (option.source.kind !== params.source.kind) return false;
         const parsedOptionSource = parseExternalSessionsSourceForDeclaration(declaration, option.source);
         if (!parsedOptionSource) return false;
-        return resolveExternalSessionsSourceKeyForDeclaration(declaration, parsedOptionSource) === sourceKey;
+        return resolveExternalSessionDeclarationSourceKey(declaration, parsedOptionSource) === sourceKey;
     }) ?? null;
 }
 

@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { ANALYTICS_BROWSER_SCRIPT_JS } from '../../../../../../packages/plugins/telemetry/src/analytics/browserScript.generated';
 
 import { renderScreen } from '@/dev/testkit';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
@@ -48,8 +50,8 @@ vi.mock('./useDeploymentProject', () => ({
   useDeploymentProject: () => ({ controller: {} }),
 }));
 
-vi.mock('./useDeploymentReads', () => ({
-  projectDeploymentEnvironmentTabResult: (_snap: unknown, items: unknown[]) => ({ status: collectionState.status, items }),
+vi.mock('./useDeploymentReads', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./useDeploymentReads')>(),
   useDeploymentCollection: () => ({
     snapshot: { status: collectionState.status, value: { items: collectionState.items, coverage: 'complete' } },
     hasNextPage: false,
@@ -147,6 +149,42 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     expect(node).toContain("from '@happier-dev/analytics'");
     expect(node).toContain('HAPPIER_TELEMETRY_TOKEN');
     expect(hostedHtml).toBe('<script defer src="https://api.happier.dev/v1/hosted/analytics/script.js" data-key="pub_live"></script>');
+  });
+
+  it.each([false, true])('counts Vite landing, push, replace and traversal under a base path (hosted: %s)', async (hosted) => {
+    const { code } = buildProductEventsSnippet('vite', {
+      origin: 'https://collector.example.test', publicKey: 'pub_test', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted,
+    });
+    const dom = new JSDOM(code, { url: 'https://shop.example.test/store/', runScripts: 'outside-only' });
+    const { window } = dom;
+    const sent: { name: string; path: string }[] = [];
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      sent.push(...JSON.parse(String(init?.body)).events);
+      return new Response();
+    });
+    window.fetch = fetch;
+    try {
+      const script = window.document.querySelector('script');
+      expect(script?.defer).toBe(true);
+      const base = hosted ? '/v1/hosted/analytics' : '/v1/analytics';
+      expect(script?.src).toBe(`https://collector.example.test${base}/script.js`);
+      Object.defineProperty(window.document, 'currentScript', { value: script, configurable: true });
+      window.eval(ANALYTICS_BROWSER_SCRIPT_JS);
+      window.history.pushState(null, '', '/store/cart');
+      window.history.replaceState(null, '', '/store/checkout');
+      window.history.replaceState(null, '', '/store/checkout');
+      const traversed = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      window.history.back();
+      await traversed;
+      await (window as { happierAnalytics: AnalyticsClient }).happierAnalytics.flush();
+      expect(sent.filter(event => event.name === '$pageview').map(event => event.path)).toEqual([
+        '/store/', '/store/cart', '/store/checkout', '/store/',
+      ]);
+      expect(fetch).toHaveBeenCalledWith(`https://collector.example.test${base}/events?key=pub_test`, expect.anything());
+    } finally {
+      (window as { happierAnalytics?: AnalyticsClient }).happierAnalytics?.dispose();
+      window.close();
+    }
   });
 
   it('counts each person when a server runs the copied Node example for several people', async () => {

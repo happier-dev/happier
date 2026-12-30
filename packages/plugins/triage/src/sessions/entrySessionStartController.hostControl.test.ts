@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
+import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
-import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
+import { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
+
+import { TESTKIT_SPAWN_REQUEST } from './testkit/entrySessionTestkit.test-support.js';
 
 const request: TriageEntrySessionStartRequestV1 = {
     action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
@@ -12,6 +17,301 @@ const request: TriageEntrySessionStartRequestV1 = {
     presentation: { label: 'Example issue' },
 };
 describe('Session start host-control preparation', () => {
+    const taskEntry = {
+        ...request,
+        action: applyTriageActionLaunchModeV1(request.action, 'start')!,
+        entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-created') },
+        sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
+        resolvedReferences: { status: 'resolved' },
+        taskVersion: 4,
+        pageOwned: true,
+    } as const;
+
+    it.each([
+        { name: 'Task Add instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions', prompt: undefined },
+        { name: 'Task Add instructions through a typed handoff', entry: { ...taskEntry, requestedTask: 'fix' },
+            mode: 'review', taskComposer: 'instructions', prompt: undefined },
+        { name: 'Task with configured instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions',
+            prompt: 'Check the cache first.', configuredPrompt: 'Check the cache first.' },
+        { name: 'issue Add instructions', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) },
+            mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
+        { name: 'pull request Add instructions', entry: request, mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
+    ] as const)('opens $name with the right draft input', async (scenario) => {
+        const { entry, mode, taskComposer, prompt } = scenario;
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1(entry.action, mode)!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            const configuredPrompt = 'configuredPrompt' in scenario ? {
+                status: 'resolved' as const, invocationId: 'check-cache', text: scenario.configuredPrompt,
+            } : undefined;
+            owner.getSnapshot().start({
+                ...entry,
+                action: configuredPrompt === undefined ? action : {
+                    ...action, target: { ...action.target, promptInvocationId: configuredPrompt.invocationId },
+                },
+                resolvedReferences: { status: 'resolved', prompt: configuredPrompt },
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.taskComposer).toBe(taskComposer);
+            expect(seed?.pageOwned).toBe('pageOwned' in entry ? true : undefined);
+            expect(seed?.prompt).toBe(prompt);
+            expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
+            const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
+            expect(claim?.take).toEqual(taskComposer === undefined ? undefined : { expectedVersion: 4 });
+            expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    it('opens Ask on a Happier Task with its reference and without seeded text', async () => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
+            owner.getSnapshot().start({ ...taskEntry, action: ask });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.taskComposer).toBe('question');
+            expect(seed?.pageOwned).toBe(true);
+            expect(seed?.prompt).toBeUndefined();
+            expect(seed?.postCreateAction?.input).not.toHaveProperty('take');
+            expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { workspaceMode: 'reference_only', name: 'retries the same Crew member and claim after uncertain delivery' },
+        { workspaceMode: 'repository', name: 'retries the same Crew member and claim after uncertain delivery for a repository action' },
+    ] as const)('$name', async ({ workspaceMode }) => {
+        const sessionId = 'lead-session';
+        const chosen = {
+            ...taskEntry,
+            action: { ...taskEntry.action, workspaceMode },
+            take: { expectedVersion: 4 },
+            settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
+            crew: { crewId: 'release-crew', crewRowId: 'check-imports' },
+        } as const;
+        const session = { v: 1, disposition: 'created', sessionId,
+            sessionAddress: { serverId: 'crew-home', sessionId }, taskClaim: { attempt: { sessionId }, version: 5 } } as const;
+        const pending = { ...session, type: 'openPending', delivery: 'outcomeUnknown', retryDelivery: true } as const;
+        const executeAction = vi.fn()
+            .mockResolvedValueOnce(pending)
+            .mockResolvedValueOnce({ ...session, type: 'opened', delivery: 'accepted' });
+        let keys = 0;
+        const owner = createTriageEntrySessionStartController({ executeAction } as TriageStartHostV1, {
+            mintCreationKey: () => `task-key-${++keys}`,
+        });
+        try {
+            owner.getSnapshot().start(chosen);
+            await vi.waitFor(() => expect(owner.getSnapshot().phase).toMatchObject({ kind: 'settled', result: pending }));
+            const input = executeAction.mock.calls[0]?.[1];
+            expect(input).toMatchObject({
+                destination: { kind: 'crew', crewId: chosen.crew.crewId, crewRowId: chosen.crew.crewRowId },
+                entryRef: chosen.entryRef, sourceInstanceId: chosen.sourceInstance.sourceInstanceId, take: chosen.take,
+            });
+
+            owner.getSnapshot().start(taskEntry);
+            await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+            expect(executeAction.mock.calls[1]?.[1]).toEqual({
+                ...input, resume: { phase: 'openPending', sessionId, serverId: 'crew-home', disposition: 'created', taskClaim: session.taskClaim },
+            });
+        } finally { owner.dispose(); }
+    });
+
+    it('reuses the unused Session when the same issue refuses Take twice', async () => {
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const unused = 'unused-session';
+        const refusal = { v: 1, type: 'linkPending', sessionId: unused, disposition: 'created',
+            outsideTake: { status: 'task_claimed', task: { ownerAccountId: 'account', taskId: 'task-a' },
+                holder: { sessionId: 'winning-session' } } };
+        const owner = createTriageEntrySessionStartController({
+            executeAction: async (_id, input) => {
+                inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+                return refusal;
+            },
+        } as TriageStartHostV1);
+        const fix = { ...request, workflowSubject: 'issue' as const,
+            action: { ...request.action, workspaceMode: 'reference_only' as const,
+                target: { kind: 'agent' as const, delivery: 'send' as const, promptInvocationId: null,
+                    seededFallbackInstruction: 'Fix this issue.' } },
+            settlement: { executionTarget: { serverId: 'home-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'example.agent', localId: 'agent' } },
+                directory: { kind: 'path', path: '/work' } },
+        } satisfies TriageEntrySessionStartRequestV1;
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                owner.getSnapshot().start(fix);
+                expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: refusal });
+            }
+            expect(inputs).toHaveLength(2);
+            expect(inputs[0]).toMatchObject({ destination: { kind: 'new' } });
+            expect(inputs[1]).toMatchObject({ resume: { phase: 'linkPending', sessionId: unused }, take: { kind: 'outside' } });
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { agent: 'Codex', pluginId: 'happier.codex', localId: 'codex', resumes: true },
+        { agent: 'Claude', pluginId: 'happier.claude', localId: 'claude', resumes: false },
+    ])('asks the picker again after outside Take refusal when it chooses $agent', async ({ pluginId, localId, resumes }) => {
+        const unused = 'unused-session';
+        const refusal = { v: 1, type: 'linkPending', sessionId: unused, disposition: 'created',
+            outsideTake: { status: 'task_claimed', task: { ownerAccountId: 'account', taskId: 'task-a' },
+                holder: { sessionId: 'winning-session' } } };
+        const chosenCodex = { kind: 'agent', identity: { pluginId: 'happier.codex', localId: 'codex' } } as const;
+        const chosenNext = { kind: 'agent', identity: { pluginId, localId } } as const;
+        const project = { kind: 'sessionPlacement', candidate: {
+            serverId: 'server-a', machineId: 'machine-a', rootPath: '/test/workspace',
+        } } as const;
+        const draft = { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } };
+        const selectActionInput = vi.fn()
+            .mockResolvedValueOnce(project)
+            .mockResolvedValueOnce({ kind: 'serverStartDraft', draft: { ...draft, agentTarget: chosenCodex } })
+            .mockResolvedValueOnce(project)
+            .mockResolvedValueOnce({ kind: 'serverStartDraft', draft: { ...draft, agentTarget: chosenNext } });
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const owner = createTriageEntrySessionStartController({
+            executeAction: async (_id, input) => {
+                inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+                return refusal;
+            },
+            selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as TriageStartHostV1);
+        const fix = { ...request, workflowSubject: 'issue', resolvedReferences: { status: 'resolved' },
+            action: { ...request.action, workspaceMode: 'reference_only',
+                target: { kind: 'agent', delivery: 'send', promptInvocationId: null,
+                    seededFallbackInstruction: 'Fix this issue.' } },
+            preference: { directory: '/test/workspace' },
+        } as const satisfies TriageEntrySessionStartRequestV1;
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                owner.getSnapshot().start(fix);
+                expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: refusal });
+            }
+            expect(selectActionInput.mock.calls.filter(([choice]) =>
+                choice.hostAction?.projection === 'serverStartDraft')).toHaveLength(2);
+            expect(inputs).toHaveLength(2);
+            expect(inputs[0]).toMatchObject({ destination: { kind: 'new', spawn: { agentTarget: chosenCodex } } });
+            expect(inputs[1]).toMatchObject({ destination: { kind: 'new', spawn: { agentTarget: chosenNext } } });
+            if (resumes) {
+                expect(inputs[1]?.resume).toMatchObject({ phase: 'linkPending', sessionId: unused });
+                expect(inputs[1]?.destination).toEqual(inputs[0]?.destination);
+            } else {
+                expect(inputs[1]?.resume).toBeUndefined();
+                expect(inputs[1]?.destination).not.toEqual(inputs[0]?.destination);
+            }
+        } finally { owner.dispose(); }
+    });
+
+    it.each(['compose', 'different agent', 'different text'] as const)(
+        'starts fresh after outside Take refusal when the next press requests %s', async (change) => {
+            const unused = 'unused-session';
+            const refusal = { v: 1, type: 'linkPending', sessionId: unused, disposition: 'created',
+                outsideTake: { status: 'task_claimed', task: { ownerAccountId: 'account', taskId: 'task-a' },
+                    holder: { sessionId: 'winning-session' } } };
+            const nextAgent = { kind: 'agent', identity: { pluginId: 'example.agent', localId: 'another-agent' } } as const;
+            const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+            const openNewSession = vi.fn(async () => {});
+            const selectActionInput = vi.fn()
+                .mockResolvedValueOnce({ kind: 'sessionPlacement', candidate: {
+                    serverId: 'server-a', machineId: 'machine-a', rootPath: '/test/workspace',
+                } })
+                .mockResolvedValueOnce({ kind: 'cancelled' });
+            const owner = createTriageEntrySessionStartController({
+                executeAction: async (_id, input) => {
+                    inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+                    return refusal;
+                },
+                openNewSession, selectActionInput, version: () => ({ methods: ['openNewSession', 'selectActionInput'] }),
+            } as unknown as TriageStartHostV1);
+            const fix = { ...request, workflowSubject: 'issue', resolvedReferences: { status: 'resolved' },
+                action: { ...request.action, workspaceMode: 'reference_only',
+                    target: { kind: 'agent', delivery: 'send', promptInvocationId: null,
+                        seededFallbackInstruction: 'Fix this issue.' } },
+                settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
+            } as const satisfies TriageEntrySessionStartRequestV1;
+            try {
+                owner.getSnapshot().start(fix);
+                expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: refusal });
+                if (change === 'compose') {
+                    owner.getSnapshot().start({ ...fix, launchMode: 'review', settlement: undefined,
+                        action: applyTriageActionLaunchModeV1(fix.action, 'review')! });
+                    await owner.waitForSettled();
+                    expect(openNewSession).toHaveBeenCalledTimes(1);
+                    expect(inputs).toHaveLength(1);
+                } else if (change === 'different agent') {
+                    owner.getSnapshot().start({ ...fix, settlement: undefined, resolvedAgentTarget: nextAgent,
+                        preference: { directory: '/test/workspace' } });
+                    await owner.waitForSettled();
+                    expect(selectActionInput.mock.calls[1]?.[0]).toMatchObject({
+                        hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
+                        draft: { agentTarget: nextAgent },
+                    });
+                    expect(inputs).toHaveLength(1);
+                } else {
+                    owner.getSnapshot().start({ ...fix, action: { ...fix.action,
+                        target: { ...fix.action.target, seededFallbackInstruction: 'Fix this after checking the logs.' } } });
+                    await owner.waitForSettled();
+                    expect(inputs).toHaveLength(2);
+                    expect(inputs[1]).toMatchObject({
+                        destination: { kind: 'new' }, delivery: { text: 'Fix this after checking the logs.' },
+                    });
+                    expect(inputs[1]?.resume).toBeUndefined();
+                }
+            } finally { owner.dispose(); }
+        });
+
+    it.each([
+        { source: 'internal', entry: taskEntry },
+        { source: 'tracker', entry: { ...request, action: taskEntry.action, resolvedReferences: taskEntry.resolvedReferences } },
+    ])('seeds the selected Agent in the $source Task Start draft when placement needs setup', async ({ entry }) => {
+        const selectActionInput = vi.fn()
+            .mockResolvedValueOnce({ kind: 'sessionPlacement', candidate: {
+                serverId: 'server-a', machineId: 'machine-a', rootPath: '/test/workspace',
+            } })
+            .mockResolvedValueOnce({ kind: 'cancelled' });
+        const executeAction = vi.fn();
+        const owner = createTriageEntrySessionStartController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const agentTarget = TESTKIT_SPAWN_REQUEST.agentTarget;
+            owner.getSnapshot().start({
+                ...entry, action: { ...entry.action, workspaceMode: 'reference_only' },
+                preference: { directory: '/test/workspace' }, resolvedAgentTarget: agentTarget,
+            });
+            await vi.waitFor(() => expect(selectActionInput).toHaveBeenCalledTimes(2));
+            expect(selectActionInput.mock.calls[1]?.[0]).toMatchObject({
+                hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
+                draft: { agentTarget },
+            });
+            expect(executeAction).not.toHaveBeenCalled();
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        ['task_claimed', 'plugins.triage.tasks.ready.takenFirst'],
+        ['task_version_conflict', 'plugins.triage.tasks.ready.takenFirst'],
+        ['failed', 'plugins.triage.surface.session.handoffUncertain'],
+        ['uncertain', 'plugins.triage.surface.session.handoffUncertain'],
+        ['unavailable', 'plugins.triage.surface.session.handoffUncertain'],
+        ['on_hold', 'plugins.triage.surface.session.handoffUnavailable'],
+    ] as const)('reports an outside Take outcome %s with the existing notice', (code, labelKey) => {
+        const task = { ownerAccountId: 'account', taskId: 'task-a' };
+        const outsideTake = code === 'on_hold' || code === 'task_version_conflict'
+            ? { status: 'refused' as const, reason: code, task }
+            : code === 'task_claimed' ? { status: code, task, holder: { sessionId: 'holder' } }
+            : code === 'unavailable' ? { status: code } : { status: code, reason: 'transport_unavailable' };
+        const notice = describeTriageEntrySessionPhaseV1({ kind: 'settled', result: {
+            v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created', outsideTake,
+        } });
+        expect(notice).toMatchObject({ labelKey, ...(code === 'on_hold' ? { failureCode: code } : {}) });
+    });
     it.each(['explicit Stop', 'ordinary exit', 'another Home'] as const)(
         'discloses only a person-Stop hold on the picked Session (%s)', async (outcome) => {
             const session = { sessionId: 'session-a', serverId: 'home-a' };

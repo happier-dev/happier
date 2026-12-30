@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { SessionSubagentOverviewCard } from '@/components/sessions/agents/details/SessionSubagentOverviewCard';
 import { SessionSubagentTranscriptBody } from '@/components/sessions/agents/details/SessionSubagentTranscriptBody';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
+import { ConversationDetailsFrame } from '@/components/sessions/transcript/details/ConversationDetailsFrame';
 import { SessionExecutionRunDetailsView } from '@/components/sessions/runs/details/SessionExecutionRunDetailsView';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionAgentActivityRoster } from '@/hooks/session/useSessionAgentActivity';
@@ -18,6 +19,9 @@ const stylesheet = StyleSheet.create(() => ({
         minHeight: 0,
         minWidth: 0,
         gap: 12,
+    },
+    composer: {
+        paddingTop: 12,
     },
 }));
 
@@ -50,11 +54,7 @@ export const SessionSubagentDetailsView = React.memo((props: Readonly<{
     const message = useMessage(props.sessionId, resolvedMessageId ?? routeMessageId);
     const transcriptInteraction = React.useMemo(() => {
         if (!session) return { canSendMessages: false } as const;
-        return deriveTranscriptInteractionFromSession({
-            access: session.access,
-            active: session.active,
-            presence: session.presence,
-        });
+        return deriveTranscriptInteractionFromSession(session);
     }, [session]);
 
     if (!session || !subagent || !entry) {
@@ -96,23 +96,26 @@ export const SessionSubagentDetailsView = React.memo((props: Readonly<{
     const canShowComposer = subagent.capabilities.canSend && subagent.recipient !== null && subagent.status === 'running';
 
     return (
-        <View style={styles.container}>
-            <SessionSubagentOverviewCard subagent={subagent} entry={entry} />
-            <SessionSubagentTranscriptBody
-                sessionId={props.sessionId}
-                scopeId={props.scopeId}
-                session={session}
-                subagent={subagent}
-                message={message}
-            />
-            {canShowComposer ? (
+        <ConversationDetailsFrame composer={canShowComposer ? (
+            <View style={styles.composer}>
                 <SessionParticipantComposer
                     sessionId={props.sessionId}
                     serverId={props.serverId ?? session.serverId}
                     canSendMessages={transcriptInteraction.canSendMessages}
                     recipient={subagent.recipient}
                 />
-            ) : null}
-        </View>
+            </View>
+        ) : null}>
+            <View style={styles.container}>
+                <SessionSubagentOverviewCard subagent={subagent} entry={entry} />
+                <SessionSubagentTranscriptBody
+                    sessionId={props.sessionId}
+                    scopeId={props.scopeId}
+                    session={session}
+                    subagent={subagent}
+                    message={message}
+                />
+            </View>
+        </ConversationDetailsFrame>
     );
 });

@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type {
     ComposerAttachmentRuntime,
     PluginScopedInvocationContextV1,
@@ -43,6 +43,23 @@ export type TargetComposerAttachmentPhase =
     | 'resolveForDispatch'
     | 'afterMessageAccepted';
 
+type WithAttachmentRequesterAccount = <T>(
+    run: (requesterAccount: SavedSecretOperationContextV1) => Promise<T>,
+) => Promise<T>;
+
+type AttachmentInvocation<TResult> = Readonly<{
+    attachment: PluginContributionIdentityV1;
+    phase: TargetComposerAttachmentPhase;
+    scope: PluginExecutionScopeV1;
+    requesterAccount?: SavedSecretOperationContextV1;
+    withRequesterAccount?: WithAttachmentRequesterAccount;
+    signal: AbortSignal;
+    operation(
+        runtime: ComposerAttachmentRuntime,
+        context: PluginScopedInvocationContextV1,
+    ): Promise<TResult>;
+}>;
+
 type TargetComposerAttachmentAdmissionInput =
     | Readonly<{
         phase: 'draft';
@@ -72,6 +89,12 @@ type CompiledComposerAttachmentDeclaration = ComposerAttachmentDeclaration & Rea
     preparedValueValidator: ReturnType<typeof compilePluginJsonSchema>;
 }>;
 
+function requiresDeclaredPhase(declaration: ComposerAttachmentDeclaration, phase: TargetComposerAttachmentPhase): boolean {
+    const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(declaration.runtime);
+    return fields.includes(phase)
+        || (phase === 'resolveForDispatch' && fields.includes('resolveForDispatchV2'));
+}
+
 function unavailableError(attachment: PluginContributionIdentityV1): PluginError {
     return new PluginError({
         code: 'composer_attachment_unavailable',
@@ -89,9 +112,10 @@ function callbackUnavailableError(
     });
 }
 
-function staleError(attachment: PluginContributionIdentityV1): PluginError {
+function staleError(attachment: PluginContributionIdentityV1, phase?: TargetComposerAttachmentPhase): PluginError {
     return new PluginError({
         code: 'plugin_generation_stale',
+        retryable: phase === 'resolveForDispatch',
         message: `Composer attachment '${attachment.pluginId}/${attachment.localId}' is no longer current`,
     });
 }
@@ -243,6 +267,8 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         request: ComposerAttachmentResolveRequestV1 | ComposerAttachmentResolveRequestV2;
         /** Retained by authenticated Session admission, never supplied on the wire. */
         requesterAccount?: SavedSecretOperationContextV1;
+        /** Opens requester custody only when the declared callback is available. */
+        withRequesterAccount?: WithAttachmentRequesterAccount;
         signal: AbortSignal;
     }>): Promise<ComposerAttachmentResolveResultV1>;
     afterMessageAccepted(input: Readonly<{
@@ -323,33 +349,42 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         await params.activateAttachmentOnDemand(attachment);
     }
 
-    async function invoke<TResult>(paramsForCall: Readonly<{
-        attachment: PluginContributionIdentityV1;
-        phase: TargetComposerAttachmentPhase;
-        scope: PluginExecutionScopeV1;
-        requesterAccount?: SavedSecretOperationContextV1;
-        signal: AbortSignal;
-        operation(
-            runtime: ComposerAttachmentRuntime,
-            context: PluginScopedInvocationContextV1,
-        ): Promise<TResult>;
-    }>): Promise<TResult> {
+    async function invoke<TResult>(paramsForCall: AttachmentInvocation<TResult>): Promise<TResult> {
         await ensureActivated(paramsForCall.attachment);
         const entry = find(paramsForCall.attachment);
-        if (!entry) throw unavailableError(paramsForCall.attachment);
+        if (!entry) {
+            if (paramsForCall.phase === 'resolveForDispatch' && params.declaredAttachments) {
+                throw callbackUnavailableError(paramsForCall.attachment, paramsForCall.phase);
+            }
+            throw unavailableError(paramsForCall.attachment);
+        }
         const lifecycle = params.resolveOccurrenceLifecycle(paramsForCall.attachment.pluginId);
-        if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+        if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
         if (!hasPhase(entry.registration.value, paramsForCall.phase)) {
             throw callbackUnavailableError(paramsForCall.attachment, paramsForCall.phase);
         }
 
+        if (paramsForCall.withRequesterAccount) {
+            return await paramsForCall.withRequesterAccount(
+                (requesterAccount) => invokeCallback(paramsForCall, entry, lifecycle, requesterAccount),
+            );
+        }
+        return await invokeCallback(paramsForCall, entry, lifecycle, paramsForCall.requesterAccount);
+    }
+
+    async function invokeCallback<TResult>(
+        paramsForCall: AttachmentInvocation<TResult>,
+        entry: ComposerAttachmentRegistration,
+        lifecycle: OccurrenceLifecycle,
+        requesterAccount: SavedSecretOperationContextV1 | undefined,
+    ): Promise<TResult> {
         const signal = AbortSignal.any([
             paramsForCall.signal,
             lifecycle.retirementSignal,
         ]);
         const abortError = (): PluginError => {
             if (lifecycle.retirementSignal.aborted || !isEntryCurrent(entry, lifecycle)) {
-                return staleError(paramsForCall.attachment);
+                return staleError(paramsForCall.attachment, paramsForCall.phase);
             }
             return notCurrentError(paramsForCall.attachment);
         };
@@ -361,13 +396,13 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: paramsForCall.attachment,
                 occurrenceId: entry.occurrenceId,
                 scope: paramsForCall.scope,
-                ...(paramsForCall.requesterAccount ? { requesterAccount: paramsForCall.requesterAccount } : {}),
+                ...(requesterAccount ? { requesterAccount } : {}),
                 signal,
                 isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
             });
             invocation = createdInvocation;
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             const aborted = new Promise<never>((_resolve, reject) => {
                 const rejectAbort = () => reject(abortError());
                 if (signal.aborted) {
@@ -382,11 +417,11 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 aborted,
             ]);
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             return result;
         } catch (error) {
             if (signal.aborted) throw abortError();
-            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment);
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.attachment, paramsForCall.phase);
             if (paramsForCall.phase === 'afterMessageAccepted') {
                 try {
                     invocation?.context.services.logger.diagnostic({
@@ -499,10 +534,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         },
         requires(input) {
             const declaration = findDeclaration(input.attachment);
-            if (!declaration) return false;
-            const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(declaration.runtime);
-            return fields.includes(input.phase)
-                || (input.phase === 'resolveForDispatch' && fields.includes('resolveForDispatchV2'));
+            return declaration !== null && requiresDeclaredPhase(declaration, input.phase);
         },
         async supports(input) {
             await ensureActivated(input.attachment);
@@ -545,6 +577,17 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
             const requestV1 = ComposerAttachmentResolveRequestV1Schema.safeParse(input.request);
             if (!requestV2.success && !requestV1.success) throw invalidRequestError(input.attachment);
             const requestV1Data = requestV1.success ? requestV1.data : null;
+            const requested = requestV2.success ? requestV2.data.attachments : requestV1Data!.attachments;
+            const declaration = findDeclaration(input.attachment);
+            if (!declaration && params.declaredAttachments) throw unavailableError(input.attachment);
+            if (declaration && !requiresDeclaredPhase(declaration, 'resolveForDispatch')) {
+                return Object.freeze({
+                    attachments: Object.freeze(requested.map(({ instanceId }) => Object.freeze({
+                        instanceId,
+                        status: 'ready' as const,
+                    }))),
+                });
+            }
             const scope: PluginExecutionScopeV1 = requestV2.success
                 ? requestV2.data.scope
                 : { kind: 'session', sessionId: requestV1Data!.sessionId };
@@ -552,20 +595,34 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 attachment: input.attachment,
                 phase: 'resolveForDispatch',
                 scope,
-                ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+                requesterAccount: input.requesterAccount,
+                withRequesterAccount: input.withRequesterAccount,
                 signal: input.signal,
                 operation: async (runtime, context) => {
-                    if (requestV2.success) {
-                        const callback = runtime.resolveForDispatchV2;
-                        if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
-                        return await callback.call(runtime, requestV2.data, context);
+                    try {
+                        if (requestV2.success) {
+                            const callback = runtime.resolveForDispatchV2;
+                            if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
+                            return await callback.call(runtime, requestV2.data, context);
+                        }
+                        if (!requestV1Data || context.scope.kind !== 'session') {
+                            throw invalidRequestError(input.attachment);
+                        }
+                        const callback = runtime.resolveForDispatch;
+                        if (callback) return await callback.call(runtime, requestV1Data, context);
+                        const callbackV2 = runtime.resolveForDispatchV2;
+                        if (!callbackV2) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
+                        return await callbackV2.call(runtime, {
+                            scope: context.scope, localId: requestV1Data.localId, attachments: requestV1Data.attachments,
+                        }, context);
+                    } catch (error) {
+                        if (isPluginError(error)) throw error;
+                        throw new PluginError({
+                            code: 'composer_attachment_callback_failed',
+                            message: 'Composer attachment dispatch callback failed',
+                            retryable: false,
+                        });
                     }
-                    const callback = runtime.resolveForDispatch;
-                    if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
-                    if (!requestV1Data || context.scope.kind !== 'session') {
-                        throw invalidRequestError(input.attachment);
-                    }
-                    return await callback.call(runtime, requestV1Data, context);
                 },
             });
             const parsed = ComposerAttachmentResolveResultV1Schema.safeParse(result);
@@ -574,9 +631,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 ...parsed.data,
                 attachments: correlateOutcomes({
                     attachment: input.attachment,
-                    requested: requestV2.success
-                        ? requestV2.data.attachments
-                        : requestV1Data!.attachments,
+                    requested,
                     outcomes: parsed.data.attachments,
                 }),
             });

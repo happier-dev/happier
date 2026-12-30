@@ -5,6 +5,7 @@ import type {
   MachineSessionTerminalFinalizeResponseV1,
 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
+import type { ApiMachineClient } from '@/api/apiMachine';
 
 import {
   removeSessionMarker,
@@ -14,10 +15,13 @@ import {
 import { stageObservedExit } from './stageObservedExit';
 import type { OrphanedDeadDaemonSession } from './reattachFromMarkers';
 import { isSessionTerminalPermanentlyUnavailable } from './sessionTerminalSettlement';
+import { removeSessionCommandSecretFiles } from './sessionSecretRequests';
 
 export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   serverId: string;
   apiMachine: {
+    prepareNativeOperation?: ApiMachineClient['prepareNativeOperation'];
+    withObservedExitFailureTranscript?: ApiMachineClient['withObservedExitFailureTranscript'];
     enqueueDaemonTerminalExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
     captureMachineSessionTerminal: (sessionId: string) => Promise<MachineSessionTerminalCaptureResponseV1>;
     finalizeMachineSessionTerminal: (
@@ -26,6 +30,8 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   };
   orphanedDeadDaemonSessions: ReadonlyArray<OrphanedDeadDaemonSession>;
   isSessionAlreadyRunning?: (sessionId: string) => Promise<boolean>;
+  flushStopHold?: (sessionId: string) => Promise<boolean>;
+  resumeRetainedCloudTurn?: (marker: OrphanedDeadDaemonSession) => ReturnType<typeof import('./resumeOrphanedCloudTurn').resumeOrphanedCloudTurn>;
   /** The respawn owner holds this Session (a respawn or its terminal settlement is pending). */
   isSessionRespawnPending?: (sessionId: string) => boolean;
   /** That respawn adopts the dead runner's Agent and completes its turn. */
@@ -87,6 +93,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         },
         hostLost: !marker.hostedCommandEnded,
         observedAt: now(),
+        withFailureTranscript: params.apiMachine.withObservedExitFailureTranscript,
         enqueueExactTurnEnd: (mutation) => params.apiMachine.enqueueDaemonTerminalExactTurnEnd(mutation),
         releaseMarkerEvidence: async ({ turnId }) => {
           if (markerStays && turnId) {
@@ -112,18 +119,27 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       }
       // Retained evidence can outlive startup and a subsequent Session resume.
       // Reuse the current runner owner before capturing terminal authority.
-      if (evidence.some((marker) => marker.recoveredLiveSession === true)
-        || await params.isSessionAlreadyRunning?.(sessionId)) {
-        if (!await stageEvidence(evidence)) return;
+      if (await params.flushStopHold?.(sessionId) === false) return;
+      const wasRecovered = evidence.some((marker) => marker.recoveredLiveSession === true);
+      const cloudMarker = evidence.find(marker => marker.activeTurnId);
+      const recovery = !wasRecovered && cloudMarker
+        ? await params.resumeRetainedCloudTurn?.(cloudMarker) : undefined;
+      if (isShuttingDown()) return;
+      if (recovery === 'resumed' || wasRecovered || await params.isSessionAlreadyRunning?.(sessionId)) {
+        if (recovery !== 'resumed' && recovery !== 'leave_for_resume' && !await stageEvidence(evidence)) return;
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
       }
       if (isShuttingDown()) return;
+      const removeSecretFiles = async () => {
+        const custody = evidence.find(marker => marker.commandSecretCustody)?.commandSecretCustody;
+        if (custody) await removeSessionCommandSecretFiles({ custody, sessionId,
+          prepareNativeOperation: params.apiMachine.prepareNativeOperation?.bind(params.apiMachine) });
+      };
       const captured = await params.apiMachine.captureMachineSessionTerminal(sessionId);
       if (captured.status === 'rejected') {
         if (isSessionTerminalPermanentlyUnavailable(captured.reason)) {
-          // The Session or peer cannot accept terminal retirement; repeating it
-          // cannot acquire authority. Only the dead runner's marker is released.
+          if (captured.reason !== 'unsupported') await removeSecretFiles();
           if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
           return;
         }
@@ -135,10 +151,13 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         });
         return;
       }
-      if (!await stageEvidence(evidence)) return;
+      const leaveTurnForResume = recovery === 'leave_for_resume';
+      const considerPendingOnExit = !leaveTurnForResume && recovery !== 'launch_refused';
+      if (!leaveTurnForResume && !await stageEvidence(evidence)) return;
       if (captured.status === 'already_inactive') {
         if (!await retireEvidence(evidence)) return;
-        await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
+        await removeSecretFiles();
+        if (considerPendingOnExit) await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
       }
@@ -154,6 +173,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       });
       if (finalized.status === 'rejected') {
         if (isSessionTerminalPermanentlyUnavailable(finalized.reason)) {
+          if (finalized.reason !== 'unsupported') await removeSecretFiles();
           if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
           return;
         }
@@ -168,7 +188,10 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       if (isShuttingDown()) return;
       if (!await retireEvidence(evidence)) return;
       // A superseded end belongs to a new runner, which takes the messages itself.
-      if (finalized.status !== 'superseded') await params.onSessionEnded?.(evidence[0]!, 'closed');
+      if (finalized.status !== 'superseded') {
+        await removeSecretFiles();
+        if (considerPendingOnExit) await params.onSessionEnded?.(evidence[0]!, 'closed');
+      }
       if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
     } catch (error) {
       logger.debug('[DAEMON] Startup orphan settlement failed; retaining marker evidence', {

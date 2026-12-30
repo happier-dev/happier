@@ -1,9 +1,8 @@
 import type { AgentPreflightSessionControlsContributionV1, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { probeOpenCodePreflightCatalogs, resolveOpenCodePreflightProbeVariant, withOpenCodePreflightServer } from './catalogs.js';
+import { probeOpenCodePreflightCatalogs, resolveOpenCodePreflightProbeVariant, resolveOpenCodePreflightSelection, withOpenCodePreflightServer } from './catalogs.js';
 import { buildOpenCodeModesFromAgents } from './modes.js';
 import type { OpenCodeServerClient } from '../runtime/server/openCodeServerClient.js';
-import { resolveOpenCodeBackendMode } from '../runtime/mode.js';
 import { OPENCODE_CHILD_LAUNCH_ENV_KEYS } from '../runtime/server/spawnSpec.js';
 import { isOpenCodeModelSelectable } from '../models/eligibility.js';
 import { buildOpenCodeThinkingModelOptionsFromVariants } from '../config/thinking.js';
@@ -13,7 +12,6 @@ import {
   OPEN_CODE_STABLE_SYSTEM_TOOL_ID,
   OPEN_CODE_SYSTEM_TOOL_ID,
   OPEN_CODE_V2_SYSTEM_TOOL_ID,
-  resolveOpenCodeSystemToolId,
 } from '../systemTool.js';
 
 export type OpenCodePreflightModel = Readonly<{
@@ -101,25 +99,23 @@ export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       signal, catalogObservation: true, services: { connectedAccounts },
     });
     return { environment: prepared.request.launchEnvironment?.values ?? environment,
-      unset: prepared.request.launchEnvironment?.unset, dispose: prepared.dispose };
+      unset: prepared.request.launchEnvironment?.unset,
+      ...(prepared.catalogConfidence ? { catalogConfidence: prepared.catalogConfidence } : {}),
+      dispose: prepared.dispose };
   },
   resolveProbeVariant: resolveOpenCodePreflightProbeVariant,
   probeCatalogs: probeOpenCodePreflightCatalogs,
   probeModes: async context => {
-    const backendMode = resolveOpenCodeBackendMode({ runtimeDescriptorV1: context.runtimeDescriptorV1,
-      configuredBackendMode: context.runtimeKindOverride, accountSettings: context.accountSettings });
-    if (backendMode === 'acp') {
-      const toolId = resolveOpenCodeSystemToolId(context.accountSettings?.opencodeCliGeneration);
-      return (await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] }))?.modes ?? null;
+    const selection = resolveOpenCodePreflightSelection(context);
+    if (selection.backendMode === 'acp') {
+      return (await context.probeDeclaredAcpSessionControls?.({ toolId: selection.toolId, args: ['acp'] }))?.modes ?? null;
     }
-    return await withOpenCodePreflightServer(context, async client => buildOpenCodeModesFromAgents(await client.agentsList()));
+    return await withOpenCodePreflightServer(context, selection, async client => buildOpenCodeModesFromAgents(await client.agentsList()));
   },
   probeModels: async context => {
-    const backendMode = resolveOpenCodeBackendMode({ runtimeDescriptorV1: context.runtimeDescriptorV1,
-      configuredBackendMode: context.runtimeKindOverride, accountSettings: context.accountSettings });
-    if (backendMode === 'acp') {
-      const toolId = resolveOpenCodeSystemToolId(context.accountSettings?.opencodeCliGeneration);
-      const controls = await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] });
+    const selection = resolveOpenCodePreflightSelection(context);
+    if (selection.backendMode === 'acp') {
+      const controls = await context.probeDeclaredAcpSessionControls?.({ toolId: selection.toolId, args: ['acp'] });
       return controls?.refreshError
         ? { availableModels: controls.models ?? [], refreshError: true, source: controls.models === null ? 'unavailable' : 'dynamic',
           ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
@@ -127,7 +123,7 @@ export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
           ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) }
         : controls?.models ?? null;
     }
-    return await withOpenCodePreflightServer(context, async client => {
+    return await withOpenCodePreflightServer(context, selection, async client => {
       const providers = await client.providersList();
       const observedAt = Date.now();
       const catalog = buildOpenCodeModelCatalogFromProviders(providers, observedAt);
@@ -138,16 +134,14 @@ export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     });
   },
   probeConfigOptions: async context => {
-    const backendMode = resolveOpenCodeBackendMode({ runtimeDescriptorV1: context.runtimeDescriptorV1,
-      configuredBackendMode: context.runtimeKindOverride, accountSettings: context.accountSettings });
-    if (backendMode !== 'acp') return { configOptions: [], source: 'static' };
-    const toolId = resolveOpenCodeSystemToolId(context.accountSettings?.opencodeCliGeneration);
-    return await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] }) ?? null;
+    const selection = resolveOpenCodePreflightSelection(context);
+    if (selection.backendMode !== 'acp') return { configOptions: [], source: 'static' };
+    return await context.probeDeclaredAcpSessionControls?.({ toolId: selection.toolId, args: ['acp'] }) ?? null;
   },
   managedServiceCommands: Object.freeze([OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID].map((toolId) => Object.freeze({
     toolId, args: Object.freeze(['serve', '--hostname', '127.0.0.1']),
-    // The probe runs against its selected native environment, including the data directory used at Session start.
-    environmentKeys: Object.freeze([...OPENCODE_CHILD_LAUNCH_ENV_KEYS, 'XDG_DATA_HOME', 'OPENCODE_PERMISSION', 'OPENCODE_DISABLE_PRUNE', 'OPENCODE_SERVER_PASSWORD']), ci: 'omit' as const,
+    // The probe runs against its selected native environment, including the home and data directories used at Session start.
+    environmentKeys: Object.freeze([...OPENCODE_CHILD_LAUNCH_ENV_KEYS, 'HOME', 'USERPROFILE', 'XDG_DATA_HOME', 'OPENCODE_PERMISSION', 'OPENCODE_DISABLE_PRUNE', 'OPENCODE_SERVER_PASSWORD']), ci: 'omit' as const,
   }))),
   jsonRpcCommands: Object.freeze([OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID].flatMap((toolId) => [
     Object.freeze({ toolId, args: Object.freeze(['--version']) }),

@@ -1,9 +1,9 @@
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
-import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { retireSessionRunnerMetadata } from '@/session/metadata/sessionRunnerMetadata';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { clearTerminalControlServiceabilityProjection, type NativeWriterStopEvidence } from '../startup/terminalControlServiceabilityProjection';
+import { inspectProcessGeneration } from '../processIdentity';
 import type { TrackedSession } from '../types';
 
 export type PlainRunnerStopTarget = Readonly<{
@@ -71,7 +71,9 @@ export async function retireObservedSessionRunnerMetadata(params: Readonly<{
     || tracked.spawnOptions?.terminal?.mode !== undefined && tracked.spawnOptions.terminal.mode !== 'plain') return retired;
   const terminal = SessionTerminalMetadataSchema.safeParse(params.metadata.terminal);
   if (params.metadata.terminal !== undefined && (!terminal.success || terminal.data.mode !== 'plain')) return retired;
-  if (!isPidProvablyAbsent(params.expectedRunner.pid)) return retired;
+  if (await inspectProcessGeneration({
+    pid: params.expectedRunner.pid, processStartTimeMs: params.expectedRunner.startTimeMs,
+  }) !== 'verified_stopped') return retired;
   const attachment = await readTerminalHostAttachmentState({
     happyHomeDir: params.happyHomeDir, sessionId: params.sessionId,
   });

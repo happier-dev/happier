@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, buildPluginAppPageRoutePath, buildPluginPageWebRecoveryUrl, buildPluginPageWebRecoveryUrlForHome, parsePluginAppPageRoutePath, buildPluginMachinePageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey } from './pluginPageRoute';
 
@@ -17,6 +17,20 @@ describe('host plugin page route generation', () => {
         expect(url.hash).toBe('');
         expect(href).not.toContain('secret');
         expect(buildPluginPageWebRecoveryUrl('//unrelated.example.test/plugins/notes', 'https://home.example.test')).toBeNull();
+    });
+
+    it('opens the separate web client configured for a Home under a path', () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
+            home: { url: 'https://gateway.example.test/home', webappUrl: 'https://app.example.test' },
+        }));
+        try {
+            const url = new URL(buildPluginPageWebRecoveryUrl('/plugins/acme.notes', 'https://gateway.example.test/home/')!);
+            expect(url.origin).toBe('https://app.example.test');
+            expect(url.searchParams.get('server')).toBe('https://gateway.example.test/home');
+            // Another Home behind the same gateway still opens at its own address.
+            expect(new URL(buildPluginPageWebRecoveryUrl('/plugins/acme.notes', 'https://gateway.example.test/other')!).origin)
+                .toBe('https://gateway.example.test');
+        } finally { vi.unstubAllEnvs(); }
     });
 
     describe('for a saved Home', () => {

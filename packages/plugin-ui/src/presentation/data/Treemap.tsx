@@ -130,7 +130,7 @@ export function Treemap(props: HappierTreemapProps) {
   const { width, height } = props;
   const nodes = useMemo(() => toNodes(props.items), [props.items]);
   const parts = useMemo(() => indexParts(props.items), [props.items]);
-  const { tiles } = useMemo(
+  const tiles = useMemo(
     () =>
       layoutHappierTreemap(nodes, {
         width,
@@ -138,7 +138,7 @@ export function Treemap(props: HappierTreemapProps) {
         minNodePx: props.minNodePx,
         gapPx: GAP_PX,
         headerPx: HEADER_PX,
-      }),
+      }).tiles.filter(({ rect }) => rect.width > 0 && rect.height > 0),
     [nodes, width, height, props.minNodePx],
   );
   const hit = useMemo(
@@ -161,6 +161,9 @@ export function Treemap(props: HappierTreemapProps) {
   const [internalPointed, setInternalPointed] = useState<string | null>(null);
   const pointed =
     props.pointedKey === undefined ? internalPointed : props.pointedKey;
+  const pointedTile = pointed
+    ? (tiles.find((tile) => tile.key === pointed) ?? null)
+    : null;
   const point = (key: string | null) => {
     if (key === pointed) return;
     setInternalPointed(key);
@@ -211,15 +214,15 @@ export function Treemap(props: HappierTreemapProps) {
         move(-1);
         return;
       case 'Enter':
-        if (pointed) {
+        if (pointedTile) {
           event.preventDefault?.();
-          props.onOpen?.(pointed);
+          props.onOpen?.(pointedTile.key);
         }
         return;
       case ' ':
-        if (pointed) {
+        if (pointedTile) {
           event.preventDefault?.();
-          props.onCollect?.(pointed);
+          props.onCollect?.(pointedTile.key);
         }
         return;
       case 'Backspace':
@@ -248,9 +251,6 @@ export function Treemap(props: HappierTreemapProps) {
     }
     return colors;
   }, [accentColor, ink, parts]);
-  const pointedTile = pointed
-    ? (tiles.find((tile) => tile.key === pointed) ?? null)
-    : null;
   return (
     <View
       testID={props.testID}
@@ -350,7 +350,6 @@ function TreemapTileShape(
 ) {
   const { tile, part, theme, fonts } = props;
   const { x, y, width, height } = tile.rect;
-  if (width <= 0 || height <= 0) return null;
   const folded = tile.folded !== null;
   const tone = folded ? 'quiet' : (part?.tone ?? 'ink');
   // A part with its kind's colour is tinted the way an accent part is, whatever its tone.

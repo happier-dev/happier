@@ -39,12 +39,12 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { admitSessionLifecycleAutomationRunsTx, buildLifecycleCause } from "./automationSessionLifecycleAdmission";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
-import { claimAutomationRun } from "./automationClaimService";
+import { claimAutomationRun, toAutomationV3WorkerClaimResponse } from "./automationClaimService";
 import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService";
 import { failAutomationRun } from "./automationRunService";
 import { validateSessionLifecycleTriggerRegistrationTx } from "./automationSessionLifecycleRegistration";
 import { decodeAutomationRunCause, encodeAutomationRunCause } from "./automationRunCauseCodec";
-import { clearAutomationRunHistory, createAutomation, deleteAutomationTrigger, getAutomation, updateAutomationTrigger } from "./automationCrudService";
+import { clearAutomationRunHistory, createAutomation, deleteAutomationTrigger, getAutomation, readAutomationAccountEncryptionMigrationInventoryInTx, updateAutomationTrigger } from "./automationCrudService";
 import { isAutomationOriginRunPublisherTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { loadAutomationSessionLifecycleStatusProjections } from "./automationSessionLifecycleStatusProjection";
@@ -654,6 +654,36 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         },
     );
 
+    it("starts a next-time Turn starts trigger once, on the next Turn after saving", async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, workflow: true, events: ["parentTurnStarted"],
+            policy: { kind: "firstMatch" } });
+        const observedAt = Date.now();
+        const begin = async (turnId: string, offset: number) => await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: { v: 1, sessionId: current.sessionId, turnId, action: "begin", initiator: "user", workDepth: 0,
+                mutationId: `begin-${turnId}`, observedAt: observedAt + offset },
+        });
+        const complete = async (turnId: string, offset: number) => await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: { v: 1, sessionId: current.sessionId, turnId, action: "complete",
+                mutationId: `complete-${turnId}`, observedAt: observedAt + offset },
+        });
+        const runs = () => db.automationRun.findMany({ where: { triggerId: attached.id } });
+        await expect(runs()).resolves.toHaveLength(0);
+        await expect(complete(current.turnId, 0)).resolves.toMatchObject({ ok: true, didApply: true });
+        const nextTurnId = `next-${current.suffix}`;
+        await expect(begin(nextTurnId, 1)).resolves.toMatchObject({ ok: true, didApply: true });
+        await expect(complete(nextTurnId, 2)).resolves.toMatchObject({ ok: true, didApply: true });
+        await expect(begin(`later-${current.suffix}`, 3)).resolves.toMatchObject({ ok: true, didApply: true });
+        const started = await runs();
+        expect(started).toHaveLength(1);
+        expect(decodeAutomationRunCause(started[0]!)).toMatchObject({
+            kind: "trigger", triggerKind: "sessionLifecycle",
+            evidence: { event: "parentTurnStarted", sourceTurnId: nextTurnId },
+        });
+    });
+
     it.each(["user", "agent_session", "host", "workflow"] as const)(
         "admits needs-you for %s turns but reserves turn-end occurrences only for user and agent-session turns",
         async (initiator) => {
@@ -966,7 +996,9 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         }
     });
 
-    it("coalesces scoped pending firings without reserving another bounded occurrence, then claims the newest after active completion", async () => {
+    it.each([1, 2])("preserves or replaces scoped queued work under a concurrent Run allowance of %i", async allowance => {
+        vi.stubEnv("HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX", "2");
+        vi.stubEnv("HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE", "enforce");
         const current = await source();
         const attached = await trigger({ ...current, scoped: true, policy: { kind: "nextMatches", count: 2 } });
         const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: attached.automationId } });
@@ -981,6 +1013,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const active = await claimAutomationRun({ accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000 });
         expect(active.run?.triggerId).toBe(attached.id);
         for (const [index, name] of ["B", "C"].entries()) {
+            if (name === "C") vi.stubEnv("HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX", String(allowance));
             const turnId = `${name}-${current.suffix}`;
             await expect(applySessionTurnMutation({ actorUserId: current.accountId,
                 mutation: { v: 1, sessionId: current.sessionId, turnId, action: "begin", initiator: "user", workDepth: 0,
@@ -989,6 +1022,13 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             await complete(turnId, at + index * 2 + 2);
         }
         const rows = await db.automationRun.findMany({ where: { triggerId: attached.id } });
+        if (allowance === 1) {
+            expect(rows).toHaveLength(2);
+            expect(rows.find(row => row.causeSourceTurnId === `B-${current.suffix}`))
+                .toMatchObject({ state: "queued", errorCode: null });
+            expect(rows.find(row => row.id === active.run?.id)?.state).toBe("claimed");
+            return;
+        }
         expect(rows).toHaveLength(3);
         expect(rows.find((row) => row.causeSourceTurnId === `B-${current.suffix}`))
             .toMatchObject({ state: "skipped", errorCode: "superseded_by_newer_occurrence" });
@@ -1202,6 +1242,57 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         });
     });
 
+    it.each(["e2ee", "plain"] as const)("carries the admitted lifecycle trigger definition on the %s claim and its receipt replay", async mode => {
+        const current = await source();
+        if (mode === "e2ee") {
+            await db.account.update({ where: { id: current.accountId },
+                data: { encryptionMode: mode, ...createSignedAccountContentBinding() } });
+        }
+        const attached = await trigger({ ...current, workflow: true, policy: { kind: "everyMatch" } });
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(9) };
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null });
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const payload = { workspace: { directory: "/tmp/exact-turn" }, executionTarget: { kind: "session" } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: mode === "e2ee"
+                ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                    writePolicy, kind: "automation_template_payload", material, randomBytes, payload,
+                }) }
+                : { t: "plain", v: payload },
+        });
+        if (recipe.kind !== "available") throw new Error("Workflow recipe unavailable");
+        await db.automation.update({ where: { id: attached.automationId }, data: { templateCiphertext: recipe.serialized } });
+        const { revision } = await db.automationTrigger.findUniqueOrThrow({ where: { id: attached.id }, select: { revision: true } });
+        const binding = { v: 1, automationId: attached.automationId, triggerId: AutomationTriggerIdSchema.parse(attached.id),
+            triggerRevision: revision, triggerKind: "sessionLifecycle" } as const;
+        const definition = { kind: "sessionLifecycle", subject: { kind: "session", serverId, sessionId: current.sessionId },
+            events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } } satisfies AutomationSessionLifecycleTrigger;
+        const triggerDefinitionEnvelope = JSON.stringify(mode === "e2ee"
+            ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writePolicy, material, randomBytes, binding, definition })
+            : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, definition }));
+        await db.automationTrigger.update({ where: { id: attached.id }, data: { definitionEnvelope: triggerDefinitionEnvelope } });
+        const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: attached.automationId } });
+        const machineInstallationId = randomUUID();
+        await db.machine.update({ where: { id: assignment.machineId }, data: { installationId: machineInstallationId } });
+        const result = await applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+            v: 1, sessionId: current.sessionId, turnId: current.turnId, mutationId: `complete-${current.suffix}`,
+            action: "complete", observedAt: Date.now(),
+        } });
+        expect(result).toMatchObject({ ok: true, didApply: true });
+        const queued = await db.automationRun.findFirstOrThrow({ where: { automationId: attached.automationId, state: "queued" } });
+        const request = { accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000,
+            scope: "workflow" as const,
+            claimRequest: { machineInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } };
+        expect.soft(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: queued.id, triggerDefinitionEnvelope,
+        } });
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: queued.id, attempt: 1, triggerDefinitionEnvelope,
+        } });
+        const inventory = await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: current.accountId }));
+        expect(inventory.runs.find(run => run.runId === queued.id)).toMatchObject({ triggerDefinitionEnvelope });
+    });
+
     it("settles a claimed workflow refusal as skipped without starting custody or producing effects", async () => {
         const current = await source();
         const attached = await trigger({ ...current, scoped: true });
@@ -1287,10 +1378,10 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             kind: "schedule", enabled: true, revision: 1, scheduleKind: "interval", everyMs: 60_000, nextRunAt: now } });
         const admitted = await inTx((tx) => admitDueAutomationScheduleTriggerTx({ tx, triggerId: schedule.id,
             expectedRevision: schedule.revision, expectedNextRunAt: now, now }));
-        expect(admitted?.kind).toBe("admitted");
+        if (admitted?.kind !== "admitted") throw new Error("Expected the due schedule to admit");
         await expect(deleteOwnedSession({ sessionId: current.sessionId, ownerAccountId: current.accountId, reason: "user_request" }))
             .resolves.toEqual({ ok: true });
-        expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted!.run.id } })).toMatchObject({ state: "queued" });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ state: "queued" });
         await expect(claimAutomationRun({ accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000 }))
             .resolves.toMatchObject({ run: null });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted!.run.id } }))
@@ -2183,6 +2274,36 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
     });
 
+    it("shows a spent exact-turn trigger as finished after clearing its Run history", async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, events: ["userActionRequired"] });
+        const session = await db.session.findUniqueOrThrow({ where: { id: current.sessionId } });
+        await expect(updateSessionAgentState({
+            actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion: session.agentStateVersion,
+            agentStateCiphertext: "{}", userActionRequiredOccurrences: [{
+                requestId: `approval-${current.suffix}`, sourceTurnId: current.turnId,
+                requestKind: "permission", occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        })).resolves.toMatchObject({ ok: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id } });
+        await db.automationRun.update({ where: { id: run.id }, data: { state: "succeeded" } });
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": current.accountId };
+            const url = `/v3/automations/${attached.automationId}`;
+            const status = async () => {
+                const response = await app.inject({ method: "GET", url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().triggers.find((item: { id: string }) => item.id === attached.id).status;
+            };
+            expect(await status()).toEqual({ state: "finished", runId: run.id });
+            const clear = await app.inject({ method: "POST", url: `${url}/runs/clear-history`, headers });
+            expect(clear.statusCode, clear.body).toBe(200);
+            expect(await status()).toEqual({ state: "finished", runId: null });
+        });
+    });
+
     it("keeps filtered attention quiet and refreshes the admitted trigger without writes", async () => {
         const current = await source();
         const attached = await trigger({ ...current, events: ["userActionRequired"],
@@ -2255,6 +2376,50 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         } finally { publication.mockRestore(); }
     });
 
+    it.each(["userActionRequired", "planProposed"] as const)("admits a second %s on one tool call without spending its budget on replay", async event => {
+        const current = await source();
+        const attached = await trigger({
+            ...current,
+            events: [event],
+            policy: { kind: "nextMatches", count: 2 },
+        });
+        const session = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+        const firstOfferedAt = Date.now();
+        const secondOfferedAt = firstOfferedAt + 1;
+        const publish = (expectedVersion: number, occurredAt: number) => updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion,
+            // An encrypted republish can have different bytes for the same occurrence.
+            agentStateCiphertext: JSON.stringify({ occurredAt, publicationVersion: expectedVersion }),
+            userActionRequiredOccurrences: [{
+                requestId: "staged-tool-call",
+                sourceTurnId: current.turnId,
+                requestKind: "permission",
+                planProposed: true,
+                occurredAt,
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+
+        const first = await publish(session.agentStateVersion, firstOfferedAt);
+        if (!first.ok) throw new Error("Expected first approval write to succeed");
+        const replay = await publish(first.version, firstOfferedAt);
+        if (!replay.ok) throw new Error("Expected replay write to succeed");
+        await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(1);
+        const second = await publish(replay.version, secondOfferedAt);
+        if (!second.ok) throw new Error("Expected replacement approval write to succeed");
+        await expect(publish(second.version, secondOfferedAt)).resolves.toMatchObject({ ok: true });
+        await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(2);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: attached.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 0 });
+    });
+
     it("suppresses transitive userActionRequired cascades across different triggers (OD-D3-1)", async () => {
         const current = await source();
         const triggerA = await trigger({
@@ -2325,7 +2490,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             actorUserId: current.accountId,
             sessionId: current.sessionId,
             expectedVersion: firstWrite.version,
-            agentStateCiphertext: "{}",
+            agentStateCiphertext: '{"request":"req-cascade-2"}',
             userActionRequiredOccurrences: [{
                 requestId: "req-cascade-2",
                 sourceTurnId: childTurnId,

@@ -15,7 +15,7 @@ export async function installDockerSandboxes(context: PluginInvocationContext) {
   const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
   if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The sandbox controller is unavailable.' });
   const target = { homeId: routing.serverIdentityId, machineId: routing.machineId };
-  const plan = await context.services.actions.execute('machines.setup.plan', { ...target, sources: dockerSandboxesInstallSources() }, { signal: context.signal });
+  const plan = await context.services.actions.execute('machines.setup.plan', { ...target, mode: 'effects', sources: dockerSandboxesInstallSources() }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(plan)) return plan;
   if (!('sources' in plan)) throw new PluginError({ code: 'machine_setup_response_invalid' });
   const applied = await context.services.actions.execute('machines.setup.apply',

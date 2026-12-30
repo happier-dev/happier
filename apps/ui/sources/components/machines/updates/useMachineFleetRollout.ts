@@ -11,7 +11,6 @@ import {
   type ActionApprovalContinuation,
 } from '@/components/approvals/actionApprovalContinuation';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
-import { randomUUID } from '@/platform/randomUUID';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -68,7 +67,6 @@ export type FleetRollout =
   | Readonly<{
       kind: 'settled';
       operationId: string;
-      count: number;
       state: 'succeeded' | 'failed' | 'cancelled';
       failure?: ActionOperationFailureV1;
     }>
@@ -268,7 +266,6 @@ export function useMachineFleetRollout(
         // Later is a saved Workflow carrying this reviewed input; its page sets when it runs.
         try {
           const created = await createWorkflowDefinition({
-            definitionId: randomUUID(),
             accountLifetime: lifetime,
             definition: createScheduledMachineUpdatesRolloutWorkflowV1(rollout),
             metadata: { title: options.title },
@@ -351,7 +348,6 @@ export function useMachineFleetRollout(
     setState({
       kind: 'settled',
       operationId: state.operationId,
-      count: state.count,
       failure: operationFailure,
       state:
         operationState === 'succeeded'

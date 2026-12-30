@@ -108,7 +108,8 @@ export function createComputerRegionWatchSource(
                     baseline = current ?? new Uint8Array(frame.rgba.length);
                     baseline.set(frame.rgba);
                 }
-                if (changed) receive({ status: 'changed' });
+                if (!current) receive({ status: 'observing' });
+                else if (changed) receive({ status: 'changed' });
             }, operation, frame => frameRegion(frame, held));
         },
     };
@@ -162,77 +163,88 @@ export function createBrowserWatchSource(
 type WatchSurface = Readonly<{
     publish(state: WatchState): void;
     reportCleanupError(error: unknown): void;
-    signal?: AbortSignal;
 }>;
 
-/** Owns one event-driven watch across the mounted surfaces of a Voice attempt. */
+/** Each mounted surface owns its watch. Ending the Voice attempt retires all of them. */
 export function createVoiceWatch(attempt: AbortSignal) {
-    let active: Readonly<{ surface: WatchSurface; stop(publishStop: boolean): void }> | undefined;
+    return (publish: WatchSurface['publish'], reportCleanupError: WatchSurface['reportCleanupError'], surface?: AbortSignal) => {
+        let stopActive: ((publishStop: boolean) => void) | undefined;
 
-    function start<K extends WatchKind>(source: WatchSource<K>, owner: WatchSurface): void {
-        const { publish, reportCleanupError, signal: surface } = owner;
-        if (attempt.aborted || surface?.aborted) return;
-        active?.stop(active.surface !== owner);
-
-        const { kind } = source;
-        const operation = new AbortController();
-        let release: (() => void) | undefined;
-
-        function unsubscribe(dispose: () => void) {
-            try {
-                dispose();
-            } catch (error) {
-                reportCleanupError(error);
+        function start<K extends WatchKind>(source: WatchSource<K>, ready?: (code: string | null) => void): void {
+            if (attempt.aborted || surface?.aborted) {
+                ready?.('tool_cancelled');
+                return;
             }
-        }
+            stopActive?.(false);
 
-        function settle(result?: WatchState): void {
+            const { kind } = source;
+            const operation = new AbortController();
+            let release: (() => void) | undefined;
+            function finishStart(code: string | null) {
+                const complete = ready;
+                ready = undefined;
+                complete?.(code);
+            }
+            const watching = () => {
+                publish({ kind, status: 'watching' });
+                finishStart(null);
+            };
+
+            function unsubscribe(dispose: () => void) {
+                try {
+                    dispose();
+                } catch (error) {
+                    reportCleanupError(error);
+                }
+            }
+
+            function settle(result?: WatchState): void {
+                if (operation.signal.aborted) return;
+                stopActive = undefined;
+                attempt.removeEventListener('abort', retireAttempt);
+                source.signal.removeEventListener('abort', retireSource);
+                surface?.removeEventListener('abort', unmount);
+                operation.abort();
+                if (release) unsubscribe(release);
+                if (result) publish(result);
+                finishStart(result?.status === 'unavailable' ? result.code : 'tool_cancelled');
+            }
+
+            function retire(signal: AbortSignal, fallback: string) {
+                const code = typeof signal.reason === 'string' ? signal.reason : fallback;
+                settle({ kind, status: 'unavailable', code });
+            }
+            const retireAttempt = () => retire(attempt, 'tool_cancelled');
+            const retireSource = () => retire(source.signal, 'target_unavailable');
+            const unmount = () => settle();
+            stopActive = publishStop => settle(publishStop ? { kind, status: 'stopped' } : undefined);
+            if (source.signal.aborted) {
+                retireSource();
+                return;
+            }
+
+            attempt.addEventListener('abort', retireAttempt, { once: true });
+            source.signal.addEventListener('abort', retireSource, { once: true });
+            surface?.addEventListener('abort', unmount, { once: true });
+            if (kind !== 'region') watching();
             if (operation.signal.aborted) return;
-            active = undefined;
-            attempt.removeEventListener('abort', retireAttempt);
-            source.signal.removeEventListener('abort', retireSource);
-            surface?.removeEventListener('abort', unmount);
-            operation.abort();
-            if (release) unsubscribe(release);
-            if (result) publish(result);
+            try {
+                release = source.subscribe(event => {
+                    if (operation.signal.aborted) return;
+                    if (event.status === 'observing') {
+                        if (kind === 'region') watching();
+                        return;
+                    }
+                    if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });
+                    else settle({ kind, ...event });
+                }, operation.signal);
+            } catch (cause) {
+                settle({ kind, status: 'unavailable', code: 'watch_subscription_failed', cause });
+            }
+            // A synchronous current-state delivery can finish the watch before subscribe returns.
+            if (release && operation.signal.aborted) unsubscribe(release);
         }
 
-        function retire(signal: AbortSignal, fallback: string) {
-            const code = typeof signal.reason === 'string' ? signal.reason : fallback;
-            settle({ kind, status: 'unavailable', code });
-        }
-        const retireAttempt = () => retire(attempt, 'tool_cancelled');
-        const retireSource = () => retire(source.signal, 'target_unavailable');
-        const unmount = () => settle();
-        active = { surface: owner, stop: publishStop => settle(publishStop ? { kind, status: 'stopped' } : undefined) };
-        if (source.signal.aborted) {
-            retireSource();
-            return;
-        }
-
-        attempt.addEventListener('abort', retireAttempt, { once: true });
-        source.signal.addEventListener('abort', retireSource, { once: true });
-        surface?.addEventListener('abort', unmount, { once: true });
-        publish({ kind, status: 'watching' });
-        if (operation.signal.aborted) return;
-        try {
-            release = source.subscribe(event => {
-                if (operation.signal.aborted || event.status === 'observing') return;
-                if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });
-                else settle({ kind, ...event });
-            }, operation.signal);
-        } catch (cause) {
-            settle({ kind, status: 'unavailable', code: 'watch_subscription_failed', cause });
-        }
-        // A synchronous current-state delivery can finish the watch before subscribe returns.
-        if (release && operation.signal.aborted) unsubscribe(release);
-    }
-
-    return (publish: WatchSurface['publish'], reportCleanupError: WatchSurface['reportCleanupError'], signal?: AbortSignal) => {
-        const surface: WatchSurface = signal ? { publish, reportCleanupError, signal } : { publish, reportCleanupError };
-        return {
-            start<K extends WatchKind>(source: WatchSource<K>) { start(source, surface); },
-            stop() { if (active?.surface === surface) active.stop(true); },
-        };
+        return { start, isActive: () => stopActive !== undefined, stop() { stopActive?.(true); } };
     };
 }

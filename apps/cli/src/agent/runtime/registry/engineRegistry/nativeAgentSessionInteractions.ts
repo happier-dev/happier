@@ -19,7 +19,6 @@ import {
     type PluginMachineMaterializationRefV1,
 } from '@happier-dev/protocol';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { InteractionTransientStrictJsonValueV1Schema, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/permissions/structuredQuestionAnswers';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -34,7 +33,7 @@ import {
     createPluginSessionsInventory,
     readPluginSessionsSubagentObservation,
 } from '@/session/services/pluginSessionsInventory';
-import { combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
+import { bindNativePermissionChoices, combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision, type PluginSessionLiveCapabilities } from '@/session/services/pluginSessionHandleCapabilities';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -97,6 +96,8 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     contributionId: string;
     runtimeId: string;
     sessionId: string;
+    admittedE2ee?: boolean;
+    runSidechainId?: string;
     occurrenceId: string;
     immutableGenerationId?: string;
     sourceCustody?: PluginSourceCustodyV1;
@@ -113,21 +114,27 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     /** The daemon's already-retained snapshot for this exact Home. */
     resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     readPermissionMode?: () => string;
-    applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
+    preparePermissionModeIntent?: PluginSessionLiveCapabilities['preparePermissionModeIntent'];
     media?: SessionMediaService;
     presentation?: HostCurrentSessionUiServices['presentation'];
     currentSessionUi?: HostCurrentSessionUiServices;
     resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
-    onUnavailable?(): void;
+    readObservedActiveTurnId?(): string | null;
+    /** Nobody can answer the request; `toolName` is the tool it asked about. */
+    onUnavailable?(toolName?: string): void;
 }>;
 
 export type NativeAgentExecutionRunInteractionParams = Omit<
     NativeAgentSessionInteractionParams,
-    'sessionId' | 'credentials' | 'readCredentials' | 'readPermissionMode' | 'media' | 'sourceCustody'
+    'sessionId' | 'admittedE2ee' | 'credentials' | 'readCredentials' | 'readPermissionMode' | 'media' | 'sourceCustody'
 > & Readonly<{
     executionRunId: string;
 }>;
+
+function isExecutionRunInteractionUnavailable(code: unknown): boolean {
+    return code === 'execution_run_interaction_unavailable';
+}
 
 type PluginGenerationState = 'current' | 'retired' | 'unverifiable';
 
@@ -202,11 +209,15 @@ async function presentBoundPermissionRequest(
         permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
         request: InteractionTransientRequestV1;
         signal: AbortSignal;
-        applyPermissionModeIntent?: NativeAgentSessionInteractionParams['applyPermissionModeIntent'];
+        preparePermissionModeIntent?: NativeAgentSessionInteractionParams['preparePermissionModeIntent'];
+        runSidechainId?: string;
     }> & NativePermissionPresentationContext,
 ): Promise<InteractionTransientResultV1> {
     const { request } = params;
     const permissionContext = params.permissionContext;
+    const toolCallId = permissionContext?.toolCallId ?? (request.kind === 'approval' && params.runSidechainId
+        ? request.subject.toolCallId
+        : undefined);
     const requireExplicitApproval = permissionContext?.requireExplicitApproval;
     if (requireExplicitApproval === true && (request.kind !== 'approval' || request.allowedPersistenceScopes?.includes('session'))) {
         return unavailable(request, request.requestId);
@@ -219,7 +230,8 @@ async function presentBoundPermissionRequest(
         ? request.subject.name
         : 'AskUserQuestion';
     const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
-        applyPermissionModeIntent: params.applyPermissionModeIntent,
+        preparePermissionModeIntent: params.preparePermissionModeIntent,
+        toolName,
     });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {
@@ -232,12 +244,12 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
-                ...(request.kind === 'approval' && permissionContext?.toolCallId
-                    ? { toolCallId: permissionContext.toolCallId } : {}),
-                ...(request.kind === 'approval' && request.nativeChoices !== undefined
-                    ? { nativeChoices: request.nativeChoices } : {}),
-                ...(request.kind === 'approval' && params.buildNativeChoices
-                    ? { buildNativeChoices: params.buildNativeChoices } : {}),
+                ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
+                ...(request.kind === 'approval' && permissionContext?.sidechainId
+                    ? { sidechainId: permissionContext.sidechainId } : {}),
+                ...(request.kind === 'approval' ? bindNativePermissionChoices({
+                    nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
+                }, params.preparePermissionModeIntent) : {}),
                 ...(request.kind === 'questions' && permissionContext?.lifetime === 'occurrence'
                     ? { origin: 'host_occurrence_question' as const }
                     : permissionContext?.origin ? { origin: permissionContext.origin } : {}),
@@ -249,6 +261,7 @@ async function presentBoundPermissionRequest(
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
+                ...(permissionContext?.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
@@ -282,6 +295,7 @@ async function presentBoundPermissionRequest(
             return Object.freeze({
                 requestId: request.requestId, kind: 'approval', status: 'declined', ...nativeAnswer,
                 ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+                ...(result.rationale && result.rationale !== result.reasonCode ? { rationale: result.rationale } : {}),
             });
         }
         if (decision !== 'approved' && decision !== 'approved_for_session'
@@ -360,7 +374,8 @@ function createNativeCurrentInteractionOwner(
             permissionHandler,
             request,
             signal: options.signal,
-            applyPermissionModeIntent: params.applyPermissionModeIntent,
+            preparePermissionModeIntent: params.preparePermissionModeIntent,
+            runSidechainId: params.runSidechainId,
             ...options.presentationContext as NativePermissionPresentationContext | undefined,
         })) satisfies Parameters<typeof createCurrentSessionInteractionOwner>[0]['present'],
     };
@@ -412,7 +427,10 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
             ...(options?.signal ? { signal: options.signal } : {}),
             presentationContext,
         }) as InteractionResult;
-        if (result.status === 'unavailable') this.params.onUnavailable?.();
+        if (result.status === 'unavailable'
+            || (result.kind === 'approval' && result.status === 'declined' && isExecutionRunInteractionUnavailable(result.reasonCode))) {
+            this.params.onUnavailable?.(request.kind === 'approval' ? request.subject.name : undefined);
+        }
         if (result.kind === 'approval' && result.status === 'declined' && personRefused) {
             return Object.freeze({ ...result, personRefused: true });
         }
@@ -426,6 +444,7 @@ export function createNativeAgentCurrentSessionUiServices(
     return Object.freeze({
         interactions: Object.freeze(new NativeAgentCurrentInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
+        readObservedActiveTurnId: params.readObservedActiveTurnId,
     });
 }
 
@@ -466,10 +485,12 @@ export function createNativeAgentExecutionRunPermissions(
                     buildNativeChoices: options?.buildNativeChoices,
                 });
                 assertCurrent();
+                // The Agent hears its own denial; the Run still has nobody to ask.
+                if ('reasonCode' in result && isExecutionRunInteractionUnavailable(result.reasonCode)) params.onUnavailable?.(request.toolName);
                 return result;
             } catch (error) {
                 if (error !== null && typeof error === 'object' && 'code' in error
-                    && error.code === 'execution_run_interaction_unavailable') params.onUnavailable?.();
+                    && isExecutionRunInteractionUnavailable(error.code)) params.onUnavailable?.(request.toolName);
                 throw error;
             }
         },
@@ -585,6 +606,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                             },
                             signal: params.signal ?? new AbortController().signal,
                             isCurrent: params.isCurrent!,
+                            admittedE2ee: sessionId === params.sessionId && params.admittedE2ee === true,
                             readAgentId: async (_boundSessionId, signal) => (
                                 sessionId === params.sessionId
                                     ? params.runtimeId
@@ -597,10 +619,11 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                                         ...(permissionHandler ? { permissionHandler } : {}),
                                         interactions,
                                         readPermissionMode: params.readPermissionMode ?? (() => 'unavailable'),
-                                        ...(params.applyPermissionModeIntent ? { applyPermissionModeIntent: params.applyPermissionModeIntent } : {}),
+                                        ...(params.preparePermissionModeIntent ? { preparePermissionModeIntent: params.preparePermissionModeIntent } : {}),
                                         ...(params.readActiveTurnAdmissionWitness
                                             ? { readActiveTurnAdmissionWitness: params.readActiveTurnAdmissionWitness }
                                             : {}),
+                                        readObservedActiveTurnId: params.readObservedActiveTurnId,
                                         ...(params.media ? { media: params.media } : {}),
                                         ...(params.signal ? { signal: params.signal } : {}),
                                         isCurrent: params.isCurrent!,

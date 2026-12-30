@@ -16,7 +16,7 @@ const workspace = (status = 'running', transition = 'start', id = 'build-create'
   dormant_at: null, latest_build: build(status, transition, id) });
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
-async function fixture(options: { preflightStatus?: number; lostCreate?: boolean; lostDelete?: boolean; owner?: string; missing?: boolean; readFails?: boolean; mismatchedVersion?: boolean; postResponse?: 'late-abort' | 'incomplete'; waitForObservation?: () => Promise<void> } = {}) {
+async function fixture(options: { preflightStatus?: number; lostCreate?: boolean; lostDelete?: boolean; owner?: string; missing?: boolean; readFails?: boolean; readStatus?: number; readWorkspace?: ReturnType<typeof workspace>; createStatus?: number; mismatchedVersion?: boolean; postResponse?: 'late-abort' | 'incomplete'; waitForObservation?: () => Promise<void> } = {}) {
   const requests: Array<{ method: string; path: string; body: unknown }> = [];
   let current = workspace(), deleted = false;
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
@@ -32,6 +32,7 @@ async function fixture(options: { preflightStatus?: number; lostCreate?: boolean
     }
     if (path === '/api/v2/users/me') return send({ id: options.owner ?? 'user-a', username: 'alice' });
     if (req.method === 'POST' && path.endsWith('/workspaces')) {
+      if (options.createStatus) return send({ message: 'create refused' }, options.createStatus);
       current = { ...workspace('starting'), latest_build: { ...build('starting'), job: { status: 'pending' }, resources: [] } };
       if (options.lostCreate) return req.socket.destroy();
       return send(current, 201);
@@ -45,9 +46,10 @@ async function fixture(options: { preflightStatus?: number; lostCreate?: boolean
     if (path.startsWith('/api/v2/workspacebuilds/')) return send({ ...current.latest_build,
       status: current.latest_build.transition === 'stop' ? 'stopped' : current.latest_build.status });
     if (path.startsWith('/api/v2/workspaces/') || path.includes('/workspace/')) {
+      if (options.readStatus) return send({ message: 'workspace read unavailable' }, options.readStatus);
       if (options.readFails) return send({ message: 'provider unavailable' }, 503);
       if (options.missing) return send({ message: 'not found' }, 404);
-      return send(deleted ? workspace('deleted', 'delete', 'build-delete') : current);
+      return send(options.readWorkspace ?? (deleted ? workspace('deleted', 'delete', 'build-delete') : current));
     }
     return send({ message: 'unexpected route' }, 500);
   };
@@ -197,6 +199,56 @@ describe('Coder finite lifecycle through its REST boundary', () => {
     expect(await h.client.recover(created.nativeOperationRef.value)).toMatchObject({ kind: 'bound', resource: { value: resource } });
     expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
+  it.each([401, 403, 404, 408, 409, 429, 503])('retains accepted workspace and build IDs when a read returns %s', async readStatus => {
+    const options: { readStatus?: number } = { readStatus };
+    const h = await fixture(options);
+    const created = RECONCILIATION.result.parse(await h.client.acquire(launch, managedId));
+    expect(created).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { workspaceId: 'workspace', buildId: 'build-create' } } });
+    if (created.kind !== 'pending') throw new Error('Missing native correlation');
+    expect(await h.freshClient().recover(created.nativeOperationRef.value)).toEqual(created);
+    options.readStatus = undefined;
+    expect(await h.freshClient().recover(created.nativeOperationRef.value)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('retains the accepted IDs when a read returns a different workspace', async () => {
+    const options: { readWorkspace?: ReturnType<typeof workspace> } = { readWorkspace: { ...workspace(), id: 'foreign-workspace' } };
+    const h = await fixture(options);
+    const created = RECONCILIATION.result.parse(await h.client.acquire(launch, managedId));
+    expect(created).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { workspaceId: 'workspace', buildId: 'build-create' } } });
+    if (created.kind !== 'pending') throw new Error('Missing native correlation');
+    expect(await h.freshClient().recover(created.nativeOperationRef.value)).toEqual(created);
+    options.readWorkspace = undefined;
+    expect(await h.freshClient().recover(created.nativeOperationRef.value)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('keeps an accepted identity when the workspace is already deleted by observation', async () => {
+    const h = await fixture({ waitForObservation: async () => { h.remove(); } });
+    const created = await h.client.acquire(launch, managedId);
+    expect(created).toMatchObject({ kind: 'bound', resource: { value: resource, origin: 'created' } });
+    expect(await h.client.inspect(resource)).toMatchObject({ availability: 'absent' });
+    expect(await h.client.destroy({
+      nativeOperation: { kind: 'acquire', launch, managedId, ownerId: 'user-a', ownerName: 'alice', workspaceName, workspaceId: 'workspace', buildId: 'build-create' },
+    })).toEqual({ kind: 'confirmed' });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it.each([408, 409, 429, 503])('keeps an ambiguous create %s recoverable by the qualified workspace name', async createStatus => {
+    const h = await fixture({ createStatus });
+    const created = RECONCILIATION.result.parse(await h.client.acquire(launch, managedId));
+    expect(created).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { ownerId: 'user-a', workspaceName } } });
+    if (created.kind !== 'pending') throw new Error('Missing native correlation');
+    expect(await h.freshClient().recover(created.nativeOperationRef.value)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('rejects a definite refusal of the create itself', async () => {
+    const h = await fixture({ createStatus: 400 });
+    expect(await h.client.acquire(launch, managedId)).toEqual({ kind: 'rejected', code: 'invalid_request' });
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
   it('qualifies recovered resources by the owner, organization, template, version and name', async () => {
     const h = await fixture(); h.setCurrent({ ...workspace(), template_id: 'another-template' });
     const recovered = await h.client.recover({ kind: 'acquire', launch, managedId, ownerId: 'user-a', ownerName: 'alice', workspaceName });

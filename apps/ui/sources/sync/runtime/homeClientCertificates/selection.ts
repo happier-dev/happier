@@ -1,6 +1,8 @@
 import type {
     HomeCertificatePasswordInput,
     HomeClientCertificateDisplay,
+    HomeClientCertificateBindingRead,
+    HomeCertificateChangeFailure,
     HomeClientCertificateFailure,
     HomeClientCertificateNative,
     NativeCertificateChoice,
@@ -23,14 +25,14 @@ export function readHomeCertificateAttempt(attempt: HomeCertificateAttempt | nul
 
 type Choice = 'selected' | 'cancelled' | 'failed';
 type Phase = 'idle' | 'choosing' | 'password_required' | 'checking';
-type ReplaceSaved = (attempt: HomeCertificateAttempt, signal: AbortSignal) => Promise<HomeClientCertificateFailure | null>;
+type ReplaceSaved = (attempt: HomeCertificateAttempt, signal: AbortSignal) => Promise<HomeCertificateChangeFailure | null>;
 type RemoveSaved = () => Promise<HomeClientCertificateFailure | null>;
 export type HomeClientCertificateSelectionSnapshot = Readonly<{
     binding: HomeClientCertificateDisplay | null;
     policyLocked: boolean;
     candidate: HomeClientCertificateDisplay | null;
     phase: Phase;
-    failure: HomeClientCertificateFailure | null;
+    failure: HomeCertificateChangeFailure | null;
     certificateAttempt: HomeCertificateAttempt | null;
 }>;
 
@@ -51,7 +53,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
     native: HomeClientCertificateNative;
     nextAttemptId: () => string;
     mode: 'connect' | 'saved';
-    readBinding?: HomeClientCertificateNative['readBinding'];
+    readBinding?: (origin: string) => Promise<HomeClientCertificateBindingRead>;
     isLocked?: (origin: string) => boolean;
     observePolicy?: (origin: string, listener: (referenceChanged: boolean) => void) => () => void;
     replaceSaved?: ReplaceSaved;
@@ -62,7 +64,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
     let snapshot = EMPTY_HOME_CERTIFICATE_SELECTION;
     let activeTrial: Trial | null = null;
     let reading: Promise<unknown> | undefined;
-    let bindingReadFailure: HomeClientCertificateFailure | null = null;
+    let bindingReadFailure: HomeCertificateChangeFailure | null = null;
     let observers = 0;
     let bindingSubscription: ReturnType<HomeClientCertificateNative['addListener']> | undefined;
     let stopObservingPolicy: (() => void) | undefined;
@@ -84,9 +86,10 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         const result = await read.catch(() => ({ status: 'failed' as const, ...unavailable }));
         if (read !== reading) return;
         const policyLocked = input.isLocked?.(origin) === true;
+        if (policyLocked) discard();
         if (result?.status === 'failed') {
             bindingReadFailure = update({
-                ...(snapshot.binding?.managed || policyLocked ? { binding: null } : {}),
+                ...('binding' in result || snapshot.binding?.managed || policyLocked ? { binding: null } : {}),
                 policyLocked,
                 failure: { code: result.code },
             }).failure;
@@ -115,7 +118,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         cancelNativeTrial(id, settled);
     }
 
-    function end(trial: Trial, result: Choice, failure: HomeClientCertificateFailure | null = null): void {
+    function end(trial: Trial, result: Choice, failure: HomeCertificateChangeFailure | null = null): void {
         if (activeTrial !== trial) return;
         activeTrial = null;
         trial.abort.abort();
@@ -128,6 +131,11 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         trial.finish(result);
         cancelNativeTrial(trial.id, keepCandidate && previousId ? undefined : settled);
         if (!keepCandidate && previousId) cancelNativeTrial(previousId);
+    }
+
+    function discard(): void {
+        if (activeTrial) end(activeTrial, 'cancelled');
+        clearCandidate();
     }
 
     async function consumeChoice(trial: Trial, choice: NativeCertificateChoice, fromPassword: boolean): Promise<void> {
@@ -206,6 +214,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
                     const policyLocked = input.isLocked?.(origin) === true;
                     const binding = snapshot.binding;
                     const hidden = binding?.managed ? referenceChanged : policyLocked;
+                    if (policyLocked) discard();
                     update({ policyLocked, binding: hidden ? null : binding });
                     void refresh();
                 });
@@ -234,10 +243,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
             if (activeTrial) end(activeTrial, 'cancelled');
             else clearCandidate();
         },
-        discard() {
-            if (activeTrial) end(activeTrial, 'cancelled');
-            clearCandidate();
-        },
+        discard,
         async remove(removeSaved = input.removeSaved) {
             if (input.mode !== 'saved' || input.isLocked?.(origin) || snapshot.binding?.managed || snapshot.binding?.locked || snapshot.phase !== 'idle') return;
             if (!removeSaved) {
@@ -247,7 +253,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
             update({ phase: 'checking', failure: null });
             try {
                 const failure = await removeSaved();
-                update({ phase: 'idle', failure });
+                update({ phase: 'idle', ...(failure ? { failure } : {}) });
             } catch {
                 update({ phase: 'idle', failure: unavailable });
             }

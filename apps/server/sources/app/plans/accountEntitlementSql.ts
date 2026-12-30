@@ -161,6 +161,7 @@ export type AccountEntitlementSqlRow = Readonly<{
     effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
     nearLimit: boolean;
+    planConfigAvailable: boolean;
 }>;
 
 type AccountEntitlementSelection = Readonly<{
@@ -173,7 +174,7 @@ type AccountEntitlementSelection = Readonly<{
 
 function billingQueueSelectionSql(
     table: ResolvedLimitTable, now: Date, effective: ReturnType<typeof effectivePlanColumnsSql>, billingIds: readonly string[],
-    hasTeam: boolean, selection?: AccountEntitlementSelection['billingQueueEntitlementIssue'],
+    hasTeam: boolean, planConfigAvailable: Prisma.Sql, selection?: AccountEntitlementSelection['billingQueueEntitlementIssue'],
 ) {
     const { sql, identifier: id } = storageSql();
     const accountId = sql.sql`account.${id('id')}`;
@@ -182,7 +183,7 @@ function billingQueueSelectionSql(
     if (table.plans.size === 0) return { candidate: ordinaryBillingIssue, issue: ordinaryBillingIssue, includeNearLimit: false };
 
     const current = storedInstant(now);
-    const planUnavailable = sql.sql`(account.${id('plan')} NOT IN (${sql.join([...table.plans.keys()])}))`;
+    const planUnavailable = sql.sql`NOT ${planConfigAvailable}`;
     const paidPeriodEnded = sql.sql`account.${id('planEndsAt')} <= ${current}`;
     const expiryCandidates = sql.sql`
         SELECT account.${id('id')} FROM ${id('Account')} account
@@ -212,16 +213,22 @@ function billingQueueSelectionSql(
 }
 
 function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitlementSelection) {
-    const { sql, identifier: id } = storageSql();
+    const { sql, identifier: id, mysql } = storageSql();
+    const storedPlan = sql.sql`account.${id('plan')}`;
+    // Catalog identifiers use exact matching, including on MySQL's case-insensitive Account column.
+    const catalogKey = mysql ? sql.sql`CAST(${storedPlan} AS BINARY)` : storedPlan;
+    const planConfigAvailable = !table.ok ? sql.sql`FALSE`
+        : table.plans.size === 0 ? sql.sql`TRUE`
+            : sql.sql`(${storedPlan} IS NULL OR ${catalogKey} IN (${sql.join([...table.plans.keys()])}))`;
     const hasTeam = table.ok && table.teamPlan !== null;
     const effective = table.ok ? effectivePlanColumnsSql(table, input.now) : null;
     const planMatch = input.planId === undefined || !table.ok || !effective ? sql.sql`FALSE`
         : input.planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id && !table.plans.has(input.planId)
-            ? sql.sql`${effective.planId} IS NULL`
+            ? sql.sql`${effective.planId} IS NULL AND ${planConfigAvailable}`
             : sql.sql`${effective.planId} = ${input.planId}`;
     const queue = table.ok && effective && input.billingQueueIssueAccountIds !== undefined
-        ? billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam, input.billingQueueEntitlementIssue) : null;
-    return { hasTeam, effective, queue, matchingAccounts: sql.sql`
+        ? billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam, planConfigAvailable, input.billingQueueEntitlementIssue) : null;
+    return { hasTeam, effective, queue, planConfigAvailable, matchingAccounts: sql.sql`
         FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
         WHERE 1 = 1
           ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
@@ -240,7 +247,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
 }>): Promise<AccountEntitlementSqlRow[]> {
     if (input.accountIds?.length === 0) return [];
     const { sql, identifier: id } = storageSql();
-    const { hasTeam, effective, queue, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
+    const { hasTeam, effective, queue, planConfigAvailable, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
     const nearLimit = input.table.ok && (input.includeNearLimit || queue)
         ? nearLimitPredicateSql(input.table, input.now, activeQuotaTeamIdSql(hasTeam, input.now)) : sql.sql`FALSE`;
     const projection = sql.sql`
@@ -257,7 +264,8 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
             ${effective?.planId ?? sql.sql`NULL`} AS ${id('effectivePlanId')},
             ${effective?.source ?? sql.sql`NULL`} AS ${id('effectivePlanSource')},
             ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')},
-            ${nearLimit} AS ${id('nearLimit')}
+            ${nearLimit} AS ${id('nearLimit')},
+            ${planConfigAvailable} AS ${id('planConfigAvailable')}
             ${queue ? sql.sql`, ${queue.issue} AS ${id('billingIssue')}` : sql.sql``}
         ${matchingAccounts}
     `;
@@ -273,6 +281,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
         effectivePlanId: string | null; effectivePlanSource: string | null;
         effectivePlanEndsAt: Date | bigint | number | string | null;
         nearLimit: boolean | number | bigint | null;
+        planConfigAvailable: boolean | number | bigint;
     }>>(sql.sql`
         ${queue ? sql.sql`SELECT * FROM (${projection}) qualified
             WHERE ${id('billingIssue')} ${queue.includeNearLimit ? sql.sql`OR ${id('nearLimit')}` : sql.sql``}` : projection}
@@ -292,6 +301,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
         effectivePlanId: row.effectivePlanId,
         effectivePlanSource: row.effectivePlanSource,
         nearLimit: Boolean(row.nearLimit),
+        planConfigAvailable: Boolean(row.planConfigAvailable),
         effectivePlanEndsAt: row.effectivePlanEndsAt === null
             ? null : new Date(storedDateTimestamp(row.effectivePlanEndsAt)),
     }));
@@ -312,15 +322,19 @@ export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: AccountEnt
         effectivePlanEndsAt: row.effectivePlanEndsAt })) };
 }
 
-/** Count the same set the filtered Account page reads, without loading the recipients. */
-export async function countEffectiveAccountPlansInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
+/** Count the filtered quota recipients and reject unavailable plans before a bulk grant starts. */
+export async function countEligibleBulkQuotaRecipientsInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
     env: NodeJS.ProcessEnv;
 }>) {
     const table = resolveLimitTable(input.env, input.now);
     if (!table.ok) return { ok: false, error: table.error } as const;
     if (input.accountIds?.length === 0) return { ok: true, count: 0 } as const;
     const { sql } = storageSql();
-    const { matchingAccounts } = accountEntitlementSelectionSql(table, input);
-    const [row] = await tx.$queryRaw<Array<{ count: number | bigint }>>(sql.sql`SELECT COUNT(*) AS count ${matchingAccounts}`);
+    const { matchingAccounts, planConfigAvailable } = accountEntitlementSelectionSql(table, input);
+    const [row] = await tx.$queryRaw<Array<{ count: number | bigint; unavailable: number | bigint }>>(sql.sql`
+        SELECT COUNT(*) AS count, COUNT(CASE WHEN NOT ${planConfigAvailable} THEN 1 END) AS unavailable
+        ${matchingAccounts}
+    `);
+    if (Number(row.unavailable) > 0) return { ok: false, error: 'plan_config_unavailable' } as const;
     return { ok: true, count: Number(row.count) } as const;
 }

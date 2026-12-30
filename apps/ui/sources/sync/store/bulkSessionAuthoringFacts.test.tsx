@@ -57,6 +57,9 @@ it('projects canonical Agent identity and separates hydration, archive, and resu
     expect(projectBulkSessionAuthoringFact(address, session)).toMatchObject({ status: 'ready',
         agentId: 'happier.agent.codex/codex', machineId: 'machine', directory: '/repo' });
     expect(projectBulkSessionAuthoringFact(address, null)).toMatchObject({ status: 'unavailable', reason: 'session_not_hydrated' });
+    expect(projectBulkSessionAuthoringFact(address, null, undefined, 'forbidden')).toMatchObject({
+        status: 'skipped', reason: 'forbidden', planningTarget: null,
+    });
     expect(projectBulkSessionAuthoringFact(address, { ...session, archivedAt: 12 })).toMatchObject({ status: 'skipped', reason: 'archived' });
     expect(projectBulkSessionAuthoringFact(address, { ...session, active: false,
         metadata: { ...metadata, flavor: 'unknown', agent: 'unknown' } })).toMatchObject({ status: 'skipped', reason: 'cannot_resume' });

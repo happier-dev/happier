@@ -82,6 +82,46 @@ beforeEach(async () => {
 });
 
 describe('Home identity provider editor observation', () => {
+    it('creates a provider without prompting to read the provider list', async () => {
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        await harness.requireUiApproval(serverId, 'identity.providers.list');
+        harness.answer(serverId, '/v1/identity/providers/list', { status: 503, body: { error: 'unavailable' } });
+        harness.answer(serverId, '/v1/identity/providers/create', { body: provider(1) });
+        const screen = await renderScreen(<ManagedIdentityProviderEditorScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')).not.toBeNull());
+
+        await act(async () => {
+            screen.changeTextByTestId('identity-provider-name', 'Corporate OIDC');
+            screen.changeTextByTestId('identity-provider-issuer', 'https://id.example');
+            screen.changeTextByTestId('identity-provider-client-id', 'client-1');
+            screen.changeTextByTestId('identity-provider-client-secret', 'secret-1');
+        });
+        await screen.pressByTestIdAsync('identity-provider-save');
+
+        expect(harness.requestsFor('/v1/identity/providers/create')).toHaveLength(1);
+        expect(harness.requestsFor('/v1/identity/providers/list')).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        expect(screen.getTextContent()).not.toContain('identityAdministration.companySignInReadFailed');
+    });
+
+    it('asks to validate again when the editor adopts a newer provider revision', async () => {
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider(4)], unreadableCount: 0 } });
+        harness.answer(serverId, '/v1/identity/providers/validate', { body: provider(5) });
+        const screen = await renderScreen(<ManagedIdentityProviderEditorScreen serverId={serverId} providerId="provider-1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-test')).not.toBeNull());
+        await screen.pressByTestIdAsync('identity-provider-test');
+        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-test')!, 'Text', 'identityAdministration.validated')).toBeDefined();
+
+        harness.answer(serverId, '/v1/identity/providers/list', { body: {
+            items: [{ ...provider(6), displayName: 'Updated OIDC' }], unreadableCount: 0,
+        } });
+        await act(async () => publishHomeAccountChange(serverId));
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')?.props.value).toBe('Updated OIDC'));
+        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-test')!, 'Text', 'identityAdministration.validated')).toBeUndefined();
+    });
+
     it.each([
         { status: 400, code: 'identity_provider_invalid', message: 'homeGovernance.invalidRead' },
         { status: 403, code: 'identity_provider_forbidden', message: 'homeGovernance.forbiddenBody' },
@@ -361,6 +401,7 @@ describe('ManagedOidcProviderEditorContent', () => {
     it('retries a failed secret step from the provider revision and config the update committed', async () => {
         const serverUpdated = {
             ...provider(5),
+            displayName: 'Renamed OIDC',
             config: {
                 ...provider(5).config,
                 allow: { usersAllowlist: [], emailDomains: [], groupsAny: ['server-rule'], groupsAll: [] },
@@ -370,8 +411,7 @@ describe('ManagedOidcProviderEditorContent', () => {
         networkResponse
             .mockResolvedValueOnce({ body: serverUpdated })
             .mockResolvedValueOnce({ dispatchThenFail: true })
-            .mockResolvedValueOnce({ body: { ...serverUpdated, revision: 6 } })
-            .mockResolvedValueOnce({ body: { ...serverUpdated, revision: 7, securityRevision: 4 } });
+            .mockResolvedValueOnce({ body: { ...serverUpdated, revision: 6, securityRevision: 4 } });
         const onSaved = vi.fn(() => ({ kind: 'completed' as const }));
         const screen = await renderScreen(
             <ManagedOidcProviderEditorContent
@@ -383,23 +423,25 @@ describe('ManagedOidcProviderEditorContent', () => {
             />,
         );
         await act(async () => {
+            screen.changeTextByTestId('identity-provider-name', 'Renamed OIDC');
             screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret');
         });
 
         await screen.pressByTestIdAsync('identity-provider-save');
         await screen.pressByTestIdAsync('identity-provider-save');
 
-        expect(networkResponse).toHaveBeenNthCalledWith(3, '/v1/identity/providers/update', expect.objectContaining({
-            expectedRevision: 5,
-            config: expect.objectContaining({
-                allow: expect.objectContaining({ groupsAny: ['server-rule'] }),
-            }),
-        }));
-        expect(networkResponse).toHaveBeenNthCalledWith(4, '/v1/identity/providers/secret/replace', expect.objectContaining({
-            expectedRevision: 6,
-            clientSecret: 'replacement-secret',
-        }));
-        expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ revision: 7, securityRevision: 4 }), expect.objectContaining({ onApprovalFailed: expect.any(Function) }));
+        expect(harness.requestsFor('/v1/identity/providers/update').map((request) => request.input)).toEqual([
+            expect.objectContaining({ expectedRevision: 4, displayName: 'Renamed OIDC' }),
+        ]);
+        expect(harness.requestsFor('/v1/identity/providers/secret/replace').map((request) => request.input)).toEqual([
+            expect.objectContaining({ expectedRevision: 5, clientSecret: 'replacement-secret' }),
+            expect.objectContaining({ expectedRevision: 5, clientSecret: 'replacement-secret' }),
+        ]);
+        expect(onSaved).toHaveBeenCalledOnce();
+        expect(onSaved).toHaveBeenCalledWith(
+            expect.objectContaining({ revision: 6, securityRevision: 4, config: serverUpdated.config }),
+            expect.objectContaining({ onApprovalFailed: expect.any(Function) }),
+        );
     });
 
     it('refreshes and blocks retry when the secret-repair CAS loses', async () => {
@@ -417,7 +459,6 @@ describe('ManagedOidcProviderEditorContent', () => {
         );
         harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider(5)], unreadableCount: 0 } });
         networkResponse
-            .mockResolvedValueOnce({ body: provider(5) })
             .mockResolvedValueOnce({
                 status: 409,
                 body: { error: 'identity_provider_revision_conflict' },
@@ -429,8 +470,8 @@ describe('ManagedOidcProviderEditorContent', () => {
 
         await screen.pressByTestIdAsync('identity-provider-save');
 
-        expect(networkResponse).toHaveBeenNthCalledWith(2, '/v1/identity/providers/secret/replace',
-            expect.objectContaining({ expectedRevision: 5 }));
+        expect(networkResponse).toHaveBeenCalledExactlyOnceWith('/v1/identity/providers/secret/replace',
+            expect.objectContaining({ expectedRevision: 4 }));
         expect(onRefreshRequested).toHaveBeenCalledOnce();
         expect(screen.findByTestId('identity-provider-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('identity-provider-refresh-conflict')).not.toBeNull();

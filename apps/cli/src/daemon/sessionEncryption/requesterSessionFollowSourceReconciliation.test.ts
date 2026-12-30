@@ -38,10 +38,10 @@ it('observes requester Follow only for receiver changes, reconnect and matching 
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path.endsWith('/follows/sessions')) {
+      expect(options?.params).toMatchObject({ projection: 'recovery' });
       await beforeSourceList?.();
       return { status: 200, data: { sources: runAttached ? [{
-        source: runSource, destinationSessionId, relation: 'follower', policy: { preset: 'quiet' },
-        deliveryState: 'eligible', sourceAvailability: 'available', hasPendingUpdates: true,
+        source: runSource, deliveryState: 'eligible',
       }] : [] } };
     }
     throw new Error(`Unexpected GET ${path}`);
@@ -220,7 +220,7 @@ it('coalesces overlapping receiver hints into two Run-demand list reads without 
   } finally { release(); recovery.dispose(); dispatcher.dispose(); cache.dispose(); lifetime.abort(); }
 });
 
-it.each(['complete', 'failure', 'abort', 'dispose', 'rebind', 'retire'] as const)(
+it.each(['complete', 'range-unavailable', 'abort', 'dispose', 'rebind', 'retire'] as const)(
   'preserves merged source hints and withdraws queued work on %s during a recovery', async boundary => {
     const destinationSessionId = 'c222222222222222222222222';
     const lifetime = new AbortController();
@@ -239,7 +239,7 @@ it.each(['complete', 'failure', 'abort', 'dispose', 'rebind', 'retire'] as const
         // Exact source recovery waits on its rule-source read, rather than
         // rediscovering unrelated configured Run sources as a test barrier.
         if (readCapturedField(options?.params, 'destinationSessionId') && ++sourceRangeReads === 1) await gate;
-        if (boundary === 'failure' && readCapturedField(options?.params, 'sourceSessionId') === 'source-b') {
+        if (boundary === 'range-unavailable' && readCapturedField(options?.params, 'sourceSessionId') === 'source-b') {
           throw new Error('Source-specific network unavailable');
         }
         return { status: 200, data: { rules: [{
@@ -296,13 +296,13 @@ it.each(['complete', 'failure', 'abort', 'dispose', 'rebind', 'retire'] as const
       }
       release();
       await vi.waitFor(() => expect(completed).toHaveLength(boundary === 'complete' ? 4
-        : boundary === 'rebind' || boundary === 'failure' ? 2 : 1));
+        : boundary === 'range-unavailable' ? 3 : boundary === 'rebind' ? 2 : 1));
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(started).toEqual(boundary === 'complete' ? ['source-a', 'source-b', 'source-c', 'source-d']
-        : boundary === 'failure' ? ['source-a', 'source-b', 'source-c']
+        : boundary === 'range-unavailable' ? ['source-a', 'source-b', 'source-c']
           : boundary === 'rebind' ? ['source-a', null] : ['source-a']);
-      if (boundary === 'failure') {
-        expect(completed).toEqual(['source-a', 'source-c']);
+      if (boundary === 'range-unavailable') {
+        expect(completed).toEqual(['source-a', 'source-b', 'source-c']);
         expect(receiverWideReads, 'a failed source neither widens nor drops the other exact source demand').toBe(0);
       }
       if (boundary === 'complete') {

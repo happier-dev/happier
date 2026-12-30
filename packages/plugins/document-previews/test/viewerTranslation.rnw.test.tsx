@@ -24,7 +24,8 @@ afterEach(async () => {
 async function mount(format: keyof typeof surfaces, stat: OpenableContentStatResult, entries: Readonly<Record<string, string>> = {}) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const contributes = PLUGIN_MANIFEST.contributes;
-    const destination = contributes.ui?.views.find(view => view.renderer === format && view.target?.kind === 'project');
+    const destination = contributes.ui?.views.find(view => view.target?.kind === 'project'
+        && (view.renderer === format || view.fallbackRenderers?.includes(format)));
     if (!destination) throw new Error(`Missing Project viewer for ${format}`);
     const german = contributes.ui?.translations?.find(item => item.locale === 'de');
     const resource = german && 'resourceId' in german

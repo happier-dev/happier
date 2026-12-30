@@ -1,4 +1,5 @@
 import type { BrowserAutomationErrorCodeV1 } from '@happier-dev/protocol/browser/automation/errors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { CdpPolicyViolationError } from '../extensionBridge/cdpPolicy';
 import { ExtensionBridgeTransportError } from '../extensionBridge/extensionCdpControlTransport';
@@ -23,11 +24,16 @@ export function browserCdpOperationFailure(
       return { ok: false, errorCode: 'policy_denied' };
     }
     if (error.code === 'request_aborted') {
-      return { ok: false, errorCode: 'user_canceled' };
+      return abortedCdpOperationFailure(context.signal);
     }
     if (error.code === 'request_timeout') {
       return { ok: false, errorCode: 'timed_out' };
     }
   }
-  return { ok: false, errorCode: context.signal?.aborted ? 'user_canceled' : context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
+  if (context.signal?.aborted) return abortedCdpOperationFailure(context.signal);
+  return { ok: false, errorCode: context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
+}
+
+function abortedCdpOperationFailure(signal?: AbortSignal): { ok: false; errorCode: 'timed_out' | 'user_canceled' } {
+  return { ok: false, errorCode: readRpcErrorCode(signal?.reason) === MACHINE_RPC_TIMEOUT_ERROR_CODE ? 'timed_out' : 'user_canceled' };
 }

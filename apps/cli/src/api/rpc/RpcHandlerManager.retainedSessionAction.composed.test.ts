@@ -2,9 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createSessionRpcAuthorization } from '../session/client/sessionRpcAuthorization';
@@ -70,3 +71,34 @@ describe('a signed retained Session Action at the Session runner', () => {
     expect(applied).toEqual([]);
   });
 });
+
+it.each(['session.archive', SESSION_STOP_ACTION_ID_V1] as const)(
+  'spends the Home-admitted Session Stop on the lending computer for %s', async actionId => {
+    const installationId = 'lender-installation';
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+      caller: { kind: 'session', sessionId: 'asker-session', starterDepth: 0, turnDepth: 0 },
+      callerPermissionMode: 'default', sourceTurnId: 'asking-turn', requestId: 'stop-ask' });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-stop', binding: {
+      accountId: 'guest', custodianAccountId: 'lender', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'e2ee', serverIdentityId: homeServerIdentityId, actionId, requestId: sessionActionOrigin.requestId,
+      machineId, installationId, target: { kind: 'session', sessionId }, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin, sessionActionSource: { machineId, installationId },
+      sessionStopAdmission: { accountId: 'guest', homeId: homeServerIdentityId, sessionId, machineId, installationId },
+    } });
+    const receiver = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
+      // The Home socket has verified the signed request and written the Session owner stamp.
+      authorizeRequest: async () => ({ ok: true }) });
+    receiver.registerHandler(RPC_METHODS.STOP_SESSION, input => ({ stoppedSession: input }));
+    const packet = { method: `${machineId}:${RPC_METHODS.STOP_SESSION}`, params: { sessionId },
+      callerAuthority: 'account_automation' as const, callerInputAuthorization: root, sessionActionOrigin,
+      authorization: { kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId },
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'lender', machineId, installationId,
+        role: 'use' as const, encryptionMode: 'e2ee' as const } };
+    const fromHome = (input: typeof packet) => receiver.handleRequest(input, undefined, 'authenticated_home_socket');
+
+    expect(await fromHome(packet)).toEqual({ stoppedSession: { sessionId } });
+    expect(await receiver.handleRequest(packet)).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+    expect(await fromHome({ ...packet, params: { sessionId: 'other-session' },
+      authorization: { ...packet.authorization, sessionId: 'other-session' } }))
+      .toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+  });

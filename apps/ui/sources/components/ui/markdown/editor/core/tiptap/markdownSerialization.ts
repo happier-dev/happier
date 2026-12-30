@@ -11,7 +11,7 @@
  * R18: imports `@tiptap/*` and therefore lives in `core/tiptap/` only.
  */
 
-import type { JSONContent } from '@tiptap/core';
+import type { Editor, JSONContent } from '@tiptap/core';
 import { MarkdownManager } from '@tiptap/markdown';
 
 import { encodeRiskyMarkdown } from '../eligibility/encodeRiskyMarkdown';
@@ -64,6 +64,30 @@ export function markdownToDoc(markdown: string): JSONContent {
  */
 export function docToMarkdown(doc: JSONContent): string {
     return getManager().serialize(doc);
+}
+
+function endBeforeLineBreaks(text: string): number {
+    let end = text.length;
+    while (text[end - 1] === '\n') {
+        end -= text[end - 2] === '\r' ? 2 : 1;
+    }
+    return end;
+}
+
+/** Serializes an edited document using the line endings of its seed. */
+export function serializeEditedMarkdown(editor: Pick<Editor, 'getMarkdown'>, source: string): string {
+    const markdown = editor.getMarkdown();
+    const end = endBeforeLineBreaks(markdown);
+    if (end === 0) return '';
+
+    // Lists and other trailing blocks can contribute their own line breaks.
+    const body = markdown.slice(0, end);
+    const ending = source.slice(endBeforeLineBreaks(source));
+    const lastLineBreak = source.lastIndexOf('\n');
+    if (source[lastLineBreak - 1] === '\r' && !/\r(?!\n)|(?:^|[^\r])\n/.test(source)) {
+        return body.replace(/\r?\n/g, '\r\n') + ending;
+    }
+    return body + ending;
 }
 
 /**

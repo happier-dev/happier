@@ -1,7 +1,9 @@
+import { readdir, readFile, readlink } from 'node:fs/promises';
 import net from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveCommandPath } from '../proc/commands.mjs';
+import { getProcessGroupId } from '../proc/ownership.mjs';
 import { runCapture } from '../proc/proc.mjs';
 import { terminateProcessPid } from '../proc/terminate.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
@@ -75,6 +77,38 @@ function parseLinuxSocketListenPids(raw, port) {
   return [...pids];
 }
 
+async function readLinuxListenSockets(port, procRoot) {
+  const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
+  const row = new RegExp(`^ *\\d+: [0-9A-F]+:${hexPort} [0-9A-F]+:[0-9A-F]+ 0A(?: +\\S+){5} +(\\d+)`, 'gm');
+  const tables = await Promise.all(['tcp', 'tcp6'].map((name) => readFile(`${procRoot}/net/${name}`, 'utf8')));
+  return new Set(tables.flatMap((table) => [...table.matchAll(row)].map((match) => `socket:[${match[1]}]`)));
+}
+
+// `ss -p` and `lsof` read the open files of every process, which takes seconds on a busy
+// computer. Answers without them when nobody listens or a process asked about does; null
+// leaves the question to the commands.
+async function observeLinuxListenPids(port, { pgid, candidatePids, procRoot, signal }) {
+  const sockets = await readLinuxListenSockets(port, procRoot).catch(() => null);
+  if (!sockets?.size) return sockets && [];
+  const asked = candidatePids.length > 0
+    ? candidatePids
+    : pgid ? (await readdir(procRoot)).map(Number).filter((pid) => pid > 1) : [];
+  const pids = [];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (asked.length > 0 && !signal?.aborted) {
+      const pid = asked.pop();
+      if (pgid && await getProcessGroupId(pid) !== pgid) continue;
+      const directory = `${procRoot}/${pid}/fd`;
+      for (const fd of await readdir(directory).catch(() => [])) {
+        if (!sockets.has(await readlink(`${directory}/${fd}`).catch(() => null))) continue;
+        pids.push(pid);
+        break;
+      }
+    }
+  }));
+  return pids.length > 0 ? pids.sort((a, b) => a - b) : null;
+}
+
 function listenerObservation(status, pids = [], reason) {
   return { status, supported: status !== 'unsupported', pids, ...(reason ? { reason } : {}) };
 }
@@ -96,6 +130,7 @@ export async function listListenPidsWithStatus(port, {
   platform = process.platform,
   resolveCommandPathImpl = resolveCommandPath,
   runCaptureImpl = runCapture,
+  procRoot = '/proc',
   signal,
   env,
 } = {}) {
@@ -128,6 +163,17 @@ export async function listListenPidsWithStatus(port, {
     } catch (error) {
       return classifyListenerDiscoveryError(error);
     }
+  }
+
+  if (platform === 'linux') {
+    const observedPids = await observeLinuxListenPids(port, {
+      pgid: hasProcessGroupFilter ? pgid : null,
+      candidatePids: [...normalizedCandidatePids],
+      procRoot,
+      signal,
+    });
+    if (signal?.aborted) return listenerObservation('timeout', [], 'listener-discovery-timeout');
+    if (observedPids) return listenerObservation('ok', observedPids);
   }
 
   // Linux's kernel socket table avoids lsof's process/filesystem scan. Group

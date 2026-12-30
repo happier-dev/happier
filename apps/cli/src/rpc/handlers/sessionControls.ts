@@ -1,6 +1,10 @@
+import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
-import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { admitSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { z } from 'zod/mini';
 import { awaitGoalAcknowledgement } from '@/session/goalControls/awaitGoalAcknowledgement';
 import { isGoalAcceptedForTurnEnd } from '@/session/goalControls/answerGoalDuringTurn';
@@ -17,8 +21,10 @@ import { SessionPendingQueueWakeCapabilityRequestV1Schema, SessionPendingQueueWa
 import { SessionTerminalComposerClearRequestV1Schema, SessionTerminalComposerClearResultV1Schema, buildUnsupportedSessionTerminalComposerClearResult } from '@happier-dev/protocol/sessions/control/terminalComposerClearV1';
 import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputInterruptAndRunResultV1Schema, buildUnsupportedSessionPendingInputInterruptAndRunResult } from '@happier-dev/protocol/sessions/control/pendingInputInterruptAndRunV1';
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
-import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1, SessionPendingMessageComposerAdmissionAbandonedRequestV1 } from '@happier-dev/protocol';
-import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
+import { readDisplayableSessionWorkStateV1, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
@@ -27,14 +33,17 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 import type { Metadata } from '@/api/types';
+import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import { configuration } from '@/configuration';
 import { SkillCatalogItemV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
-import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, readUsageLimitWaitCancellationAddress, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue, type UsageLimitWaitCancellationAddress } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import { admitNativeUsageLimitResetCreditIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import {
   resolveUsageLimitRecoveryEnabled,
@@ -102,7 +111,7 @@ export type SessionRuntimeControls = {
     options?: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions,
   ) => unknown;
   clearGoal?: (
-    options?: Pick<import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions, 'onWaitsForTurn'>,
+    options?: Pick<import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>,
   ) => unknown;
   listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
   listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
@@ -122,12 +131,7 @@ export type SessionRuntimeControls = {
     issueFingerprint?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<unknown> | unknown;
-  cancelUsageLimitWaitResume?: (request: Readonly<{
-    sessionId: string;
-    issueFingerprint: string;
-    armedAtMs: number;
-    runtimeAuthRecoveryAttemptId?: string;
-  }>) => Promise<unknown> | unknown;
+  cancelUsageLimitWaitResume?: (request: UsageLimitWaitCancellationAddress) => Promise<unknown> | unknown;
   checkUsageLimitRecoveryNow?: (request: Readonly<{
     sessionId: string;
     agentId?: string;
@@ -178,12 +182,11 @@ export type SessionRuntimeControls = {
       workingDirectory: string;
       createdWorkspaceRelativePaths: readonly string[];
     }>;
+    settlement?: SessionInputAdmissionSettlement;
   }>>;
   acceptPendingMessageComposerAdmission?: (
     request: SessionPendingMessageComposerAdmissionAcceptedRequestV1,
-  ) => Promise<void> | void;
-  abandonPendingMessageComposerAdmission?: (
-    request: SessionPendingMessageComposerAdmissionAbandonedRequestV1,
+    settlement?: SessionInputAdmissionSettlement,
   ) => Promise<void> | void;
 };
 
@@ -215,7 +218,7 @@ function malformedRuntimeControlResult(): Readonly<{ ok: false; errorCode: strin
   };
 }
 
-function readWorkState(getSessionMetadata?: (() => Metadata | null) | null): unknown {
+function readWorkState(getSessionMetadata?: (() => Metadata | null) | null) {
   const metadata = getSessionMetadata?.();
   if (!metadata || typeof metadata !== 'object') return null;
   return readDisplayableSessionWorkStateV1((metadata as Record<string, unknown>).sessionWorkStateV1);
@@ -244,21 +247,14 @@ function goalAnswer(outcome: unknown, workState: ReturnType<typeof readWorkState
 }
 
 function readCurrentGoalObjective(getSessionMetadata?: (() => Metadata | null) | null): string | null {
-  const workState = readWorkState(getSessionMetadata);
-  const parsed = SessionWorkStateV1Schema.safeParse(workState);
-  if (!parsed.success) return null;
-
-  const primary = parsed.data.primaryItemId
-    ? parsed.data.items.find((item) => item.id === parsed.data.primaryItemId && item.kind === 'goal')
-    : null;
-  const goal = primary ?? parsed.data.items.find((item) => item.kind === 'goal') ?? null;
+  const goal = readSessionWorkStatePrimaryGoalV1(readWorkState(getSessionMetadata));
   const title = goal?.title.trim();
   return title ? title : null;
 }
 
 function readCatalogRuntimeOptions(rawCwd: string | undefined): Readonly<{ cwd?: string }> {
-  const cwd = typeof rawCwd === 'string' ? rawCwd.trim() : '';
-  return cwd.length > 0 ? { cwd } : {};
+  const cwd = readWorkspacePathSpellingV1(rawCwd);
+  return cwd ? { cwd } : {};
 }
 
 function readUsageLimitWaitResumeEnableRequest(raw: unknown): Readonly<{
@@ -275,37 +271,29 @@ function readUsageLimitWaitResumeEnableRequest(raw: unknown): Readonly<{
   };
 }
 
-function readUsageLimitWaitResumeCancelRequest(raw: unknown): Readonly<{
-  sessionId: string;
-  issueFingerprint?: string | null;
-  armedAtMs?: number;
-  runtimeAuthRecoveryAttemptId?: string;
-}> | null {
-  const parsed = SessionUsageLimitWaitResumeCancelRequestV1Schema.safeParse(raw);
-  if (!parsed.success) return null;
-  return {
-    sessionId: parsed.data.sessionId,
-    ...(parsed.data.issueFingerprint !== undefined ? { issueFingerprint: parsed.data.issueFingerprint } : {}),
-    ...(typeof parsed.data.armedAtMs === 'number' ? { armedAtMs: parsed.data.armedAtMs } : {}),
-    ...(typeof parsed.data.runtimeAuthRecoveryAttemptId === 'string'
-      ? { runtimeAuthRecoveryAttemptId: parsed.data.runtimeAuthRecoveryAttemptId }
-      : {}),
-  };
-}
-
 export function registerSessionControlHandlers(
   rpc: RpcHandlerRegistrar,
   opts: Readonly<{
     sessionId?: string;
     getSessionMetadata?: (() => Metadata | null) | null;
+    goalConditionWriter?: Pick<ApiSessionClient, 'canWriteGoalConditions' | 'canWriteOwnerMetadata' | 'updateGoalConditions'>;
     sessionRuntimeControls?: SessionRuntimeControls | null;
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
     checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery | null;
     forwardUsageLimitWaitToDaemon?: ForwardUsageLimitWaitToDaemon | null;
+    controlScopedRuntimeAuthUsageLimitWait?: (request: ScopedRuntimeAuthUsageLimitWaitControlRequest, signal?: AbortSignal) => Promise<unknown>;
     readCurrentUsageLimitRecoveryIssue?: ReadCurrentUsageLimitRecoveryIssue | null;
   }>,
 ): void {
+  const controlScopedWait = opts.controlScopedRuntimeAuthUsageLimitWait;
+  const readScopedWait = () => {
+    const metadata = opts.getSessionMetadata?.();
+    if (!metadata || Reflect.has(metadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY)) return null;
+    const wait = readSessionUsageLimitWaitFromMetadata(metadata);
+    const attemptId = wait?.runtimeAuthRecoveryAttemptId;
+    return wait && attemptId && isPendingUsageLimitRecoveryStatus(wait.status) ? { wait, attemptId } : null;
+  };
   /** A person this Session is shared with can't always reach its computer, so the Session passes a daemon-kept wait on. */
   const settleUsageLimitWait = async (operation: 'enable' | 'cancel', result: unknown, request: Parameters<ForwardUsageLimitWaitToDaemon>[1]) => {
     const own = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: request.sessionId });
@@ -341,6 +329,20 @@ export function registerSessionControlHandlers(
       return await opts.isUsageLimitRecoveryEnabled();
     }
     return await resolveUsageLimitRecoveryEnabled();
+  };
+
+  /**
+   * What this process prepared for a waiting message and may still have to take back, by message and exact staged files.
+   * The settling request only names the message: its folder and file names decide nothing.
+   */
+  const preparedComposerSettlements = new Map<string, SessionInputAdmissionSettlement>();
+  const preparedComposerKey = (localId: string, handles: readonly ComposerContentHandleV1[]) =>
+    JSON.stringify([localId, ...handles.map(handle => handle.id)]);
+  const takePreparedComposerSettlement = (request: Readonly<{ localId: string; stagedMediaHandles: readonly ComposerContentHandleV1[] }>) => {
+    const key = preparedComposerKey(request.localId, request.stagedMediaHandles);
+    const settlement = preparedComposerSettlements.get(key);
+    preparedComposerSettlements.delete(key);
+    return settlement;
   };
 
   rpc.registerHandler(
@@ -396,7 +398,7 @@ export function registerSessionControlHandlers(
           const envelope = SessionAttachmentsMessageMetaV1Schema.safeParse(prepared.meta[key]);
           return envelope.success ? [{ key, envelope: envelope.data }] : [];
         })[0];
-        return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
+        const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
           ok: true,
           text: prepared.text,
           structuredInput: admitted.structuredInput,
@@ -406,6 +408,10 @@ export function registerSessionControlHandlers(
           ...(mediaMetadata ? { sessionMediaMetadata: mediaMetadata } : {}),
           ...(prepared.sessionMediaCleanup ? { sessionMediaCleanup: prepared.sessionMediaCleanup } : {}),
         });
+        if (prepared.settlement) {
+          preparedComposerSettlements.set(preparedComposerKey(parsed.data.localId, prepared.stagedMediaHandles ?? []), prepared.settlement);
+        }
+        return response;
       } catch (error) {
         if (error instanceof SessionStructuredInputAdmissionError && error.code === 'session_attachment_upload_checkpoint_stale') {
           return { ok: false, error: error.code, errorCode: error.code };
@@ -423,7 +429,7 @@ export function registerSessionControlHandlers(
       if (!parsed.success) return invalidInput();
       const accept = opts.sessionRuntimeControls?.acceptPendingMessageComposerAdmission;
       if (!accept) return unsupported(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1);
-      await accept(parsed.data);
+      await accept(parsed.data, takePreparedComposerSettlement(parsed.data));
       return { ok: true };
     },
   );
@@ -433,9 +439,7 @@ export function registerSessionControlHandlers(
     async (raw: unknown) => {
       const parsed = SessionPendingMessageComposerAdmissionAbandonedRequestV1Schema.safeParse(raw);
       if (!parsed.success) return invalidInput();
-      const abandon = opts.sessionRuntimeControls?.abandonPendingMessageComposerAdmission;
-      if (!abandon) return unsupported(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1);
-      await abandon(parsed.data);
+      await takePreparedComposerSettlement(parsed.data)?.onDefinitiveAdmissionFailure();
       return { ok: true };
     },
   );
@@ -485,32 +489,130 @@ export function registerSessionControlHandlers(
     return { workState: readWorkState(opts.getSessionMetadata) };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_SET, async (raw: unknown, context) => {
-    const parsed = SessionGoalSetRequestV1Schema.safeParse(raw);
-    if (!parsed.success) return invalidInput();
-    if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
-      const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
-      context?.signal.throwIfAborted();
-      if (ready === false) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET);
+  const writeGoalConditions = async (request: SessionGoalConditionFieldsWriteV1, signal?: AbortSignal) => {
+    const answer = await opts.goalConditionWriter?.updateGoalConditions(request, signal);
+    if (!answer) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS);
+    if (answer.ok === false && typeof answer.errorCode === 'string') return { ...answer, error: answer.errorCode };
+    return answer;
+  };
+
+  /**
+   * A person's Finish also ends the Agent's own Goal, or the Agent would keep working on it. Happier's
+   * finished Goal is saved already, so what goes wrong here is told beside it and never undoes it.
+   */
+  const endFinishedNativeGoal = async (goal: SessionWorkStateItemV1, signal?: AbortSignal): Promise<string | null> => {
+    if (goal.origin !== 'vendor' || goal.providerStatus === 'complete') return null;
+    try {
+      const controls = opts.sessionRuntimeControls;
+      if (!controls?.clearGoal) return 'native_goal_control_unavailable';
+      return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: true }), signal))?.errorCode ?? null;
+    } catch {
+      return 'runtime_control_failed';
     }
-    if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
-      return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET);
-    }
-    const origin = context?.sessionActionOrigin;
-    const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
-    const objective = parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined;
-    const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
-      ...(parsed.data.status ? { status: parsed.data.status } : {}),
-      ...(setterAccountId ? { setter: {
-        accountId: setterAccountId,
-        ...(parsed.data.objective === undefined ? {} : { objective: parsed.data.objective }),
-      } } : {}),
-      ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
-        ? { tokenBudget: parsed.data.tokenBudget ?? null }
-        : {}),
-    }), context?.signal);
-    return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
-  });
+  };
+
+  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal) => {
+    const agentGoalFailure = await endFinishedNativeGoal(goal, signal);
+    return agentGoalFailure === null ? answer : { ...answer, agentGoalFailure,
+      message: `The Goal is finished. Its Agent couldn't be told (${agentGoalFailure}) and may keep working on it.` };
+  };
+
+  for (const method of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT,
+    SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]) {
+    rpc.registerHandler(method, async (raw: unknown, context) => {
+      const parsed = SessionGoalSetRequestV1Schema.safeParse(raw);
+      if (!parsed.success) return invalidInput();
+      const writesConditions = hasSessionGoalConditionMutationV1(parsed.data);
+      if (writesConditions !== (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS)) return invalidInput();
+      if (writesConditions && !opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+      const { conditions, conditionAnswer, conditionChangeReason, expectedRevision } = parsed.data;
+      if (conditionAnswer) {
+        if (context?.callerAuthority !== 'present_user' || !context.actingAccountId || context.sessionActionOrigin) {
+          return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+            error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+        }
+        const goal = readSessionWorkStatePrimaryGoalV1(readWorkState(opts.getSessionMetadata));
+        const answer = await writeGoalConditions({ conditionAnswer: { ...conditionAnswer, accountId: context.actingAccountId,
+          answeredAt: Date.now() } }, context.signal);
+        // The last yes reaches the Goal like Finish does.
+        return goal && goal.status !== 'complete' && 'workState' in answer
+          && readSessionWorkStatePrimaryGoalV1(answer.workState)?.status === 'complete'
+          ? await tellAgentGoalFinished(goal, answer, context.signal) : answer;
+      }
+      if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
+        return await writeGoalConditions({ conditions, conditionChangeReason, expectedRevision }, context?.signal);
+      }
+      // A compound native edit settles in the owner metadata write for its provider acknowledgement.
+      if (writesConditions && !opts.goalConditionWriter?.canWriteOwnerMetadata()) return unsupported(method);
+      const goalEdit = writesConditions ? admitSessionGoalEditV1(readWorkState(opts.getSessionMetadata), parsed.data) : undefined;
+      if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT && expectedRevision === undefined) return invalidInput();
+      const presentPerson = context?.callerAuthority === 'present_user' && !context.sessionActionOrigin;
+      const checkCurrentGoal = () => readSessionGoalMutationRefusalV1(
+        readWorkState(opts.getSessionMetadata), expectedRevision, parsed.data, presentPerson,
+      );
+      if (parsed.data.status === 'complete') {
+        const workState = readWorkState(opts.getSessionMetadata);
+        const refusal = readSessionGoalMutationRefusalV1(workState, expectedRevision, parsed.data, presentPerson);
+        if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+        const goal = readSessionWorkStatePrimaryGoalV1(workState);
+        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, workState);
+        if (presentPerson && goal && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions())) {
+          if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
+          if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+          const answer = await opts.goalConditionWriter.updateGoalConditions({
+            completeByPerson: true, expectedRevision: goal.revision ?? null,
+          }, context.signal);
+          if (!answer) return unsupported(method);
+          if (answer.ok === false) return { ...answer, error: answer.errorCode };
+          return await tellAgentGoalFinished(goal, answer, context.signal);
+        }
+      }
+      if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
+        const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
+        context?.signal.throwIfAborted();
+        if (ready === false) return unsupported(method);
+      }
+      if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
+        return unsupported(method);
+      }
+      const origin = context?.sessionActionOrigin;
+      const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
+      const objective = expectedRevision === undefined
+        ? parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined
+        : parsed.data.objective;
+      const completion: { committed?: CommittedSessionGoalEditV1 } = {};
+      const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
+        ...(goalEdit ? { goalEdit: {
+          edit: goalEdit,
+          onCommitted: result => { completion.committed ??= result; },
+          readCommitted: () => completion.committed,
+        } } : {}),
+        ...(expectedRevision === undefined ? {} : { checkCurrentGoal }),
+        ...(parsed.data.status ? { status: parsed.data.status } : {}),
+        ...(setterAccountId ? { setter: {
+          accountId: setterAccountId,
+          ...(parsed.data.objective === undefined ? {} : { objective: parsed.data.objective }),
+        } } : {}),
+        ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
+          ? { tokenBudget: parsed.data.tokenBudget ?? null }
+          : {}),
+      }), context?.signal);
+      const committed = completion.committed;
+      if (committed) {
+        return committed.ok
+          ? { workState: committed.workState }
+          : { ok: false, errorCode: committed.errorCode, error: committed.errorCode };
+      }
+      const failure = readRuntimeControlErrorResult(outcome);
+      if (failure) return failure;
+      const pendingNativeEffect = outcome && typeof outcome === 'object' && 'status' in outcome
+        && (outcome.status === 'pending' || outcome.status === 'scheduledForResume');
+      if ((writesConditions && !isGoalAcceptedForTurnEnd(outcome)) || (expectedRevision !== undefined && pendingNativeEffect)) {
+        return { ok: false, errorCode: 'session_goal_completion_unconfirmed', error: 'session_goal_completion_unconfirmed' };
+      }
+      return goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
+    });
+  }
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, async (raw: unknown, context) => {
     const parsed = SessionGoalClearRequestV1Schema.safeParse(raw);
@@ -706,12 +808,6 @@ export function registerSessionControlHandlers(
         sessionId: request.sessionId,
       });
     }
-    if (typeof request.issueFingerprint !== 'string') {
-      return buildUsageLimitRecoveryOperationError({
-        errorCode: 'usage_limit_recovery_attempt_identity_required',
-        status: 'unsupported',
-      });
-    }
     if (typeof opts.sessionRuntimeControls?.enableUsageLimitWaitResume !== 'function') {
       return normalizeUsageLimitRecoveryOperationResult(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE),
@@ -721,9 +817,9 @@ export function registerSessionControlHandlers(
     return await settleUsageLimitWait('enable', await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request), request);
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown) => {
-    const request = readUsageLimitWaitResumeCancelRequest(raw);
-    if (!request) {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown, context) => {
+    const parsed = SessionUsageLimitWaitResumeCancelRequestV1Schema.safeParse(raw);
+    if (!parsed.success || (opts.sessionId && parsed.data.sessionId !== opts.sessionId)) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'invalid_parameters',
         status: 'malformed_response',
@@ -731,28 +827,34 @@ export function registerSessionControlHandlers(
     }
     if (!await isUsageLimitRecoveryEnabled()) {
       return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), {
-        sessionId: request.sessionId,
+        sessionId: parsed.data.sessionId,
       });
     }
-    if (typeof request.issueFingerprint !== 'string' || typeof request.armedAtMs !== 'number') {
+    const request = readUsageLimitWaitCancellationAddress(parsed.data);
+    if (!request) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'usage_limit_recovery_attempt_identity_required',
         status: 'unsupported',
       });
     }
-    const exactRequest = {
-      sessionId: request.sessionId,
-      issueFingerprint: request.issueFingerprint,
-      armedAtMs: request.armedAtMs,
-      ...(request.runtimeAuthRecoveryAttemptId
-        ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
-        : {}),
-    };
-    if (isTemporaryThrottleRecoveryFingerprint(exactRequest.issueFingerprint) && opts.forwardUsageLimitWaitToDaemon) {
-      if (exactRequest.sessionId !== opts.sessionId) {
+    const scoped = controlScopedWait && readScopedWait();
+    if (controlScopedWait && scoped) {
+      if (request.issueFingerprint !== undefined && !hasSameUsageLimitRecoveryIdentity(scoped.wait, request)) {
+        return buildUsageLimitRecoveryOperationError({ errorCode: 'session_usage_limit_recovery_control_inactive', status: 'inactive' });
+      }
+      return normalizeUsageLimitRecoveryOperationResult(await controlScopedWait({
+        operation: 'cancel', sessionId: request.sessionId, attemptId: scoped.attemptId,
+      }, context?.signal), { sessionId: request.sessionId });
+    }
+    const currentWait = request.issueFingerprint === undefined
+      ? readSessionUsageLimitWaitFromMetadata(opts.getSessionMetadata?.())
+      : null;
+    if (opts.forwardUsageLimitWaitToDaemon && (currentWait?.runtimeAuthRecoveryAttemptId
+      || isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint ?? currentWait?.issueFingerprint))) {
+      if (request.sessionId !== opts.sessionId) {
         return buildUsageLimitRecoveryOperationError({ errorCode: 'invalid_parameters', status: 'malformed_response' });
       }
-      return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon('cancel', exactRequest), {
+      return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon('cancel', request), {
         sessionId: opts.sessionId,
       });
     }
@@ -762,12 +864,12 @@ export function registerSessionControlHandlers(
         { sessionId: request.sessionId },
       );
     }
-    return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(exactRequest), exactRequest);
+    return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(request), request);
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown, context) => {
     const parsed = SessionUsageLimitCheckNowRequestV1Schema.safeParse(raw);
-    if (!parsed.success) {
+    if (!parsed.success || (opts.sessionId && parsed.data.sessionId !== opts.sessionId)) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'invalid_parameters',
         status: 'malformed_response',
@@ -784,6 +886,13 @@ export function registerSessionControlHandlers(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW),
         { sessionId: parsed.data.sessionId },
       );
+    }
+    const scoped = controlScopedWait && readScopedWait();
+    if (controlScopedWait && scoped) {
+      const { sessionId, resumePromptMode } = parsed.data;
+      return normalizeUsageLimitRecoveryOperationResult(await controlScopedWait({
+        operation: 'check', sessionId, attemptId: scoped.attemptId, resumePromptMode,
+      }, context?.signal), { sessionId });
     }
     const daemonResult = await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: parsed.data.sessionId,

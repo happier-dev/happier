@@ -7,6 +7,7 @@ import type { AgentSessionModelsSnapshot, AgentSessionModesSnapshot } from '@hap
 import { createPublicAcpSessionCatalogs } from '../../runtime/publicSession/publicAcpSessionCatalogs';
 import type { SessionModeState, SessionModelState } from '../../sessionSettings/sessionSettingsState';
 
+import { LegacyAcpToolRuntime } from '../../toolCalls/legacy/runtime';
 import { handleAcpSessionNotification } from '../handleSessionNotification';
 import type { HandlerContext, SessionUpdate } from '../types';
 import { createLegacyHandlerContextFixture } from '../../__tests__/legacyToolRuntimeFixture';
@@ -36,6 +37,87 @@ describe('handleAcpSessionNotification transport hooks', () => {
       .toEqual(updates.slice(0, -1));
     expect(messages.at(-1)).toMatchObject({ type: 'tool-result', callId: 'tail', result: expect.objectContaining({ stdout: 'built' }) });
     context.toolCalls.dispose();
+  });
+
+  it.each([false, true])('publishes call and result on the notification emitter (retained child: %s)', async retained => {
+    const messages: AgentMessage[] = [];
+    const outsideNotification: AgentMessage[] = [];
+    const transport: TransportHandler = { agentName: 'native-acp', getInitTimeout: () => 1_000, getToolPatterns: () => [] };
+    const call = { sessionUpdate: 'tool_call', toolCallId: 'native-tool', title: 'Build', status: 'in_progress', kind: 'execute' };
+    const result = { sessionUpdate: 'tool_call_update', toolCallId: 'native-tool', status: 'completed', rawOutput: { stdout: 'built' } };
+    const context = createLegacyHandlerContextFixture({ transport, emit: message => outsideNotification.push(message) });
+    const emit = (message: AgentMessage) => { messages.push(message); };
+    const child = { retained: true, turnId: 'older-turn', launchToolCallId: 'child-launch' };
+    try {
+      await handleAcpSessionNotification({
+        notification: { sessionId: 'native-session', update: [call, result] } as unknown as SessionNotification,
+        agentName: transport.agentName, transport, replayCapture: null, waitingForResponse: false,
+        onResponseTrafficObserved: () => {}, onAssistantMessageObserved: () => {},
+        nativeChildUpdates: retained ? new Map<unknown, typeof child>([[call, child], [result, child]]) : undefined,
+        createHandlerContext: () => ({ ...context, emit }), setToolCallCountSincePrompt: () => {}, emit,
+        sessionModeState: null, setSessionModeState: () => {}, sessionModelState: null, setSessionModelState: () => {},
+        sessionConfigOptionsState: null, setSessionConfigOptionsState: () => {},
+      });
+      expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-call', callId: 'native-tool' }));
+      expect(messages.filter(message => message.type === 'tool-result')).toEqual([
+        expect.objectContaining({ callId: 'native-tool', result: expect.objectContaining({ stdout: 'built' }) }),
+      ]);
+      expect(outsideNotification).toEqual([]);
+    } finally {
+      context.toolCalls.dispose();
+    }
+  });
+
+  it('keeps pre-tool idle timing after a tool revision from the previous turn', async () => {
+    const messages: AgentMessage[] = [];
+    const idleDelays: number[] = [];
+    const transport: TransportHandler = {
+      agentName: 'native-acp', getInitTimeout: () => 1_000, getToolPatterns: () => [],
+      getPreToolCallIdleTimeoutMs: () => 500, getPostToolCallIdleTimeoutMs: () => 2_000,
+    };
+    let turnId = 'turn-1';
+    let toolCallCountSincePrompt = 0;
+    const emit = (message: AgentMessage) => { messages.push(message); };
+    const toolCalls = new LegacyAcpToolRuntime({
+      sessionId: () => 'native-session', turnId: () => turnId, sidechainId: null, transport, emit,
+      onBecameActive: () => {}, onBecameIdle: () => {},
+    });
+    const observe = (...updates: SessionUpdate[]) => handleAcpSessionNotification({
+      notification: { sessionId: 'native-session', update: updates } as unknown as SessionNotification,
+      agentName: transport.agentName, transport, replayCapture: null, waitingForResponse: false,
+      onResponseTrafficObserved: () => {}, onAssistantMessageObserved: () => {}, emit,
+      createHandlerContext: () => ({
+        transport, toolCalls, toolCallCountSincePrompt, emit, idleTimeout: null,
+        clearIdleTimeout: () => {}, emitIdleStatus: () => {},
+        setIdleTimeout: (_callback, ms) => { idleDelays.push(ms); },
+      }),
+      setToolCallCountSincePrompt: count => { toolCallCountSincePrompt = count; },
+      sessionModeState: null, setSessionModeState: () => {}, sessionModelState: null, setSessionModelState: () => {},
+      sessionConfigOptionsState: null, setSessionConfigOptionsState: () => {},
+    });
+    const text = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } };
+    try {
+      await observe({ sessionUpdate: 'tool_call', toolCallId: 'previous', kind: 'execute', title: 'Build', status: 'completed' });
+      const previousCall = messages.find(message => message.type === 'tool-call');
+      expect(previousCall).toMatchObject({ callId: 'previous', localId: expect.any(String) });
+      toolCalls.terminalizeTurn('completed');
+      turnId = 'turn-2';
+      toolCallCountSincePrompt = 0;
+
+      await observe(text);
+      await observe(
+        { sessionUpdate: 'tool_call_update', toolCallId: 'previous', title: 'Build finished', status: 'completed' },
+        text,
+      );
+      expect(messages.filter(message => message.type === 'tool-call').at(-1)).toMatchObject({
+        callId: 'previous', localId: previousCall?.localId,
+      });
+      await observe({ sessionUpdate: 'tool_call', toolCallId: 'current', kind: 'execute', title: 'Check', status: 'completed' }, text);
+
+      expect(idleDelays).toEqual([500, 500, 2_000]);
+    } finally {
+      toolCalls.dispose();
+    }
   });
 
   it('publishes only changed selections and retains catalog identities through native notifications', async () => {

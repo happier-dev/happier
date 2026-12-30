@@ -36,6 +36,7 @@ describe('buildReviewCommentsOutboundMessage', () => {
             anchor: { kind: 'range', startLine: 1, endLine: 1 }, snapshot: { selectedLines: ['selected code'] } }]);
         expect(outbound.text).toContain('selected code');
         expect(outbound.text).toContain('Why is this needed?');
+        expect(outbound.text).not.toMatch(/reviews\.comments\.|Fix the valid findings/);
     });
     it('materializes the same exact review input for the host Action and canonical Run recipient', () => {
         const params = { sessionId: 'session-1', drafts: [draft, { ...draft, id: 'detached', includeInPrompt: false }],
@@ -94,8 +95,7 @@ describe('buildReviewCommentsOutboundMessage', () => {
                 },
             },
         });
-        expect(outbound.text).toContain('reviews.comments.transition');
-        expect(outbound.text).toContain('reviews.comments.bulkTransition');
+        expect(outbound.text).not.toMatch(/reviews\.comments\.|Fix the valid findings/);
         expect(outbound.text).toContain('Please verify this project change.');
         expect(outbound.text).toContain('[attachments block]');
     });

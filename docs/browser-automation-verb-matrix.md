@@ -25,6 +25,11 @@ Actions by ID through the canonical Action executor. Browser policy still decide
 access. Edits and submit-capable inputs keep their Action approval rules. Secret entry,
 arbitrary scripts and ambient clipboard or file access have separate admission paths.
 
+Browser Diagnostics opens the active view's recent Automation history through
+`browser.automation.timeline.get`. The app shows the action, its time and outcome
+in the order returned by the existing timeline owner. The drawer does not render
+target or result details.
+
 Managed Browser profile custody is decided by the product-side profile owner.
 Requesters without Manage access cannot command an existing persistent-profile
 browser, including navigation, close, target changes, Take control and Hand back;
@@ -93,9 +98,11 @@ typed `unsupported_command` result. These are development-source contracts, not 
 or Safari certification.
 
 A plugin capture that opens a view in its own Session with `retireOnAbort: true`
-keeps the original call pending through Ask First. Approval in the Inbox returns
-the opened view to that capture. If the capture ends before dispatch, the view
-does not open.
+keeps the original call pending through Ask First and until the managed
+Browser reports the page ready. The capture receives that navigation directly.
+A load failure or a closed view settles the pending call. Cancelling the
+capture settles the call and retires its page. If the capture ends before
+dispatch, the view does not open.
 
 An approved first `browser.view.open` on a Machine retains the original command while managed
 Chromium is installed. Concurrent requests share the existing provisioner. Installation is
@@ -290,10 +297,24 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. `setValue` replaces existing content, while `type`
-appends by default. Managed keyboard input establishes focus before dispatch and refuses a missing or
-unfocusable target. Injected uploads attach the complete admitted file set or return a typed
-refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
+select the target. Queries return every match. Locator-based click, tap, type, focus, press,
+`setValue` and managed `select` use the unique visible, rendered match. Several visible matches
+return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
+If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
+including a native select hidden behind a styled dropdown. Otherwise the result is `selector_not_found`.
+Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
+while `type` appends by default. Both Browser engines reject invalid `setValue` input to a numeric
+field before changing its value or moving focus. An explicit empty value clears the field.
+Managed keyboard input establishes focus before dispatch and
+refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
+complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
+
+`browser.automation.check` reads one expectation and returns `check.met`, `check.expected`, and
+`check.observed`. An unmet expectation is a successful Action. A Workflow can branch on
+`check.met`. Pass a locator for `visible`, `hidden`, `text`, `value`, `checked`, or `count`.
+Use a locator-free `url` expectation to check the redacted page URL. Text and URL support
+`contains` and `equals`. With a caller deadline, the check waits for a match and returns the
+last observation if the deadline expires. Without a timeout, it reads the page once.
 With a `text_changed` condition, the page compares the selected element's current text revision
 with `since` and returns the new text and revision. Omit `since` to read the baseline. The Action
 redacts the returned text and passes the revision through. Voice reports changes in the redacted text.
@@ -322,6 +343,10 @@ Closing the view stays available to an approved Agent during that hold: closing 
 the page, and a delivered entry's hold ends only when its page is destroyed.
 Handback cannot free a still-draining mutation. Agents must obtain a fresh successful snapshot after
 takeover or a document change before resuming mutations; stale navigation generations are refused.
+
+An input that names an element waits for the page that Open is loading, as a page reading does. A missing
+element is looked for again until that page has loaded or the action's deadline ends. On a loaded page it
+fails at once with `selector_not_found`; wait for content that arrives later with `browser.automation.waitFor`.
 
 Cancellation stops subsequent action phases, waits for issued CDP input and attempts to release held
 mouse buttons/keys before acknowledging. `completion: stopped` means the issued work and cleanup
@@ -367,7 +392,12 @@ The sidecar's canonical view binding derives navigation generations from engine 
 including same-URL reloads. Initial bootstrap also checks document readiness because a fast page
 can finish before page events are enabled; a later document commit invalidates that readiness reply.
 URL/title/loading and controller events feed the existing browser event
-reducer; command success is not evidence of a document commit. This is unreleased 0.3 behavior, not
+reducer; for most
+commands success is not evidence of a document commit. Navigate, Reload, Back and Forward are the
+exception: they answer once the new document is committed (not once it has loaded), or with the
+reason it isn't. They end with their caller's cancel signal, a newer command, Stop or Close. A saved
+Workflow step that names its element resolves it in the document present when it runs; coordinates
+and reviewed clicks hold only for the document they were made on. This is unreleased 0.3 behavior, not
 a claim that the composed stream journey has been live-verified.
 
 In current 0.3 development source, the normal browser selector admits daemon-backed streamed
@@ -485,8 +515,9 @@ screencast producer remain the owners; a viewer or recording must subscribe agai
 CDP page capture excludes Chromium's toolbar and extension toolbar popups. Persistent-profile
 extension directories use the same launch flags in either presentation.
 
-macOS managed launches also use `--use-mock-keychain` to avoid a login-Keychain
-lookup during cookie encryption. This includes persistent managed profiles; see
+macOS managed launches also use `--use-mock-keychain`, and Linux launches
+`--password-store=basic`, to avoid a lookup in the person's login password store
+during cookie encryption. This includes persistent managed profiles; see
 the [at-rest protection trade-off](encryption-machines.md#material-entrusted-to-a-shared-machine-unreleased-03).
 
 The window is a separate Chromium top-level window, not a Tauri child. Windows
@@ -589,6 +620,34 @@ pixels are persisted only after the late census succeeds. Both daemon `snapshot`
 than an unmasked text fallback. Confidential-input holds, owner authorization, sensitive-origin
 and private-mode admission still apply. This is an unreleased 0.3 development contract.
 
+Controls with the same accessible name can include a distinguishing row or section label and
+the control's disabled state. A unique explicit row label can identify the row on its own.
+Other rows use the complete rendered cell text. Button, link and label text can identify a
+row. Control values stay out of the name. If the row name changes, read the page again before
+writing. List items and articles use an ARIA label or their first heading,
+otherwise the label of the row or section around them. The
+capture owner omits context containing a masked value and gives the control a read-only
+position when masking changes its name, context or selector. References prefer the element's
+own unique ID or test ID, then a projected element's role, name and context. This includes
+headings, elements with explicit roles, and elements with ARIA labels. If semantic identity
+cannot distinguish an interactive control, a unique tag path below an identified row or section
+can identify it. Elements without a usable identity get a read-only position. Controls inside a
+row, list item or article carry that scope's label even when their role and name are unique.
+Repeated controls outside rows can use a distinguishing section label. The name can be empty. These
+references resolve against the current page and refuse an effect if the identity is missing
+or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
+inspection only. The managed and installed pickers use the same identity rules when a person
+commits a pick. Annotation hover uses a display-only position. The structural fallback contains
+only DOM tags and indexes. Page reads and committed picks use the shortest unique position in
+the document and keep the full structural position when no path is unique. Extension captures
+yield a read-only tag reference with the element ID
+when it can be used as a CSS identifier without escaping. Managed queries of these positions apply
+the capture masker to the returned names. When hidden copies leave exactly one visible match, an explicitly written
+role and name can target that visible control. Two visible matches are refused. Read again
+after the page changes or ask which control to use when its identity is unclear.
+Public semantic snapshot Action results retain `elements` and `interactiveElements`. Agent and Voice
+model delivery presents one list when both carry the same elements.
+
 Context capture checks Account ownership once at admission. The admitted finite capture
 does not replay feature or permission decisions; late page probes still exclude secrets.
 Eligible selections, summaries and full snapshots preserve their complete safe text through
@@ -604,8 +663,10 @@ The view subscription returns retained history on bootstrap or reconnect; subseq
 responses use its existing revision cursor and contain only events added or changed
 after that cursor. Repeated equal events do not advance it.
 Admitted owner-value capture preserves injected console, body, header, and storage text
-without a separate 4,096-character cutoff. Existing transport boundaries and destination
-redaction still apply. Reading a cloned response body does not delay the page's fetch response.
+without a separate 4,096-character cutoff. If storage values would exceed the injected batch
+budget, the collector sends the inventory keys and marks the omitted values as truncated.
+If even the keys exceed the budget, the existing batch fallback applies. Destination
+redaction still applies. Reading a cloned response body does not delay the page's fetch response.
 
 The unreleased 0.3 CDP mapper correlates request, response, completion and ExtraInfo
 notifications in that existing per-view store, including redirect hops. It exposes
@@ -708,6 +769,28 @@ URLs use the context URL redactor, which removes query values and fragments.
 agent snapshots use the masking projection above. Missing or failed CDP privacy probes fail
 closed. Linux sandbox setup and recovery are described in
 [managed browser acquisition](./binary-runtime.md#managed-browser-acquisition-03-development).
+
+For an unattended screenshot in 0.3 development source, use
+`browser.view.open` with a fresh view ID and `focus: false`, then
+`browser.view.setViewport` with `emulation: { kind: 'custom', width, height }`.
+Wait for a page-specific locator with `browser.automation.waitFor`. Call
+`browser.context.captureScreenshot` with the same view and its observed
+navigation generation, and call `browser.view.close` in a `finally` block.
+The person's other view keeps its viewport and scroll position.
+
+`wholePage: true` walks the page's starting scroll extent once, captures from
+the top, then restores the original position. The result gives the viewport,
+original scroll position and captured rectangle in CSS pixels. The PNG's
+raster dimensions are in `media.width` and `media.height`. With `wholePage`
+omitted, the captured rectangle is the visible viewport. Empty native
+password inputs permit screenshots. A confidentiality hold, populated
+password, or other protected field still blocks capture, including protected
+content loaded during the whole-page walk. Use matching 0.3 development
+daemon and Action readers for the expanded result.
+
+Visible and whole-page screenshot Actions restore any capture-related changes to
+the tab before returning `user_canceled` or `timed_out`. The screenshot uses the
+containing Action's deadline when supplied and otherwise relies on caller cancellation.
 
 Confidential Browser fill admits the person's private choice once at the Action continuation
 owner. Material delivery and Browser preparation consume that admission without rechecking
@@ -813,18 +896,18 @@ with the loaded UI, daemon, Agent and model identified.
   silently swallow.
 
 <!-- BEGIN GENERATED: automation-verb-matrix -->
-The protocol declares **31 action kinds** and **19 adapter capability kinds**. The table covers **10 engine capability scenarios**, not a fixed surface count.
+The protocol declares **32 action kinds** and **20 adapter capability kinds**. The table covers **10 engine capability scenarios**, not a fixed surface count.
 
 ### Surfaces
 
 | Surface | Capability flags available | Disabled reasons reported |
 |---|---|---|
-| External URL · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · iOS/Android (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · desktop (`desktopWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `screenshotReference` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| External URL · desktop with reverse-capture handler | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `screenshotReference`, `recording` | `browser_automation_eval_disabled`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| Local service preview · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
-| Local service preview · native (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · iOS/Android (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · desktop (`desktopWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check`, `screenshotReference` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| External URL · desktop with reverse-capture handler | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check`, `screenshotReference`, `recording` | `browser_automation_eval_disabled`, `cross_origin_frame_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| Local service preview · web (`webIframe`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
+| Local service preview · native (`nativeWebView`) | `snapshot`, `semanticSnapshot`, `locatorQuery`, `click`, `tap`, `type`, `press`, `scroll`, `hover`, `upload`, `drag`, `waitFor`, `check` | `browser_automation_eval_disabled`, `browser_recording_capture_adapter_missing`, `cross_origin_frame_unavailable`, `screenshot_reference_unavailable`, `trusted_input_unavailable`, `unsupported_action` |
 | Hosted plugin web view | _none_ | `hosted_plugin_automation_policy_unavailable` |
 | Simulator preview | _none_ | `target_kind_unavailable` |
 | Streamed browser surface (daemon-owned automation) | _none_ | `target_kind_unavailable` |
@@ -847,6 +930,7 @@ The protocol declares **31 action kinds** and **19 adapter capability kinds**. T
 | `upload` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `drag` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `waitFor` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
+| `check` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `evaluate` | **nowhere** | `browser_automation_eval_disabled`, `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable` |
 | `elementPicker` | **nowhere** | `hosted_plugin_automation_policy_unavailable`, `target_kind_unavailable`, `unsupported_action` |
 | `screenshotReference` | External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler | `hosted_plugin_automation_policy_unavailable`, `screenshot_reference_unavailable`, `target_kind_unavailable` |
@@ -865,6 +949,7 @@ The protocol declares **31 action kinds** and **19 adapter capability kinds**. T
 | `getDiagnosticsSummary` | _not registered_ | _none_ |
 | `getActionTimeline` | _not registered_ | _none_ |
 | `waitFor` | `waitFor` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) |
+| `check` | `check` | External URL · web (`webIframe`)<br>External URL · iOS/Android (`nativeWebView`)<br>External URL · desktop (`desktopWebView`)<br>External URL · desktop with reverse-capture handler<br>Local service preview · web (`webIframe`)<br>Local service preview · native (`nativeWebView`) |
 | `clipboardRead` | _not registered_ | _none_ |
 | `download` | _not registered_ | _none_ |
 | `getInteractionState` | _not registered_ | _none_ |

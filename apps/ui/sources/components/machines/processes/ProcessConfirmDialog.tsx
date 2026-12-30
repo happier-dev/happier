@@ -6,7 +6,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -37,8 +37,10 @@ export type ProcessConfirmContent = Readonly<{
   facts: readonly ProcessConfirmFact[];
   /** The one piece of evidence the decision rests on (Ask first · likely). */
   evidence?: Readonly<{ title: string; detail: string }> | null;
-  /** A fresh pid + start check, run while the dialog is open; the destructive button waits for it. */
+  /** A fresh pid + start check, run while the dialog is open; the destructive button waits for it unless `proven`. */
   recheck?: () => Promise<ProcessRecheck>;
+  /** Already known to be Happier's: the check only informs until it finds the process gone or changed. */
+  proven?: boolean;
   /** A quiet line beside the buttons when there is no re-check ("Happier never does this on its own."). */
   note?: string;
   /** The gentler way ("Stop session instead"). */
@@ -57,8 +59,8 @@ type DialogProps = CustomModalInjectedProps &
 
 /**
  * The destructive pattern (lab `rp` KF): a question that names the thing, the consequence in words, the facts
- * it rests on, Cancel, then one destructive button. Anything not proven Happier's is checked again while the
- * dialog is open, and the line says what that check found; a changed or vanished process cannot be killed.
+ * it rests on, Cancel, then one destructive button. One process is checked again while the dialog is open, and
+ * the line says what that check found; a changed or vanished process cannot be killed.
  */
 function ProcessConfirmDialog(props: DialogProps) {
   const { theme } = useUnistyles();
@@ -93,7 +95,7 @@ function ProcessConfirmDialog(props: DialogProps) {
     [onClose, onResolve],
   );
   const blocked =
-    recheck === 'checking' || (recheck !== null && recheck.kind === 'blocked');
+    recheck === 'checking' ? !content.proven : recheck?.kind === 'blocked';
   const evidence = content.evidence ?? (recheck !== null && recheck !== 'checking' ? recheck.evidence ?? null : null);
   const note =
     recheck === 'checking'
@@ -107,10 +109,11 @@ function ProcessConfirmDialog(props: DialogProps) {
         </Text>
       ))}
       {content.facts.length > 0 ? (
-        // Facts about the one thing being killed (lab r3 `tab-killtree`): plain label/value rows on the dialog's column.
-        // The body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
+        // Facts about the one thing being killed (lab r3 `tab-killtree`): label and value parted by hairlines. The
+        // body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
         <ListPresentationProvider value="page" pageInsets="contained">
-        <ItemGroup header="none" surface="none" rows="facts">
+        <ItemGroupDefaultSurfaceProvider value="flat">
+        <ItemGroup header="none" rows="facts">
           {content.facts.map((fact) => (
             <Item
               key={fact.label}
@@ -119,10 +122,11 @@ function ProcessConfirmDialog(props: DialogProps) {
               mode="info"
               showChevron={false}
               density="compact"
-              {...(fact.mono ? { detailStyle: styles.mono } : {})}
+              detailStyle={[styles.factValue, fact.mono ? styles.mono : null]}
             />
           ))}
         </ItemGroup>
+        </ItemGroupDefaultSurfaceProvider>
         </ListPresentationProvider>
       ) : null}
       {evidence ? (
@@ -158,6 +162,7 @@ function ProcessConfirmDialog(props: DialogProps) {
           size="normal"
           display="secondary"
           title={t('common.cancel')}
+          style={styles.footerButton}
           onPress={() => resolve(null)}
         />
         <RoundButton
@@ -165,6 +170,7 @@ function ProcessConfirmDialog(props: DialogProps) {
           size="normal"
           display="destructive"
           title={content.confirmLabel}
+          style={styles.footerButton}
           disabled={blocked}
           onPress={() => resolve('confirm')}
         />
@@ -222,6 +228,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('reading'),
     color: theme.colors.text.secondary,
   },
+  // Values end on the buttons' edge (lab r3b `tab-kill`).
+  factValue: {
+    textAlign: 'right',
+  },
   mono: {
     ...Typography.mono(),
   },
@@ -238,15 +248,23 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('reading', 'medium'),
     color: theme.colors.text.primary,
   },
+  // On a phone the note or gentler way stands above two buttons that share the width (lab r3b `tab-kill`, 390).
   footer: {
     flexDirection: 'row',
+    flexWrap: { xs: 'wrap', md: 'nowrap' },
     alignItems: 'center',
     gap: theme.space.s8,
     marginTop: theme.space.s4,
   },
   footerLead: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: { xs: '100%', md: 0 },
     minWidth: 0,
+  },
+  footerButton: {
+    flexGrow: { xs: 1, md: 0 },
+    flexBasis: { xs: 0, md: 'auto' },
   },
   note: {
     ...Typography.variant('meta'),

@@ -30,15 +30,16 @@ export function resolveProcessCustodySupportExecutable(
   return resolveStagedBinary(name, resolveAssetPath);
 }
 
-/** Static Linux targets or the matching controller's published Darwin helper. */
+/** A staged guest helper or the matching controller's published helper. */
 export function resolveProcessCustodyTargetExecutable(
   arch: 'x64' | 'arm64',
   platform: 'linux' | 'darwin' = 'linux',
   resolveAssetPath: RuntimeAssetPath = resolvePackagedRuntimeAssetPath,
 ): string | null {
-  if (platform === 'darwin') {
-    return process.platform === 'darwin' && process.arch === arch
-      ? resolveProcessCustodySupportExecutable('darwin', resolveAssetPath) : null;
+  if (platform === 'linux') {
+    const guest = resolveStagedBinary(join('targets', `${PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME}.linux-${arch}`), resolveAssetPath);
+    if (guest) return guest;
   }
-  return resolveStagedBinary(join('targets', `${PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME}.linux-${arch}`), resolveAssetPath);
+  return process.platform === platform && process.arch === arch
+    ? resolveProcessCustodySupportExecutable(platform, resolveAssetPath) : null;
 }

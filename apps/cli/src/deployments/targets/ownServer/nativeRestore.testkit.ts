@@ -31,7 +31,7 @@ export const sourceManifest = DeploymentBackupManifestV1Schema.parse({ schemaVer
  * This PostgreSQL/SQLite/restic substitute retains native state across processes.
  */
 export async function installRestoreBoundary(root: string, mode: string, options?: Readonly<{ toolDirectory: string; environmentId: string;
-    archive?: Uint8Array; repositoryPasswordDigest?: string; nativePostgresql?: Readonly<{ pgRestorePath: string; connectionString: string }> }>) {
+    archive?: Uint8Array; repositoryPasswordDigest?: string; expectedPostgresPassword?: string; nativePostgresql?: Readonly<{ pgRestorePath: string; connectionString: string }> }>) {
     const toolDirectory = options?.toolDirectory ?? join(root, 'tools');
     if (mode === 'sqliteBackup') {
         // Keep SQLite's actual file/VACUUM behavior beneath the Docker boundary.
@@ -55,6 +55,7 @@ export async function installRestoreBoundary(root: string, mode: string, options
     };
     await writeRestoreState({ names: mode === 'safety' || mode === 'emptyDatabase' ? [database] : [], mode, snapshot: nativeSnapshot,
         runtimeImageLoaded: options === undefined, archive: Buffer.from(options?.archive ?? archive).toString('base64'),
+        ...(options?.expectedPostgresPassword ? { expectedPostgresPassword: options.expectedPostgresPassword } : {}),
         ...(options?.repositoryPasswordDigest ? { repositoryPasswordDigest: options.repositoryPasswordDigest } : {}),
         ...(options?.nativePostgresql ? { nativePostgresql: options.nativePostgresql } : {}) });
     await writeFile(eventsFile, '');
@@ -79,6 +80,13 @@ const event = value => fs.appendFileSync(eventsPath, JSON.stringify(value)+'\n')
 process.on('uncaughtExceptionMonitor', error => event({kind:'boundaryFailure',
     errorClass:error?.name, fixtureCode:/^(?:unexpected|missing)_[a-z_]+$/.test(error?.message) ? error.message : undefined}));
 const command = args.indexOf('exec');
+function printVolumeFile(row, target) {
+    const mount = row?.Mounts.find(mount => mount.Type === 'volume' && target.startsWith(mount.Destination + '/'));
+    if (!mount) throw new Error('missing_marker_mount');
+    const file = path.join(__dirname, 'volume-' + mount.Name, path.posix.relative(mount.Destination, target));
+    if (fs.existsSync(file)) process.stdout.write(fs.readFileSync(file));
+    else process.exitCode = 1;
+}
 const native = JSON.parse(fs.readFileSync(path.join(__dirname, 'docker-state.json'),'utf8'));
 // The incident guest's Compose supports up --wait, but not start --wait.
 if (args.includes('compose') && args.includes('start') && args.includes('--wait')) {
@@ -119,7 +127,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     if (selected.length !== args.length-1) throw new Error('unexpected_control_identity');
     for (const row of selected) row.State.Status = args[0] === 'start' ? 'running' : 'exited';
     writeState(dockerPath, docker);
-    event({kind:'nativeControl',operation:args[0],services:selected.map(row=>row.Config.Labels['com.docker.compose.service'])});
+    event({kind:'nativeControl',operation:args[0],ids:args.slice(1),services:selected.map(row=>row.Config.Labels['com.docker.compose.service'])});
 } else if (args[0] === 'start' && args.includes('--attach')) {
     const request = JSON.parse(fs.readFileSync(path.join(__dirname, 'restic-'+args.at(-1)+'.json'), 'utf8'));
     const sqliteIndex = request.findIndex(value => native.images[value]?.image.service === 'sqlite');
@@ -178,13 +186,14 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     let output;
     let repositoryPasswordIncorrect = false;
     if (argv.includes('config')) {
-        if (state.repositoryPasswordDigest) {
+        const passwordDigest = state.repositoryPasswordDigests?.[repository] ?? state.repositoryPasswordDigest;
+        if (passwordDigest) {
             const passwordTarget = request.find(value => value.startsWith('RESTIC_PASSWORD_FILE='))?.split('=')[1];
             const passwordMount = request.find(value => value.startsWith('type=bind,source=')
                 && value.split(',').includes('target=' + passwordTarget));
             const passwordSource = passwordMount?.split(',').find(value => value.startsWith('source='))?.slice('source='.length);
             repositoryPasswordIncorrect = !passwordSource
-                || crypto.createHash('sha256').update(fs.readFileSync(passwordSource)).digest('hex') !== state.repositoryPasswordDigest;
+                || crypto.createHash('sha256').update(fs.readFileSync(passwordSource)).digest('hex') !== passwordDigest;
         }
         output = JSON.stringify({version:2,id:'c'.repeat(64)});
     }
@@ -222,9 +231,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         save(); output = JSON.stringify({message_type:'initialized',id:'c'.repeat(64)});
     }
     else if (argv.includes('snapshots')) {
-        const selected = argv.includes('d'.repeat(64)) ? [state.safetySnapshot]
-            : argv.includes('a'.repeat(64)) ? [state.snapshot]
-            : [state.snapshot, ...(state.safetySnapshot ? [state.safetySnapshot] : [])];
+        const snapshots = [state.snapshot, ...(state.previousSafetySnapshots || []),
+            ...(state.safetySnapshot ? [state.safetySnapshot] : [])];
+        const selectedId = argv.find(value => /^[a-f0-9]{64}$/.test(value));
+        const selected = selectedId ? snapshots.filter(snapshot => snapshot.id === selectedId) : snapshots;
         output = JSON.stringify(selected);
     }
     // restic 0.19.1 cat tree resolves a snapshot selector, not a tree blob ID.
@@ -237,7 +247,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         const filename = argv[argv.indexOf('--stdin-filename')+1];
         // A real restic snapshot becomes visible only when stdin reaches EOF.
         // The dump-failure test must distinguish stopped-before-EOF custody.
-        output = JSON.stringify({message_type:'summary',snapshot_id:'d'.repeat(64),
+        output = JSON.stringify({message_type:'summary',snapshot_id:state.nextSnapshotId || 'd'.repeat(64),
             total_bytes_processed:Buffer.from(state.archive,'base64').length,total_files_processed:1});
     }
     else if (argv.includes('dump')) output = argv.includes('/destination-probe') ? Buffer.from(state.probePayload,'base64') : Buffer.from(state.archive,'base64');
@@ -327,13 +337,16 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     } else if (argv.includes('backup')) {
         let bytes = 0;
         const probeChunks = [];
-        process.stdin.on('data', data => { bytes += data.length; if (argv.includes('destination-probe')) probeChunks.push(data); });
+        process.stdin.on('data', data => { bytes += data.length; if (argv.includes('destination-probe') || state.expectedPostgresPassword) probeChunks.push(data); });
         process.stdin.on('end', () => {
             const filename = argv[argv.indexOf('--stdin-filename')+1];
-            state.safetySnapshot = {...state.snapshot,id:'d'.repeat(64),tree:'e'.repeat(64),paths:['/'+filename],
+            if (state.nextSnapshotId && state.safetySnapshot)
+                state.previousSafetySnapshots = [...(state.previousSafetySnapshots || []), state.safetySnapshot];
+            state.safetySnapshot = {...state.snapshot,id:state.nextSnapshotId || 'd'.repeat(64),tree:'e'.repeat(64),paths:['/'+filename],
                 hostname:argv[argv.indexOf('--host')+1],
                 tags:argv.flatMap((value,index)=>value === '--tag' ? [argv[index+1]] : [])};
             if (filename === 'destination-probe') state.probePayload = Buffer.concat(probeChunks).toString('base64');
+            else if (state.expectedPostgresPassword) state.capturedDump = Buffer.concat(probeChunks).toString('base64');
             save(); event({kind:filename === 'destination-probe' ? 'probeBytes' : 'safetyBytes',bytes}); finish();
         });
     } else if (argv.includes('snapshots') && state.holdSnapshotsEnteredFile && state.holdSnapshotsReleaseFile
@@ -363,19 +376,29 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         event({kind:'readOnlyQuery'});
         process.stdout.write('restored_rows\n' + (restored ? '1' : '0') + '\n');
     });
+} else if (args[0] === 'exec' && args[2]?.startsWith('HAPPIER_COMMAND_ID=') && args[4] === 'cat') {
+    printVolumeFile(native.containers.find(row => row.Id === args[3] && row.State.Status === 'running'), args[5]);
 } else if (command >= 0 && args[command+1] === '-T') {
     let serviceIndex = command + 2;
     while (args[serviceIndex] === '--env') serviceIndex += 2;
     const argv = args.slice(serviceIndex + 1);
+    const overrides = args.slice(command + 2, serviceIndex);
+    const passwordOverride = overrides.includes('PGPASSWORD') ? process.env.PGPASSWORD : undefined;
+    const boundedImport = argv[0] === 'pg_restore' || argv[3] === 'happier-postgres-stage' || argv.some(value => value.startsWith('SELECT current_user ='));
+    if (state.expectedPostgresPassword && (['pg_dump', 'pg_restore', 'pg_amcheck', 'psql', 'createdb'].includes(argv[0])
+        || argv[3] === 'happier-postgres-stage') && !argv.includes('--version')) {
+        const row = native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === args[serviceIndex]
+            && row.State.Status === 'running');
+        if (!row?.Config.Env.includes('PGPASSWORD=' + state.expectedPostgresPassword)
+            || overrides.includes('PGPASSWORD') && (!boundedImport || !passwordOverride
+                || passwordOverride === state.expectedPostgresPassword || passwordOverride === '__HAPPIER_BINDING__')) {
+            throw new Error('unexpected_postgres_password_source');
+        }
+    }
     event({kind:'postgres',argv});
     if (argv[0] === 'cat') {
         const service = args[serviceIndex];
-        const row = native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running');
-        const mount = row?.Mounts.find(mount => mount.Type === 'volume' && argv[1].startsWith(mount.Destination + '/'));
-        if (!mount) throw new Error('missing_marker_mount');
-        const file = path.join(__dirname, 'volume-' + mount.Name, path.posix.relative(mount.Destination, argv[1]));
-        if (fs.existsSync(file)) process.stdout.write(fs.readFileSync(file));
-        else process.exitCode = 1;
+        printVolumeFile(native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running'), argv[1]);
     } else if (argv.includes('--version')) {
         if (state.mode === 'missingTool' && argv[0] === 'pg_amcheck') process.exitCode = 127;
     } else if (argv[0] === 'pg_amcheck') {
@@ -416,6 +439,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                         '--dbname', state.nativePostgresql.connectionString], { input: Buffer.concat(chunks), stdio: ['pipe', 'ignore', 'pipe'] });
                 if (argv.includes('--list')) event({kind:'archiveListed'});
                 else {
+                    if (state.mode === 'publicRestoreCleanupFailure') {
+                        process.stderr.write('pg_restore: ERROR:  permission denied to create extension "amcheck"');
+                        process.exit(1);
+                    }
                     state.importedBytes = bytes; save(); event({kind:'imported',bytes});
                 }
                 process.exit(0);
@@ -429,6 +456,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                 if (!statement.startsWith('CREATE ROLE ') && !statement.startsWith('ALTER ROLE ')) throw new Error('unexpected_role_control');
                 // Credentials are deliberately absent from fixture event/log state.
                 event({kind:'roleControl',operation:statement.startsWith('CREATE ROLE ') ? 'create' : 'retire'});
+                if (state.mode === 'publicRestoreCleanupFailure' && statement.includes(' NOLOGIN PASSWORD NULL')) {
+                    process.stderr.write('psql: ERROR:  temporary login retirement failed');
+                    process.exit(2);
+                }
             });
         } else {
         // What PostgreSQL answers while a stopped restore has that database set aside.
@@ -506,6 +537,11 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         async setRepositoryConfigExitCode(exitCode: number) {
             const state = JSON.parse(await readFile(stateFile, 'utf8'));
             state.repositoryConfigExitCode = exitCode;
+            await writeRestoreState(state);
+        },
+        async setNextBackupSnapshotId(snapshotId: string) {
+            const state = JSON.parse(await readFile(stateFile, 'utf8'));
+            state.nextSnapshotId = snapshotId;
             await writeRestoreState(state);
         },
         async setRepositoryCheckExitCode(exitCode: number) {

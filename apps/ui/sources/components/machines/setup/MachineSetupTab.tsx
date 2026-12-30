@@ -38,6 +38,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { inventoryFamilyDiagnosticCode, partialInventoryCoverageState } from '@/components/store/inventory/inventoryCoverage';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -60,6 +61,7 @@ import { MachineSetupReviewInPlace } from './MachineSetupReviewInPlace';
 import { MachineSetupRunProgress } from './MachineSetupRunRegion';
 import { readMachineSetupRunRecovery } from './machineSetupRunRecovery';
 import { MachineSignInsSection } from './MachineSignInsSection';
+import { useRecordedMachinePresets } from './useRecordedMachinePresets';
 
 type SetupParams = Extract<MachinePageTabParams, { id: 'setup' }>;
 const SETUP_PARAMS = Object.freeze({ id: 'setup' }) as SetupParams;
@@ -146,6 +148,11 @@ function MachineSetupRoot(
   const presetCatalog = presets.presetsByServerId[props.serverId] ?? NO_PRESETS;
   // Also while nothing is set up yet: that is when a person needs them.
   const { choices: presetList, localize } = useMachineSetupPresetChoices(saveScope, presetCatalog, presented);
+  // Its plan can't be read for a person who only uses it, nor while it is offline: what it published stands in.
+  const offlineUnread = setup.plan === null && props.online === false;
+  const readOnly = !canManage || offlineUnread;
+  const recorded = useRecordedMachinePresets({ serverId: props.serverId, machineId: props.machineId, scope: saveScope,
+    presented: presented && readOnly });
   const openedSources = React.useMemo(
     () => readOpenedMachineSetupSources(setup.sourcePresentations),
     [setup.sourcePresentations],
@@ -160,7 +167,7 @@ function MachineSetupRoot(
   );
   const recipeTarget = React.useMemo(() => saveScope ? { scope: saveScope, machine: null } : null, [saveScope]);
   const recipeOptions = useMachineSetupRecipeOptions(recipeTarget, { presented: presented && recipes.length > 0 });
-  const recipeOffers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+  const recipeOffers = recipeOptions.offers;
   const drifted = recipes.filter(
     (recipe) => recipe.status === 'drifted',
   ).length;
@@ -245,9 +252,12 @@ function MachineSetupRoot(
       />
     </ItemGroup>
   );
-  // Nothing can be read for these two: one line says why, in place of sections that would claim an empty setup.
-  const offlineUnread = setup.plan === null && props.online === false;
-  if (!canManage || offlineUnread) {
+  // One line says why nothing can be changed or checked; only the attached presets are known without the plan.
+  if (readOnly) {
+    const { coverage } = recorded;
+    const settled = toolsSettled && !(presented && coverage === 'loading');
+    const unread = saveScope !== null && typeof coverage === 'object' && recorded.rows.length === 0
+      && ('unavailable' in coverage || partialInventoryCoverageState(coverage.partial) === 'incomplete');
     return (
       <View testID="machine-setup">
         {canManage ? (
@@ -262,8 +272,34 @@ function MachineSetupRoot(
             {null}
           </ItemGroup>
         )}
-        <View style={toolsSettled ? undefined : styles.notYetShown}>{toolsSection}</View>
-        {toolsSettled ? ask : null}
+        {unread ? (
+          <ItemGroup surface="none" testID="machine-setup-failure">
+            <SurfaceStateCard
+              testID="machine-setup-error"
+              kind="error"
+              size="line"
+              title={t('machinePresets.setup.review.planFailed', { machine })}
+              diagnosticCode={inventoryFamilyDiagnosticCode(coverage)}
+            />
+          </ItemGroup>
+        ) : null}
+        {recorded.rows.length > 0 ? (
+          <ItemGroup title={t('machinePresets.setup.tab.presets')} testID="machine-setup-preset">
+            {recorded.rows.map((row) => (
+              <Item
+                key={row.key}
+                testID={`machine-setup-source:${machineSetupSourceOriginKeyV1(row.source)}`}
+                icon={<Icon name="stack" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                title={row.source.kind === 'bundledPreset' ? machineSetupSourceName(row.source, presetList) : row.name}
+                subtitle={row.itemCount > 0 ? t('machinePresets.setup.itemCount', { count: row.itemCount }) : undefined}
+                mode="info"
+                showChevron={false}
+              />
+            ))}
+          </ItemGroup>
+        ) : null}
+        <View style={settled ? undefined : styles.notYetShown}>{toolsSection}</View>
+        {settled ? ask : null}
       </View>
     );
   }
@@ -558,7 +594,7 @@ const RECIPE_KIND_GROUPS = [
   { kind: 'softwareRecipe', title: 'machinePresets.setup.tab.recipesSoftware' },
 ] as const;
 
-/** Attention, in order: the Apply this tab started, else a failure in words with its next step, else drift. */
+/** The current review or run, with any failed refresh beside it. */
 function MachineSetupAttention(
   props: Readonly<{
     serverId: string;
@@ -579,23 +615,24 @@ function MachineSetupAttention(
     return <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup}
       machineName={props.machineName} localize={localize} onRetry={null} />;
   }
+  let run: React.ReactElement | null = null;
   // A refused new review or start says so in place of the finished run before it.
   if (setup.operationId && (!setup.failure || setup.failure.during === 'check')) {
     // A stopped run offers its own proposal again (the native child carries it for a combined Apply).
     const snapshot = setup.progressOperation?.snapshot ?? setup.operation?.snapshot;
-    const recovery = readMachineSetupRunRecovery(snapshot, setup.plan);
-    const { removeItemKeys, ...retry } = recovery.retry;
-    const edit = recovery.edit;
-    return (
+    const { retry, edit } = readMachineSetupRunRecovery(snapshot, setup.plan);
+    run = (
       <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup} machineName={props.machineName} localize={localize}
-        onRetry={props.editable && setup.operation ? () => {
-          void setup.prepare({ ...retry, ...(snapshot?.state === 'failed' ? { previousRunFailed: true } : {}) }, removeItemKeys);
+        onRetry={props.editable && setup.operation && retry ? () => {
+          const { removeItemKeys, ...intent } = retry;
+          void setup.prepare({ ...intent, ...(snapshot?.state === 'failed' ? { previousRunFailed: true } : {}) }, removeItemKeys);
         } : null}
         onEdit={props.editable && edit && binding && homeId ? () => router.push(buildStoreListingRoute({ type: 'software',
           value: edit.ref, target: { scope: binding.scope, machine: { serverIdentityId: homeId, machineId: props.machineId } },
           inputs: edit.inputs }) as never) : null} />
     );
   }
+  let notice: React.ReactElement | null = null;
   if (setup.failure) {
     const failure = setup.failure.failure ?? {
       ok: false as const,
@@ -621,7 +658,7 @@ function MachineSetupAttention(
           : t('machinePresets.setup.applyFailed', {
               machine: props.machineName,
             });
-    return (
+    notice = (
       <ItemGroup surface="none" testID="machine-setup-failure">
         <SurfaceStateCard
           testID="machine-setup-error"
@@ -646,6 +683,7 @@ function MachineSetupAttention(
       </ItemGroup>
     );
   }
+  if (run || notice) return <>{run}{notice}</>;
   if (props.drifted > 0) {
     return (
       <AttentionBanner

@@ -4,19 +4,37 @@ import { Server, type Socket } from 'socket.io';
 import { io as connect } from 'socket.io-client';
 import { describe, expect, it } from 'vitest';
 
+import { resolveHomeSetting } from '@/app/home/settings/homeConfigOverlay';
+import { buildStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
+
 import { registerEngineHeartbeatDiagnostics, type EngineHeartbeatDiagnostic } from './engineHeartbeatDiagnostics';
 
 describe('opt-in Engine.IO heartbeat diagnostics', () => {
-    it.each([false, true])('observes real upgraded heartbeat delivery without recording application data (enabled=%s)', async enabled => {
+    const entry = SERVER_CONFIG_REGISTRY.HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS;
+    it.each([
+        { saved: false, deployed: undefined, enabled: false },
+        { saved: false, deployed: '1', enabled: true },
+        { saved: true, deployed: undefined, enabled: true },
+        { saved: true, deployed: 'true', enabled: false },
+        { saved: true, deployed: ' 1 ', enabled: false },
+        { saved: true, deployed: ' ', enabled: false },
+    ])('observes real upgraded heartbeats with saved=$saved and deployed=$deployed', async ({ saved, deployed, enabled }) => {
+        const deploymentEnv = { [entry.key]: deployed };
+        const values = { [entry.key]: saved };
+        const { env } = buildStartupHomeEnv({
+            env: deploymentEnv,
+            stored: { values, secrets: {} },
+            registry: SERVER_CONFIG_REGISTRY,
+            now: new Date(),
+        });
         const http = createServer();
         const io = new Server(http, {
             path: '/v1/updates', transports: ['polling', 'websocket'],
             pingInterval: 100, pingTimeout: 5_000, serveClient: false,
         });
         const records: EngineHeartbeatDiagnostic[] = [];
-        registerEngineHeartbeatDiagnostics(io, {
-            HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS: enabled ? '1' : undefined,
-        }, record => { records.push(record); });
+        registerEngineHeartbeatDiagnostics(io, env, record => { records.push(record); });
         const serverConnection = new Promise<Socket['conn']>(resolve => io.engine.once('connection', resolve));
         io.on('connection', socket => {
             socket.on('large-read', (ack: (value: string) => void) => ack('private application content'.repeat(100_000)));
@@ -42,6 +60,7 @@ describe('opt-in Engine.IO heartbeat diagnostics', () => {
             await new Promise<void>(resolve => client.io.engine.once('ping', resolve));
             if (!enabled) {
                 expect(records).toEqual([]);
+                expect(resolveHomeSetting(entry, deploymentEnv, values, env).value).toBe(false);
                 return;
             }
             const engineId = client.io.engine.id;
@@ -62,6 +81,7 @@ describe('opt-in Engine.IO heartbeat diagnostics', () => {
             client.close();
             await closed;
             expect(records).toContainEqual(expect.objectContaining({ engineId, event: 'closed' }));
+            expect(resolveHomeSetting(entry, deploymentEnv, values, env).value).toBe(true);
         } finally {
             client.close();
             await new Promise<void>(resolve => io.close(() => resolve()));

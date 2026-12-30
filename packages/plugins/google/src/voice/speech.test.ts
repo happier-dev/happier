@@ -370,6 +370,19 @@ describe('Google daemon voice providers', () => {
     expect(VoiceProviderCatalogItemSchema.safeParse(voices[0]).success).toBe(true);
   });
 
+  it('asks Google for the voices of the selected language, and for all without one', async () => {
+    const http = vi.fn<VoiceSpeechOperationContext['http']['request']>()
+      .mockResolvedValue(jsonHttpResponse({ voices: [{ name: 'French', languageCodes: ['fr-FR'] }] }));
+    const context = credentialContext('test-key', undefined, undefined, http);
+    const catalog = createGoogleCloudTtsRuntime().catalog!;
+
+    const french = await catalog.list({ catalog: 'voices' }, { ...context, settings: { languageCode: 'fr-FR' } });
+    expect(french.map(row => row.id)).toEqual(['French']);
+    expect(new URL(http.mock.calls[0]![0].url).searchParams.get('languageCode')).toBe('fr-FR');
+    await catalog.list({ catalog: 'voices' }, { ...context, settings: { languageCode: '' } });
+    expect(new URL(http.mock.calls[1]![0].url).searchParams.has('languageCode')).toBe(false);
+  });
+
   it('paginates the Gemini catalog using the provider-defined page size and filters every page by known audio input support', async () => {
     const httpRequest = vi.fn(async (
       input: Parameters<VoiceSpeechOperationContext['http']['request']>[0],
@@ -446,6 +459,22 @@ describe('Google daemon voice providers', () => {
         credentialContext('AIzaSy-bad-voices', undefined, undefined, vi.fn(async () => jsonHttpResponse(malformed))),
       )).rejects.toMatchObject({ code: 'provider_response_invalid' });
     }
+  });
+
+  it('accepts omitted voices for a language and still rejects malformed voice lists', async () => {
+    const catalog = createGoogleCloudTtsRuntime().catalog!;
+    const http = vi.fn<VoiceSpeechOperationContext['http']['request']>()
+      .mockResolvedValueOnce(jsonHttpResponse({}))
+      .mockResolvedValueOnce(jsonHttpResponse({ voices: null }))
+      .mockResolvedValueOnce(jsonHttpResponse({ voices: { a: 1 } }));
+    const context = {
+      ...credentialContext('AIzaSy-filtered-voices', undefined, undefined, http),
+      settings: { languageCode: 'fr-FR' },
+    };
+
+    await expect(catalog.list({ catalog: 'voices' }, context)).resolves.toEqual([]);
+    await expect(catalog.list({ catalog: 'voices' }, context)).rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(catalog.list({ catalog: 'voices' }, context)).rejects.toMatchObject({ code: 'provider_response_invalid' });
   });
 
   it('rejects cross-catalog calls before provider HTTP', async () => {

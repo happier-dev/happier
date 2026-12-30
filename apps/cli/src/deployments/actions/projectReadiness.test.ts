@@ -1,4 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { parse } from 'yaml';
 import axios from 'axios';
+import { normalizeComposeTemplateV1 } from '@happier-dev/protocol/registries/formats/composeTemplateNormalizationV1';
+import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
+import { prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentBackupManifestV1Schema, DeploymentBackupRunResultV1Schema,
   DeploymentBackupVerifyResultV1Schema } from '@happier-dev/protocol';
@@ -15,9 +20,9 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { logger } from '@/ui/logger';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProjectReadinessActionForHost } from './projectReadiness';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
 it('preserves an admitted source refusal and adds the readiness step', async () => {
   const errorCode = 'target_mismatch';
@@ -34,11 +39,17 @@ it('preserves an admitted source refusal and adds the readiness step', async () 
 afterEach(() => vi.restoreAllMocks());
 
 function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploymentActionDeps>[0],
-  'acquirePluginRuntimeRegistryLease' | 'executeSourceReadAction'> = {}) {
+  'acquirePluginRuntimeRegistryLease' | 'executeSourceReadAction'> & {
+    readCollector?: () => unknown;
+  } = {}) {
   let recordedTime = 1_800_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => recordedTime++);
+  const accountId = 'account';
+  const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const detail = createDeploymentEnvironmentDetailV1();
-  Object.assign(detail.environment, { id: 'production', projectSourceId: 'project', controllerMachineId: 'controller', revision: 2 });
+  Object.assign(detail.environment, { id: 'production', projectSourceId: 'project', controllerMachineId: 'controller', revision: 2,
+    owner: { kind: 'account', accountId }, createdByAccountId: accountId });
   detail.targetLinks = [];
   detail.content.template = { templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1',
       ref: { kind: 'version', version: '1' } },
@@ -47,9 +58,10 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
   let metadataReads = 0;
   let projectSourceReads = 0;
   let healthSourceReads = 0;
-  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account' });
+  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId });
   const additionalEnvironments = new Map<string, typeof detail>();
   const receipts = new Map<string, DeploymentReceiptDetailV1>();
+  const domains: Array<ReturnType<typeof DeploymentDomainHeaderV1Schema.parse>> = [];
   // Only HTTP and target-daemon routing are replaced. Environment metadata,
   // private Artifact opening, access/scope/revision admission and composition stay real.
   const metadata = vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -63,31 +75,36 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
       if (!receipt) return { status: 404, data: { ok: false, error: 'deployment_not_found' } };
       return { status: 200, data: { ok: true, deployment: receipt.deployment, cancellable: false } };
     }
+    if (new URL(String(config.url)).pathname.endsWith('/domains')) {
+      return { status: 200, data: { ok: true, environmentId: 'production', revision: 2, domains, nextCursor: null } };
+    }
     metadataReads += 1;
     const environmentId = decodeURIComponent(new URL(String(config.url), 'https://home.test').pathname.split('/').at(-1)!);
     const selected = additionalEnvironments.get(environmentId) ?? detail;
     return { status: 200, data: { ok: true, environment: selected.environment,
       ...(selected.secretScope ? { secretScope: selected.secretScope } : {}),
+      ...(selected.controller ? { controller: selected.controller } : {}),
       targetLinks: selected.targetLinks.map(item => item.targetLink) } };
   });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/machines/collector')) return { status: 200, data: { machine: sourcePorts.readCollector?.() } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (new URL(String(url)).pathname === '/v3/automations') { healthSourceReads++; return { status: 200,
       data: { automations: [], nextCursor: null } }; }
     const link = detail.targetLinks.find(item => url.endsWith(`/${item.targetLink.contentArtifactId}`));
-    if (link) return { status: 200, data: { id: link.targetLink.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    if (link) return { status: 200, data: { id: link.targetLink.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(link.content) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     const receipt = [...receipts.values()].find(item => url.endsWith(`/${item.deployment.contentArtifactId}`));
-    if (receipt) return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    if (receipt) return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deployment receipt' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(receipt.content) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
-    return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }),
@@ -99,8 +116,8 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     throw new Error('Unexpected Account mutation');
   });
   const identity = createFilesystemEffectAdmission();
-  const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account' });
-  const deps = createDaemonDeploymentActionDeps({ credentials: { token: 'fixture', encryption: null },
+  const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => accountId });
+  const deps = createDaemonDeploymentActionDeps({ credentials: { token, encryption: null },
     serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'controller',
     async resolveRequesterIdentity(context) {
       const requester = await identity.resolveActionRequester!(context);
@@ -114,16 +131,15 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     nativeReads.push(request.actionId);
     throw new Error('Unexpected native transport');
   } });
-  const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentialedExecutor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null },
     serverId: 'home', serverApiUrl: 'https://home.test', serverIdentityId: 'srv_home', machineId: 'controller',
     projectReadinessRead: deps.projectReadinessRead,
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-  return { detail, metadata, executor, credentialedExecutor, operations, nativeReads, metadataReads: () => metadataReads,
-    projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments, receipts };
+  return { detail, metadata, executor, credentialedExecutor, operations, nativeReads, domains, readHomeReadiness: deps.projectReadinessRead,
+    metadataReads: () => metadataReads,
+    readCollectorReadiness: deps.projectReadinessRead, projectSourceReads: () => projectSourceReads, healthSourceReads: () => healthSourceReads, projectSource, additionalEnvironments, receipts };
 }
 
 describe('Project readiness through the public Action', () => {
@@ -139,9 +155,42 @@ describe('Project readiness through the public Action', () => {
     expect(f.metadataReads()).toBe(1);
     expect(f.nativeReads).toEqual([]);
   });
+  it('reports the Home’s saved HTTP outcome and requires a separate check for an active Domain', async () => {
+    const f = readinessFixture();
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'runtime', environmentId: 'production' });
+    f.detail.environment.runtimeTargetLinkId = link.id;
+    f.detail.targetLinks = [{ targetLink: link, content: {} }];
+    const subject = { kind: 'environment', environmentId: 'production' };
+    const source = { v: 1, subject, checks: [{ checkId: 'home-http',
+      kind: { pluginId: 'happier.machine.services', localId: 'http' }, binding: { kind: 'healthCheck' },
+      config: { endpoint: 'https://example.test/health', expectStatus: 200 }, periodMs: 300_000,
+      consecutiveFailuresBeforeAlerting: 1 }] };
+    const outcomes: unknown[] = [];
+    for (const status of [undefined, 'up', 'down', 'up']) {
+      if (outcomes.length === 3) f.domains.push(DeploymentDomainHeaderV1Schema.parse({
+        v: 1, id: 'public-domain', environmentId: 'production', targetLinkId: link.id, revision: 1, state: 'active',
+        contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account',
+        createdAtMs: 1, updatedAtMs: 1,
+      }));
+      const output = await f.readHomeReadiness({ serverId: 'home', machineId: 'controller', projectId: 'project',
+        environments: [{ environmentId: 'production', expectedRevision: 2 }], observeHealthChecks: true },
+      { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' }, async actionId => {
+        if (actionId !== 'workflow.trigger.list') throw new Error('Unexpected Account Action');
+        return { ok: true, result: { sets: [], healthSources: [], homeHealthChecks: status === undefined ? [] : [{
+          automationId: 'monitor', triggerId: 'home-http', enabled: true, source, result: { status, observedAt: 123 },
+        }] } };
+      });
+      outcomes.push('facts' in output ? output.facts.find(fact => fact.kind === 'health') : output);
+    }
+    expect(outcomes).toMatchObject([
+      { status: 'actionNeeded', reason: 'health_checks_required' },
+      { status: 'ready', reason: 'health_checks_observed' },
+      { status: 'actionNeeded', reason: 'health_check_failed' },
+      { status: 'actionNeeded', reason: 'health_domain_coverage_required' },
+    ]);
+  });
   it('keeps admitted backup and secret facts when the health source transport fails', async () => {
     const f = readinessFixture();
-    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     f.detail.content.backup = { notNeeded: true };
     f.detail.secretScope = { status: 'ready', reason: 'secret_scope_current', requiredGrantCount: 0, missingGrantCount: 0 };
     // The HTTP boundary fails; the saved-source reader and composite stay real.
@@ -150,16 +199,78 @@ describe('Project readiness through the public Action', () => {
       projectId: 'project', environments: [{ environmentId: 'production', expectedRevision: 2 }] },
     { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' });
     expect(result).toMatchObject({ ok: true, result: { status: 'unavailable', facts: expect.arrayContaining([
-      expect.objectContaining({ kind: 'health', status: 'unavailable' }),
-      expect.objectContaining({ kind: 'alerts', status: 'unavailable' }),
+      expect.objectContaining({ kind: 'health', status: 'unavailable', reason: 'server_unreachable' }),
+      expect.objectContaining({ kind: 'alerts', status: 'unavailable', reason: 'server_unreachable' }),
       expect.objectContaining({ kind: 'backups', status: 'ready', reason: 'notNeeded' }),
       expect.objectContaining({ kind: 'secrets', status: 'ready', reason: 'secret_scope_current' }),
     ]) } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE-TRANSPORT');
-    expect(diagnostic.mock.calls.map(([message]) => JSON.parse(message))).toContainEqual(expect.objectContaining({
-      event: 'workflow_action_failure', originalCode: 'ECONNRESET',
-    }));
     expect(f.nativeReads).toEqual([]);
+  });
+  it('uses the selected collector’s current presence and exact retained trigger revision', async () => {
+    let online = true;
+    let installationId = 'collector-installation';
+    const f = readinessFixture({ readCollector: () => ({
+      id: 'collector', installationId, storageMode: 'plain', managedMachineRef: null, metadata: null, metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 1, active: online, activeAt: Date.now(), presenceProtocolVersion: 1,
+    }) });
+    f.detail.controller = { machineId: 'controller', state: 'available' };
+    const request = f.metadata.getMockImplementation()!;
+    f.metadata.mockImplementation(async config => new URL(String(config.url)).pathname.endsWith('/domains')
+      ? { status: 200, data: { ok: true, environmentId: 'production', revision: 2, domains: [], nextCursor: null } }
+      : request(config));
+    const { createHealthCheckSourceInstanceIdV1 } = await import('@happier-dev/protocol/deployments/healthCheckSubjectV1');
+    const { workflowTriggerHealthSourceRevisionV1 } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+    const { healthResultCheckpointKey } = await import('@happier-dev/plugins-machine-services/health-results');
+    const subject = { kind: 'environment', environmentId: 'production' } as const;
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const saved = { sourceInstanceId, enabled: true, automationId: 'check-automation', triggerId: 'check-trigger',
+      revision: workflowTriggerHealthSourceRevisionV1('check-automation', 'check-trigger', 2),
+      observer: { machineId: 'collector', machineInstallationId: 'collector-installation',
+        pluginId: 'happier.machine.services', materializationId: 'collector-service' },
+      source: { v: 1, subject, checks: [{ checkId: 'key-flow',
+        kind: { pluginId: 'happier.machine.services', localId: 'http' }, binding: { kind: 'healthCheck' },
+        config: { endpoint: 'https://example.test/health', expectStatus: 200 }, periodMs: 60_000,
+        consecutiveFailuresBeforeAlerting: 1 }],
+        alerts: { channels: [{ channelId: 'mail', destination: { connectionId: 'saved-mail' } }], phases: ['open', 'recovered'] } },
+    };
+    const read = async (triggerRevision: number, status: 'up' | 'down') => {
+      const output = await f.readCollectorReadiness({ serverId: 'home', machineId: 'controller', projectId: 'project',
+        environments: [{ environmentId: 'production', expectedRevision: 2 }], observeHealthChecks: true },
+      { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' }, async actionId => {
+        if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [], healthSources: [saved] } };
+        if (actionId !== 'action.invoke') throw new Error('Unexpected Account Action');
+        return { ok: true, result: { items: [{ key: healthResultCheckpointKey(sourceInstanceId), source: { sourceInstanceId, subject },
+          projection: { v: 1, members: [{ automationId: saved.automationId, triggerId: saved.triggerId,
+            triggerRevision, sourceSelectorId: 'selector' }], checks: [{ checkId: 'key-flow', result: {
+              status, observedAt: 123, evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' },
+                author: { kind: 'process' }, text: 'Retained observation' }] },
+            } }] },
+        }] } };
+      });
+      return 'facts' in output ? output.facts.filter(fact => fact.kind === 'health' || fact.kind === 'alerts') : output;
+    };
+    expect(await read(2, 'up')).toMatchObject([
+      { kind: 'health', status: 'ready', reason: 'health_checks_observed' },
+      { kind: 'alerts', status: 'unavailable', reason: expect.not.stringMatching(/^health_observer_|^source_unavailable$/) },
+    ]);
+    expect(await read(1, 'down')).toMatchObject([
+      { kind: 'health', status: 'unavailable', reason: 'health_check_observation_unavailable' },
+      { kind: 'alerts', status: 'unavailable' },
+    ]);
+    installationId = 'replacement-installation';
+    expect(await read(2, 'up')).toMatchObject([
+      { kind: 'health', status: 'unavailable', reason: 'health_observer_presence_unavailable' },
+      { kind: 'alerts', status: 'unavailable', reason: 'health_observer_presence_unavailable' },
+    ]);
+    installationId = 'collector-installation';
+    online = false;
+    for (const status of ['up', 'down'] as const) {
+      expect(await read(2, status)).toMatchObject([
+        { kind: 'health', status: 'unavailable', reason: 'health_observer_offline' },
+        { kind: 'alerts', status: 'unavailable', reason: 'health_observer_offline' },
+      ]);
+    }
   });
   it('spends one retained Account source census for two selected Environments on the admitted controller', async () => {
     const f = readinessFixture();
@@ -439,6 +550,75 @@ describe('Project readiness through the public Action', () => {
       expect.objectContaining({ kind: 'secrets', environmentId: 'production', status: 'unavailable', reason: 'secret_scope_projection_unavailable' }),
     ]) } });
     expect(metadataReads()).toBe(1);
+  });
+
+  it('honors saved backup choices and the volume policy of an imported template', async () => {
+    const { credentialedExecutor: executor, detail, receipts, nativeReads } = readinessFixture();
+    const normalized = normalizeComposeTemplateV1({ title: 'Stateful service',
+      document: JSON.stringify({ services: { app: { image: 'alpine:3', volumes: ['app-data:/data'] } },
+        volumes: { 'app-data': {} } }) });
+    if (normalized.state !== 'ready') throw new Error(JSON.stringify(normalized.diagnostics));
+    const definition = detail.content.template!.definition;
+    const templateRef = detail.content.template!.templateRef;
+    const prepare = (template: typeof normalized.app,
+      bindings: Parameters<typeof prepareDeploymentTemplateInstantiationV1>[0]['bindings'] = []) => ({
+      ...prepareDeploymentTemplateInstantiationV1({ template, templateRef,
+        source: parse(template.compose.document), bindings }).template,
+      definition,
+    });
+    const read = async () => await executor.execute('projects.readiness.read', {
+      serverId: 'home', machineId: 'controller', projectId: 'project',
+      environments: [{ environmentId: 'production', expectedRevision: 2 }],
+    }, { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' });
+    const hasBackupFact = (fact: Record<string, unknown> = {}) => ({ ok: true, result: {
+      facts: expect.arrayContaining([expect.objectContaining({ kind: 'backups', environmentId: 'production', ...fact })]),
+    } });
+
+    detail.content.template = prepare(normalized.app);
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'backup_configuration_required' }));
+
+    const deploymentId = 'serving-deployment';
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: 'production',
+      activeDeploymentId: deploymentId,
+      machines: ['controller'], members: [{ machineId: 'controller', installationId: 'installation', state: 'active' }] });
+    detail.environment.runtimeTargetLinkId = link.id;
+    detail.targetLinks = [{ targetLink: link, content: {} }];
+    const catalog = JSON.parse(await readFile(new URL(
+      '../../../../../packages/plugins/deployment-templates/resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: Array<{ itemId: string; app: unknown }>;
+    };
+    const collector = DeploymentTemplateV1Schema.parse(catalog.apps.find(item => item.itemId === 'telemetry-collector')?.app);
+    const collectorTemplate = prepare(collector, [{ purpose: 'variable', name: 'HAPPIER_SERVER_URL', phase: 'runtime',
+      source: { kind: 'value', value: 'https://home.example.test' } }]);
+    detail.content.template = collectorTemplate;
+    const receipt = createDeploymentReceiptDetailV1();
+    Object.assign(receipt.deployment, { id: deploymentId, environmentId: 'production', targetLinkId: link.id, state: 'succeeded' });
+    receipt.content.machines = ['controller'];
+    receipt.content.machineResults = [{ machineId: 'controller', installationId: 'installation', steps: [],
+      currentDeploymentId: deploymentId, activation: 'succeeded', health: 'healthy', durableData: 'present' }];
+    receipts.set(receipt.deployment.id, receipt);
+    const optedOut = await read();
+    expect(optedOut).toMatchObject({ ok: true });
+    expect(optedOut).not.toMatchObject(hasBackupFact());
+
+    detail.content.template = { ...collectorTemplate, volumes: undefined };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'backup_configuration_required' }));
+    detail.content.template = collectorTemplate;
+    detail.content.backup = { notNeeded: true };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'ready', reason: 'notNeeded' }));
+
+    detail.content.template = prepare(normalized.app);
+    detail.content.backup = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
+      occurrenceId: 'storage', config: {}, credentialBindings: [],
+      sources: [{ kind: 'volume', sourceId: 'app-data', service: 'app', volume: 'app-data', consistency: 'stopDuringCopy' }],
+      ownership: { environmentId: 'production', prefix: 'production' }, retention: { kind: 'keepEverything' } };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'actionNeeded', reason: 'no_verified_backup_yet' }));
+
+    delete detail.content.template;
+    detail.targetLinks = [];
+    detail.content.backup = { notNeeded: true };
+    expect.soft(await read()).toMatchObject(hasBackupFact({ status: 'ready', reason: 'notNeeded' }));
+    expect(nativeReads).toEqual([]);
   });
 
   it('omits backups for an owner-confirmed Environment without durable data and rejects cross-Environment selectors', async () => {

@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, stat, writeFile, rm } from 'node:fs/promises';
@@ -6,9 +5,42 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveServerPrismaMigrationToolLayout } from '../../../server/scripts/prismaInstallLayout.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
+
+test('keeps the Prisma migration CLI proxy dependency reachable from a retained server', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-prisma-migration-capture-' });
+  const repo = fixture.path('repo');
+  const serverRoot = join(repo, 'apps/server');
+  const modules = join(repo, 'node_modules');
+  const prisma = join(modules, 'prisma-migrate-cli');
+  const config = join(modules, '@prisma/config');
+  const proxy = join(modules, 'node-fetch-native');
+  await mkdir(serverRoot, { recursive: true });
+  await mkdir(prisma, { recursive: true });
+  await mkdir(config, { recursive: true });
+  await mkdir(join(proxy, 'dist'), { recursive: true });
+  await writeFile(join(serverRoot, 'package.json'), JSON.stringify({ dependencies: { 'prisma-migrate-cli': 'npm:prisma@6.19.2' } }));
+  await writeFile(join(prisma, 'package.json'), JSON.stringify({ name: 'prisma', version: '6.19.2',
+    dependencies: { '@prisma/config': '6.19.2' } }));
+  // The installed CLI sees a hoisted dependency also used by its declared closure.
+  await writeFile(join(config, 'package.json'), JSON.stringify({ name: '@prisma/config',
+    dependencies: { 'node-fetch-native': '1.6.7' } }));
+  await writeFile(join(proxy, 'package.json'), JSON.stringify({
+    name: 'node-fetch-native', exports: { './proxy': './dist/proxy.cjs' },
+  }));
+  await writeFile(join(proxy, 'dist/proxy-stub.mjs'), 'export const stub = true;');
+  await writeFile(join(proxy, 'dist/proxy.cjs'), 'exports.runtime = "migration proxy";');
+  assert.equal(resolveServerPrismaMigrationToolLayout({ serverRoot }).nodeFetchNativeDir, proxy);
+
+  const outputDir = fixture.path('capture');
+  await captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo, server: true });
+  await rm(repo, { recursive: true });
+  const layout = resolveServerPrismaMigrationToolLayout({ serverRoot: join(outputDir, 'apps/server') });
+  assert.equal(createRequire(layout.cliPackageJsonPath)('node-fetch-native/proxy').runtime, 'migration proxy');
+});
 
 test('reuses sealed dependency files and rebuilds when an installed transitive input changes', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-runtime-dependency-reuse-', beforeCleanup: root => {

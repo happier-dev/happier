@@ -23,6 +23,7 @@ describe('useTranscriptItemsEdgeSlots', () => {
             olderPaginationIsLoadingOlder: false,
             olderPaginationLoadFailed: false,
             olderPaginationCanContinue: true,
+            historyStartReached: false,
             onRetryOlderPagination: vi.fn(),
             onContinueOlderPagination,
             renderTranscriptItemAtIndex: () => null,
@@ -40,5 +41,35 @@ describe('useTranscriptItemsEdgeSlots', () => {
         expect(onContinueOlderPagination).toHaveBeenCalledTimes(1);
         await screen.unmount();
         await hook.unmount();
+    });
+
+    it('names the start of the conversation only when nothing older can come', async () => {
+        const readStart = async (historyStartReached: boolean) => {
+            const hook = await renderHook(() => useTranscriptItemsEdgeSlots({
+                composerInsetHeight: 0,
+                handleComposerInsetHeightChange: vi.fn(),
+                isLoadingOlder: false,
+                mainTranscriptListShellFrame: resolveMainTranscriptListShellFrame({ platformOS: 'web' }),
+                olderPaginationIsLoadingOlder: false,
+                olderPaginationLoadFailed: false,
+                olderPaginationCanContinue: false,
+                historyStartReached,
+                onRetryOlderPagination: vi.fn(),
+                onContinueOlderPagination: vi.fn(),
+                renderTranscriptItemAtIndex: () => null,
+                serverId: 'home',
+                sessionId: 'session-start',
+                showCatchUpOverlay: false,
+                showFirstPaintPlaceholder: false,
+                transcriptOlderLoadSpinnerDelayMs: 0,
+            }));
+            const screen = await renderScreen(hook.getCurrent().edgeSlots.listHeaderNode);
+            const start = screen.root.find(node => 'startOf' in node.props).props.startOf;
+            await screen.unmount();
+            await hook.unmount();
+            return start;
+        };
+        expect(await readStart(false)).toBeNull();
+        expect(await readStart(true)).toEqual({ sessionId: 'session-start', serverId: 'home' });
     });
 });

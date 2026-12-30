@@ -38,6 +38,7 @@ export type BundledSpeechSettingsField =
     }>)
   | (BundledSpeechSettingsFieldBase & Readonly<{
       kind: 'number';
+      integer: boolean;
       min?: number;
       max?: number;
       step?: number;
@@ -270,6 +271,7 @@ export function readBundledSpeechSettingsDescriptorFromEntry(
       if (field.presentation?.control === 'number' && numericSchema) {
         return Object.freeze({
           kind: 'number' as const,
+          integer: numericSchema.type === 'integer',
           key: field.id,
           titleKey: fieldPresentation.titleKey,
           subtitleKey: fieldPresentation.subtitleKey,

@@ -2,7 +2,9 @@ import * as React from 'react';
 import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { resolveTranscriptEventEmphasisByMessageId } from '../events/transcriptEventEmphasis';
@@ -11,7 +13,9 @@ import {
     createPlainMachineRowFixture, createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture,
     renderHook, renderScreen, standardCleanup, flushHookEffects,
 } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import { getForkedTranscriptSnapshotCached } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -37,6 +41,12 @@ import { TranscriptNavigationRailPreview } from '../navigation/TranscriptNavigat
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 
+// The native viewport boundary mounts the real outline's list footer in this renderer.
+vi.mock('react-native', async importOriginal => {
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...await importOriginal<typeof import('react-native')>(), ...createCapturingFlatListMock().module };
+});
+
 const { routerPush, routerSetParams } = vi.hoisted(() => ({ routerPush: vi.fn(), routerSetParams: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/session/source-jump',
@@ -55,6 +65,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 afterEach(standardCleanup);
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 const sessionAccountId = 'session-account';
+const homeTranscriptRoutes = new Map<string, (url: URL) => Response | Promise<Response>>();
 const homeSessionSnapshots = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
 function publishHomeSession(session: ReturnType<typeof createSessionFixture>) {
     homeSessionSnapshots.set(`/v2/sessions/${encodeURIComponent(session.id)}`, createPlainSessionByIdResponseFixture(session));
@@ -64,10 +75,16 @@ beforeEach(async () => {
     sessionRpcTransport.mockReset(); sessionRpcTransport.mockResolvedValue(undefined);
     routerPush.mockClear(); routerSetParams.mockClear();
     homeSessionSnapshots.clear();
+    homeTranscriptRoutes.clear();
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: sessionAccountId });
     home = await serveSessionActionHome({
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: sessionAccountId, currentAccount: true }],
-        route: ({ method, path, accountId, body }) => {
+        route: ({ method, path, accountId, body, url }) => {
+            if (method === 'GET' && path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, messages: { role: true, turns: true } } },
+                }));
+            }
             if (accountId !== sessionAccountId) return undefined;
             if (method === 'POST' && path === '/v1/machines/read-batch') {
                 const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
@@ -77,6 +94,8 @@ beforeEach(async () => {
             }
             if (method !== 'GET') return undefined;
             if (path === '/v1/machines') return Response.json([machine]);
+            const transcriptRoute = homeTranscriptRoutes.get(path);
+            if (transcriptRoute) return transcriptRoute(url);
             const snapshot = homeSessionSnapshots.get(path);
             return snapshot ? Response.json(snapshot) : undefined;
         },
@@ -84,7 +103,253 @@ beforeEach(async () => {
 });
 
 describe('app transcript source', () => {
-    it('publishes current native choice availability and the authorized owner label to transcript controls', async () => {
+    it('pages a retained fork window into its unloaded parent at the start of child history', async () => {
+        const { sync } = await import('@/sync/sync');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { upsertPersistedSessionViewport, deletePersistedSessionViewport } = await import('@/sync/domains/state/sessionViewportPersistence');
+        const { SessionTranscriptNavigationPane } = await import('@/components/sessions/panes/SessionTranscriptNavigationPane');
+        const { TranscriptNavigationPanel } = await import('../navigation/TranscriptNavigationPanel');
+        const previous = storage.getState();
+        const parentId = 'retained-outline-parent';
+        const childId = 'retained-outline-fork';
+        const childPath = `/v1/sessions/${childId}/messages`;
+        const parentPath = `/v1/sessions/${parentId}/messages`;
+        const cutoff = 507;
+        const prompt = (id: string, text: string, seq: number): SessionMessageV1 => ({
+            id, seq, createdAt: seq, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+        });
+        const childRows = Array.from({ length: 268 }, (_, index): SessionMessageV1 => {
+            const seq = index + 1;
+            return seq % 2 === 1 ? prompt(`child-${seq}`, `Child prompt ${seq}`, seq) : {
+                id: `child-${seq}`, seq, createdAt: seq, messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+                    type: 'assistant', uuid: `child-block-${seq}`,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'Reply' }] },
+                } } } },
+            };
+        });
+        const parentRows = [
+            prompt('parent-after-fork', 'Parent continued', cutoff + 1),
+            prompt('parent-late', 'Inherited late prompt', 501),
+            prompt('parent-first', 'Inherited first prompt', 1),
+        ];
+        publishHomeSession(createSessionFixture({ id: parentId, serverId: home.serverId, encryptionMode: 'plain', seq: cutoff + 1 }));
+        publishHomeSession(createSessionFixture({
+            id: childId, serverId: home.serverId, encryptionMode: 'plain', seq: childRows.length,
+            metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'test', forkVisualsV1: { v: 1, copies: [] } },
+            ownerMetadataView: {
+                path: '/repo', host: 'test',
+                forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: cutoff,
+                    createdAtMs: 1, strategy: 'replay', visualCopies: [] },
+            },
+        }));
+        let releaseOlder!: () => void;
+        const olderResponse = new Promise<void>(resolve => { releaseOlder = resolve; });
+        homeTranscriptRoutes.set(childPath, async url => {
+            const before = url.searchParams.get('beforeSeq');
+            const after = url.searchParams.get('afterSeq');
+            if (url.searchParams.get('projection') === 'turns') {
+                const end = before === '189' ? 188 : childRows.length;
+                const start = end - 80;
+                return Response.json({ messages: childRows.slice(start, end).reverse(), hasMore: true, nextBeforeSeq: start + 1 });
+            }
+            if (before === '52') {
+                await olderResponse;
+                return Response.json({ messages: childRows.slice(0, 51).reverse(), hasMore: false });
+            }
+            if (after === '51') {
+                return Response.json({ messages: childRows.slice(51, 201), hasMore: true, nextAfterSeq: 201 });
+            }
+            return Response.json({ messages: childRows.slice(201).reverse(), hasMore: true, nextBeforeSeq: 202 });
+        });
+        homeTranscriptRoutes.set(parentPath, url => Response.json({
+            messages: parentRows.filter(message => message.seq < Number(url.searchParams.get('beforeSeq') ?? Infinity)),
+            hasMore: false,
+        }));
+
+        const scope = getActiveServerAccountScope();
+        upsertPersistedSessionViewport(childId, {
+            isPinned: false, offsetY: 800, lastUpdatedAt: Date.now(),
+            anchor: { kind: 'message', messageId: 'child-51', itemId: 'child-51', seq: 51, itemOffsetPx: 0, capturedAtMs: Date.now() },
+        }, scope);
+        let opening: Promise<unknown> | undefined;
+        try {
+            await expect(sync.ensureSessionVisibleForMessageRoute(childId, {
+                serverId: home.serverId, awaitMessageHydration: true,
+            })).resolves.toMatchObject({ kind: 'available' });
+            const anchor = sync.getSessionViewport(childId)?.anchor;
+            expect(anchor).toMatchObject({ messageId: 'child-51', seq: 51 });
+            const requestsSinceOpen = home.httpRequests.length;
+            const source = await renderHook(() => useSessionTranscriptSource(), {
+                wrapper: ({ children }) => (
+                    <AppSessionTranscriptSourceProvider sessionId={childId} serverId={home.serverId}>{children}</AppSessionTranscriptSourceProvider>
+                ),
+            });
+            opening = source.getCurrent().history.loadTargetWindow?.({ kind: 'seq', seq: anchor!.seq! });
+            const reads = () => home.httpRequests.slice(requestsSinceOpen)
+                .filter(({ path }) => path === childPath || path === parentPath)
+                .map(({ path, url }) => [path, url.searchParams.get('projection'), url.searchParams.get('beforeSeq'),
+                    url.searchParams.get('afterSeq'), url.searchParams.get('limit')]);
+            await vi.waitFor(() => expect(reads()).toEqual([[childPath, null, '52', null, '150']]));
+            const screen = await renderScreen(<SessionTranscriptNavigationPane sessionId={childId} testIDPrefix="retained-fork" />);
+            try {
+                await vi.waitFor(() => expect(reads()).toContainEqual([childPath, 'turns', null, null, '40']));
+                await act(async () => {
+                    releaseOlder();
+                    await expect(opening).resolves.toMatchObject({
+                        status: 'loaded', hasMoreOlder: false, hasMoreNewer: true, newerCursor: 201,
+                    });
+                });
+                expect(reads()).toEqual([
+                    [childPath, null, '52', null, '150'],
+                    [childPath, 'turns', null, null, '40'],
+                    [childPath, null, null, '51', '150'],
+                ]);
+                expect(storage.getState().sessions[parentId]).toBeUndefined();
+                expect(getForkedTranscriptSnapshotCached(storage.getState(), childId)?.segments.map(segment => segment.sessionId))
+                    .toEqual([parentId, childId]);
+
+                const panel = () => screen.tree.findByType(TranscriptNavigationPanel).props as React.ComponentProps<typeof TranscriptNavigationPanel>;
+                expect(panel().hasEarlierTranscript).toBe(true);
+                await screen.pressByTestIdAsync('retained-fork-load-earlier-action');
+                await vi.waitFor(() => expect(panel().entries.map(entry => entry.promptPreview)).toContain('Inherited late prompt'));
+                expect(panel().entries.filter(entry => entry.promptPreview === 'Inherited first prompt'))
+                    .toMatchObject([{ seq: 1, contextSegment: { originSessionId: parentId } }]);
+                expect(panel().entries.filter(entry => entry.promptPreview === 'Child prompt 1')).toHaveLength(1);
+                expect(panel().entries.map(entry => entry.promptPreview)).not.toContain('Parent continued');
+                expect(panel().hasEarlierTranscript).toBe(false);
+                expect(reads().slice(3).filter(([, projection]) => projection === null))
+                    .toEqual([[parentPath, null, '508', null, '150']]);
+
+                const { useTranscriptRootMessages } = await import('../items/useTranscriptRootMessages');
+                const root = await renderHook(() => useTranscriptRootMessages(childId), {
+                    wrapper: ({ children }) => (
+                        <AppSessionTranscriptSourceProvider sessionId={childId} serverId={home.serverId}>{children}</AppSessionTranscriptSourceProvider>
+                    ),
+                });
+                try {
+                    const snapshot = root.getCurrent().fork;
+                    expect(snapshot?.segments[0]?.messageIdsOldestFirst).toHaveLength(2);
+                    await act(async () => {
+                        storage.getState().applySessions([createSessionFixture({ id: 'unrelated-fork-cache-session', serverId: home.serverId })]);
+                    });
+                    expect(root.getCurrent().fork).toBe(snapshot);
+                } finally { await root.unmount(); }
+            } finally { await screen.unmount(); }
+        } finally {
+            releaseOlder();
+            await opening;
+            deletePersistedSessionViewport(childId, scope);
+            storage.setState(previous);
+        }
+    });
+
+    it('keeps Navigate All paging a fresh replay fork after its own outline is complete', async () => {
+        const { sync } = await import('@/sync/sync');
+        const { SessionTranscriptNavigationPane } = await import('@/components/sessions/panes/SessionTranscriptNavigationPane');
+        const { TranscriptNavigationPanel } = await import('../navigation/TranscriptNavigationPanel');
+        const previous = storage.getState();
+        const parentId = 'outline-parent';
+        const childId = 'outline-fork';
+        const parentPath = `/v1/sessions/${parentId}/messages`;
+        const childPath = `/v1/sessions/${childId}/messages`;
+        const prompt = (id: string, text: string, seq: number): SessionMessageV1 => ({
+            id, seq, createdAt: seq, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+        });
+        const parentPrompt = prompt('inherited-prompt', 'Inherited prompt', 1);
+        const parentCutoff = 7;
+        const parentAfterFork = prompt('parent-after-fork', 'Parent continued', parentCutoff + 1);
+        const childPrompt = prompt('fork-prompt', 'Fork first prompt', 1);
+        const latestPrompt = prompt('latest-prompt', 'Fork latest prompt', SESSION_MESSAGES_PAGE_SIZE + 1);
+        const latestPage = [latestPrompt, ...Array.from({ length: SESSION_MESSAGES_PAGE_SIZE - 1 }, (_, index): SessionMessageV1 => ({
+            id: `fork-reply-${index}`, seq: SESSION_MESSAGES_PAGE_SIZE - index, createdAt: SESSION_MESSAGES_PAGE_SIZE - index, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: `fork-reply-block-${index}`,
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Reply' }] },
+            } } } },
+        }))];
+        const parent = createSessionFixture({ id: parentId, serverId: home.serverId, encryptionMode: 'plain', seq: parentAfterFork.seq });
+        const child = createSessionFixture({
+            id: childId, serverId: home.serverId, encryptionMode: 'plain', seq: latestPrompt.seq,
+            metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'test', forkVisualsV1: { v: 1, copies: [] } },
+            ownerMetadataView: {
+                path: '/repo', host: 'test',
+                forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: parentCutoff,
+                    createdAtMs: 1, strategy: 'replay', visualCopies: [] },
+            },
+        });
+        publishHomeSession(child);
+        publishHomeSession(parent);
+        homeTranscriptRoutes.set(childPath, url => {
+            if (url.searchParams.has('role')) return Response.json({ messages: [latestPrompt, childPrompt], hasMore: false });
+            if (url.searchParams.get('beforeSeq') === '2') return Response.json({ messages: [childPrompt], hasMore: false });
+            return Response.json({ messages: latestPage, hasMore: true, nextBeforeSeq: 2 });
+        });
+        homeTranscriptRoutes.set(parentPath, url => Response.json({
+            messages: [parentAfterFork, parentPrompt].filter(message => message.seq < Number(url.searchParams.get('beforeSeq') ?? Infinity)),
+            hasMore: false,
+        }));
+
+        try {
+            await expect(sync.ensureSessionVisibleForMessageRoute(childId, {
+                serverId: home.serverId, awaitMessageHydration: true,
+            })).resolves.toMatchObject({ kind: 'available' });
+            const screen = await renderScreen(<SessionTranscriptNavigationPane sessionId={childId} testIDPrefix="fork-outline" />);
+            const panel = () => screen.tree.findByType(TranscriptNavigationPanel).props as React.ComponentProps<typeof TranscriptNavigationPanel>;
+            const entries = () => panel().entries;
+            const matchPrompt = (text: string) => entries().filter(entry => entry.promptPreview === text);
+            try {
+                await vi.waitFor(() => expect(home.httpRequests.filter(({ path, url }) =>
+                    path === childPath && url.searchParams.get('projection') === 'turns').map(({ path }) => path)).toEqual([childPath]));
+                await vi.waitFor(() => expect(entries().map(entry => entry.promptPreview)).toContain('Fork first prompt'));
+                const childTranscript = () => Object.values(storage.getState().sessionMessages[childId]?.messagesById ?? {});
+                expect(childTranscript()).toHaveLength(SESSION_MESSAGES_PAGE_SIZE);
+                expect(childTranscript().map(message => message.seq)).not.toContain(1);
+                expect(matchPrompt('Inherited prompt')).toHaveLength(0);
+
+                const snapshot = () => getForkedTranscriptSnapshotCached(storage.getState(), childId);
+                expect(snapshot()?.segments.map(segment => segment.sessionId)).toEqual([parentId, childId]);
+                expect(panel().hasEarlierTranscript).toBe(true);
+                expect(screen.findByTestId('fork-outline-load-earlier')).toBeTruthy();
+                await screen.pressByTestIdAsync('fork-outline-load-earlier-action');
+                await vi.waitFor(() => {
+                    expect(childTranscript().map(message => message.seq)).toContain(1);
+                    expect(screen.findByTestId('fork-outline-load-earlier')).toBeTruthy();
+                });
+
+                await screen.pressByTestIdAsync('fork-outline-load-earlier-action');
+                await vi.waitFor(() => expect(matchPrompt('Inherited prompt')).toHaveLength(1));
+                expect(matchPrompt('Inherited prompt')[0]).toMatchObject({ seq: 1, contextSegment: { originSessionId: parentId } });
+                expect(matchPrompt('Parent continued')).toHaveLength(0);
+                expect(matchPrompt('Fork first prompt')).toEqual([expect.objectContaining({ sessionId: childId, seq: 1 })]);
+                const combined = snapshot();
+                const firstPrompts = combined?.combinedMessageIdsOldestFirst.flatMap(id => {
+                    const message = combined.combinedMessagesById[id];
+                    return message?.kind === 'user-text' && message.seq === 1
+                        ? [[combined.messageOriginById[id]?.sessionId, message.text]] : [];
+                });
+                expect(firstPrompts).toEqual([[parentId, 'Inherited prompt'], [childId, 'Fork first prompt']]);
+                await vi.waitFor(() => {
+                    expect(panel().hasEarlierTranscript).toBe(false);
+                    expect(screen.findByTestId('fork-outline-load-earlier')).toBeNull();
+                });
+
+                const olderReads = home.httpRequests.filter(({ path, url }) =>
+                    (path === childPath || path === parentPath) && url.searchParams.has('beforeSeq') && !url.searchParams.has('role'));
+                expect(olderReads.map(({ path, url }) => [path, url.searchParams.get('beforeSeq')]))
+                    .toEqual([[childPath, '2'], [parentPath, String(parentCutoff + 1)]]);
+                expect(home.httpRequests.filter(({ path, url }) =>
+                    (path === childPath || path === parentPath) && url.searchParams.has('role'))
+                    .map(({ path }) => path)).toEqual([childPath]);
+            } finally { await screen.unmount(); }
+        } finally { storage.setState(previous); }
+    });
+
+    it('publishes current native choice availability to transcript controls', async () => {
         const previous = storage.getState();
         const nativeChoices = { requirementId: 'native-owner', source: 'native', choices: [
             { id: 'once', label: 'Allow once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
@@ -92,7 +357,7 @@ describe('app transcript source', () => {
         ] };
         const session = createSessionFixture({ id: 'source-native-owner', serverId: getActiveServerSnapshot().serverId,
             active: true, access: createSessionAccessFixture('edit', { approveRuntimePermissions: true }),
-            ownerProfile: { id: 'owner-ada', firstName: ' Ada ', lastName: ' Lovelace ', username: 'ada', avatar: null },
+            ownerAccountId: 'owner-ada',
             agentState: { requests: { request: { tool: 'Shell', arguments: {}, nativeChoices } } } });
         try {
             storage.getState().applySessions([session]);
@@ -100,13 +365,13 @@ describe('app transcript source', () => {
                 wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
             });
             expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
-                permissionOwnerLabel: 'Ada Lovelace', nativeChoices, nativeChoiceAvailability: [
+                nativeChoices, nativeChoiceAvailability: [
                     { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: false, reason: 'owner_required' },
                 ],
             })]);
             await act(async () => { storage.getState().applySessions([{ ...session, access: createSessionAccessFixture('owner') }]); });
             expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
-                permissionOwnerLabel: 'Ada Lovelace', nativeChoiceAvailability: [
+                nativeChoiceAvailability: [
                     { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: true },
                 ],
             })]);
@@ -203,7 +468,7 @@ describe('app transcript source', () => {
             const items = root.internalProps.items;
             const entry = root.internalProps.transcriptNavigationEntries.at(-1);
             return <>
-                <Text testID="root-order">{items.map(item => item.id).join(',')}</Text>
+                <Text testID="root-order">{items.map((item: { id: string }) => item.id).join(',')}</Text>
                 <MessageLeaf id={streamingId} />
                 {entry ? <TranscriptNavigationRailPreview entry={entry} shown topPx={0} /> : null}
             </>;
@@ -764,6 +1029,21 @@ describe('app transcript source', () => {
         await hook.unmount();
     });
 
+    it('lets a read-only side question page its own history while withholding session actions', async () => {
+        const loadOlder = vi.fn(async () => ({ status: 'loaded' as const, loaded: 2, hasMore: false }));
+        const hook = await renderHook(() => useSessionTranscriptSource(), {
+            wrapper: props => <AppSessionTranscriptSourceProvider sessionId="embedded" readOnly loadOlder={loadOlder}>{props.children}</AppSessionTranscriptSourceProvider>,
+        });
+        try {
+            const source = hook.getCurrent();
+            expect(source.actions).toBeNull();
+            expect(source.loadSidechain).toBeNull();
+            expect(source.history.loadTargetWindow).toBeNull();
+            await expect(source.history.loadOlder?.()).resolves.toMatchObject({ status: 'loaded', hasMore: false });
+            expect(loadOlder).toHaveBeenCalledOnce();
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps paired and nested presentation roots bound to their own session', async () => {
         const seen: Record<string, string> = {};
         function Probe(props: { name: string }) {
@@ -927,13 +1207,13 @@ describe('app transcript source', () => {
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
                 payload: expect.objectContaining({ id: 'permission', turnId: 'standalone-turn', approved: true }),
             }));
-            // The standalone root observes the same real Session projection.
-            expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
+            // The standalone page shows the projected ask above the personal items until the Session withdraws it.
+            expect(screen.findByTestId('session-companion-content-overview-ask')).not.toBeNull();
             await act(async () => { storage.getState().applySessions([{
                 ...session, agentState: { requests: {} }, agentStateVersion: session.agentStateVersion + 1,
                 updatedAt: session.updatedAt + 1,
             }]); });
-            expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
+            expect(screen.findByTestId('session-companion-content-overview-ask')).toBeNull();
             expect(screen.findByTestId('permission-prompt-card')).toBeNull();
             await screen.unmount();
         } finally { storage.setState(previous); }

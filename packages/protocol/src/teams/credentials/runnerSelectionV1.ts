@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
 import { RunnerConsentDisplayFactsV1Schema, RunnerCredentialSelectionBindingV1Schema } from '../../ephemeralRunner/review.js';
-import { TeamCredentialProviderModelSelectionV1Schema } from './resourceV1.js';
+import { PlannedSessionTeamCredentialContextV1Schema, TeamCredentialProviderModelSelectionV1Schema } from './resourceV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from './sessionBindingV1.js';
 
 export const RunnerCredentialSelectionResolutionRequestV1Schema = z.strictObject({
@@ -10,10 +10,7 @@ export const RunnerCredentialSelectionResolutionRequestV1Schema = z.strictObject
   selection: TeamCredentialProviderModelSelectionV1Schema,
   application: ProviderBrokerApplicationBindingV1Schema,
   sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
-  plannedSession: z.strictObject({
-    primaryTeamId: z.nullable(z.string().check(z.minLength(1))),
-    teamVisibilityTeamIds: z.array(z.string().check(z.minLength(1))).check(z.maxLength(128)),
-  }),
+  plannedSession: PlannedSessionTeamCredentialContextV1Schema,
 }).check(z.superRefine((value, context) => {
   if (value.selection.agentTargetKey !== value.application.agentTargetKey) {
     context.addIssue({

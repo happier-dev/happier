@@ -145,6 +145,36 @@ describe('public-profile media admission', () => {
         harness.restoreEnv();
     });
 
+    it('reuses the painted backdrop for new anonymous visitors and repaints a replacement', async () => {
+        harness.resetEnv(env);
+        const owner = await publishedAccount();
+        await applyPicture(owner.id, 17);
+        await withAuthenticatedTestApp(app => { registerPublicProfileReadRoutes(app); }, async app => {
+            const background = (theme: 'light' | 'dark') => app.inject({
+                method: 'GET', url: `/@delivery_owner/background?theme=${theme}&viewport=phone&density=1`,
+            });
+            const first = await background('dark');
+            const alternate = await background('light');
+            expect(first.statusCode).toBe(200);
+            expect(alternate.statusCode).toBe(200);
+            expect(alternate.rawPayload).not.toEqual(first.rawPayload);
+
+            let paintedAgain = false;
+            paint.onStart = async () => { paintedAgain = true; };
+            const repeated = await background('dark');
+            expect(repeated.statusCode).toBe(200);
+            expect(repeated.rawPayload).toEqual(first.rawPayload);
+            expect(paintedAgain).toBe(false);
+            paint.onStart = undefined;
+
+            await applyPicture(owner.id, 223);
+            const replacement = await background('dark');
+            expect(replacement.statusCode).toBe(200);
+            expect(replacement.headers.etag).not.toBe(first.headers.etag);
+            expect(replacement.rawPayload).not.toEqual(first.rawPayload);
+        });
+    });
+
     it('cold-renders selected picture URLs without reading pixels and revalidates current policy on the next HTML request', async () => {
         harness.resetEnv(env);
         const owner = await publishedAccount();
@@ -167,7 +197,7 @@ describe('public-profile media admission', () => {
             expect(normalized.code.match(/@media not\s*\(min-width:640px\)\{\.public-profile-wide\{display:none\}\.public-profile-phone\{display:block\}\}/)?.[0]).toBeDefined();
             expect(first.body).toContain('Ada &lt;Painter&gt; · Local collection');
             expect(first.body).not.toContain('data:image/png;base64,');
-            const images = new Set([...first.body.matchAll(/\/prefix\/@delivery_owner\/background\?[^"\s,]+/g)].map(match => match[0].replaceAll('&amp;', '&')));
+            const images = new Set([...first.body.matchAll(/\/prefix\/@delivery_owner\/background\?[^"\s,]+?(?=&quot;|["\s,])/g)].map(match => match[0].replaceAll('&amp;', '&')));
             expect(images.size).toBe(8);
             const dimensions = await Promise.all([...images].map(async source => {
                 const image = new URL(source, env.HAPPIER_PUBLIC_SERVER_URL);

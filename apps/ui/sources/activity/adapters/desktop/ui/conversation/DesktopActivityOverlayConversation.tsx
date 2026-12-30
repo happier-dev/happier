@@ -111,6 +111,7 @@ export function DesktopActivityOverlayConversation(
     onRetryDraft: () => void;
     initialFocusRef?: DesktopActivityOverlayFocusTargetRef;
     onDraftChange: (draft: string) => void;
+    prepareDraftClear?: React.ComponentProps<typeof DesktopActivityOverlayQuickReplyComposer>['prepareDraftClear'];
     onSend: React.ComponentProps<typeof DesktopActivityOverlayQuickReplyComposer>['onSend'];
     onBack: () => void;
     onUnpin: () => void;
@@ -427,6 +428,7 @@ export function DesktopActivityOverlayConversation(
           placeholder={t('settingsDesktop.overlay.notchReplyTo', { name })}
           inputRef={asking ? undefined : props.initialFocusRef}
           onDraftChange={props.onDraftChange}
+          prepareDraftClear={props.prepareDraftClear}
           onSend={props.onSend}
           onDismissKey={props.onDismissKey}
         />

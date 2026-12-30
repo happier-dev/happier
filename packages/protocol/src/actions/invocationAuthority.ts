@@ -7,12 +7,47 @@ import type { ApprovalExecutionOriginV1 } from '../approvals/approvalRequestV1.j
 import { readRecord } from '../inputs/inputRecords.js';
 import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind, type OtherComputerSignInV1 } from '../auth/authToken.js';
 
+function isSessionInputAction(actionId: string): boolean {
+  return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+}
+
+/** An App decision authorizes the Action. Its Session origin still owns the words. */
+export function readSessionActionInputAuthorSurfaceV1(
+  actionId: string,
+  context: ActionExecutorContext,
+): ActionExecutorContext['surface'] {
+  if (!isSessionInputAction(actionId) || context.surface !== 'ui'
+    || context.authority !== 'present_user' || context.actionCaller?.kind !== 'host') return context.surface;
+  const origin = context.approvedActionReplay?.origin;
+  const authorSurface = context.callerSurface ?? origin?.surface;
+  return context.agentAuthoredContent || origin?.caller.kind === 'session'
+    && (authorSurface === 'agent' || authorSurface === 'mcp' || authorSurface === 'foreign_session_html')
+    ? 'agent' : context.surface;
+}
+
+/** Read the author's surface carried by an App host in its existing private Machine invocation. */
+export function isAppApprovedAgentSessionInputInvocationV1(
+  actionId: string,
+  invocation?: Readonly<{ surface?: string; authority?: string; caller: Readonly<{ kind: string }> }>,
+): boolean {
+  return isSessionInputAction(actionId) && invocation?.surface === 'agent'
+    && invocation.authority === 'present_user' && invocation.caller.kind === 'host';
+}
+
 export const AUTHORITY_CEILING_HEADER_V1 =
   'x-happier-authority-ceiling' as const;
 
 /** Missing host authority retains the incumbent automation ceiling. */
 export function resolveHostStampedAuthority(ctx: ActionExecutorContext): ActionRequiredAuthority {
   return ctx.authority ?? 'account_automation';
+}
+
+/** An approval permits the write without attributing its content to the person who approved it. */
+export function shouldSendBoardWriteAutomationCeiling(
+  context: Pick<ActionExecutorContext, 'authority' | 'agentAuthoredContent' | 'approvedActionReplay'>,
+): boolean {
+  return context.authority === undefined || context.authority === 'account_automation' || context.agentAuthoredContent === true
+    || context.approvedActionReplay?.origin !== undefined;
 }
 
 export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>): boolean {

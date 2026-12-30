@@ -35,9 +35,7 @@ import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/sessio
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { watchMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
 import type { PresentedAutoRefreshReadSource } from '@/utils/runtime/presentedAutoRefresh';
-import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
-import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { captureMachineWatchAccount, subscribeMachineWatchRecovery } from '@/sync/ops/scm/subscribeMachineWatchRecovery';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainManagedMachineInventory, type ManagedMachineInventoryEntry } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ScmWorkspaceWatchUnavailable, ScmStatusSnapshotRequest } from '@happier-dev/protocol/scm';
@@ -56,7 +54,6 @@ import {
 } from './refresh/scmEntriesDemand';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { resolveSessionScmScopeFromState } from '@/sync/store/domains/managedSessionScmScope';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -83,21 +80,29 @@ export class ScmStatusSync {
         const state = storage.getState();
         const scope = 'scope' in demand ? demand.scope : resolveWorkspaceTargetForSessionFromState(state, demand.serverId
             ? { sessionId: demand.sessionId, serverId: demand.serverId } : demand.sessionId);
-        const snapshot = 'scope' in demand ? state.getWorkspaceScmSnapshot(demand.scope)
-            : state.getSessionProjectScmSnapshot(demand.sessionId, demand.serverId);
+        const projectKey = 'scope' in demand ? this.workspaceProjectKey(demand.scope)
+            : this.getProjectKeyForSession(demand.sessionId, demand.serverId);
+        if (!projectKey) return null;
+        const cachedWorkspace = 'scope' in demand ? state.getWorkspaceScmSnapshot(demand.scope) : null;
+        const cachedRoot = cachedWorkspace?.repo.rootPath;
+        const ownsCachedRoot = scope && cachedRoot && tryBuildWorkspaceCacheKey({ ...scope, rootPath: cachedRoot }) === projectKey;
+        const snapshot = this.projectLastSnapshot.get(projectKey) ?? (ownsCachedRoot ? cachedWorkspace : null);
         const workspace = scope ? { ...scope, rootPath: snapshot?.repo.rootPath ?? scope.rootPath } : null;
         const managedWorkspace = workspace?.workspace;
-        const projectKey = workspace ? tryBuildWorkspaceCacheKey(workspace)
-            : 'sessionId' in demand ? this.getProjectKeyForSession(demand.sessionId, demand.serverId) : null;
-        if (!projectKey) return null;
+        const publishObservation = () => {
+            if (!workspace || !scope) return;
+            projectManager.publishScmSnapshotChange(workspace);
+            if (scope.rootPath !== workspace.rootPath) projectManager.publishScmSnapshotChange(scope);
+        };
         const read = async (trigger?: PresentedAutoRefreshReadSource) => {
-            const workspaceRecovered = trigger === 'reconnected' || trigger === 'watch_ready' && workspace?.workspace != null;
-            const source = workspaceRecovered ? 'workspace_recovery' : trigger ? 'filesystem' : undefined;
+            const workspaceRecovered = managedWorkspace != null && (trigger === 'reconnected' || trigger === 'watch_ready');
+            const source = workspaceRecovered ? 'workspace_recovery'
+                : trigger === 'filesystem' || trigger === 'reconnected' ? 'filesystem' : undefined;
             if (workspaceRecovered || !this.projectAutoRefreshSuspended.has(projectKey)) {
                 if (source) recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, source);
                 const sync = 'sessionId' in demand ? this.getSync(demand.sessionId, demand.serverId)
                     : this.getWorkspaceSync(demand.scope);
-                sync.invalidateCoalesced({ rerunIfStarted: source !== undefined });
+                sync.invalidateCoalesced({ rerunIfStarted: trigger !== undefined });
                 await sync.awaitQueue();
             }
             return 'scope' in demand ? storage.getState().getWorkspaceScmSnapshot(demand.scope)
@@ -105,30 +110,14 @@ export class ScmStatusSync {
         };
         return { key: projectKey, read, ...(workspace && managedWorkspace ? {
             onRecoveryWatchPending: (pending: boolean) => projectManager.setWorkspaceScmRecoveryInFlight(workspace, pending),
+        } : {}), ...(workspace ? {
             subscribeRecovery: (recover: () => void) => {
-                const active = captureActiveServerAccountScopeLifetime();
-                const account = active && selectActiveServerAccountScopeForServer(active.scope, workspace.serverId)
-                    ? active : readCurrentServerCredentialAccountScopeLifetime(workspace.serverId);
-                const readRunningRuntime = () => {
-                    const row = resolveServerScopedMachine(storage.getState(), workspace.serverId, workspace.machineId);
-                    return row?.installationId === managedWorkspace.controller.installationId && row.daemonState?.status === 'running'
-                        ? row.daemonState.runtimeId : undefined;
-                };
-                let runningRuntime = readRunningRuntime();
-                const stopReconnect = subscribeMachineRpcRecovery({ machineId: workspace.machineId, serverId: workspace.serverId,
-                    expectedAccountId: account?.scope.accountId }, recover);
-                // Presence can reconnect before the replacement controller registers its RPCs.
-                // Its ready daemon-state publication can resume a watch left pending or refused on that edge.
-                const stopReady = subscribeMachineUpdates((serverId, machineIds) => {
-                    if (!machineIds.includes(workspace.machineId) || !areServerProfileIdentifiersEquivalent(workspace.serverId, serverId)
-                        || !account?.isCurrent()) return;
-                    const nextRuntime = readRunningRuntime();
-                    if (!nextRuntime || nextRuntime === runningRuntime) return;
-                    runningRuntime = nextRuntime;
-                    if (!this.autoRefresh.hasReadyWatch(projectKey)) recover();
-                });
-                const stopPower = this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover);
-                return () => { stopReconnect(); stopReady(); stopPower(); };
+                const account = captureMachineWatchAccount(workspace.serverId);
+                const stopRecovery = subscribeMachineWatchRecovery({ machineId: workspace.machineId, serverId: workspace.serverId, account,
+                    ...(managedWorkspace ? { installationId: managedWorkspace.controller.installationId } : {}),
+                    hasReadyWatch: () => this.autoRefresh.hasReadyWatch(projectKey) }, recover);
+                const stopPower = managedWorkspace ? this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover) : undefined;
+                return () => { stopRecovery(); stopPower?.(); };
             },
         } : {}), ...(workspace && snapshot?.repo.isRepo && snapshot.repo.rootPath ? {
             watch: (callbacks: ScmAutoRefreshWatchCallbacks) => {
@@ -138,6 +127,9 @@ export class ScmStatusSync {
                 });
                 return () => watch.dispose();
             },
+            // Confirming evidence can change without replacing the snapshot other surfaces use.
+            onWatchReadSettled: publishObservation,
+            onWatchStopped: publishObservation,
             onUnavailable: (reason: ScmWorkspaceWatchUnavailable) => {
                 // A lost carrier ends the parked read. Re-admit the presented source once to learn its state.
                 if (managedWorkspace && reason.code === 'holder_disconnected') {
@@ -207,6 +199,8 @@ export class ScmStatusSync {
     private projectSyncMap = new Map<string, InvalidateSync>();
     // Map session IDs to project keys for cleanup
     private sessionToProjectKey = new Map<string, string>();
+    // Only a read at this folder establishes which checkout owns its refresh queue.
+    private folderToProjectKey = new Map<string, string>();
     // Projects that should skip automatic refresh attempts until a user-initiated refresh occurs.
     private projectAutoRefreshSuspended = new Set<string>();
     // Last automatic refresh lease per project. Prevents multiple mounted views from hammering full snapshots.
@@ -262,6 +256,9 @@ export class ScmStatusSync {
             };
             pruneMap(this.projectLastAutoRefreshAt);
             pruneMap(this.projectLastSnapshot);
+            for (const [folderKey, projectKey] of this.folderToProjectKey) {
+                if (!this.projectLastSnapshot.has(projectKey)) this.folderToProjectKey.delete(folderKey);
+            }
             pruneMap(this.projectSnapshotSignature);
             pruneMap(this.projectLastInvalidationSource);
         });
@@ -273,23 +270,41 @@ export class ScmStatusSync {
     // Source of the most recent project invalidation (a mutation refreshes even while suspended)
     private projectLastInvalidationSource = new Map<string, InvalidationSource>();
     // Page requests join the repository's existing refresh queue, including native invalidations.
-    private projectEntriesRequests = new Map<string, NonNullable<ScmStatusSnapshotRequest['entriesPage']>>();
+    private projectEntriesRequests = new Map<string, {
+        request: NonNullable<ScmStatusSnapshotRequest['entriesPage']>;
+        answered: boolean;
+    }>();
 
-    async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<void> {
+    /** Give passive consumers the forge observation of an already-watched checkout. */
+    readObservedWorkspacePullRequest(scope: WorkspaceScopeBase) {
+        const key = this.workspaceProjectKey(scope);
+        if (!key || !this.autoRefresh.hasConfirmedWatch(key) || projectManager.getWorkspaceScmSnapshotError(scope)) return null;
+        const status = projectManager.getWorkspaceScmSnapshot(scope)?.pullRequestStatus;
+        // A producer can retain a last-known PR after its forge observation goes stale.
+        if (status?.authState !== 'authenticated' || (status.cacheTtlMs ?? 0) <= 0) return null;
+        return status.openPullRequest;
+    }
+
+    async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<boolean> {
         const projectKey = this.workspaceProjectKey(scope);
         const snapshot = storage.getState().getWorkspaceScmSnapshot(scope);
-        if (!projectKey || !snapshot?.entriesPage || (path ? snapshot.entries.some(entry => entry.path === path)
-            : snapshot.entriesPage.nextCursor === null)) return;
+        if (!projectKey || !snapshot || snapshot.detail) return false;
+        if (path && snapshot.entries.some(entry => entry.path === path)) return true;
+        if (!snapshot.entriesPage || snapshot.entriesPage.nextCursor === null && !path) return true;
         const sync = this.getWorkspaceSync(scope);
-        // Simultaneous scrolling consumers share the pending page, rather than reading it twice.
-        if (this.projectEntriesRequests.has(projectKey)) {
+        const pending = this.projectEntriesRequests.get(projectKey);
+        // Share the queued answer when another consumer requested the same page.
+        if (pending) {
             await sync.awaitQueue();
-            if (path) await this.loadWorkspaceEntries(scope, limit, path);
-            return;
+            if (pending.request.path === path) return pending.answered;
+            return path ? await this.loadWorkspaceEntries(scope, limit, path) : false;
         }
-        this.projectEntriesRequests.set(projectKey, { limit, ...(path ? { path } : { cursor: snapshot.entriesPage.nextCursor! }) });
+        const entries = { request: { limit, ...(path ? { path } : { cursor: snapshot.entriesPage.nextCursor! }) }, answered: false };
+        this.projectEntriesRequests.set(projectKey, entries);
         sync.invalidateCoalesced({ rerunIfStarted: true });
         await sync.awaitQueue();
+        if (this.projectEntriesRequests.get(projectKey) === entries) this.projectEntriesRequests.delete(projectKey);
+        return entries.answered;
     }
 
     private projectEntriesPageSize(scope: WorkspaceScopeBase, projectKey: string): number | undefined {
@@ -336,9 +351,24 @@ export class ScmStatusSync {
         this.projectLastAutoRefreshAt.set(projectKey, Date.now());
     }
 
+    private resolveObservedProjectKey(folderKey: string): string {
+        const projectKey = this.folderToProjectKey.get(folderKey);
+        return projectKey && this.projectLastSnapshot.has(projectKey) ? projectKey : folderKey;
+    }
+
     private workspaceProjectKey(scope: WorkspaceScopeBase): string | null {
-        const snapshot = storage.getState().getWorkspaceScmSnapshot(scope);
-        return tryBuildWorkspaceCacheKey({ ...scope, rootPath: snapshot?.repo.rootPath ?? scope.rootPath });
+        const folderKey = tryBuildWorkspaceCacheKey(scope);
+        return folderKey ? this.resolveObservedProjectKey(folderKey) : null;
+    }
+
+    private moveObservedProjectKey(fromKey: string, toKey: string): void {
+        moveProjectStateKey({ fromKey, toKey, stateMaps: this.stateMaps });
+        this.folderToProjectKey.set(fromKey, toKey);
+        const lastAutoRefreshAt = this.projectLastAutoRefreshAt.get(fromKey);
+        if (lastAutoRefreshAt !== undefined && !this.projectLastAutoRefreshAt.has(toKey)) {
+            this.projectLastAutoRefreshAt.set(toKey, lastAutoRefreshAt);
+        }
+        this.projectLastAutoRefreshAt.delete(fromKey);
     }
 
     private publishWorkspaceWatchFailure(scope: WorkspaceScopeBase, projectKey: string, reason: ScmWorkspaceWatchUnavailable): void {
@@ -371,16 +401,20 @@ export class ScmStatusSync {
         actionErrorCode?: string): void {
         const state = storage.getState();
         const error = this.projectWorkspaceFailure(scope, reason, actionErrorCode);
-        state.updateWorkspaceScmSnapshotError(scope, error);
-        for (const { sessionId, serverId } of this.getProjectSessions(projectKey)) {
-            state.updateSessionProjectScmSnapshotError(sessionId, error, serverId);
-        }
+        state.publishSessionProjectScmSnapshots(
+            this.getProjectSessions(projectKey).map(ref => ({ ...ref, error })),
+            [{ scope, error }],
+        );
     }
 
     /** Session and Project refreshes join this same workspace queue. */
     getWorkspaceSync(scope: WorkspaceScopeBase): InvalidateSync {
         const projectKey = this.workspaceProjectKey(scope);
         if (!projectKey) return new InvalidateSync(async () => {});
+        return this.getWorkspaceSyncForProject(scope, projectKey);
+    }
+
+    private getWorkspaceSyncForProject(scope: WorkspaceScopeBase, projectKey: string): InvalidateSync {
         let sync = this.projectSyncMap.get(projectKey);
         if (!sync) {
             let created!: InvalidateSync;
@@ -399,18 +433,23 @@ export class ScmStatusSync {
         const state = storage.getState();
         if (source === 'unknown' && this.projectAutoRefreshSuspended.has(projectKey)) return;
         let activeKey = projectKey;
-        // The queue can originate in a nested Session directory before discovering its repo root.
-        const demandScope = { ...scope, rootPath: state.getWorkspaceScmSnapshot(scope)?.repo.rootPath ?? scope.rootPath };
+        // A covering checkout can paint this folder before its own queue has observed it.
+        const observed = this.projectLastSnapshot.get(projectKey);
+        const demandScope = { ...scope, rootPath: observed?.repo.rootPath ?? scope.rootPath };
         const requestedList = hasScmEntriesDemand({ kind: 'workspace', scope: demandScope }) || this.projectNeedsEntries(projectKey);
         const pageSize = this.projectEntriesPageSize(demandScope, projectKey);
-        const previousPage = state.getWorkspaceScmSnapshot(scope);
-        const pendingPage = this.projectEntriesRequests.get(projectKey);
+        const previousPage = observed ? state.getWorkspaceScmSnapshot(scope) : null;
+        const pending = this.projectEntriesRequests.get(projectKey);
+        const pendingPage = pending?.request;
         const requestedPage: ScmStatusSnapshotRequest['entriesPage'] = requestedList && pageSize !== undefined
             ? source === 'unknown' && pendingPage && previousPage?.entriesPage && (pendingPage.path || pendingPage.cursor === previousPage.entriesPage.nextCursor)
                 ? pendingPage : { limit: Math.max(pageSize, previousPage?.entriesPage
                     ? previousPage.entriesPage.nextCursor ?? previousPage.entriesPage.totalFiles : 0) }
             : undefined;
-        const requestOptions = requestedList ? requestedPage ? { entriesPage: requestedPage } : undefined : { detail: 'summary' as const };
+        const requestOptions = {
+            ...(requestedList ? { entriesPage: requestedPage } : { detail: 'summary' as const }),
+            probePath: !observed,
+        };
         const recovering = source === 'workspace_recovery';
         if (recovering) projectManager.setWorkspaceScmRecoveryInFlight(scope, true);
         try {
@@ -435,10 +474,7 @@ export class ScmStatusSync {
                 ? { ...scope, rootPath: snapshot.repo.rootPath } : scope;
             activeKey = tryBuildWorkspaceCacheKey(canonicalScope) ?? projectKey;
             if (activeKey !== projectKey) {
-                moveProjectStateKey({ fromKey: projectKey, toKey: activeKey, stateMaps: this.stateMaps });
-                const lastAutoRefreshAt = this.projectLastAutoRefreshAt.get(projectKey);
-                if (lastAutoRefreshAt !== undefined && !this.projectLastAutoRefreshAt.has(activeKey)) this.projectLastAutoRefreshAt.set(activeKey, lastAutoRefreshAt);
-                this.projectLastAutoRefreshAt.delete(projectKey);
+                this.moveObservedProjectKey(projectKey, activeKey);
                 for (const [sessionKey, key] of this.sessionToProjectKey) {
                     if (key === projectKey) this.sessionToProjectKey.set(sessionKey, activeKey);
                 }
@@ -461,42 +497,44 @@ export class ScmStatusSync {
             const unchangedHeldList = isUnchangedCountsOfHeldList(previousSnapshot, snapshot);
             const snapshotChanged = publication !== undefined || !unchangedHeldList
                 && !areScmWorkingSnapshotsEquivalentIgnoringFetchedAt(previousSnapshot, snapshot);
+            if (snapshotChanged) this.projectLastSnapshot.set(activeKey, snapshot);
+            else if (!this.projectLastSnapshot.has(activeKey)) this.projectLastSnapshot.set(activeKey, previousSnapshot ?? snapshot);
             const refs = new Map(this.getProjectSessions(activeKey).map(ref => [this.getSessionSyncKey(ref.sessionId, ref.serverId), ref]));
             if (snapshot.repo.isRepo && snapshot.repo.rootPath) {
-                for (const ref of [...refs.values()]) {
-                    for (const sessionId of getRepoScopeSessionIds(ref.sessionId, snapshot.repo.rootPath, ref.serverId ?? undefined)) {
-                        const key = this.getSessionSyncKey(sessionId, ref.serverId);
-                        refs.set(key, { sessionId, serverId: ref.serverId });
-                        this.sessionToProjectKey.set(key, activeKey);
+                const sessionIdsByHome = new Map<string | null, string[]>();
+                for (const { sessionId, serverId } of refs.values()) {
+                    const ids = sessionIdsByHome.get(serverId);
+                    if (ids) ids.push(sessionId);
+                    else sessionIdsByHome.set(serverId, [sessionId]);
+                }
+                const nestedRoots = this.getObservedNestedRepoRoots(snapshot.repo.rootPath,
+                    rootPath => tryBuildWorkspaceCacheKey({ ...scope, rootPath }));
+                for (const [serverId, referenceIds] of sessionIdsByHome) {
+                    for (const sessionId of getRepoScopeSessionIds(referenceIds, snapshot.repo.rootPath, serverId, nestedRoots)) {
+                        const key = this.getSessionSyncKey(sessionId, serverId);
+                        refs.set(key, { sessionId, serverId });
                     }
                 }
             }
             // A successful read settles the error to the watch's unavailability, if any, in one publication.
             const status = snapshot.repo.isRepo ? snapshotToScmStatus(snapshot) : null;
-            const publications = [...refs.values()]
-                .filter(ref => snapshotChanged || !state.getSessionProjectScmSnapshot(ref.sessionId, ref.serverId))
-                .map(ref => ({ ...ref, snapshot, status, options: publication }));
-            if (publications.length > 0) state.publishSessionProjectScmSnapshots(publications);
-            for (const target of canonicalScope.rootPath === scope.rootPath ? [scope] : [scope, canonicalScope]) {
-                if (snapshotChanged || !state.getWorkspaceScmSnapshot(target)) {
-                    state.updateWorkspaceScmSnapshot(target, snapshot, publication);
-                    state.updateWorkspaceScmStatus(target, status);
-                    if (!snapshot.detail && (!snapshot.entriesPage || snapshot.entriesPage.nextCursor === null)) {
-                        const paths = new Set(snapshot.entries.map(entry => entry.path));
-                        state.pruneWorkspaceScmCommitSelectionPaths(target, paths);
-                        state.pruneWorkspaceScmCommitSelectionPatches(target, paths);
-                    }
-                }
-                state.updateWorkspaceScmSnapshotError(target, settledError);
+            const update = { snapshot, status, options: publication, onlyIfMissing: !snapshotChanged, error: settledError };
+            const workspaces = canonicalScope.rootPath === scope.rootPath ? [scope] : [scope, canonicalScope];
+            state.publishSessionProjectScmSnapshots(
+                [...refs.values()].map(ref => ({ ...ref, ...update, onlyIfMissing: update.onlyIfMissing
+                    && state.getSessionProjectScmSnapshot(ref.sessionId, ref.serverId)?.repo.rootPath === snapshot.repo.rootPath })),
+                workspaces.map(scope => ({ scope, ...update, onlyIfMissing: update.onlyIfMissing
+                    && state.getWorkspaceScmSnapshot(scope)?.repo.rootPath === snapshot.repo.rootPath })),
+            );
+            if (pending && requestedPage === pendingPage && !snapshot.detail && this.projectEntriesRequests.get(projectKey) === pending) {
+                pending.answered = true;
             }
-            for (const ref of refs.values()) state.updateSessionProjectScmSnapshotError(ref.sessionId, settledError, ref.serverId);
             const previousSignature = this.projectSnapshotSignature.get(activeKey)
                 ?? (previousSnapshot ? buildSnapshotSignature(previousSnapshot) : undefined);
             const signature = unchangedHeldList && previousSignature !== undefined
                 ? previousSignature : buildSnapshotSignature(snapshot);
             // The first observed checkout is a baseline; only a changed checkout invalidates its file listing.
             const signatureChanged = previousSignature !== undefined && signature !== previousSignature;
-            if (snapshotChanged) this.projectLastSnapshot.set(activeKey, snapshot);
             this.projectSnapshotSignature.set(activeKey, signature);
             this.ensureAccountDepartureCleanup();
             this.markAutoRefreshForProject(activeKey);
@@ -517,7 +555,8 @@ export class ScmStatusSync {
             if (recovered && scope.workspace) {
                 // Files and same-HEAD Code history resume once the shared recovery read succeeds.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope, 'recovery');
-            } else if (signatureChanged && !recovering) {
+            } else if ((source === 'filesystem' || signatureChanged) && !recovering) {
+                // A filesystem change can alter Files while the SCM summary stays the same.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope);
             }
             if (replaceWatch) this.autoRefresh.reconcile(activeKey, { reattachUnavailable: true });
@@ -528,41 +567,42 @@ export class ScmStatusSync {
             reportScmStatusSyncError({ serverId: scope.serverId, error });
         } finally {
             if (recovering) projectManager.setWorkspaceScmRecoveryInFlight(scope, false);
-            if (pendingPage && this.projectEntriesRequests.get(projectKey) === pendingPage) this.projectEntriesRequests.delete(projectKey);
+            if (pending && this.projectEntriesRequests.get(projectKey) === pending) this.projectEntriesRequests.delete(projectKey);
             this.autoRefresh.reconcile(projectKey);
             if (activeKey !== projectKey) this.autoRefresh.reconcile(activeKey);
         }
     }
 
-    private getCachedSnapshotForSessionProject(
+    private getObservedNestedRepoRoots(repoRoot: string, keyForRoot: (rootPath: string) => string | null): string[] {
+        const nestedRoots: string[] = [];
+        for (const [key, snapshot] of this.projectLastSnapshot) {
+            const root = snapshot?.repo.isRepo ? snapshot.repo.rootPath : null;
+            if (!root || key !== keyForRoot(root)) continue;
+            if (isSessionPathWithinRepoRoot(root, repoRoot) && !isSessionPathWithinRepoRoot(repoRoot, root)) {
+                nestedRoots.push(root);
+            }
+        }
+        return nestedRoots;
+    }
+
+    private getCoveringProjectForSession(
         sessionId: string,
-        projectKey: string,
-        serverId?: string | null,
-    ): { projectKey: string; snapshot: ScmWorkingSnapshot } | null {
-        const directSnapshot = this.projectLastSnapshot.get(projectKey);
-        if (directSnapshot) {
-            return { projectKey, snapshot: directSnapshot };
-        }
+        serverId: string | null | undefined,
+        scope: WorkspaceScopeBase | null,
+    ): { key: string; snapshot: ScmWorkingSnapshot } | null {
+        const { workspacePath, machineId, homeDir } = readScmSessionContext(sessionId, serverId);
+        if (!workspacePath || !machineId || machineId === 'unknown') return null;
 
-        const context = readScmSessionContext(sessionId, serverId);
-        const sessionPath = context.workspacePath;
-        const scopeId = context.machineId;
-        if (!sessionPath || !scopeId || scopeId === 'unknown') {
-            return null;
+        let best: { key: string; snapshot: ScmWorkingSnapshot } | null = null;
+        for (const [key, snapshot] of this.projectLastSnapshot) {
+            if (!snapshot?.repo.isRepo || !snapshot.repo.rootPath) continue;
+            const root = snapshot.repo.rootPath;
+            const expected = scope ? tryBuildWorkspaceCacheKey({ ...scope, rootPath: root }) : `${machineId}:${root}`;
+            if (key !== expected || !isSessionPathWithinRepoRoot(workspacePath, root, homeDir)) continue;
+            const bestRoot = best?.snapshot.repo.rootPath;
+            if (!bestRoot || isSessionPathWithinRepoRoot(root, bestRoot, homeDir)) best = { key, snapshot };
         }
-        const homeDir = context.homeDir;
-        const prefix = serverId ? `${serverId}:${scopeId}:` : `${scopeId}:`;
-
-        for (const [candidateProjectKey, candidateSnapshot] of this.projectLastSnapshot.entries()) {
-            if (!candidateSnapshot?.repo.isRepo) continue;
-            const repoRoot = candidateSnapshot.repo.rootPath;
-            if (!repoRoot) continue;
-            if (!candidateProjectKey.startsWith(prefix)) continue;
-            if (!isSessionPathWithinRepoRoot(sessionPath, repoRoot, homeDir)) continue;
-            return { projectKey: candidateProjectKey, snapshot: candidateSnapshot };
-        }
-
-        return null;
+        return best;
     }
 
     private publishSnapshotToSession(
@@ -634,9 +674,7 @@ export class ScmStatusSync {
     private getProjectKeyForSession(sessionId: string, serverId?: string | null): string | null {
         const sessionSyncKey = this.getSessionSyncKey(sessionId, serverId);
         const mapped = this.sessionToProjectKey.get(sessionSyncKey);
-        if (mapped) {
-            return mapped;
-        }
+        if (mapped && this.projectLastSnapshot.has(mapped)) return mapped;
         const state = storage.getState();
         const exactServerId = serverId?.trim();
         const scope = resolveWorkspaceTargetForSessionFromState(state, exactServerId ? { sessionId, serverId: exactServerId } : sessionId);
@@ -652,7 +690,7 @@ export class ScmStatusSync {
         }
         const machineScopeId = workspaceContext.projectMachineId
             ?? resolveProjectMachineScopeId(readSessionOwnerMetadataView(session) ?? {});
-        return `${machineScopeId}:${workspaceContext.workspacePath}`;
+        return this.resolveObservedProjectKey(`${machineScopeId}:${workspaceContext.workspacePath}`);
     }
 
     /**
@@ -661,28 +699,27 @@ export class ScmStatusSync {
     getSync(sessionId: string, serverId?: string | null): InvalidateSync {
         const exactServerId = serverId?.trim();
         const sessionSyncKey = this.getSessionSyncKey(sessionId, exactServerId);
-        let projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
+        const projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
         if (!projectKey) {
             // Return a no-op sync if no valid project
             return new InvalidateSync(async () => {});
         }
 
         const scope = resolveWorkspaceTargetForSessionFromState(storage.getState(), exactServerId ? { sessionId, serverId: exactServerId } : sessionId);
-        const cachedProjectSnapshot = this.getCachedSnapshotForSessionProject(sessionId, projectKey, scope?.serverId ?? exactServerId);
-        if (cachedProjectSnapshot) {
-            projectKey = cachedProjectSnapshot.projectKey;
-        }
-
-        // Map session to project key
+        // A covering cached snapshot can paint the Session immediately. Only an observed
+        // checkout can move its status queue away from the original directory.
         const previousProjectKey = this.sessionToProjectKey.get(sessionSyncKey);
-        this.sessionToProjectKey.set(sessionSyncKey, projectKey);
-        if (previousProjectKey && previousProjectKey !== projectKey
-            && !Array.from(this.sessionToProjectKey.values()).includes(previousProjectKey)) this.cleanupProjectState(previousProjectKey);
-        if (cachedProjectSnapshot) {
-            this.hydrateSessionFromCachedProjectSnapshot(sessionId, cachedProjectSnapshot.snapshot, exactServerId);
+        if (previousProjectKey !== projectKey) {
+            const cached = this.projectLastSnapshot.get(projectKey)
+                ?? this.getCoveringProjectForSession(sessionId, scope?.serverId ?? exactServerId, scope)?.snapshot;
+            this.sessionToProjectKey.set(sessionSyncKey, projectKey);
+            if (previousProjectKey && this.getProjectSessions(previousProjectKey).length === 0) this.cleanupProjectState(previousProjectKey);
+            if (cached) this.hydrateSessionFromCachedProjectSnapshot(sessionId, cached, exactServerId);
         }
 
-        if (scope) return this.getWorkspaceSync({ ...scope, rootPath: cachedProjectSnapshot?.snapshot.repo.rootPath ?? scope.rootPath });
+        if (scope) return this.getWorkspaceSyncForProject({
+            ...scope, rootPath: this.projectLastSnapshot.get(projectKey)?.repo.rootPath ?? scope.rootPath,
+        }, projectKey);
 
         let sync = this.projectSyncMap.get(projectKey);
         if (!sync) {
@@ -898,20 +935,32 @@ export class ScmStatusSync {
 
     private mutationSync(sessionId: string, serverId?: string | null): InvalidateSync | null {
         const exactServerId = serverId?.trim();
-        const projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
-        if (!projectKey || this.projectAutoRefreshSuspended.has(projectKey)) return null;
+        const sessionProjectKey = this.getProjectKeyForSession(sessionId, exactServerId);
+        if (!sessionProjectKey) return null;
+        const scope = resolveWorkspaceTargetForSessionFromState(storage.getState(), exactServerId ? { sessionId, serverId: exactServerId } : sessionId);
+        const covering = !this.projectLastSnapshot.has(sessionProjectKey)
+            ? this.getCoveringProjectForSession(sessionId, scope?.serverId ?? exactServerId, scope) : null;
+        const projectKey = covering?.key ?? sessionProjectKey;
+        if (this.projectAutoRefreshSuspended.has(projectKey)) return null;
         // The existing source marker makes hidden data stale; its next presented admission consumes it.
         recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
         if (!this.autoRefresh.hasDemand(projectKey) && !this.projectNeedsEntries(projectKey)) return null;
-        return this.getSync(sessionId, exactServerId);
+        return covering ? this.projectSyncMap.get(projectKey) ?? null : this.getSync(sessionId, exactServerId);
     }
 
     invalidateFromMutation(sessionId: string, serverId?: string | null): void {
         this.mutationSync(sessionId, serverId)?.invalidate();
     }
 
-    async invalidateFromMutationAndAwait(sessionId: string, serverId?: string | null): Promise<void> {
-        await this.mutationSync(sessionId, serverId)?.invalidateAndAwait();
+    async invalidateFromMutationAndAwait(target: string | WorkspaceScopeBase, serverId?: string | null): Promise<void> {
+        if (typeof target === 'string') {
+            await this.mutationSync(target, serverId)?.invalidateAndAwait();
+            return;
+        }
+        const projectKey = this.workspaceProjectKey(target);
+        if (!projectKey) return;
+        recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
+        await this.getWorkspaceSync(target).invalidateAndAwait();
     }
 
     /**
@@ -962,6 +1011,9 @@ export class ScmStatusSync {
         this.projectLastAutoRefreshAt.delete(projectKey);
         this.projectSnapshotSignature.delete(projectKey);
         this.projectLastSnapshot.delete(projectKey);
+        for (const [folderKey, key] of this.folderToProjectKey) {
+            if (key === projectKey) this.folderToProjectKey.delete(folderKey);
+        }
         this.projectLastInvalidationSource.delete(projectKey);
         this.projectEntriesRequests.delete(projectKey);
     }
@@ -987,8 +1039,10 @@ export class ScmStatusSync {
         try {
             const state = storage.getState();
             const requestedList = this.projectNeedsEntries(projectKey);
-            const snapshot = await scmRepositoryService.fetchSnapshotForSession(sessionId,
-                requestedList ? undefined : { detail: 'summary' });
+            const snapshot = await scmRepositoryService.fetchSnapshotForSession(sessionId, {
+                ...(!requestedList ? { detail: 'summary' } : {}),
+                probePath: !this.projectLastSnapshot.has(projectKey),
+            });
             let activeProjectKey = projectKey;
             let scopeSessionIds = [sessionId];
 
@@ -1009,27 +1063,16 @@ export class ScmStatusSync {
             const repoRoot = snapshot.repo.rootPath;
             if (snapshot.repo.isRepo && scopeId !== 'unknown' && repoRoot) {
                 activeProjectKey = `${scopeId}:${repoRoot}`;
-                scopeSessionIds = getRepoScopeSessionIds(sessionId, repoRoot);
+                const nestedRoots = this.getObservedNestedRepoRoots(repoRoot, root => `${scopeId}:${root}`);
+                scopeSessionIds = getRepoScopeSessionIds([sessionId], repoRoot, null, nestedRoots);
                 if (activeProjectKey !== projectKey) {
-                    moveProjectStateKey({
-                        fromKey: projectKey,
-                        toKey: activeProjectKey,
-                        stateMaps: this.stateMaps,
+                    this.moveObservedProjectKey(projectKey, activeProjectKey);
+                    const staleProjectKeys = collectStaleProjectKeysAfterReassign({
+                        sessionIds: this.getProjectSessions(projectKey).map(ref => this.getSessionSyncKey(ref.sessionId, ref.serverId)),
+                        targetProjectKey: activeProjectKey,
+                        sessionToProjectKey: this.sessionToProjectKey,
                     });
-                    const lastAutoRefreshAt = this.projectLastAutoRefreshAt.get(projectKey);
-                    if (typeof lastAutoRefreshAt === 'number' && !this.projectLastAutoRefreshAt.has(activeProjectKey)) {
-                        this.projectLastAutoRefreshAt.set(activeProjectKey, lastAutoRefreshAt);
-                    }
-                    this.projectLastAutoRefreshAt.delete(projectKey);
-                }
-
-                const staleProjectKeys = collectStaleProjectKeysAfterReassign({
-                    sessionIds: scopeSessionIds,
-                    targetProjectKey: activeProjectKey,
-                    sessionToProjectKey: this.sessionToProjectKey,
-                });
-                for (const staleKey of staleProjectKeys) {
-                    this.cleanupProjectState(staleKey);
+                    for (const staleKey of staleProjectKeys) this.cleanupProjectState(staleKey);
                 }
             }
             scheduledProjectKey = activeProjectKey;
@@ -1056,11 +1099,7 @@ export class ScmStatusSync {
                 this.publishSnapshotToSessions(state, publishSessionIds, snapshot);
             } else {
                 // No observable SCM changes; avoid churn. Still clear a previous error if present.
-                for (const scopedSessionId of scopeSessionIds) {
-                    if (state.getSessionProjectScmSnapshotError(scopedSessionId)) {
-                        state.updateSessionProjectScmSnapshotError(scopedSessionId, null);
-                    }
-                }
+                state.publishSessionProjectScmSnapshots(scopeSessionIds.map(sessionId => ({ sessionId, error: null })));
             }
 
             if (snapshotChanged) this.projectLastSnapshot.set(activeProjectKey, snapshot);

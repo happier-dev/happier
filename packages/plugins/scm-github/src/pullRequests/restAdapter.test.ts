@@ -34,6 +34,35 @@ function jsonResponse(body: unknown, init?: Readonly<{
 }
 
 describe('GitHub REST pull request adapter', () => {
+  it.each(['complete', 'unusable continuation', 'head moved'] as const)('reads changed paths across pages when the inventory is %s', async mode => {
+    const headSha = 'b'.repeat(40);
+    const pull = 'https://api.github.com/repos/happier-dev/happier/pulls/33';
+    let fileReads = 0;
+    const adapter = createGithubRestAdapter({
+      resolveToken: async () => ({ kind: 'available', token: 'fixture' }),
+      fetcher: async url => {
+        const request = new URL(url);
+        if (url === pull) return jsonResponse({ number: 33, title: 'Update tests', state: 'open',
+          html_url: 'https://github.com/happier-dev/happier/pull/33', created_at: '2026-12-29T00:00:00Z', updated_at: '2026-12-29T00:00:00Z',
+          changed_files: 2, base: { sha: 'a'.repeat(40), repo: { id: 77, name: 'happier', owner: { login: 'happier-dev' }, full_name: 'happier-dev/happier' } },
+          head: { sha: mode === 'head moved' && fileReads === 2 ? 'c'.repeat(40) : headSha },
+          user: { id: 99, login: 'fixture', type: 'User' },
+        });
+        expect(request.pathname).toBe('/repos/happier-dev/happier/pulls/33/files');
+        fileReads += 1;
+        const first = request.searchParams.get('page') === '1';
+        const next = new URL(url);
+        next.searchParams.set('page', '2');
+        if (mode === 'unusable continuation') next.pathname = '/repos/someone/else/pulls/33/files';
+        return jsonResponse([{ filename: first ? 'src/current.ts' : 'docs/second.md', status: first ? 'renamed' : 'modified',
+          additions: 1, deletions: 1, changes: 2, ...(first ? { previous_filename: 'src/old.ts' } : {}),
+        }], first ? { headers: { Link: `<${next}>; rel="next"` } } : undefined);
+      },
+    });
+    await expect(adapter.readPullRequestChangedPaths({ provider: githubProvider, number: 33, headSha })).resolves
+      .toEqual(mode === 'complete' ? { complete: true, paths: ['src/current.ts', 'src/old.ts', 'docs/second.md'] } : { complete: false });
+  });
+
   it('finds the exact same-repository draft by head when GitHub ignores a bare branch filter', async () => {
     const provider = { ...githubProvider, nameWithOwner: 'happier-dev/triage-qa-sandbox' };
     const headBranch = 'qa/large-pr-2026-11-20';

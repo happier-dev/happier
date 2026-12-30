@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { clearTerminalConnectPresentation, type TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
+import { clearTerminalConnectPresentation, readTerminalConnectQuestion } from '@/auth/terminal/terminalConnectContinuation';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import type { HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -149,17 +149,18 @@ describe('useScannedAuthUrlProcessor', () => {
         ['a Source setup link', (): string => 'https://app.test/projects/setup?source=source-a&target=srv_home_b'],
         ['a Team join link', (): string => 'https://app.example.test/join/tj_abc123?target=hx1.carrier&targetBinding=bind-1'],
     ] as const)('presents the typed invalid terminal outcome for %s', async (_label, link) => {
-        const presented: TerminalConnectPresentation[] = [];
+        const presented = vi.fn();
         const hook = await renderProcessor({
             allowedUrlKind: 'terminal',
-            onPresentation: presentation => { presented.push(presentation); },
+            onPresentation: presented,
         });
 
         await act(async () => {
             await hook.getCurrent().processAuthUrl(link());
         });
 
-        expect(presented).toEqual([{ kind: 'invalid' }]);
+        expect(presented).toHaveBeenCalledOnce();
+        expect(readTerminalConnectQuestion(null)?.presentation).toEqual({ kind: 'invalid' });
     });
 
     it('recognizes the immutable released V1 invite with guidance and zero enrollment effects', async () => {

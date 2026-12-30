@@ -116,6 +116,7 @@ describe('DeploymentEnvironmentRows Monitoring shortcut', () => {
     expect(routerPush).toHaveBeenCalledWith(
       buildServiceCheckHref({
         automationId: 'auto-healthy',
+        serverId: 'server-1',
         triggerId: 'trig-healthy',
         checkId: 'check-http',
       }),
@@ -164,6 +165,7 @@ describe('DeploymentEnvironmentRows Monitoring shortcut', () => {
     expect(routerPush).toHaveBeenCalledWith(
       buildServiceCheckHref({
         automationId: 'auto-degraded',
+        serverId: 'server-1',
         triggerId: 'trig-degraded',
         checkId: 'check-api',
       }),

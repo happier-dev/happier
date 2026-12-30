@@ -273,7 +273,7 @@ describe('AppPaneScopeHost plugin destinations', () => {
         const request = { destination: { pluginId: 'acme.app', localId: 'overview' } };
         await expect(nestedOpenSurface!(request)).resolves.toEqual({ ok: true });
         // Outside a pane region the opener carries no region to return to.
-        expect(enclosingOpenSurface).toHaveBeenCalledExactlyOnceWith(request, undefined, null);
+        expect(enclosingOpenSurface).toHaveBeenCalledExactlyOnceWith(request, undefined, null, undefined);
     });
 
     it('rejects a phone-sized web pane destination while retaining tablet-web admission', async () => {
@@ -541,6 +541,41 @@ describe('AppPaneScopeHost plugin destinations', () => {
         );
 
         expect(screen.findAllByType(SidebarChooser)).toHaveLength(1);
+    });
+
+    it('mounts the live App sidebar surface while the Project checkout is unavailable', async () => {
+        const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { AppRightSidebarTabSurface } = await import('@/components/appShell/rightSidebar/appRightSidebarTabs');
+        const base = createPlacement({ descriptorId: 'live-app-tab', container: 'rightSidebarTab' });
+        const target = { kind: 'app' } as const;
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId: base.pluginId, destinationId: base.descriptorId, rendererId: 'live-app-tab-renderer',
+            container: 'rightSidebarTab', target,
+        });
+        if (!binding) throw new Error('Expected an App sidebar binding');
+        const machineId = 'live-app-machine';
+        const placement = { ...base, binding, target, hostOrigin: {
+            ...base.hostOrigin!, machineId, executionOrigin: null,
+        } };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        setPaneState({ right: { kind: 'plugin', destination: binding.destination } });
+        const screen = await renderScreen(
+            <AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projectionWith(placement), pluginBrowserProjection: null, phase: 'current',
+                interactionEnabled: true, machineId, serverId: runtime.serverId, platform: 'web',
+                accountLifetime, clientExecutableActivation: { status: 'ready' },
+                reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+            }}>
+                <AppPaneScopeHost scopeId="scope1" main={<div />}
+                    rightSidebarAdapter={{ available: true, render: () => <AppRightSidebarTabSurface placement={placement} /> }}
+                    surfaceScope={{ targetKind: 'project', projectId: 'offline-project', machineId: 'offline-machine',
+                        serverId: runtime.serverId, platform: 'web', projectionPhase: 'unavailable',
+                        pluginUiProjection: null, interactionEnabled: false, accountLifetime }} />
+            </AppShellPluginUiProjectionValueProvider>,
+        );
+        const surface = screen.findByType(ActualSurfaceHost);
+        expect(surface.props).toMatchObject({ placement, machineId, projectionInteractionEnabled: true });
     });
 
     it('keeps a selected plugin destination unresolved when no scope adapter stamps its target', async () => {

@@ -253,26 +253,31 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
         expect(emitWithAckMock.mock.calls.filter(([event]) => event === 'update-metadata')).toEqual([]);
     });
 
-    it('uses the acknowledged viewer projection to clear personal attention', async () => {
+    it.each(['owner', 'viewer'] as const)('clears a %s unread mark on open using the acknowledged frontier', async role => {
         const sessionId = 'viewer-ack';
+        const owned = role === 'owner';
         const viewer = {
             latestFailureSeq: null,
             readState: { state: 'tracking' as const, lastViewedSessionSeq: 0, unreadSince: 1 },
-            relevance: { relevant: true, reasons: ['owned_by_me' as const] },
+            relevance: { relevant: owned, reasons: owned ? ['owned_by_me' as const] : [] },
             attention: { needsAttention: true, reasons: ['unread' as const], primary: 'unread' as const, presentation: 'full' as const },
             follow: { follows: false as const, notificationLevel: null },
-            notification: { level: 'important' as const, source: 'owner' as const },
+            notification: owned ? { level: 'important' as const, source: 'owner' as const } : { level: 'none' as const, source: 'none' as const },
         };
         const acknowledgedViewer = {
             ...viewer,
             readState: { state: 'tracking' as const, lastViewedSessionSeq: 3, unreadSince: null },
             attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' as const },
         };
-        storage.getState().applySessions([{ ...createPlainSession({ sessionId }), viewer }]);
+        storage.getState().applySessions([{ ...createPlainSession({ sessionId }),
+            ...(owned ? {} : { ownerAccountId: 'other-person', access: createSessionAccessFixture('view') }), viewer }]);
         emitReadCursorWithServerScopeMock.mockResolvedValueOnce({ result: 'success', lastViewedSessionSeq: 3, viewer: acknowledgedViewer });
         const { sync } = await import('./sync');
-        await sync.markSessionViewed(activeAddress(sessionId));
+        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBe(true);
         expect(storage.getState().sessions[sessionId]?.viewer).toEqual(acknowledgedViewer);
+        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBe(false);
+        expect(emitWithAckMock.mock.calls.filter(([event]) => event === 'update-read-cursor'))
+            .toEqual([['update-read-cursor', { sid: sessionId, lastViewedSessionSeq: 3 }]]);
     });
 
     it.each(['automatic', 'manual'] as const)('keeps a %s read acknowledgement when an older in-flight list snapshot completes', async (readKind) => {

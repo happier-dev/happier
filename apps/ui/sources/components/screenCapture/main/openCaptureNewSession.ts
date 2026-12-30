@@ -6,6 +6,8 @@ import { prepareCaptureDelivery, readNativeCaptureDelivery, resolveCaptureDelive
 import type { DesktopWindowActionResult } from '@/utils/platform/desktopWindowActionBridge';
 import { showDesktopMainWindow } from '@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge';
 
+import { t } from '@/text';
+
 const requestSchema = z.strictObject({ captureRef: z.string().check(z.trim(), z.minLength(1)), note: z.optional(z.string()) });
 type Outcome = Pick<DesktopWindowActionResult, 'ok' | 'result' | 'details' | 'errorCode' | 'error'>;
 
@@ -27,15 +29,20 @@ export async function openCaptureNewSession(input: unknown): Promise<Outcome> {
                 ...(parsed.data.note === undefined ? {} : { note: parsed.data.note }),
                 ...(prepared.windowText ? { windowText: prepared.windowText } : {}) } });
         if (result.kind !== 'opened') return { ok: false, result, errorCode: result.reason, error: result.reason };
+        const { attachmentSaveFailure, ...opened } = result;
+        const delivered = { ...opened, captureRef: parsed.data.captureRef };
+        const details = { captureStaged: true, delivered };
+        let deliveryFailure = attachmentSaveFailure
+            ? { ...attachmentSaveFailure, error: t('screenCapture.pill.notAdded') }
+            : undefined;
         try {
             await showDesktopMainWindow();
-            await settleNativeCapture(parsed.data.captureRef);
-        }
-        catch (error) {
+            if (!deliveryFailure) await settleNativeCapture(parsed.data.captureRef);
+        } catch (error) {
             const errorCode = error instanceof NativeCaptureError ? error.code : 'operation_unavailable';
-            return { ok: false, errorCode, error: errorCode, details: { captureStaged: true, delivered: result } };
+            deliveryFailure ??= { errorCode, error: errorCode };
         }
-        return { ok: true, result };
+        return deliveryFailure ? { ok: false, ...deliveryFailure, details } : { ok: true, result: delivered };
     } catch (error) {
         if (error instanceof NativeCaptureError) return { ok: false, errorCode: error.code, error: error.code };
         throw error;

@@ -507,11 +507,14 @@ describe('refreshQualifiedConnectedAccount', () => {
       expect(fetch).toHaveBeenCalledOnce();
     });
 
-    it('ends with an error once the time of the lock is over', async () => {
+    it('finishes the same rotation on the next attempt after the initial delivery window ends', async () => {
       const { harness, start } = await renew(2_500);
       harness.mutateCredential.mockRejectedValue(homeDown());
       await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown', cause: { status: 503 } });
       expect(harness.mutateCredential.mock.calls.length).toBeGreaterThan(1);
+      harness.mutateCredential.mockClear().mockResolvedValue(saved);
+      await expect(start()).resolves.toMatchObject({ status: 'refreshed', credentialRevision: nextCredentialRevision });
+      expect(savedTokens(harness)).toEqual([renewedToken]);
       expect(fetch).toHaveBeenCalledOnce();
     });
 

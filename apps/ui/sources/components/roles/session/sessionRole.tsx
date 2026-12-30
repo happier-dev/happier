@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { readSessionRoleIdV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWritesPolicyV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolvedRoleToArtifact, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
@@ -123,6 +123,8 @@ export async function settleSessionRoleWrite(result: SessionRoleWriteResult): Pr
 export function useSessionRoleSelection(sessionId: string, roleId: string | null, serverId?: string | null, refreshOnMount = true): Readonly<{
     sessionRoles: ReturnType<typeof readSessionRolesV1>;
     selection: ResolvedRoleV1 | null;
+    handsOff: boolean;
+    sessionRestrictsWrites: boolean;
 }> {
     const snapshot = useSessionSelector(sessionId, serverId, (session) => {
         const work = session ? readSessionOwnerMetadataView(session)?.work : null;
@@ -140,33 +142,32 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
         });
         return resolved.ok ? resolved.selection : null;
     }, [entry, roleId, sessionRoles]);
-    return { sessionRoles, selection };
+    const sessionRestrictsWrites = useSessionSelector(sessionId, serverId, session => {
+        const workspaceWrites = session ? readSessionOwnerMetadataView(session)?.workspaceWrites : undefined;
+        return readSessionWorkspaceWritesPolicyV1({ workspaceWrites }) === 'deny';
+    });
+    return { sessionRoles, selection, sessionRestrictsWrites, handsOff: sessionRestrictsWrites || selection?.workspaceWrites === 'deny' };
 }
 
 /**
- * Hands-off for the session's own role, in the Role popover. The value is the one resolver's answer
- * (Settings → session); switching writes the session override. A user may relax an agent-set deny;
- * an agent that tries is refused by the Action host (`workspace_write_escalation_denied`).
+ * Hands-off for the selected Role. The Switch edits the Role override when the Session permits it.
  */
 export function SessionHandsOffRow(props: Readonly<{ sessionId: string; serverId?: string | null; roleId: string }>) {
-    const { sessionRoles, selection } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
+    const { selection, handsOff, sessionRestrictsWrites } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
     if (!selection) return null;
-    const handsOff = selection.workspaceWrites === 'deny';
     return (
         <Item
             testID="session-role.handsOff"
             title={t('roles.session.handsOffTitle')}
-            subtitle={t('roles.session.handsOffDescription')}
+            subtitle={t(sessionRestrictsWrites ? 'roles.session.handsOffSessionRestriction' : 'roles.session.handsOffDescription')}
             density="compact"
             showChevron={false}
             rightElement={(
                 <Switch
                     value={handsOff}
+                    disabled={sessionRestrictsWrites}
                     onValueChange={(on) => {
-                        const existing = sessionRoles?.overrides[props.roleId];
-                        const { instructionsOverride: _instructions, ...fields } = existing ?? { roleId: props.roleId };
                         void roleActions.setSessionOverride(props.sessionId, {
-                            ...fields,
                             roleId: props.roleId,
                             workspaceWrites: on ? 'deny' : 'allow',
                         }, { serverId: props.serverId }).then(settleSessionRoleWrite);
@@ -289,7 +290,7 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
 }>) {
     const { sessionId } = props;
     const roleId = useSessionRoleId(sessionId, props.serverId);
-    const { selection } = useSessionRoleSelection(sessionId, roleId, props.serverId);
+    const { selection, handsOff } = useSessionRoleSelection(sessionId, roleId, props.serverId);
     const anchorRef = React.useRef<View>(null);
     const [popoverOpen, setPopoverOpen] = React.useState(false);
     const openPopover = React.useCallback(() => setPopoverOpen(true), []);
@@ -299,7 +300,7 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
     const roleName = selection ? roleDisplayName(selection) : roleId;
     const value = roleName === null
         ? t('sessionWork.role.none')
-        : selection?.workspaceWrites === 'deny'
+        : handsOff
             ? joinHappierFacts(roleName, t('sessionWork.role.handsOff'))
             : roleName;
 

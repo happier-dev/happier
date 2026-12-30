@@ -9,6 +9,7 @@ it('admits a source-owned native completion without a separate Event trigger', (
   const { sourceInstanceId: _source, ...unbound } = occurrence;
   expect(AutomationEventAdmitInputV1Schema.safeParse(unbound).success).toBe(false);
 });
+import { connectedAccountActionFormSelectionV1JsonSchema } from '../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountRefJsonSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
@@ -432,6 +433,22 @@ describe('Automation event V1 contracts', () => {
       source,
     })).toMatchObject({ source: { connectedAccountPurposeBindings: source.connectedAccountPurposeBindings } });
 
+    const retainedDeclaration = (teamSharesOnly: boolean) => ({
+      v: 1,
+      eligible: true,
+      source: {
+        ...source,
+        sourceConfigSchema: {
+          ...source.sourceConfigSchema,
+          properties: { credentialRef: connectedAccountActionFormSelectionV1JsonSchema(
+            teamSharesOnly ? { teamSharesOnly: true } : undefined,
+          ) },
+        },
+      },
+    });
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse(retainedDeclaration(true)).success).toBe(true);
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse(retainedDeclaration(false)).success).toBe(false);
+
     expect(PluginEventAutomationDeclarationV1Schema.safeParse({
       v: 1,
       eligible: true,
@@ -539,6 +556,26 @@ describe('Automation event V1 contracts', () => {
     })).toBe(false);
     expect(AutomationEventFilterV1Schema.safeParse({ v: 1, all: [] }).success)
       .toBe(false);
+  });
+
+  it('round-trips an exact Folder Watch filename filter and selects only that spelling', () => {
+    const decomposed = 'cafe\u0301.pdf';
+    const composed = 'caf\u00e9.pdf';
+    const stored = JSON.stringify({
+      v: 1,
+      sourceInstanceId: 'folder:inbox',
+      sourceConfig: { v: 1, machineId: 'machine-1', directoryPath: '/work/inbox' },
+      displayLabel: 'Inbox',
+      filter: { v: 1, all: [{ op: 'eq', field: '/relativePath', value: decomposed }] },
+      maximumObservationAgeMs: null,
+    });
+    const definition = AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(JSON.parse(stored));
+    expect(definition.filter?.all).toEqual([{ op: 'eq', field: '/relativePath', value: decomposed }]);
+    const arrivals = [composed, decomposed].map(relativePath => ({
+      relativePath, sizeBytes: 42, arrivedAt: 10, sourceInstanceId: definition.sourceInstanceId,
+    }));
+    expect(arrivals.filter(payload => evaluateAutomationEventFilterV1(definition.filter, payload)))
+      .toEqual([arrivals[1]]);
   });
 
   it('admits declared array membership with the item schema and matches exact members', () => {

@@ -7,6 +7,22 @@ export type LocaleBundle = Readonly<{
     plugins: Readonly<Record<string, string | undefined>>;
 }>;
 
+export function getHostTranslationValue(root: LocaleBundle['host'], key: string): unknown {
+    if (key.length === 0) return undefined;
+    let current: unknown = root;
+    let start = 0;
+    while (true) {
+        const dot = key.indexOf('.', start);
+        const end = dot === -1 ? key.length : dot;
+        if (end === start || !current || typeof current !== 'object') return undefined;
+        const segment = start === 0 && end === key.length ? key : key.slice(start, end);
+        if (!Object.hasOwn(current, segment)) return undefined;
+        current = (current as Record<string, unknown>)[segment];
+        if (dot === -1) return current;
+        start = dot + 1;
+    }
+}
+
 // Platform adapters supply bytes; this owner retains locale choice, caching and retries.
 // English stays synchronous without evaluating its translation graph before first copy lookup.
 const bundles = new Map<SupportedLanguage, LocaleBundle>();

@@ -494,9 +494,10 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         const onUpdate: AutocompleteSuggestionUpdate | undefined = publish === undefined ? undefined
             : (rows, status) => publish([...local, ...rows], status);
         if (sessionId !== null) {
-            const suggestions = await resolveSessionComposerSuggestions(sessionId, query, {
+            const suggestions = await resolveSessionComposerSuggestions(voiceSessionAddress ?? sessionId, query, {
                 kinds: SESSION_AUTHORING_SUGGESTION_KINDS,
                 signal,
+                accountLifetime,
                 composerReferenceHost: referenceHost,
                 ...(onUpdate === undefined ? {} : { onUpdate }),
             });
@@ -505,6 +506,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         const suggestions = await getSuggestions(null, query, {
             ...(onUpdate === undefined ? {} : { onUpdate }),
             kinds: NEW_SESSION_COMPOSER_SUGGESTION_KINDS,
+            expressionAttachments: false,
             serverId,
             workspace: resolveNewSessionFileSuggestionScope({
                 targetServerId: serverId,
@@ -518,12 +520,14 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         return [...local, ...suggestions];
     }, [
         props.additionalSuggestions,
+        accountLifetime,
         machineFileScope?.directory,
         machineFileScope?.machineHomeDir,
         machineFileScope?.machineId,
         referenceHost,
         serverId,
         sessionId,
+        voiceSessionAddress,
     ]);
 
     const current = documentOwner.read().document;

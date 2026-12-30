@@ -258,7 +258,6 @@ export function ServiceOccurrenceLogs(props: Readonly<{
   }
 
   const truncated = projection?.kind === 'index' && projection.truncated;
-  const readAt = first.kind === 'read' ? first.readAt : null;
   return (
     <View ref={root} style={styles.logs} testID="machine-service-logs">
       <NativeLogToolbar
@@ -286,14 +285,14 @@ export function ServiceOccurrenceLogs(props: Readonly<{
       ) : logs.stale ? (
         <SurfaceFreshnessLine
           testID="machine-service-logs-stale"
-          asOf={readAt}
+          asOf={logs.readAt}
           tone="warning"
-          reason={resolveActionExecutionErrorMessage(logs.followed?.error, t('machineDetailPage.security.staleFailed'), { safeToRetry: true })}
+          reason={resolveActionExecutionErrorMessage(logs.refreshError, t('machineDetailPage.security.staleFailed'), { safeToRetry: true })}
           busy={
-            logs.followed?.pending !== undefined &&
-            logs.followed.pending !== 'idle'
+            first.kind === 'reading' ||
+            logs.followed?.pending !== undefined && logs.followed.pending !== 'idle'
           }
-          action={describeActionExecutionPrerequisite(logs.followed?.error?.code) ? undefined : {
+          action={describeActionExecutionPrerequisite(logs.refreshError?.code) ? undefined : {
             label: t('common.retry'),
             onPress: () => {
               void (logs.followed?.subscription === 'ended' || logs.followUnavailable !== null
@@ -397,11 +396,13 @@ function NativeLogScroller(
   const setAtLatest = props.navigation?.setAtLatest;
   const following = props.navigation ? props.navigation.following : true;
   const followingRef = React.useRef(following);
+  const initialScrollAtEnd = React.useRef(following).current;
+  const previousOffset = React.useRef<number | null>(null);
+  const wasFollowing = React.useRef(following);
+  const maintainScrollAtEnd = React.useCallback(() => followingRef.current, []);
   followingRef.current = following;
   const linesRef = React.useRef(lines);
   linesRef.current = lines;
-  // A following log opens on its newest line, so the list's first scroll report already reads "at latest".
-  const initialScrollIndex = React.useRef(following && lines.length > 0 ? lines.length - 1 : undefined).current;
   const tolerance = theme.space.s8;
   const renderItem = React.useCallback(({ item }: { item: ForgeCiLogLineV1 }) => (
     <NativeLogLine line={item} digits={digits} ranges={getLineRanges(item.id)} revealed={revealedLine === item.number} />
@@ -411,14 +412,19 @@ function NativeLogScroller(
     contentOffset: Readonly<{ y: number }>; layoutMeasurement: Readonly<{ height: number }>; contentSize: Readonly<{ height: number }>;
   }> }>) => {
     const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
-    setAtLatest?.(contentOffset.y + layoutMeasurement.height >= contentSize.height - tolerance);
+    const previous = previousOffset.current;
+    previousOffset.current = contentOffset.y;
+    if (contentOffset.y + layoutMeasurement.height >= contentSize.height - tolerance) {
+      setAtLatest?.(true);
+    } else if (previous === null || contentOffset.y < previous) {
+      // A late scroll report at the same offset after rows grow does not release the tail.
+      followingRef.current = false;
+      setAtLatest?.(false);
+    }
   }, [setAtLatest, tolerance]);
-  const onContentSizeChange = React.useCallback(() => {
-    if (followingRef.current) list.current?.scrollToEnd?.({ animated: false });
-  }, []);
-  // Back to following (Jump to latest, Follow) brings the newest line into view.
   React.useEffect(() => {
-    if (following) list.current?.scrollToEnd?.({ animated: false });
+    if (following && !wasFollowing.current) list.current?.scrollToEnd?.({ animated: false });
+    wasFollowing.current = following;
   }, [following]);
   const openAtCause = props.openAtCause === true && !following;
   React.useEffect(() => {
@@ -428,7 +434,7 @@ function NativeLogScroller(
     if (index > 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
   }, [openAtCause]);
   React.useEffect(() => {
-    if (revealedLine === null) return;
+    if (revealedLine === null || (followingRef.current && revealedLine === linesRef.current.at(-1)?.number)) return;
     const index = linesRef.current.findIndex((line) => line.number === revealedLine);
     if (index >= 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
   }, [revealedLine]);
@@ -442,11 +448,11 @@ function NativeLogScroller(
         renderItem={renderItem}
         style={styles.block}
         contentContainerStyle={styles.blockContent}
-        initialScrollIndex={initialScrollIndex}
-        maintainVisibleContentPosition
+        initialScrollAtEnd={initialScrollAtEnd}
+        maintainScrollAtEnd={following ? maintainScrollAtEnd : undefined}
+        maintainVisibleContentPosition={!following}
         scrollEventThrottle={16}
-        onScroll={onScroll}
-        onContentSizeChange={onContentSizeChange}
+        onScroll={setAtLatest ? onScroll : undefined}
       />
     </CorePluginUiPresentationScope>
   );

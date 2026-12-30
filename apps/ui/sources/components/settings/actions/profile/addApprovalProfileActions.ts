@@ -1,5 +1,5 @@
 import { addApprovalProfileActionsV1, resetApprovalProfileActionV1, setApprovalProfileActionPolicyV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
-import { isBuiltInReadOnlyProfileActionAllowedV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isBuiltInReadOnlyProfileActionAllowedV1, resolveProfiledActionsSettingsV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionSettingsActionId, ActionsSettingsV1, ActionSurfaceKey } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveCredentialActionChoiceV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -91,8 +91,8 @@ export function applyApprovalProfileSelection(params: Readonly<{
     profile: ApprovalProfileV1;
     account: ActionsSettingsV1;
     selection: ActionPickerSelection;
-    /** The Action as Settings lists it, read against the Account: it says which callers the Action has. */
-    entryOf: (actionId: ActionSettingsActionId) => ActionSettingsEntry | null;
+    entryOf: (actionId: ActionSettingsActionId, settings: ActionsSettingsV1) => ActionSettingsEntry | null;
+    scmRemoteConfirmPolicy?: unknown;
 }>): ApprovalProfileV1 {
     const { account, selection } = params;
     const selected = new Set(selection.ids);
@@ -102,9 +102,14 @@ export function applyApprovalProfileSelection(params: Readonly<{
     }
     const added = selection.ids.filter((id) => !approvalProfileSetsAction(params.profile, id)) as ActionSettingsActionId[];
     if (added.length > 0) next = addApprovalProfileActionsV1(account, next, added);
+    const settings = resolveProfiledActionsSettingsV1(account, next.id, {
+        boundProfile: { profile: next, resolution: { status: 'available', requestedId: next.id } },
+    }).settings;
     for (const [id, mode] of Object.entries(selection.modes ?? {})) {
-        const entry = selected.has(id) ? params.entryOf(id as ActionSettingsActionId) : null;
-        const choice = entry && resolveApprovalProfileActionChoice({ entry, settings: account, account, profile: next });
+        const entry = selected.has(id) ? params.entryOf(id as ActionSettingsActionId, settings) : null;
+        const choice = entry && resolveApprovalProfileActionChoice({
+            entry, settings, account, profile: next, scmRemoteConfirmPolicy: params.scmRemoteConfirmPolicy,
+        });
         if (choice) next = setApprovalProfileActionChoice({ account, profile: next, actionId: entry.actionId, choice, mode });
     }
     return next;

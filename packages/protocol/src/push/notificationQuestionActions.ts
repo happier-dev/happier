@@ -5,7 +5,18 @@ import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAn
 import { PUSH_NOTIFICATION_ACTION_IDS, PUSH_NOTIFICATION_CATEGORY_IDS } from './pushNotificationActions.js';
 
 // Android supports at most three native notification actions.
-export const NOTIFICATION_QUESTION_MAX_CHOICES = 3;
+export const NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS = [
+  PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices1V1,
+  PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices2V1,
+  PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1,
+] as const;
+export const NOTIFICATION_QUESTION_MAX_CHOICES = NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS.length;
+
+export function isNotificationQuestionCategory(category: unknown): boolean {
+  return category === PUSH_NOTIFICATION_CATEGORY_IDS.questionTextV1
+    || NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS.some(id => id === category);
+}
+
 export const NotificationQuestionAnswerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('choices'),
@@ -26,11 +37,10 @@ export function projectNotificationQuestion(
 ): Readonly<{ descriptor: NotificationQuestionAnswerV1; body: string; categoryId: string }> | null {
   if (summary.kind !== 'user_action' || summary.questions.length !== 1) return null;
   const question = summary.questions[0]!;
-  if (question.selection === 'multiple') return null;
+  if (question.isSecret || question.selection === 'multiple') return null;
   if (question.selection === 'single' && question.choices.length > 0
     && question.choices.length <= NOTIFICATION_QUESTION_MAX_CHOICES) {
-    const categoryId = [PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices1V1,
-      PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices2V1, PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1][question.choices.length - 1]!;
+    const categoryId = NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS[question.choices.length - 1]!;
     return {
       descriptor: { kind: 'choices', questionKey: question.answerKey, values: question.choices.map(choice => choice.value) },
       body: [question.question, ...question.choices.map((choice, index) => {

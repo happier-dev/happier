@@ -65,18 +65,27 @@ function createSpecimenMedia(): RecordingMediaAccess {
             play: () => set(true),
             pause: () => set(false),
             readTime,
+            setRate: () => {},
             subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         },
     };
     return {
-        renderPlayer: (onControls) => <SpecimenPlayer controls={controls} onControls={onControls} />,
+        renderPlayer: (onControls, initialTimeSeconds) => <SpecimenPlayer controls={controls} onControls={onControls} initialTimeSeconds={initialTimeSeconds} />,
         withFrames: (operation) => operation(controls),
     };
 }
 
-function SpecimenPlayer(props: Readonly<{ controls: MediaPlayerVideoControls; onControls: (controls: MediaPlayerVideoControls | null) => void }>) {
-    const { controls, onControls } = props;
-    React.useEffect(() => { onControls(controls); return () => onControls(null); }, [controls, onControls]);
+function SpecimenPlayer(props: Readonly<{
+    controls: MediaPlayerVideoControls;
+    onControls: (controls: MediaPlayerVideoControls | null) => void;
+    initialTimeSeconds: number;
+}>) {
+    const { controls, onControls, initialTimeSeconds } = props;
+    React.useEffect(() => {
+        controls.seekTo(initialTimeSeconds);
+        onControls(controls);
+        return () => onControls(null);
+    }, [controls, initialTimeSeconds, onControls]);
     return <Image source={{ uri: CHECKOUT_FULL.uri }} style={StyleSheet.absoluteFill} resizeMode="stretch" />;
 }
 
@@ -114,7 +123,7 @@ function useRealMedia(enabled: boolean): RecordingMediaAccess | null {
     const [uri, setUri] = React.useState<string | null>(null);
     React.useEffect(() => { if (enabled) void recordRealClip().then(setUri); }, [enabled]);
     return React.useMemo(() => uri ? {
-        renderPlayer: (onControls) => <HeldVideoPlayer uri={uri} title="Clip" isActive chrome="none" onError={() => {}} onVideoControls={onControls} />,
+        renderPlayer: (onControls, initialTimeSeconds) => <HeldVideoPlayer uri={uri} title="Clip" isActive chrome="none" initialTimeSeconds={initialTimeSeconds} onError={() => {}} onVideoControls={onControls} />,
         withFrames: (operation, signal) => withVideoFrameSource(uri, operation, signal),
     } : null, [uri]);
 }

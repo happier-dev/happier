@@ -98,6 +98,24 @@ describe('workflow run role controls', () => {
         if (!accepted.ok) throw new Error('invalid_role_fixture');
         const leaf = { sourceKey: '$root', blockId: 'analyze', kind: 'step' as const, authoredWorkspace: { kind: 'inherit' as const },
             executionTarget: { kind: 'session' as const }, role: accepted.selection };
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { useRoleEngineCatalog } = await import('@/components/roles/catalog/useRoleEnginePresentation');
+        const target = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
+        const key = resolveBackendTargetKeyV2(target);
+        function AcceptedAndAvailable() {
+            const { entries } = useRoleEngineCatalog();
+            return <>{entries.some(entry => entry.backendTargetKey === key) ? 'Available to launch' : null}
+                <WorkflowAcceptedRunRoles leaves={[{ ...leaf, selection: { agentTarget: target } }]} /></>;
+        }
+        const { settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        await settleInitialHomeReadsForTest();
+        storage.getState().applySettingsLocal({ backendEnabledByTargetKey: {
+            ...storage.getState().settings.backendEnabledByTargetKey, [key]: false,
+        } });
+        const disabled = await renderScreen(<AcceptedAndAvailable />);
+        expect(disabled.getTextContent()).not.toContain('Available to launch');
+        expect(disabled.getTextContent()).toContain('Codex');
+        await disabled.unmount();
         const ran = await renderScreen(<WorkflowAcceptedRunRoles leaves={[{ ...leaf,
             selection: { agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } } }]} />);
         expect(ran.getTextContent()).toContain('Codex');

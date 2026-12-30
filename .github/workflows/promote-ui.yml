@@ -367,6 +367,7 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           path: candidate
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -446,6 +447,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.apply_bump.outputs.release_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -469,7 +471,7 @@ jobs:
           pnpm --dir apps/ui run test:integration
       - name: Generate release notes manifest
         if: ${{ !inputs.use_prepared }}
-        run: pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
+        run: pnpm --dir apps/ui exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
       - name: Build release notes assets
         if: ${{ !inputs.use_prepared }}
         run: node scripts/pipeline/release/release-notes/build-release-notes-assets.mjs --out-dir "$RUNNER_TEMP/release-notes-assets"

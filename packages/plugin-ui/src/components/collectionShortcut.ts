@@ -34,7 +34,20 @@ function isPresented(node: HTMLElement): boolean {
   return true;
 }
 
-/** Prefer the closest visible list in the focused region, breaking ties by latest mount. */
+/** The closest visible list the shortcut may reach, breaking ties by latest mount. */
+function closestEntry(key: string, from: Node, reaches: (node: HTMLElement) => boolean): Entry | null {
+  let best: Readonly<{ entry: Entry; depth: number }> | null = null;
+  for (const entry of entries) {
+    if (entry.key !== key) continue;
+    const node = entry.node();
+    if (!(node instanceof HTMLElement) || !isPresented(node) || !reaches(node)) continue;
+    const depth = sharedDepth(node, from);
+    if (best === null || depth >= best.depth) best = { entry, depth };
+  }
+  return best?.entry ?? null;
+}
+
+/** The focused region's own list answers; without one the main page's does, unless a dialog holds the focus. */
 function onCollectionKey(event: KeyboardEvent): void {
   const key = event.key.toUpperCase();
   if ((key !== FILTER_MENU_KEY && key !== SEARCH_FOCUS_KEY) || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
@@ -42,16 +55,10 @@ function onCollectionKey(event: KeyboardEvent): void {
   if (isHappierTextEntryTarget(target)) return;
   const from = target instanceof Node ? target : document.body;
   const region = focusRegion(from);
-  let best: Readonly<{ entry: Entry; depth: number }> | null = null;
-  for (const entry of entries) {
-    if (entry.key !== key) continue;
-    const node = entry.node();
-    if (!(node instanceof HTMLElement) || !isPresented(node)) continue;
-    if (region !== null && !region.contains(node)) continue;
-    const depth = sharedDepth(node, from);
-    if (best === null || depth >= best.depth) best = { entry, depth };
-  }
-  if (best?.entry.run()) event.preventDefault();
+  const entry = closestEntry(key, from, (node) => region === null || region.contains(node))
+    ?? (region?.closest('[role="dialog"],dialog') === null
+      ? closestEntry(key, from, (node) => node.closest('[role="main"],main') !== null) : null);
+  if (entry?.run()) event.preventDefault();
 }
 
 export function useCollectionShortcut(key: CollectionKey, enabled: boolean, node: () => unknown, run: () => boolean): void {

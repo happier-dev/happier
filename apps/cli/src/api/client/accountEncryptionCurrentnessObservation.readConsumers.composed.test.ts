@@ -14,7 +14,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
-import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, readLastAcceptedAccountEncryptionMode } from './accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -35,11 +35,12 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
  * P03 R3: read-only consumers borrow the held Account encryption observation.
  * HTTP is the only boundary; the real observation, socket channel and readers run.
  */
-async function heldObservationFixture() {
+async function heldObservationFixture(opaqueToken = false) {
     const channel = await createRequesterCurrentnessSocketHarness();
     const secret = new Uint8Array(32).fill(9);
     const accountId = 'r3-read-consumer-account';
-    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const token = opaqueToken ? 'opaque-observation-token'
+        : `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
     let currentness: AccountEncryptionCurrentnessResponse = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
@@ -128,6 +129,28 @@ it('peeks the held Account encryption mode for its exact bearer without making a
     await fixture.close();
     close = null;
     expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+});
+
+it.each([false, true])('keeps the accepted mode for offline birth until Home withdraws it (opaque bearer: %s)', async opaqueToken => {
+    const fixture = await heldObservationFixture(opaqueToken);
+    close = fixture.close;
+    const scope = { token: fixture.credentials.token, serverBaseUrl: fixture.base };
+    const before = fixture.modeReads();
+
+    await fixture.channel.disconnect();
+    expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, accountId: null })).toBe('e2ee');
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, accountId: 'another-account' })).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBe('e2ee');
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, token: `${scope.token}-different-credential` })).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, serverBaseUrl: 'https://other-home.invalid' })).toBeNull();
+    expect(fixture.modeReads()).toEqual(before);
+
+    await fixture.channel.reconnect();
+    await fixture.channel.push(fixture.accountId, null);
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBeNull();
+    await fixture.channel.disconnect();
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBeNull();
 });
 
 it('reconciles an installed encryption witness subscriber after reconnect without a Session read or push', async () => {

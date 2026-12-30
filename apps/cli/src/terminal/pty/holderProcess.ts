@@ -1,4 +1,3 @@
-import { constants } from 'node:os';
 import type { Readable } from 'node:stream';
 
 import {
@@ -10,6 +9,7 @@ import {
 import { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 import { terminateProcessTree, waitForGracefulRootExitBeforeTreeStop } from '@/processes/terminate/terminateProcessTree';
 import { createUtf8StreamDecoder } from './decode';
+import { readPtyExitSignalNumber } from './exitSignalName';
 import type { PtyExitEvent, PtyProcess } from './provider';
 
 /** One holder-carried terminal (a workspace stream or the held Agent) as a `PtyProcess`. */
@@ -66,7 +66,7 @@ function holderTerminalProcess(terminal: Readonly<{
 }
 
 function exitEvent(code: number | null, signal: NodeJS.Signals | null): PtyExitEvent {
-  return { exitCode: code, ...(signal ? { signal: constants.signals[signal] } : {}) };
+  return { exitCode: code, ...(signal ? { signal: readPtyExitSignalNumber(signal) } : {}) };
 }
 
 /** Adapts the holder's existing PTY stream; target pids never enter host process tracking. */

@@ -4,6 +4,7 @@ import { buildDetailsWorkspaceStateView } from '../details/workspace/detailsWork
 import { SessionTerminalWorkspaceV1Schema } from '@happier-dev/protocol/terminal';
 import { EMPTY_TERMINAL_WORKSPACE, readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { createProjectCommitDetailsTab } from '@/components/projects/detail/projectDetailsTabBuilders';
 import { qualifyPaneScopeId } from '../paneScopeIdentity';
 import { createBotTemplateEditorDetailsTab } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { normalizePersistedPaneScopes, serializePersistedPaneScope } from './paneScopePersistence';
@@ -912,6 +913,27 @@ describe('appPaneReduce', () => {
 
         state = appPaneReduce(state, { type: 'setMaximizedDetailsGroup', scopeId: 'session:1', groupId: 'group:2' });
         expect(state.scopes['session:1'].mainHidden).toBe(true);
+    });
+
+    it('reveals a reopened commit across split groups and keeps its own group maximized on reopen', () => {
+        let state = createAppPaneState({ maxScopesInMemory: 3 });
+        const scopeId = 'project:repo';
+        const commit = createProjectCommitDetailsTab('0123456789abcdef')!;
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: commit, openAs: 'preview' });
+        state = appPaneReduce(state, { type: 'splitDetailsGroup', scopeId, axis: 'vertical' });
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: createFileTab('sibling.txt'), openAs: 'pinned' });
+        state = appPaneReduce(state, { type: 'setMaximizedDetailsGroup', scopeId, groupId: 'group:2' });
+
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: commit, openAs: 'preview' });
+        const reopened = buildDetailsWorkspaceStateView(state.scopes[scopeId].details);
+        expect(reopened).toMatchObject({ maximizedGroupId: null, focusedGroupId: 'group:1', activeTabKey: commit.key });
+        expect(reopened.groups.flatMap(group => group.tabKeys).filter(key => key === commit.key)).toEqual([commit.key]);
+
+        state = appPaneReduce(state, { type: 'setMaximizedDetailsGroup', scopeId, groupId: 'group:1' });
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, tab: commit, openAs: 'pinned' });
+        expect(buildDetailsWorkspaceStateView(state.scopes[scopeId].details)).toMatchObject({
+            maximizedGroupId: 'group:1', activeTabKey: commit.key, tabs: [{ ...commit, isPinned: true, isPreview: false }],
+        });
     });
 
     it('retains the main hide preference when navigation activates a different scope', () => {

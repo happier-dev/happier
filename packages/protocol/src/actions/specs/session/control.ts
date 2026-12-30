@@ -205,6 +205,10 @@ function createSessionLifetimeControlActionSpecs() {
       ],
     },
     outputSchema: SessionTerminalComposerClearResultV1Schema,
+    outputFailures: [
+      { discriminant: 'ok', value: false, codeField: 'errorCode' },
+      { discriminant: 'ok', value: false, codeField: 'status' },
+    ],
     inputSchema: SessionTerminalComposerClearRequestV1Schema,
     projectSessionConfirmation: (input, { sessionId }) => {
       const parsed = SessionTerminalComposerClearRequestV1Schema.safeParse(input);

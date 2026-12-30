@@ -93,7 +93,7 @@ function redactQuotaErrorDetails(data: Record<string, unknown>, fields: NonNulla
     for (const error of errors) {
         if (!isRecord(error)) continue;
         const typeFields = typeof error.type === 'string' && Object.hasOwn(fields, error.type) ? fields[error.type] : undefined;
-        const code = typeof error.code === 'number' ? String(error.code) : '';
+        const code = typeof error.code === 'number' || typeof error.code === 'string' ? String(error.code) : '';
         const errorFields = typeFields ?? (Object.hasOwn(fields, code) ? fields[code] : undefined);
         for (const path of errorFields ?? []) {
             if (Object.hasOwn(error, path)) {

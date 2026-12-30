@@ -51,6 +51,7 @@ export type DeploymentDispositionSheetInput = Readonly<{
     | Readonly<{ kind: 'environment' }>
     | Readonly<{ kind: 'target'; targetLinkId: string }>;
   recovery?: Readonly<{ controller: DeploymentReadControllerV1; environmentId: string;
+    environment?: Parameters<typeof useDeploymentCancellation>[0]['environment'];
     cancel: ReturnType<typeof createDeploymentActions>['cancel'] | null; review: DeploymentReviewHandle;
     onOpenReceipt: (deploymentId: string) => void; onHistory: () => void }>;
   name: string;
@@ -158,7 +159,7 @@ function DeploymentDispositionSheet(
   const blockedReceipt = useReceiptRead(props.recovery?.controller ?? null,
     props.recovery?.environmentId ?? null, blockedId, PRESENTED);
   const blockedValue = blockedReceipt.snapshot.value;
-  const cancellation = useDeploymentCancellation({ receipt: blockedId ? blockedValue : null,
+  const cancellation = useDeploymentCancellation({ receipt: blockedId ? blockedValue : null, environment: props.recovery?.environment,
     cancel: props.recovery?.cancel ?? null, review: props.recovery?.review ?? NO_REVIEW,
     onOpenReceipt: props.recovery?.onOpenReceipt ?? (() => {}) });
   const machine = keepNamesWhole(props.provider ?? props.machine ?? t('projects.deployments.aMachine'));
@@ -224,8 +225,11 @@ function DeploymentDispositionSheet(
           t('projects.deployments.factSecretsValue'),
           t('projects.deployments.factCostsValue', { machine }),
         ].join('\n\n'));
-      } else if (outcome.kind === 'deleted' && resource) {
-        await Modal.alertAsync(t('projects.deployments.platformLink.environmentRemoved', { name: props.name }));
+      } else if (outcome.kind === 'deleted' && resourceName && platform) {
+        const consequence = outcome.detached
+          ? t('projects.deployments.platformLink.resourceUnlinked', { resource: resourceName, platform })
+          : choice === 'remove' ? t('projects.deployments.platformLink.resourceAbsent', { resource: resourceName, platform }) : undefined;
+        await Modal.alertAsync(t('projects.deployments.platformLink.environmentRemoved', { name: props.name }), consequence);
       } else if (choice === 'remove' && outcome.kind === 'deleted') {
         // The Environment and its receipts leave with it, so what went is said once here, before its page closes.
         const stopped = props.running && services?.length ? services.join(', ') : null;
@@ -396,8 +400,11 @@ function DeploymentDispositionSheet(
     id: 'remove' as const,
     icon: 'trash' as const,
     // The sheet's title and button already name it; the tile says the choice (R14-D9).
-    title: t('common.delete'),
-    subtitle: t('projects.deployments.deleteIdleBody', { name: props.name }),
+    // Unlinking a place keeps the Environment in its list; only deleting takes it away.
+    title: target ? t('projects.deployments.unlinkConfirm', { machine: resourceName ?? machine }) : t('common.delete'),
+    subtitle: target ? joinHappierFacts(t('projects.deployments.factStops'),
+      t('projects.deployments.factStopsTargetValue', { name: props.name, machine }))
+      : t('projects.deployments.deleteIdleBody', { name: props.name }),
   }] : [];
   return (
     <ListPresentationProvider value="page" pageInsets="contained">

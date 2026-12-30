@@ -155,7 +155,7 @@ async function preferredBrowserRoute() {
 }
 
 beforeEach(async context => {
-    hostPlatform.os = context.task.name.includes('native_home') ? 'ios' : 'web';
+    hostPlatform.os = context.task.name.includes('native Home phases') ? 'ios' : 'web';
     ownsBrowserEndpointBoundary = false;
     vi.stubGlobal('SharedWorker', class SharedWorker {});
     installHomeGovernanceBoundaries(homes);
@@ -269,13 +269,17 @@ describe('prepared transfer Home RPC carrier', () => {
         { artifactFamily: 'hostedWeb', payloadKind: 'invalid_json', name: 'rejects invalid Artifact JSON through bounded encrypted Home phases' },
         { artifactFamily: 'hostedWeb', payloadKind: 'invalid_schema', name: 'rejects invalid Artifact schema through bounded encrypted Home phases' },
         { artifactFamily: 'hostedWeb', payloadKind: 'cancelled', name: 'cancels a hostedWeb Artifact during an encrypted chunk read' },
-        { artifactFamily: 'reactNative', payloadKind: 'native_home', name: 'reads a multi-megabyte reactNative Artifact through bounded encrypted native Home phases' },
+        { artifactFamily: 'reactNative', payloadKind: 'native_home', name: 'reads a compressed multi-megabyte reactNative Artifact through encrypted native Home phases' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'legacy', name: 'falls back after an older daemon rejects the ZIP format at prepare' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'denied', name: 'keeps a typed Artifact prepare refusal without retrying as legacy JSON' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'wrong_zip_size', name: 'refuses a ZIP entry larger than the selected Artifact declaration' },
     ] as const)('$name', async ({ artifactFamily, payloadKind }) => {
         const { DaemonPluginUiArtifactBytesReadResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { createPluginArtifactDaemonSource } = await import('@/sync/domains/plugins/availability/artifactDaemonSource');
         const { startFiniteTransfer } = await import('./finiteTransferCrypto');
         const { createTransferManifestHasher } = await import('./transferManifestHasher');
-        const expectsFiles = payloadKind === 'valid' || payloadKind === 'native_home';
+        const expectsFiles = payloadKind === 'valid' || payloadKind === 'native_home' || payloadKind === 'legacy';
+        const zipResponse = payloadKind === 'valid' || payloadKind === 'native_home' || payloadKind === 'wrong_zip_size' || payloadKind === 'cancelled';
         const fileBytes = new Uint8Array(expectsFiles || payloadKind === 'cancelled' ? 4 * 1024 * 1024 : 1).fill(97);
         // The platform boundary was set before restoring Account custody.
         // No endpoint/native Iroh module is available in this Home-only case.
@@ -287,8 +291,19 @@ describe('prepared transfer Home RPC carrier', () => {
                 ? { artifactKind: 'hostedWebAsset', digest, byteSize: fileBytes.length }
                 : { artifactKind: 'reactNativeBundle', digest, format: 'plainJs', byteSize: fileBytes.length },
             files: [{ relativePath: 'panel.js', digest, byteSize: fileBytes.length, bytesBase64: Buffer.from(fileBytes).toString('base64') }] });
-        const payload = new TextEncoder().encode(payloadKind === 'invalid_json' ? '{invalid'
-            : JSON.stringify(payloadKind === 'invalid_schema' ? { ok: true, unexpected: true } : response));
+        const files = [{ relativePath: 'panel.js', digest, byteSize: fileBytes.length }];
+        let payload: Uint8Array;
+        if (zipResponse) {
+            const { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } = await import('@zip.js/zip.js');
+            const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+            await writer.add('panel.js', new Uint8ArrayReader(payloadKind === 'wrong_zip_size' ? new Uint8Array(2) : fileBytes));
+            await writer.add('empty.css', new Uint8ArrayReader(new Uint8Array(0)));
+            payload = await writer.close();
+            files.push({ relativePath: 'empty.css', digest, byteSize: 0 });
+        } else {
+            payload = new TextEncoder().encode(payloadKind === 'invalid_json' ? '{invalid'
+                : JSON.stringify(payloadKind === 'invalid_schema' ? { ok: true, unexpected: true } : response));
+        }
         const manifest = createTransferManifestHasher(); manifest.update(payload);
         const manifestHash = manifest.digestManifestHash();
         const transferId = `plugin-ui-${artifactFamily}`;
@@ -303,16 +318,27 @@ describe('prepared transfer Home RPC carrier', () => {
             : null;
         let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
         const phaseBodies: number[] = [];
+        let prepares = 0;
         respond = async request => {
             if (request.method === `${machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`) {
-                expect(request.params).toEqual({ t: 'plugin_ui_artifact_download_v1', request: {
+                const prefersZip = ++prepares === 1;
+                expect(request.params).toEqual({ t: 'plugin_ui_artifact_download_v1', ...(prefersZip ? { format: 'zip' } : {}), request: {
                     artifactFamily, machineId, cacheIdentity: { artifactDigest: digest },
                 } });
+                // The strict v0.3 daemon before ZIP returns this refusal before publishing.
+                if (payloadKind === 'legacy' && prefersZip) {
+                    return { ok: true, result: { success: false, error: 'Invalid direct transfer export request' } };
+                }
+                if (payloadKind === 'denied') {
+                    return { ok: true, result: {
+                        success: false, error: 'Invalid direct transfer export request', errorCode: 'permission_denied',
+                    } };
+                }
                 if (preparation) {
                     preparation.entered.resolve();
                     await preparation.reply.promise;
                 }
-                return { ok: true, result: { success: true, transferId, name: 'plugin-ui-artifact.json',
+                return { ok: true, result: { success: true, transferId, name: zipResponse ? 'plugin-ui-artifact.zip' : 'plugin-ui-artifact.json',
                     sizeBytes: payload.length, manifestHash, expiresAt: expiresAt(),
                     endpointCandidates: [{ kind: 'http', url: endpoint(transferId), authorizationToken: 'artifact-token', expiresAt: expiresAt() }] } };
             }
@@ -341,8 +367,8 @@ describe('prepared transfer Home RPC carrier', () => {
             return { ok: true, result: rpcResponse(body) };
         };
         const source = createPluginArtifactDaemonSource({ family: artifactFamily, transport: { machineId, serverId } });
+        const fetch = () => source.fetch({ artifact, files, signal: controller.signal });
         if (expectsFiles) {
-            const fetch = () => source.fetch({ artifact, signal: controller.signal });
             let downloaded: Awaited<ReturnType<typeof fetch>>;
             if (preparation) {
                 vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -369,15 +395,25 @@ describe('prepared transfer Home RPC carrier', () => {
             const file = downloaded.get('panel.js');
             expect(file?.byteLength).toBe(fileBytes.length);
             expect(Buffer.compare(Buffer.from(file!), Buffer.from(fileBytes))).toBe(0);
-            expect(payload.length).toBeGreaterThan(5_000_000);
+            if (zipResponse) {
+                expect(downloaded.get('empty.css')).toEqual(new Uint8Array(0));
+                expect(payload.length).toBeLessThan(16 * 1024);
+            } else {
+                expect(payload.length).toBeGreaterThan(5_000_000);
+            }
         } else if (payloadKind === 'cancelled') {
-            await expect(source.fetch({ artifact, signal: controller.signal })).resolves.toBeNull();
+            await expect(fetch()).resolves.toBeNull();
+        } else if (payloadKind === 'denied') {
+            await expect(fetch()).rejects.toMatchObject({ code: 'artifact_bytes_fetch_failed', reason: 'permission_denied' });
         } else {
-            await expect(source.fetch({ artifact, signal: controller.signal })).rejects.toMatchObject({ code: 'artifact_bytes_response_invalid' });
+            await expect(fetch()).rejects.toMatchObject({ code: 'artifact_bytes_response_invalid' });
         }
-        expect(phaseBodies).toHaveLength(payloadKind === 'cancelled' ? 1 : Math.ceil(payload.length / chunkBytes));
-        expect(Math.max(...phaseBodies)).toBeLessThan(1024 * 1024);
-        expect(outgoing.filter(request => request.method.endsWith(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE))).toHaveLength(1);
+        expect(prepares).toBe(payloadKind === 'legacy' ? 2 : 1);
+        expect(phaseBodies).toHaveLength(payloadKind === 'denied' ? 0
+            : payloadKind === 'cancelled' ? 1 : Math.ceil(payload.length / chunkBytes));
+        if (phaseBodies.length) expect(Math.max(...phaseBodies)).toBeLessThan(1024 * 1024);
+        expect(outgoing.filter(request => request.method.endsWith(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE)))
+            .toHaveLength(payloadKind === 'denied' ? 0 : 1);
         if (preferredBoundary) expect(preferredBoundary.commands.map(command => command.kind)).toEqual(['acquireLease']);
         expect(outgoing.some(request => request.method.endsWith(RPC_METHODS.DAEMON_PLUGIN_UI_ARTIFACT_BYTES_READ))).toBe(false);
     });
@@ -535,15 +571,15 @@ describe('prepared transfer Home RPC carrier', () => {
             })).toEqual({ ok: true, name: 'binary', sizeBytes: bytes.length });
             expect(received).toEqual([...bytes]);
         }
-        // Preview selection and the bounded byte reader each admit the file
-        // size; the accepted publication and byte phases must still run once.
+        // The preview passes its stat to the bounded byte reader. Action
+        // admission and each prepared byte phase still run once.
         expect(admittedActions).toEqual([actionId]);
         if (hidden) {
             expect(teardownDeferred).toBe(true);
             expect(teardown).toHaveBeenCalledTimes(1);
             expect(userRequestLeaseOwner.hasActiveLease()).toBe(false);
         }
-        expect(outgoing.map(value => value.method)).toEqual([...(!downloading ? [RPC_METHODS.STAT_FILE, RPC_METHODS.STAT_FILE] : []),
+        expect(outgoing.map(value => value.method)).toEqual([...(!downloading ? [RPC_METHODS.STAT_FILE] : []),
             RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
             RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE].map(method => `${machineId}:${method}`));
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');

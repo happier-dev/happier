@@ -1,4 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { createActivityLog } from '@/daemon/guard/activityLog';
+import { watcherCount } from '@/daemon/lifecycle/parkWatch';
+import { createDaemonPluginInvocationLogReadHandler } from '@/rpc/handlers/daemonPluginInvocationLogs';
+import { registerDaemonMachineGuardRpcHandlers } from '@/rpc/handlers/daemonMachineGuard';
+import { logger } from '@/ui/logger';
 
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import {
@@ -14,6 +24,76 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('createBeforeShutdownDrain', () => {
+    it('releases idle plugin log and Guard activity followers before the RPC grace period', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shutdown-activity-'));
+        const request = new AbortController();
+        const scopedPlugin = 'shutdown.fixture';
+        const now = Date.now();
+        const admissionDrain = createDaemonAdmissionDrain();
+        const handlers = new Map<string, RpcHandler>();
+        const pending: Promise<unknown>[] = [];
+        let shutdown: Promise<void> | undefined;
+        const target = { serverId: 'home', serverIdentityId: 'srv_shutdown', machineId: 'worker',
+            installationId: 'installation', custodianAccountId: 'person' };
+        const lifecycle = { shutdownSignal: admissionDrain.shutdownSignal };
+        const context: RpcHandlerContext = { signal: request.signal, machineAdmission: {
+            machineId: 'worker', installationId: 'installation', custodianAccountId: 'person',
+            actorAccountId: 'person', role: 'manage', encryptionMode: 'plain',
+        }, verifyMachineAdmissionCurrent: async () => true };
+        try {
+            const activity = await createActivityLog({ activeServerDir: directory, nowMs: () => now,
+                resourceSummary: { reportAutomaticAction: () => {} } });
+            const unused = async (): Promise<never> => { throw new Error('Unexpected Guard operation'); };
+            registerDaemonMachineGuardRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+                target: () => target, activity, guard: { readView: unused, watch: unused, watchWarnings: unused },
+                keepRunning: unused, ...lifecycle,
+            });
+            const logTarget = { serverIdentityId: target.serverIdentityId, machineId: target.machineId };
+            const logRead = createDaemonPluginInvocationLogReadHandler({ resolveCurrentTarget: async () => logTarget, ...lifecycle });
+            const readLogs = { version: 1, target: logTarget, query: { pluginId: scopedPlugin } };
+            logger.appendPluginInvocationLogRecord({ version: 1, kind: 'plugin_invocation_log', level: 'info',
+                message: 'caught-up fixture', context: { plugin: { id: scopedPlugin, version: '1.0.0' },
+                    contribution: { id: 'run', qualifiedId: scopedPlugin + '/run' }, occurrenceId: 'fixture',
+                    correlationId: 'fixture', surface: 'cli' }, occurredAtMs: now, sequence: 1 });
+            const page = await logRead(readLogs, context);
+            if (page.kind !== 'available') throw new Error('Fixture log read failed: ' + page.code);
+            const parkedBefore = watcherCount();
+            const settled: string[] = [];
+            pending.push(logRead({ ...readLogs, waitForChanges: true,
+                query: { ...readLogs.query, cursor: page.cursor, logId: page.logId } }, context).then(
+                () => { settled.push('logs'); }, error => {
+                    expect(error).toHaveProperty('name', 'AbortError');
+                    settled.push('logs');
+                },
+            ));
+            pending.push(Promise.resolve(handlers.get(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)!({
+                serverId: target.serverId, machineId: target.machineId, range: '7d', since: activity.revision(),
+            }, context)).then(outcome => {
+                expect(outcome).toEqual({ changed: false });
+                settled.push('activity');
+            }));
+            await vi.waitFor(() => expect(watcherCount()).toBe(parkedBefore + 1));
+            expect(settled).toEqual([]);
+            vi.useFakeTimers();
+            shutdown = createBeforeShutdownDrain({
+                admissionDrain, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+                shutdownSpawnDrainGraceMs: 100, shutdownSpawnDrainPollMs: 10,
+                getApiMachineForSessions: () => ({ awaitPendingRpcRequests: async () => { await Promise.allSettled(pending); } }),
+                buildUnexpectedSpawnResult: errorMessage => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage }),
+            })();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(settled.sort()).toEqual(['activity', 'logs']);
+            await shutdown;
+            expect(request.signal.aborted).toBe(false);
+        } finally {
+            request.abort();
+            await Promise.allSettled(pending);
+            await shutdown;
+            vi.useRealTimers();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('drains an already-signalled refresh before a replacement enters the spawn map', async () => {
         vi.useFakeTimers();
         const handoff = createVersionRuntimeRefreshAttemptHandoff({ timeoutMs: 60_000,

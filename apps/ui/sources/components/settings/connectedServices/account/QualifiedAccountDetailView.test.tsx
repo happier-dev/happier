@@ -7,7 +7,8 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { flattenTestStyle, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { createDeferred } from '@/dev/testkit';
+import { createDeferred, pressTestInstance } from '@/dev/testkit';
+import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
@@ -103,12 +104,16 @@ function hasTitle(root: ReactTestInstance, title: string): boolean {
     return root.findAll((node) => node.props?.title === title).length > 0;
 }
 
-it.each([null, { kind: 'apiKey' as const, keySuffix: null }])('offers no connection test for a service without one (access: %j)', async accessMode => {
+it.each([null, { kind: 'apiKey' as const, keySuffix: null }])('explains why this account has no connection test (access: %j)', async accessMode => {
     const screen = await renderDetail({ status: 'connected', accessMode, onReconnect: vi.fn(), onDisconnect: vi.fn() });
-    expect(screen.findByTestId('qualified-account-detail:test-connection')).toBeNull();
     expect(screen.findByTestId('qualified-account-detail:action:test-connection')).toBeNull();
-    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => [...menu.props.items]);
-    expect(menuItems.map((item) => item.id)).not.toContain('test-connection');
+    const explanation = 'This service has no connection test that avoids spending usage.';
+    if (accessMode?.kind === 'apiKey') {
+        const items = screen.root.findAllByType(DropdownMenu).flatMap(menu => [...menu.props.items]);
+        expect(items).toContainEqual(expect.objectContaining({ title: explanation, disabled: true }));
+    } else {
+        expect(screen.getTextContent()).toContain(explanation);
+    }
 });
 
 it('offers the connection test once, in Sign-in, with its unsupported reason', async () => {
@@ -141,6 +146,17 @@ it('keeps rename, connection testing and sign-in on the connected account page',
     expect(screen.findByTestId('qualified-account-detail:action:test-connection')).toBeTruthy();
     expect(screen.findByTestId('qualified-account-detail:action:reconnect')).toBeTruthy();
     expect(screen.findByTestId('qualified-account-detail:action:disconnect')).toBeTruthy();
+});
+
+it('says that a key was only saved instead of Connected, and still shows a status that is known to be wrong', async () => {
+    const view = (status: 'connected' | 'needs_reauth') => <QualifiedAccountDetailView account={ACCOUNT} serviceLabel="Cloud"
+        presentation={{ primaryLabel: 'Work', accessibilityLabel: 'Work' }} status={status} keyCheckedAtFirstUse
+        authenticationModeTitle="Enter a token" onReconnect={vi.fn()} />;
+    const screen = await renderScreen(view('connected'));
+    expect(screen.getTextContent()).toContain('checked the first time');
+    expect(screen.getTextContent()).not.toContain('Connected');
+    await screen.update(view('needs_reauth'));
+    expect(screen.getTextContent()).not.toContain('checked the first time');
 });
 
 // Lab muse-accounts A1: a key has no sign-in; Replace lives with the key, and the page ends with "Remove key".
@@ -230,6 +246,39 @@ describe('QualifiedAccountDetailView', () => {
         platformState.os = 'web';
         restoreWebGlobals();
         vi.unstubAllGlobals();
+    });
+
+    it('shows the Cursor API-key connection result in the open account menu', async () => {
+        const reason = 'A read-only connection check is not available for this mode.';
+        const cursor = { ...ACCOUNT, service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' } };
+        function Account() {
+            const [message, setMessage] = React.useState<string>();
+            return <QualifiedAccountDetailView
+                account={cursor}
+                serviceLabel="Cursor"
+                presentation={{ primaryLabel: 'Work account', accessibilityLabel: 'Work account' }}
+                status="connected"
+                accessMode={{ kind: 'apiKey', keySuffix: null }}
+                testConnection={{ pending: false, message, run: async () => { setMessage(reason); } }}
+            />;
+        }
+        const screen = await renderScreen(
+            <OverlayPortalProvider><Account /><OverlayPortalHost /></OverlayPortalProvider>,
+            {
+                createNodeMock: () => ({
+                    offsetTop: 0,
+                    offsetHeight: 32,
+                    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(340, 40, 32, 32),
+                    measure: (callback: (x: number, y: number, width: number, height: number, pageX: number, pageY: number) => void) => callback(0, 0, 32, 32, 340, 40),
+                }),
+            },
+        );
+        await screen.pressByTestIdAsync('qualified-account-detail:more');
+        await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+        const row = screen.findAllByType(SelectableRow).find((candidate) => candidate.props.title === 'Test connection');
+        expect(row).toBeDefined();
+        await act(async () => { pressTestInstance(row, 'Test connection'); });
+        expect(screen.getTextContent()).toContain(reason);
     });
 
     it('keeps compact Rename and Save reachable from a measurable account identity', async () => {

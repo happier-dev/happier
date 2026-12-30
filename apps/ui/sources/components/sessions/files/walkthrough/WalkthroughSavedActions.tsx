@@ -26,11 +26,8 @@ export type WalkthroughSavedActionsProps = Readonly<{
     cwd: string;
     operations: ReturnType<typeof createScmDiffSummaryResultOperations>;
     onResult: (result: ScmDiffSummaryResult) => void;
-    onError?: (failure: Extract<ScmCommitPlanOperationResult, { success: false }>) => void;
     disabledReason?: string | null;
     canGenerate?: boolean;
-    onUndo?: () => void;
-    undoing?: boolean;
     /** A native host has no Session composer; the same saved-result owner admits its discussion. */
     nativeDiscussion?: boolean;
     nativeDiscussionReply?: string | null;
@@ -48,6 +45,7 @@ export type WalkthroughSavedActions = Readonly<{
     section: ScmComparisonMenuSection | null;
     /** What an operation opens (the editor, a discussion, a failure), in the reading column under the header. */
     panel: React.ReactNode;
+    undo: Readonly<{ onPress: () => void; disabled: boolean }> | null;
 }>;
 
 /**
@@ -87,11 +85,11 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
     const walkthrough = input?.result.output.outputs?.walkthrough?.value;
     const disabledReason = input?.disabledReason || (input && isScmCommitPlanApplicationLocked(input.result.application)
         ? t('walkthrough.saved.applicationLocked') : null);
-    const blocked = Boolean(disabledReason) || busy || input?.undoing === true;
+    const blocked = Boolean(disabledReason) || busy;
     const canGenerate = Boolean(input?.result.generator) && input?.canGenerate !== false;
     const revisionInput = (expectedRevision = props.result.revision) => ({ cwd: props.cwd, resultId: props.result.resultId, expectedRevision });
 
-    async function invoke(operation: () => Promise<ScmCommitPlanOperationResult>, options?: Readonly<{ rebaseDraft?: boolean }>) {
+    async function invoke(operation: () => Promise<ScmCommitPlanOperationResult>, options?: Readonly<{ rebaseDraft?: boolean; mergedStopId?: string }>) {
         if (pending.current || disabledReason) return;
         pending.current = true;
         setBusy(true);
@@ -102,16 +100,22 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
                 || latest.current.operations !== captured.operations) return;
             if (!response.success) {
                 setFailure(response);
-                latest.current.onError?.(response);
                 return;
             }
             // The transport validates the response. A later observation must not be replaced by an older response.
             if (response.result.revision < latest.current.result.revision) return;
             setFailure(null);
-            setDraft((current) => current ? {
-                ...current, expectedRevision: response.result.revision,
-                base: response.result.output.outputs?.walkthrough?.value ?? current.base,
-            } : null);
+            setDraft((current) => {
+                if (!current) return null;
+                const updated = response.result.output.outputs?.walkthrough?.value;
+                const mergedStop = options?.mergedStopId && current.stopId === options.mergedStopId
+                    ? updated?.stops.find((stop) => stop.id === options.mergedStopId)
+                    : undefined;
+                return {
+                    ...current, expectedRevision: response.result.revision, base: updated ?? current.base,
+                    ...(mergedStop ? { stopTitle: mergedStop.title, prose: mergedStop.explanationMarkdown } : {}),
+                };
+            });
             if (!options?.rebaseDraft) { setRefining(false); setDiscussing(false); setMessage(''); }
             latest.current.onResult(response.result);
         } finally {
@@ -124,7 +128,8 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
 
     function edit(command: ScmDiffSummaryResultEdit) {
         const input = revisionInput(draft?.expectedRevision);
-        return invoke(() => props.operations.edit({ ...input, edit: command }));
+        return invoke(() => props.operations.edit({ ...input, edit: command }),
+            command.kind === 'mergeStops' ? { mergedStopId: command.targetStopId } : undefined);
     }
 
     function openEdit() {
@@ -161,7 +166,11 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
     const items: DropdownMenuItem[] = [];
     const subtitle = disabledReason ?? undefined;
     if (present && walkthrough) items.push({ id: 'edit', testID: 'walkthrough-saved-edit', title: t('walkthrough.saved.edit'), icon: icon('pencil-simple'), disabled: blocked, subtitle });
-    if (present && props.result.canUndo && !props.undoInNotice) items.push({ id: 'undo', testID: 'walkthrough-saved-undo', title: t('walkthrough.saved.undoLast'), icon: icon('arrow-arc-left'), disabled: blocked, subtitle });
+    const undo = present && props.result.canUndo ? {
+        onPress: () => { void invoke(() => props.operations.undo(revisionInput())); },
+        disabled: blocked,
+    } : null;
+    if (undo && !props.undoInNotice) items.push({ id: 'undo', testID: 'walkthrough-saved-undo', title: t('walkthrough.saved.undoLast'), icon: icon('arrow-arc-left'), disabled: undo.disabled, subtitle });
     if (present && canGenerate) items.push({ id: 'refine', testID: 'walkthrough-saved-refine', title: t('walkthrough.saved.refine'), icon: icon('sparkle'), disabled: blocked || !walkthrough, subtitle });
     if (present && canGenerate && props.nativeDiscussion) items.push({ id: 'discuss', testID: 'walkthrough-saved-discuss', title: t('walkthrough.saved.discuss'), icon: icon('chat-circle-dots'), disabled: blocked, subtitle });
     if (present && canGenerate && !props.result.output.outputs?.summary) items.push({ id: 'add-summary', testID: 'walkthrough-saved-add-summary', title: t('walkthrough.saved.addSummary'), icon: icon('file-text'), disabled: blocked, subtitle });
@@ -169,7 +178,7 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
     const select = (id: string) => {
         if (blocked) return;
         if (id === 'edit') openEdit();
-        else if (id === 'undo') void (props.onUndo ?? (() => invoke(() => props.operations.undo(revisionInput()))))();
+        else if (id === 'undo') undo?.onPress();
         else if (id === 'refine' && walkthrough) { if (!draft) openEdit(); setRefining(true); }
         else if (id === 'discuss') setDiscussing(true);
         else if (id === 'add-summary') void invoke(() => props.operations.addOutputs({ ...revisionInput(), outputs: ['summary'] }));
@@ -271,7 +280,7 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
             </View> : null}
         </View>
     );
-    return { section, panel };
+    return { section, panel, undo };
 }
 
 /** `primary` commits the open edit; `inField` is a field's own Save; the rest are quiet text actions. */

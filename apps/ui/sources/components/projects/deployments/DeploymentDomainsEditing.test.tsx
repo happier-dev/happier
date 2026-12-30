@@ -14,10 +14,13 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import {
   act,
   createDeferred,
+  createMachineFixture,
   standardCleanup,
   waitForTestEvent,
 } from '@/dev/testkit';
 import { t } from '@/text';
+import { storage } from '@/sync/domains/state/storageStore';
+import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { temporaryAddressProviderLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -156,6 +159,7 @@ async function seedArtifact(artifactId: string, kind: string, title: string, bod
 
 async function seedDomains(environmentId: string, items: readonly DeploymentDomainReadItemV1[]) {
   for (const { domain: header, content, title } of items) {
+    if (header.contentArtifactId === null) throw new Error('Expected a domain content artifact');
     await seedArtifact(header.contentArtifactId, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title, content);
   }
   homes.answer(scope.serverId, `GET /v1/deployments/environments/${environmentId}/domains`, {
@@ -218,14 +222,19 @@ async function renderDomains(
   homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
     ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink), secretScope: detail.secretScope,
   } });
+  if (environment.contentArtifactId === null) throw new Error('Expected an environment content artifact');
   await seedArtifact(environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'Staging', detail.content);
   for (const { targetLink, content } of detail.targetLinks) {
-    if (content) await seedArtifact(targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'Runtime target', content);
+    if (content) {
+      if (targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await seedArtifact(targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'Runtime target', content);
+    }
   }
   await seedDomains(environment.id, items);
   homes.answer(serverId, `GET /v1/deployments/receipts/${receipt.deployment.id}`, {
     body: { ok: true, deployment: receipt.deployment },
   });
+  if (receipt.deployment.contentArtifactId === null) throw new Error('Expected a receipt content artifact');
   await seedArtifact(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Serving deployment', receipt.content);
   const controller = createController();
   const actions = await connectDomainActions(environment, boundary);
@@ -359,13 +368,17 @@ function domainActions(detail: Detail) {
 }
 
 /** Opens a pending provider Domain's record form, picks the account and zone, and presses Add records. */
-async function addPendingRecords(records: readonly (readonly [name: string, type: string])[], create: () => unknown) {
+async function addPendingRecords(
+  records: readonly (readonly [name: string, type: string])[],
+  create: () => unknown,
+  refreshedRevision?: number,
+) {
   const detail = platformDetail();
   const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
     providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
       dns: records.map(([name, type]) => ({ type, name, value: 'cname.vercel-dns.com' })) } });
   const rowId = 'project-deployments.environment.domains';
-  const createDomainDns = vi.fn(create);
+  const createDomainDns = vi.fn<(input: unknown) => unknown>(create);
   const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async () => ({ ok: true, value: { kind: 'ready', options: [],
     zones: [{ zoneId: 'zone', name: 'example.test' }],
     dnsRecordAction: { pluginId: 'happier.deploy.cloudflare', localId: 'records-create' } } }));
@@ -375,6 +388,10 @@ async function addPendingRecords(records: readonly (readonly [name: string, type
     await settle(`${rowId}.provider-domain`);
     await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
     await settle(`${rowId}.dns.form`);
+    if (refreshedRevision !== undefined) {
+      await seedDomains(detail.environment.id, [{ ...pending, domain: { ...pending.domain, revision: refreshedRevision } }]);
+      await act(async () => { await controller.refreshDemanded(); });
+    }
     const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
     await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
       account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'dns-account' } }, null));
@@ -383,7 +400,7 @@ async function addPendingRecords(records: readonly (readonly [name: string, type
     await screen.pressByTestIdAsync(`${rowId}.dns.save`);
     await vi.waitFor(() => expect(createDomainDns).toHaveBeenCalledOnce());
   } catch (error) { await close(); throw error; }
-  return { screen, close, text: () => screen.getTextContent(), formOpen: () => screen.findByTestId(`${rowId}.dns.form`) !== null };
+  return { screen, close, createDomainDns, text: () => screen.getTextContent(), formOpen: () => screen.findByTestId(`${rowId}.dns.form`) !== null };
 }
 
 /** What a refused Action answers with, as the Home delivers it. */
@@ -591,7 +608,10 @@ it('checks a Domain no saved check covers with its own verify when Check again i
   homes.answer(scope.serverId, 'POST /v3/automations/query', {
     select: () => ({ body: AutomationDefinitionDetailsResponseSchema.parse({ automations: [], nextCursor: null }) }) });
   const verify = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, domain: item.domain }));
-  const { screen, controller, settle } = await renderDomains(detail, [item], { ...domainActions(detail), previewDomainDns: verify });
+  const domainHealth = vi.fn<(settlement: Promise<unknown>) => void>();
+  const { screen, controller, settle } = await renderDomains(detail, [item], {
+    ...domainActions(detail), previewDomainDns: verify, observeDomainHealth: domainHealth,
+  });
   try {
     expect(await settle('project-deployments.environment.domains.tunnel-domain')).not.toBeNull();
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -599,6 +619,8 @@ it('checks a Domain no saved check covers with its own verify when Check again i
     expect(menu).toBeDefined();
     await act(async () => { menu!.props.onSelect('verify'); });
     expect(verify).toHaveBeenCalledTimes(1);
+    expect(domainHealth).toHaveBeenCalledTimes(1);
+    await expect(domainHealth.mock.calls[0]![0]).resolves.toMatchObject({ ok: true, domain: item.domain });
     // The Domain's own check answered: the press never settles as the refusal the missing saved check used to cause.
     expect(screen.findAllByType(DeployOutcomeBanner).filter(node => node.props.controller.outcome?.kind === 'refused')).toHaveLength(0);
   } finally { await screen.unmount(); controller.retire(); }
@@ -779,6 +801,37 @@ describe('Environment → Domains: add form (P6)', () => {
     }
   });
 
+  it('closes the DNS records form when an open Domain disappears from the inventory', async () => {
+    const detail = platformDetail();
+    const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
+      providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
+        dns: [{ type: 'CNAME', name: 'app.example.test', value: 'cname.vercel-dns.com' }] } });
+    const rowId = 'project-deployments.environment.domains';
+    const createDomainDns = vi.fn();
+    const { screen, controller, settle } = await renderDomains(detail, [pending], {
+      ...domainActions(detail), createDomainDns, inspectPlatformTarget: vi.fn<DomainIngressInspection>(),
+    });
+    try {
+      await settle(`${rowId}.provider-domain`);
+      await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
+      expect(await settle(`${rowId}.dns.form`)).not.toBeNull();
+      await seedDomains(detail.environment.id, []);
+      await act(async () => { await controller.refreshDemanded(); });
+      await vi.waitFor(() => expect(screen.findByTestId(`${rowId}.provider-domain`)).toBeNull());
+      expect(screen.findByTestId(`${rowId}.dns.form`)).toBeNull();
+      expect(createDomainDns).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('uses the refreshed Domain revision when writing records from the open form', async () => {
+    const { createDomainDns, close } = await addPendingRecords([['app.example.test', 'CNAME']], () => ({
+      ok: true, domainId: 'provider-domain', records: [{ name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } }],
+    }), 2);
+    try {
+      expect(createDomainDns.mock.calls[0]?.[0]).toMatchObject({ expectedDomainRevision: 2 });
+    } finally { await close(); }
+  });
+
   it.each([['configured', false], ['unknown', true]] as const)('keeps the record picker open with the reason unless every record was accepted (%s)', async (kind, open) => {
     const { screen, text, formOpen, close } = await addPendingRecords([['app.example.test', 'CNAME']], () => ({ ok: true, domainId: 'provider-domain',
       // A DNS host names its own code for an answer it could not read; it is still an unconfirmed record.
@@ -790,6 +843,64 @@ describe('Environment → Domains: add form (P6)', () => {
       // One record needs no list: the banner is about it.
       expect(screen.findByTestId('project-deployments.environment.domains.dns.records.unknown')).toBeNull();
     } finally { await close(); }
+  });
+
+  it('keeps the added record and shows the warning when the provider did not confirm the other record', async () => {
+    const { screen, text, formOpen, close } = await addPendingRecords([
+      ['app.example.test', 'CNAME'], ['_proof.app.example.test', 'TXT'],
+    ], () => ({ ok: false, error: 'outcome_unknown', details: { records: [
+      { name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } },
+      { name: '_proof.app.example.test.', type: 'TXT', result: { kind: 'unknown', code: 'outcome_unknown' } },
+    ] } }));
+    try {
+      await vi.waitFor(() => expect(text()).toContain('Check the records at your DNS provider'));
+      expect(formOpen()).toBe(true);
+      const row = (outcome: string) => screen.findAllByTestId(`project-deployments.environment.domains.dns.records.${outcome}`)
+        .find(node => node.props.title)?.props.title;
+      expect(row('added')).toContain('app.example.test (CNAME)');
+      expect(row('unknown')).toContain('_proof.app.example.test (TXT)');
+    } finally { await close(); }
+  });
+
+  it('reviews a changed Domain and retries with its new revision and the same Environment revision', async () => {
+    const detail = platformDetail();
+    const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
+      providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
+        dns: [{ type: 'CNAME', name: 'app.example.test', value: 'cname.vercel-dns.com' }] } });
+    const rowId = 'project-deployments.environment.domains';
+    const createDomainDns = vi.fn<(input: unknown) => unknown>()
+      .mockReturnValueOnce({ ok: false, error: 'deployment_conflict' })
+      .mockReturnValueOnce({ ok: true, domainId: pending.domain.id, records: [
+        { name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } },
+      ] });
+    const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async () => ({ ok: true, value: { kind: 'ready', options: [],
+      zones: [{ zoneId: 'zone', name: 'example.test' }],
+      dnsRecordAction: { pluginId: 'happier.deploy.cloudflare', localId: 'records-create' } } }));
+    const { screen, controller, settle } = await renderDomains(detail, [pending], { ...domainActions(detail), createDomainDns, inspectPlatformTarget });
+    try {
+      await settle(`${rowId}.provider-domain`);
+      await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
+      await settle(`${rowId}.dns.form`);
+      const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+      await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
+        account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'dns-account' } }, null));
+      await screen.pressByTestIdAsync(`${rowId}.add.ingress.zones.read`);
+      await settle(`${rowId}.add.ingress.zone`);
+      await screen.pressByTestIdAsync(`${rowId}.dns.save`);
+      const review = 'project-deployments.outcome.refused.other.action';
+      expect(await settle(review)).not.toBeNull();
+      const { revision } = pending.domain;
+      await seedDomains(detail.environment.id, [{ ...pending, domain: { ...pending.domain, revision: revision + 1, state: 'failed' } }]);
+      await screen.pressByTestIdAsync(review);
+      expect(await settle(`${rowId}.provider-domain.investigate`)).not.toBeNull();
+      expect(createDomainDns).toHaveBeenCalledOnce();
+      await screen.pressByTestIdAsync(`${rowId}.dns.save`);
+      await vi.waitFor(() => expect(createDomainDns).toHaveBeenCalledTimes(2));
+      expect(createDomainDns.mock.calls.map(([input]) => input)).toMatchObject([
+        { expectedRevision: detail.environment.revision, expectedDomainRevision: revision },
+        { expectedRevision: detail.environment.revision, expectedDomainRevision: revision + 1 },
+      ]);
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   it.each([
@@ -1522,6 +1633,40 @@ describe('Environment → Domains: Add domain never looks dead (UI-DOMAIN-VIEWER
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('reads the latest changes after a conflict, and sends the next Add with them', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    const sent: number[] = [];
+    const actions = { ...domainActions(detail), addDomain: vi.fn(async (raw: unknown) => {
+      const input = DeploymentActionInputSchemasV1['deployments.domains.add'].parse(raw);
+      sent.push(input.expectedRevision);
+      return { ok: false as const, error: 'deployment_conflict' };
+    }) };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions);
+    const { revision } = detail.environment;
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(await settle(`${id}.outcome`)).not.toBeNull();
+      const environment = { ...detail.environment, serverId: scope.serverId, revision: revision + 1 };
+      homes.answer(scope.serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
+        ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink), secretScope: detail.secretScope } });
+      await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
+      expect(sent, 'the refused change is not sent again').toEqual([revision]);
+      expect(screen.findByTestId(`${id}.outcome`)).toBeNull();
+      await vi.waitFor(async () => {
+        await screen.pressByTestIdAsync(`${id}.save`);
+        expect(sent.at(-1)).toBe(revision + 1);
+      });
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('says a refused add needs a deploy without a second, different recovery button (DEPLOY-REACCEPT-1113 D7)', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };
@@ -1806,9 +1951,20 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       } }));
       expect(await settle(`${id}.offer.${hostname}`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${id}.offer.${hostname}`);
+      for (const suffix of ['other.example.test', '']) {
+        await act(async () => screen.changeTextByTestId(`${id}.wildcard-suffix`, suffix));
+        expect(screen.findByTestId(`${id}.chosen`)).toBeNull();
+      }
+      const updatedHostname = 'suggested.new.example.test';
+      offerDomainAddress.mockResolvedValueOnce({ status: 'available', audience: 'public',
+        lifetime: 'temporary', choices: [{ hostname: updatedHostname, addressKind: 'wildcardChild' }] });
+      await act(async () => screen.changeTextByTestId(`${id}.wildcard-suffix`, 'new.example.test'));
+      await screen.pressByTestIdAsync(`${id}.offer`);
+      expect(await settle(`${id}.offer.${updatedHostname}`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${id}.offer.${updatedHostname}`);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
-        hostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
+        hostname: updatedHostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
       } }));
       expect((actions.addDomain.mock.calls[0]?.[0] as { content?: unknown } | undefined)?.content).not.toHaveProperty('wildcardSuffix');
     } finally { await screen.unmount(); controller.retire(); }
@@ -1849,6 +2005,31 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       // Advisory: Add domain does not wait on DNS.
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledOnce());
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('says where the name points while no address of this server can confirm it yet', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    // The first address: the name resolves, but Caddy, which answers the connection test, starts only with an address.
+    const previewDomainDns = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id,
+      dnsHealth: dnsHealth('unknown', 'dns_public_listener_unavailable'),
+      dnsComparison: { expectedIpv4: null, answered: { A: ['192.0.2.1'], AAAA: [] } } }));
+    const { screen, controller, settle } = await renderDomains(detail, [], { ...domainActions(detail), previewDomainDns });
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.dns.action`);
+      expect(await settle(`${id}.dns.resolves`)).not.toBeNull();
+      const text = screen.getTextContent();
+      expect(text).toContain(t('projects.deployments.domainDnsResolves', { host: 'app.example.test', records: '192.0.2.1' }));
+      expect(text).not.toContain(t('projects.deployments.domainDnsUnavailable', { host: 'app.example.test' }));
+      expect(screen.findByTestId('deployment-domain-dns-comparison')).toBeNull();
     } finally { await screen.unmount(); controller.retire(); }
   });
 
@@ -2025,6 +2206,76 @@ describe('Environment → Domains: one Find, then a tunnel Happier can create (r
     credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount' as const, account } }] });
   const created = selection({ kind: 'create', name: 'docs.happier.dev' });
   const adopted = selection({ kind: 'adopt', tunnelId: 'tunnel-1', name: 'office' });
+  it.each(['already published', 'late', 'late after choosing Caddy'] as const)(
+    'offers the serving computer’s named tunnel as a visible default (%s)', async timing => {
+      const detail = createDeploymentEnvironmentDetailV1();
+      const machineId = detail.targetLinks[0]!.targetLink.members[0]!.machineId;
+      const machine = createMachineFixture({ id: machineId });
+      const base = created.config.controller;
+      const posture = MachineReachabilityPostureV1Schema.parse({
+        revision: 1, management: { providers: [], publicSsh: { kind: 'closed' } },
+        defaultServiceIngress: { kind: 'provider', selection: {
+          ...created,
+          config: { hostname: 'home.example.test', controller: {
+            ...base, zoneId: 'home-zone', tunnel: { kind: 'create', name: 'home' },
+            owned: [{ hostname: 'home.example.test', expectedService: 'http://localhost:3000' }],
+            dnsOwnership: [{ hostname: 'home.example.test', recordId: 'home-record' }],
+          } },
+        } },
+      });
+      const publish = (reachabilityPosture?: typeof posture) => act(async () => {
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, reachabilityPosture } }],
+          false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+      });
+      const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async (_action, input) =>
+        (input as { zoneId?: string }).zoneId
+          ? { ok: true, value: { kind: 'ready', options: [{ label: 'office', selection: adopted }] } }
+          : { ok: true, value: { kind: 'ready', zones: [{ zoneId: 'zone-1', name: 'happier.dev' }], options: [] } });
+      const actions = { ...domainActions(detail), inspectPlatformTarget };
+      await publish(timing === 'already published' ? posture : undefined);
+      const { screen, controller, settle } = await renderDomains(detail, [], actions);
+      const caddy = `${id}.ingress.mode:environment`;
+      const cloudflare = `${id}.ingress.mode:cloudflare`;
+      const isChosen = (tile: string) => screen.findByTestId(tile)?.props.accessibilityState?.checked;
+      try {
+        expect(await settle(id)).not.toBeNull();
+        await screen.pressByTestIdAsync(id);
+        if (timing !== 'already published') {
+          expect(isChosen(caddy)).toBe(true);
+          if (timing === 'late after choosing Caddy') await screen.pressByTestIdAsync(caddy);
+          await publish(posture);
+        }
+        await act(async () => {
+          screen.changeTextByTestId(`${id}.host`, 'docs.happier.dev');
+          screen.changeTextByTestId(`${id}.port`, '3000');
+        });
+        if (timing === 'late after choosing Caddy') {
+          expect(isChosen(caddy)).toBe(true);
+          await screen.pressByTestIdAsync(`${id}.save`);
+          await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledOnce());
+          expect(actions.addDomain.mock.calls[0]?.[0]).not.toHaveProperty('content.ingress');
+          return;
+        }
+        expect(isChosen(cloudflare)).toBe(true);
+        expect(actions.inspectPlatformTarget).not.toHaveBeenCalled();
+        const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+        await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account', account }, null));
+        await screen.pressByTestIdAsync(`${id}.ingress.zones.read`);
+        await vi.waitFor(() => expect(actions.inspectPlatformTarget.mock.calls[1]?.[1]).toMatchObject({
+          hostname: 'docs.happier.dev', zoneId: 'zone-1',
+        }));
+        await screen.pressByTestIdAsync(`${id}.save`);
+        await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          content: expect.objectContaining({ ingress: adopted }),
+        })));
+      } finally {
+        await screen.unmount();
+        controller.retire();
+        await publish();
+      }
+    },
+  );
+
   async function findChoices(existing: readonly unknown[], previewDomainDns?: () => Promise<never>, automaticSelection = false,
     refusal?: { addDomain: () => Promise<unknown>; openRecovery: () => void }) {
     const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async (_action, input) => (input as { zoneId?: string }).zoneId
@@ -2123,6 +2374,27 @@ describe('Environment → Domains: one Find, then a tunnel Happier can create (r
         content: expect.objectContaining({ ingress: created }),
       })));
     } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('keeps the delayed tunnel results after repeating Find zones', async () => {
+    const { screen, controller, actions } = await findChoices([{ label: 'office', selection: adopted }]);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const first = actions.inspectPlatformTarget.getMockImplementation()!;
+    actions.inspectPlatformTarget.mockImplementation(async (...args) => {
+      if ((args[1] as { zoneId?: string }).zoneId) await pending;
+      const response = await first(...args);
+      return (args[1] as { zoneId?: string }).zoneId
+        ? { ok: true, value: { kind: 'ready', options: [{ label: 'new-office', selection: adopted }] } } as never
+        : response;
+    });
+    try {
+      await vi.waitFor(async () => expect((await tunnelSelect(screen))?.props.selectedId).not.toBeNull());
+      await screen.pressByTestIdAsync(`${id}.ingress.zones.read`);
+      await vi.waitFor(() => expect(actions.inspectPlatformTarget).toHaveBeenCalledTimes(4));
+      await act(async () => { release(); });
+      await vi.waitFor(async () => expect((await tunnelSelect(screen))?.props.items?.map((item: { title: string }) => item.title)).toContain('new-office'));
+    } finally { release(); await screen.unmount(); controller.retire(); }
   });
 
   it('offers no certificate choice for a tunnel Domain (PAGE-ACCEPT R6-D4)', async () => {

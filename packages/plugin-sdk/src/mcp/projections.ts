@@ -4,6 +4,7 @@ export type {
     PluginMcpDiscoverySourceContributionV1 as McpDiscoverySourceContribution,
     PluginMcpServerContributionV1 as McpServerContribution,
 } from '@happier-dev/protocol';
+export { MCP_APP_TOOL_ITEM_META_KEY } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 export type {
     PluginMcpDiscoveredEndpoint as McpDiscoveredEndpoint,
     PluginMcpDiscoveryRequest as McpDiscoveryRequest,

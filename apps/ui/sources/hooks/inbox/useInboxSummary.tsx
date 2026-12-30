@@ -89,11 +89,12 @@ export function useInboxSummary(): InboxSummary {
     });
 
     const sessionsAnswered = !sessionSource.loading && !sessionSource.retry;
-    return React.useMemo(() => artifactSource.phase === 'current' ? {
+    const hasArtifactAnswer = artifactSource.phase === 'current' || artifactSource.hasOtherHomeApprovals === true;
+    return React.useMemo(() => hasArtifactAnswer ? {
         count: count > 0 || sessionsAnswered ? count : null,
         needsYouCount: needsYouCount > 0 || sessionsAnswered ? needsYouCount : null,
         hasContent: count > 0 || (sessionsAnswered ? false : null),
-    } : UNKNOWN_SUMMARY, [count, needsYouCount, artifactSource.phase, sessionsAnswered]);
+    } : UNKNOWN_SUMMARY, [count, needsYouCount, hasArtifactAnswer, sessionsAnswered]);
 }
 
 const InboxSummaryContext = React.createContext<StoreApi<InboxSummary> | null>(null);

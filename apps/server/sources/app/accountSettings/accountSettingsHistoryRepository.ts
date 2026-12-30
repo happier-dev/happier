@@ -50,6 +50,7 @@ import {
     type StoredConnectedPresentationContentV1,
     type StoredConnectedAcknowledgementsContentV1,
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { PROFILE_TRANSFER_ACCOUNT_KV_KEY } from "@/app/kv/accountScopedKv";
 import {
     readReservedAccountScopedKvRowWithModeInTx,
@@ -348,6 +349,7 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     const { tx, accountId, version, mutation, fence, kvRows, snapshotsByVersion, artifactsById } = input;
     if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
     if (mutation.operation.kind === "purge") {
+        if (version === fence.account.settingsVersion) return { status: "conflict" };
         const transfer = kvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)! as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
         if (transfer.status !== "present" && transfer.status !== "deleted" && transfer.status !== "absent") {
             return { status: "storage_unavailable" };
@@ -853,7 +855,8 @@ export async function recordAccountSettingsSnapshotsForWrite(params: Readonly<{
     next: AccountSettingsSnapshotInput;
     env?: NodeJS.ProcessEnv;
 }>): Promise<void> {
-    const limit = resolveAccountSettingsHistoryLimitFromEnv(params.env ?? process.env);
+    const env = params.env ?? await readHomeConfigEnvInTx(params.tx);
+    const limit = resolveAccountSettingsHistoryLimitFromEnv(env);
     if (limit === 0) {
         await params.tx.accountSettingsSnapshot.deleteMany({
             where: { accountId: params.next.accountId },

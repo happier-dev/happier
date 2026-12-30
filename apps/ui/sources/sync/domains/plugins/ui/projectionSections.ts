@@ -11,7 +11,7 @@ export const APP_SHELL_PRESENTATION_FIELDS_BY_SECTION = {
     'familiesById.inputTypes': ['inputTypesById'],
     'familiesById.subjectKinds': ['subjectKindsById'],
     'familiesById.storeKinds': ['storeKindsById'],
-    'familiesById.pluginUi': ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById', 'mediaSourcesById',
+    'familiesById.pluginUi': ['translationsByPluginId', 'sessionHeaderActionsById', 'sessionInfoSectionsById', 'searchProvidersById', 'mediaSourcesById',
         'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'openableContentViewersById', 'settingsGroupsById', 'settingsPagesById',
         'listExtensionsById', 'unknownEntriesById'],
     [DAEMON_PROJECTION_LIST_EXTENSIONS]: ['listExtensionsById'],

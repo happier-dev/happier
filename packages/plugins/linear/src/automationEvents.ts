@@ -1,5 +1,5 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
-import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString,
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, TriageEntryRefV1Schema,
   type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import { LINEAR_PLUGIN_ID } from './contracts.js';
@@ -12,7 +12,7 @@ export const LINEAR_AUTOMATION_EVENT_IDS = Object.freeze({
 } as const);
 
 const uuid = defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$' });
-export const LinearAutomationSourceConfigSchema = defineProtocolObject({
+const linearAutomationSourceConfigFields = {
   v: defineProtocolLiteral(1),
   teamId: uuid,
   teamName: defineProtocolString({ minLength: 1 }),
@@ -21,15 +21,23 @@ export const LinearAutomationSourceConfigSchema = defineProtocolObject({
   mentionHandle: defineProtocolString({ minLength: 2, pattern: '^@[^\\s@]+$' }),
   assigneeId: uuid.optional(),
   webhookRoutingPolicy: defineProtocolJsonValue(),
+};
+export const LinearAutomationSourceConfigSchema = defineProtocolObject(linearAutomationSourceConfigFields, { policy: 'closed' });
+export const LinearAutomationAssignmentSourceConfigSchema = defineProtocolObject({
+  ...linearAutomationSourceConfigFields, assigneeId: uuid,
 }, { policy: 'closed' });
 export type LinearAutomationSourceConfig = ReturnType<typeof LinearAutomationSourceConfigSchema.parse>;
 
-export const LinearAutomationSetupInputSchema = defineProtocolObject({
+const linearAutomationSetupInputFields = {
   credentialRef: QualifiedConnectedAccountRefSchema,
   teamId: uuid,
   allowedActorIds: defineProtocolArray(uuid, { minItems: 1 }),
   mentionHandle: defineProtocolString({ minLength: 2, pattern: '^@[^\\s@]+$' }).optional(),
   assigneeId: uuid.optional(),
+};
+export const LinearAutomationSetupInputSchema = defineProtocolObject(linearAutomationSetupInputFields, { policy: 'closed' });
+export const LinearAutomationAssignmentSetupInputSchema = defineProtocolObject({
+  ...linearAutomationSetupInputFields, assigneeId: uuid,
 }, { policy: 'closed' });
 export const LinearWebhookIssueReadInputSchema = defineProtocolObject({
   credentialRef: QualifiedConnectedAccountRefSchema,
@@ -49,10 +57,15 @@ export const LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA = LinearWebhookIssueSchema.jsonSch
 const actor = { type: 'object', additionalProperties: false,
   properties: { id: nonempty, name: nonempty }, required: ['id'] } satisfies PluginJsonSchema;
 
+export const LINEAR_ISSUE_ASSIGNED_TITLE = { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' } as const;
+
 export const LINEAR_AUTOMATION_EVENT_CATALOG = Object.freeze([
   { kind: 'issueAssigned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.issueAssigned,
-    title: { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' }, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
-    payloadSchema: { type: 'object', additionalProperties: false, properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor },
+    title: LINEAR_ISSUE_ASSIGNED_TITLE, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
+    payloadSchema: { type: 'object', additionalProperties: false,
+      properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, reviewTarget: defineProtocolObject({
+        entryRef: TriageEntryRefV1Schema, assignment: defineProtocolLiteral(true),
+      }, { policy: 'closed' }).jsonSchema },
       required: ['issue', 'actor'] } satisfies PluginJsonSchema },
   { kind: 'commentMentioned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.commentMentioned,
     title: { key: 'plugins.linear.text.linearCommentMentioned', fallback: 'Linear comment mentioned' }, description: { key: 'plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase', fallback: 'A comment contains the configured mention phrase.' },
@@ -89,7 +102,7 @@ function readIssue(value: unknown, config: Pick<LinearAutomationSourceConfig, 't
   const url = nonemptyString(data.url);
   const teamData = record(data.team);
   const teamId = nonemptyString(teamData?.id) ?? nonemptyString(data.teamId);
-  if (!id || !identifier || !title || !url || teamId !== config.teamId) return null;
+  if (!id || !identifier || !title || !url || !teamId) return null;
   return { id, identifier, title, url,
     team: { id: teamId, name: nonemptyString(teamData?.name) ?? config.teamName,
       key: nonemptyString(teamData?.key) ?? config.teamKey } };
@@ -133,7 +146,7 @@ export function normalizeLinearWebhookAutomationEvent(input: Readonly<{
   body: unknown;
   config: Pick<LinearAutomationSourceConfig, 'teamId' | 'teamName' | 'teamKey' | 'mentionHandle' | 'assigneeId'>;
   issue?: unknown;
-}>): LinearWebhookAutomationEvent | null {
+}>): LinearWebhookAutomationEvent | 'offTeam' | null {
   const body = record(input.body);
   const data = record(body?.data);
   const sourceActor = record(body?.actor);
@@ -147,17 +160,13 @@ export function normalizeLinearWebhookAutomationEvent(input: Readonly<{
   if (!Number.isFinite(occurredAt)) return null;
 
   const kind = readLinearWebhookTriggerKind(body, input.config);
-  if (kind === 'issueAssigned') {
-    const issue = readIssue(data, input.config);
-    return issue ? { kind: 'issueAssigned', issue, actor, occurredAt } : null;
-  }
-  if (kind === 'commentMentioned') {
-    const commentBody = nonemptyString(data.body);
-    if (!commentBody) return null;
-    const issue = readIssue(input.issue, input.config);
-    return issue && data.issueId === issue.id ? { kind: 'commentMentioned', issue, actor, commentBody, occurredAt } : null;
-  }
-  return null;
+  if (!kind) return null;
+  const issue = readIssue(kind === 'issueAssigned' ? data : input.issue, input.config);
+  if (!issue || (kind === 'commentMentioned' && data.issueId !== issue.id)) return null;
+  if (issue.team.id !== input.config.teamId) return 'offTeam';
+
+  const commentBody = kind === 'commentMentioned' ? nonemptyString(data.body) : null;
+  return { kind, issue, actor, occurredAt, ...(commentBody ? { commentBody } : {}) };
 }
 
 export const LINEAR_AUTOMATION_EVENT_REF = (kind: keyof typeof LINEAR_AUTOMATION_EVENT_IDS) => ({

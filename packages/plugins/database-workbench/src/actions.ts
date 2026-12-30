@@ -3,7 +3,8 @@ import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import * as database from '@happier-dev/database-protocol';
 import * as databaseAbi from '@happier-dev/plugin-sdk/database';
-import { databaseOperationActions, type DatabaseActionOperationInputV1 } from './operationActions.js';
+import { databaseOperationActions, normalizeDatabaseWorkbenchOperation,
+    type DatabaseActionOperationInputV1, type DatabaseWorkbenchOperationInputV1 } from './operationActions.js';
 import { exportSelectedRows } from './selectedExport.js';
 import { FileDownloadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { projectDatabaseDescriptor, projectDatabaseTargetsList } from './descriptor.js';
@@ -102,19 +103,21 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
         };
     }
     const executeOperation = producers.executeOperation;
-    if (executeOperation) for (const { id: actionId, inputSchema } of Object.values(databaseOperationActions)) {
+    if (executeOperation) for (const operation of Object.values(databaseOperationActions)) {
+        const { id: actionId, inputSchema } = operation;
         const metadata = databaseActionMetadata[actionId];
         actions[databaseActionLocalIdV1(actionId)] = {
             // Agents reach writes too: the access decider and the D13 level decide admission and Ask.
             ...common, ...metadata, ...accountStorage, inputSchema,
+            ...('inputHints' in operation ? { inputHints: operation.inputHints } : {}),
             resultSchema: databaseAbi.DatabaseOperationResultV1Schema,
             ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { widgetMetric: {
                 template: 'figure' as const, title: { key: 'plugins.databaseWorkbench.text.databaseSize', fallback: 'Database size' }, unit: { kind: 'bytes' as const },
                 dataPath: 'observation.data.bytes', asOfPath: 'observation.observedAtMs',
             } } : {}),
-            // All entries come from the P1 operation union; the SDK has already parsed the input.
+            // The SDK has already parsed the Action operands.
             run: async (input: JsonValue, context: PluginInvocationContext) => {
-                const result = await executeOperation(input as DatabaseActionOperationInputV1, context);
+                const result = await executeOperation(normalizeDatabaseWorkbenchOperation(input as DatabaseWorkbenchOperationInputV1), context);
                 return projectNativeJsonValueForTransport(result.ok && result.operation === 'describe'
                     ? { ...result, descriptor: projectDatabaseDescriptor(result.descriptor) } : result);
             },

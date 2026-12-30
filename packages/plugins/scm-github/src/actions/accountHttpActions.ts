@@ -10,6 +10,7 @@ import { githubNativeActionId } from './actionIds.js';
 
 type AccountDeclaration = Extract<PluginActionDeclaration, { execution: { target: 'account' } }>;
 type HttpAction = Omit<AccountDeclaration, 'execution'> & Readonly<{
+    execution?: AccountDeclaration['execution'];
     run: (input: JsonValue, context: GithubTriageInvocationContext) => Promise<JsonValue | void>;
     nativeRun?: ActionHandler;
     observeRead?: PluginActionReadObserver<JsonValue, GithubTriageObservationContext>;
@@ -23,7 +24,7 @@ type HttpActions<Results extends ActionResults> = {
 };
 
 type NativeActions<Results extends ActionResults> = Readonly<{
-    [Id in keyof Results & string as `${Id}-native`]: Omit<HttpAction, 'surfaces' | 'placementBindings' | 'nativeRun' | 'run'> & Readonly<{
+    [Id in keyof Results & string as `${Id}-native`]: Omit<HttpAction, 'surfaces' | 'placementBindings' | 'nativeRun' | 'run' | 'execution'> & Readonly<{
         run: ActionHandler<JsonValue, Results[Id]>;
         execution: { target: 'daemon' };
         surfaces: readonly ['plugin'];
@@ -32,7 +33,6 @@ type NativeActions<Results extends ActionResults> = Readonly<{
 }>;
 
 type AccountActions<Id extends string> = Readonly<Record<Id, AccountDeclaration & Readonly<{
-    execution: typeof GITHUB_ACCOUNT_EXECUTION;
     run: PluginAccountActionHandler;
     observeRead?: PluginActionReadObserver<JsonValue, PluginAccountActionContext>;
 }>>>;
@@ -47,7 +47,7 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
     definitions: HttpActions<Results>, credentialMode: 'inheritPurpose' | 'explicitSource',
 ): GithubHttpActionRoles<Results> {
     const accountEntries = Object.entries<HttpAction>(definitions).map(([id, action]) => {
-        const { run: execute, observeRead: nativeObserver, nativeRun: _nativeRun, ...declared } = action;
+        const { run: execute, observeRead: nativeObserver, nativeRun: _nativeRun, execution = GITHUB_ACCOUNT_EXECUTION, ...declared } = action;
         const declaration = credentialMode === 'inheritPurpose'
             ? { ...declared, hostAccess: [...declared.hostAccess ?? [], SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID] } : declared;
         const nativeTarget = { pluginId: GITHUB_PLUGIN_ID, localId: githubNativeActionId(id) };
@@ -72,9 +72,9 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
                     ? context.services.actions.observe(nativeTarget, input, () => invalidate(), { signal: context.signal })
                     : nativeObserver(input, invalidate, { ...context, ...selected });
             });
-        return [id, { ...declaration, execution: GITHUB_ACCOUNT_EXECUTION, run, observeRead }];
+        return [id, { ...declaration, execution, run, observeRead }];
     });
-    const native = Object.fromEntries(Object.entries<HttpAction>(definitions).map(([id, { nativeRun, ...action }]) => [githubNativeActionId(id), {
+    const native = Object.fromEntries(Object.entries<HttpAction>(definitions).map(([id, { nativeRun, execution: _execution, ...action }]) => [githubNativeActionId(id), {
         ...action, run: nativeRun ?? action.run, execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, placementBindings: [],
         // An internal step of the Account Action, which already asked the person at the command line (owner 2026-11-15).
         // Nobody could answer a second question there, so the step was refused after Approve. A saved Ask still applies.

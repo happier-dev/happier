@@ -2,7 +2,7 @@
 import type { DeploymentTelemetryAssignmentsV1, DeploymentTelemetryCapabilitiesV1, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type {
     DatabaseAccessSummaryV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseTargetsListInputV1, DatabaseTargetsListResultV1,
-} from '../database/index.js';
+} from '../database/projections.js';
 import type { DatabaseReadAccessAttachInputV1, DatabaseReadAccessCreateInputV1, DatabaseReadAccessSetupResultV1 } from '../database/readAccess.js';
 import type { DeploymentDatabaseEndpointV1, DeploymentDatabaseResolutionV1 } from '../deploymentTargets.js';
 import type { AutomationDatabaseFindingSubjectV1 } from '../events/databaseSubjects.js';
@@ -50,6 +50,8 @@ export interface DeploymentTelemetryServiceV1 {
     readonly deployedAppPort?: number;
     readAssignments(options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly DeploymentTelemetryAssignmentV1[]>;
     subscribeAssignmentsChanged(refresh: () => Promise<void>): () => void;
+    /** Reads one public page file from the Home bound to this collector. */
+    readPublicPageFile?(file: Readonly<{ environmentId: string; filename: string }>, signal: AbortSignal): Promise<Response>;
     /** Local projection of the collector Account's admitted Environment bindings. */
     databaseBindings?: Readonly<{
         read(environmentId: string, signal: AbortSignal): Promise<readonly Readonly<{
@@ -75,8 +77,10 @@ export interface DeploymentDatabasesServiceV1 {
     attachReadAccess?(input: DatabaseReadAccessAttachInputV1): Promise<Extract<DatabaseReadAccessSetupResultV1, { status: 'configured' }>>;
     createReadAccess?(input: DatabaseReadAccessCreateInputV1): Promise<DatabaseReadAccessSetupResultV1>;
     /** Raw collector reads use this invocation's Environment data authority and selected collector,
-     * independently of the Machine that runs the App. Absent on hosts without telemetry admission. */
-    admitTelemetryRead?(input: Readonly<{ serverId: string; environmentId: string }>): Promise<Readonly<{
+     * independently of the Machine that runs the App. Status transitions require Home's changeIssueStatus capability.
+     * Absent on hosts without telemetry admission. */
+    admitTelemetryRead?(input: Readonly<{ serverId: string; environmentId: string }>,
+        requiredCapability?: 'changeIssueStatus'): Promise<Readonly<{
         environment: Readonly<{ serverId: string; environmentId: string; revision: number }>;
         collectorMachineId: string;
         capabilities: DeploymentTelemetryCapabilitiesV1;

@@ -16,11 +16,14 @@ export function storageSql() {
 
 /** Bind each selector set once. MySQL uses the same collation as the destination expression. */
 export function sqlTextSetSubquery(dialect: DbSqlDialect, ids: readonly string[],
-    mysqlCollation: 'utf8mb4_unicode_ci' | 'utf8mb4_bin') {
+    mysqlCollation: 'utf8mb4_unicode_ci' | 'utf8mb4_bin' | 'binary') {
     const input = JSON.stringify(ids);
     if (dialect === 'postgres') return prismaRuntime.sql`SELECT jsonb_array_elements_text(${input}::jsonb)`;
-    if (dialect === 'mysql') return prismaRuntime.sql`SELECT JSON_UNQUOTE(selector.value) COLLATE ${prismaRuntime.raw(mysqlCollation)}
-        FROM JSON_TABLE(${input}, '$[*]' COLUMNS (value JSON PATH '$')) AS selector`;
+    if (dialect === 'mysql') {
+        const value = mysqlCollation === 'binary' ? prismaRuntime.raw('CAST(JSON_UNQUOTE(selector.value) AS BINARY)')
+            : prismaRuntime.sql`JSON_UNQUOTE(selector.value) COLLATE ${prismaRuntime.raw(mysqlCollation)}`;
+        return prismaRuntime.sql`SELECT ${value} FROM JSON_TABLE(${input}, '$[*]' COLUMNS (value JSON PATH '$')) AS selector`;
+    }
     return prismaRuntime.sql`SELECT value FROM json_each(${input})`;
 }
 
@@ -33,6 +36,11 @@ export function sqlTimestampParam(
     if (dialect === 'postgres') return sql.sql`CAST(${date.toISOString()} AS TIMESTAMP)`;
     if (dialect === 'sqlite') return sql.sql`${date.getTime()}`;
     return sql.sql`${date}`;
+}
+
+/** Convert a SQLite UTC text DateTime to the millisecond form Prisma stores. */
+export function sqliteDateTimeMilliseconds(value: ReturnType<typeof prismaRuntime.sql>) {
+    return prismaRuntime.sql`CAST(round((julianday(${value}) - 2440587.5) * 86400000) AS INTEGER)`;
 }
 
 export function storedDateTimestamp(date: Date | bigint | number | string): number {

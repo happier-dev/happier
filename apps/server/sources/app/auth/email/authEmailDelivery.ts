@@ -83,6 +83,7 @@ export type BackupVaultLapseNoticeV1 = Readonly<{
     kind: "backup_vault_lapse_notice";
     to: AuthEmailRecipient;
     phase: "read_only" | "deletion_warning";
+    readAccessEndsAt: Date;
     deletionAt: Date;
 }>;
 

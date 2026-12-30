@@ -98,7 +98,7 @@ export function formatUtcUsageWindow(now: Date, windowSeconds: number): string {
 }
 
 export type HostedUsageBucketReserveResult =
-    | Readonly<{ ok: true; bucket: HostedUsageBucketRecord }>
+    | Readonly<{ ok: true; bucket: HostedUsageBucketRecord; reservedUnits: number }>
     | Readonly<{ ok: false; error: 'bucket_limit_exceeded'; limit: number; used: number }>;
 
 /**
@@ -146,6 +146,7 @@ export async function reserveHostedUsageBucketInTx(
         ownerId: string;
         metric: HostedUsageBucketMetric;
         delta: number;
+        upTo?: number;
         limit: number;
         settleImmediately?: true;
         now?: Date;
@@ -154,7 +155,7 @@ export async function reserveHostedUsageBucketInTx(
     }>,
 ): Promise<HostedUsageBucketReserveResult> {
     const now = input.now ?? new Date();
-    const delta = Math.max(0, Math.floor(input.delta));
+    const minimum = Math.max(0, Math.floor(input.delta));
     const baseLimit = Math.max(0, Math.floor(input.limit));
     const period = input.period ?? formatUtcUsagePeriod(now);
     const key: HostedUsageBucketKey = {
@@ -164,12 +165,18 @@ export async function reserveHostedUsageBucketInTx(
         metric: input.metric,
     };
     const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, key, baseLimit, now);
-    if (delta === 0) {
-        return { ok: true, bucket: await readHostedUsageBucketInTx(tx, key) };
+    if (minimum === 0) {
+        return { ok: true, bucket: await readHostedUsageBucketInTx(tx, key), reservedUnits: 0 };
     }
-    if (delta > effectiveLimit) {
+    let delta = minimum;
+    const maximum = input.upTo ?? minimum;
+    if (minimum > effectiveLimit || maximum > minimum) {
         const current = await readHostedUsageBucketInTx(tx, key);
-        return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: current.reserved + current.settled };
+        const used = current.reserved + current.settled;
+        if (effectiveLimit - used < minimum) {
+            return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used };
+        }
+        delta = Math.min(maximum, effectiveLimit - used);
     }
 
     const { sql, identifier: id, mysql } = storageSql();
@@ -190,18 +197,28 @@ export async function reserveHostedUsageBucketInTx(
     }
 
     const counterCol = id(input.settleImmediately ? 'settled' : 'reserved');
-    const updatedCount = await tx.$executeRaw(sql.sql`
+    const reserve = (units: number) => tx.$executeRaw(sql.sql`
         UPDATE ${id('HostedUsageBucket')}
-        SET ${counterCol} = ${counterCol} + ${delta},
+        SET ${counterCol} = ${counterCol} + ${units},
             ${id('updatedAt')} = ${now}
         WHERE ${id('ownerKind')} = ${key.ownerKind}
           AND ${id('ownerId')} = ${key.ownerId}
           AND ${id('period')} = ${key.period}
           AND ${id('metric')} = ${key.metric}
-          AND (${id('reserved')} + ${id('settled')} + ${delta}) <= ${effectiveLimit}
+          AND (${id('reserved')} + ${id('settled')} + ${units}) <= ${effectiveLimit}
     `);
 
-    const bucket = await readHostedUsageBucketInTx(tx, key);
+    let updatedCount = await reserve(delta);
+    let bucket = await readHostedUsageBucketInTx(tx, key);
+    if (updatedCount === 0 && delta > minimum) {
+        // A concurrent reservation may leave a smaller batch available.
+        const remaining = effectiveLimit - bucket.reserved - bucket.settled;
+        if (remaining >= minimum) {
+            delta = Math.min(maximum, remaining);
+            updatedCount = await reserve(delta);
+            bucket = await readHostedUsageBucketInTx(tx, key);
+        }
+    }
     if (updatedCount === 0) {
         return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: bucket.reserved + bucket.settled };
     }
@@ -214,7 +231,7 @@ export async function reserveHostedUsageBucketInTx(
             select: { accountId: true },
         });
     }
-    return { ok: true, bucket };
+    return { ok: true, bucket, reservedUnits: delta };
 }
 
 /**

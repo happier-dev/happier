@@ -16,6 +16,7 @@ import {
   type PluginAgentContributionV2,
 } from '@happier-dev/protocol';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -40,6 +41,7 @@ import { createExternalSessionTerminalFollowProjector } from './terminalFollowPr
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { mapPluginExternalTerminalSourceItem } from './pluginExternalSessionsAdapter';
 import { PLUGIN_MANIFEST as CLAUDE_PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as AUGGIE_PLUGIN_MANIFEST } from '@happier-dev/plugins-auggie/manifest';
 import { PLUGIN_MANIFEST as CODEX_PLUGIN_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { PLUGIN_MANIFEST as PI_PLUGIN_MANIFEST } from '@happier-dev/plugins-pi/manifest';
@@ -65,6 +67,7 @@ import { applyConnectedServiceStateSharingDescriptor } from '@/daemon/connectedS
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
+import { mapExternalSessionProviderFailureToExternalSessionsError } from '@/session/actions/externalSessions/responseErrors';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -629,6 +632,48 @@ describe('configured external-session source materializer', () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('pages the final External Sessions rows within the byte budget without losing either source', async () => {
+    const basis = { accountSettingsRevision: 'multi-source-list' };
+    const composition = await createConfiguredPluginExternalSessionsAdapter({
+      basis,
+      readCurrentBasis: () => basis,
+      isCurrent: () => true,
+      resolveProviderOps: async (agentId) => ({
+        validateSource: ({ source }) => ({ ok: true, source }),
+        listCandidates: async () => ({
+          candidates: [{
+            remoteSessionId: `${agentId}-session`,
+            title: `${agentId} – ${'Weekly review '.repeat(12)}`,
+            updatedAtMs: agentId === 'codex' ? 2 : 1,
+          }],
+          nextCursor: null,
+        }),
+        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
+        readAfterTranscript: async () => ({ outcome: 'already_current' }),
+      } satisfies ExternalSessionProviderOps),
+      agents: [agent(), agent(readManifestAgentContribution(PI_PLUGIN_MANIFEST, 'pi'))],
+      account: { connectedServicesV2: [] },
+    });
+    try {
+      const complete = await composition.authorService.list({ limit: 2 });
+      expect(complete.items.map(({ ref }) => ref.remoteSessionId)).toEqual(['codex-session', 'pi-session']);
+      expect(complete.nextCursor).toBeNull();
+
+      const maxBytes = Buffer.byteLength(JSON.stringify(complete)) - 1;
+      const first = await composition.authorService.list({ limit: 2, maxBytes });
+      expect(first.items).toEqual(complete.items.slice(0, 1));
+      expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(maxBytes);
+      if (!first.nextCursor) throw new Error('Expected a continuation for the second source');
+
+      const second = await composition.authorService.list({ limit: 2, maxBytes, cursor: first.nextCursor });
+      expect(second.items).toEqual(complete.items.slice(1));
+      expect(Buffer.byteLength(JSON.stringify(second))).toBeLessThanOrEqual(maxBytes);
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      composition.dispose();
+    }
+  });
 
   it('refuses a malformed Account profile while keeping both Agents available', async () => {
     const basis = { accountSettingsRevision: 'malformed-profile' };
@@ -1654,6 +1699,37 @@ describe('configured external-session source materializer', () => {
       for (const handle of fileHandles) await handle.close();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('reports the attached OpenCode health refusal through the history response and lists again after recovery', async () => {
+    const contributionPath = '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution.js';
+    const { createOpenCodeExternalSessionsContribution } = await import(contributionPath);
+    const source = { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory: '/repo' };
+    let healthy = false;
+    const ops = providerOpsFromRealContribution(createOpenCodeExternalSessionsContribution({ env: {} }),
+      { pluginId: OPENCODE_PLUGIN_MANIFEST.id, agentId: 'opencode' }, async () => async ({ pathAndQuery }) => {
+        const path = pathAndQuery.split('?')[0];
+        const response = path === '/api/health' && !healthy
+          ? new Response('private proxy diagnostics', { status: 503 })
+          : path === '/api/info' && healthy
+            ? Response.json({ version: '2.6.7', pid: 123, urls: [], paths: {} })
+            : path === '/api/session' && healthy
+              ? Response.json({ data: [{ id: 'existing', time: { created: 1, updated: 2 }, location: { directory: '/repo' } }] })
+              : new Response(null, { status: 404 });
+        return { ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body };
+      });
+
+    const refusal = await ops.listCandidates({ source, limit: 10 }).catch((error: unknown) =>
+      mapExternalSessionProviderFailureToExternalSessionsError(error));
+    expect(ExternalSessionsCandidatesListResponseSchema.parse(refusal)).toEqual({
+      ok: false, errorCode: 'agent_error', error: 'opencode_managed_server_unhealthy', retryable: true,
+    });
+
+    healthy = true;
+    await expect(ops.listCandidates({ source, limit: 10 })).resolves.toMatchObject({
+      candidates: [{ remoteSessionId: 'existing' }],
+    });
   });
 
   it('reopens the retained OpenCode Session from the exact store its native start selected', async () => {
@@ -4370,6 +4446,83 @@ describe('configured external-session source materializer', () => {
       lifecycle.dispose();
     }
   });
+
+  it.each(['connected Codex profile', 'Auggie home'] as const)(
+    'continues a Codex list while the %s is unavailable and retries on a fresh list',
+    async unavailableSource => withTemporaryActiveServerDir(async root => {
+      const connected = unavailableSource === 'connected Codex profile';
+      const profile = await connectedCodexSource(root, 'work');
+      const codex = agent(readManifestAgentContribution(CODEX_PLUGIN_MANIFEST, 'codex'));
+      const auggie = agent(readManifestAgentContribution(AUGGIE_PLUGIN_MANIFEST, 'auggie'), AUGGIE_PLUGIN_MANIFEST.id);
+      const codexHome = join(root, 'codex');
+      const augmentHome = join(root, '.augment');
+      await mkdir(join(codexHome, 'sessions'), { recursive: true });
+      const codexOps = providerOpsFromRealContribution(await loadCodexExternalSessionsContribution({
+        env: { HOME: root, USERPROFILE: root, CODEX_HOME: codexHome },
+      }));
+      const auggiePath = '../../../../../packages/plugins/auggie/src/agent/surfaces/sessions/external/contribution.js';
+      const { createAuggieExternalSessionsContribution } = await import(auggiePath) as Readonly<{
+        createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv): AgentExternalSessionsContribution;
+      }>;
+      const auggieOps = providerOpsFromRealContribution(
+        createAuggieExternalSessionsContribution({ HOME: root, USERPROFILE: root }),
+        { pluginId: AUGGIE_PLUGIN_MANIFEST.id, agentId: auggie.id },
+      );
+      const lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
+        agents: connected ? [codex] : [codex, auggie],
+        activeServerDir: root,
+        readAccount: async () => ({
+          connectedServicesV2: connected ? [{
+            serviceId: 'openai-codex',
+            profiles: [{
+              profileId: 'work', status: 'connected', kind: 'oauth', providerEmail: null,
+              providerAccountId: null, expiresAt: null, lastUsedAt: null, health: null,
+            }],
+            groups: [],
+          }] : [],
+        }),
+        readAccountRevision: () => 'settings:1',
+        subscribeAccountRevision: () => () => {},
+        isCurrent: () => true,
+        resolveProviderOps: async agentId => agentId === auggie.id ? auggieOps : {
+          ...codexOps,
+          // Model two pages at the native candidate-read boundary while using
+          // the real providers to resolve and recover the missing sources.
+          listCandidates: async ({ cursor }) => ({
+            candidates: [cursor
+              ? { remoteSessionId: 'oldest', updatedAtMs: 1 }
+              : { remoteSessionId: 'newest', updatedAtMs: 2 }],
+            nextCursor: cursor ? null : 'native:2',
+          }),
+        },
+      });
+      try {
+        expect((await lifecycle.authorService.capabilities()).list).toEqual({ status: 'available' });
+        expect(lifecycle.sourceRefusals).toEqual([expect.objectContaining({
+          agentId: connected ? codex.id : auggie.id,
+          providerCode: 'unavailable',
+          retryable: true,
+        })]);
+        const query = { agentId: codex.id, limit: 1 };
+        const first = await lifecycle.authorService.list(query);
+        expect(first.items).toMatchObject([{ ref: { remoteSessionId: 'newest' } }]);
+        expect(first.nextCursor).toMatch(/^plugin_external_sessions_v1_/);
+        const continuation = { ...query, cursor: first.nextCursor! };
+        await expect(lifecycle.authorService.list(continuation)).resolves.toMatchObject({
+          items: [{ ref: { remoteSessionId: 'oldest' } }], nextCursor: null,
+        });
+        await expect(lifecycle.authorService.list(continuation)).rejects.toMatchObject({
+          code: 'plugin_external_cursor_invalid',
+        });
+
+        await mkdir(join(connected ? profile.source.homePath : augmentHome, 'sessions'), { recursive: true });
+        await lifecycle.authorService.list(query);
+        expect(lifecycle.sourceRefusals).toEqual([]);
+      } finally {
+        await lifecycle.dispose();
+      }
+    }),
+  );
 
   it('asks the provider again on the next demand after a retryable startup refusal, without an Account revision', async () => {
     let isolationReady = false;

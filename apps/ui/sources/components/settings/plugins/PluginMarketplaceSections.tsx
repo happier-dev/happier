@@ -40,14 +40,19 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 
 /** The machine's contribution projection facts a plugin row reads: its Agent mark and what it adds. */
 type PluginProjectionFactsById = Readonly<Record<string, Pick<PluginProjectionEntry, 'iconAgentId' | 'contributionKinds' | 'installedPackage'> | undefined>>;
+import type { PluginCatalogState } from './model/usePluginCatalog';
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
 import { PluginDiagnosticsSection } from './diagnostics/PluginDiagnosticsSection';
-import type {
-    PluginMarketplaceCatalogEntry,
-    PluginMarketplaceDiscoverDiagnostic,
-    PluginMarketplaceDiscoverSourceStatus,
-    PluginMarketplaceNonInstallableListing,
+import {
+    matchesPluginMarketplaceListing,
+    pluginMarketplaceListingKey,
+    pluginMarketplaceListingPointer,
+    type PluginMarketplaceCatalogEntry,
+    type PluginMarketplaceDiscoverDiagnostic,
+    type PluginMarketplaceDiscoverSourceStatus,
+    type PluginMarketplaceNonInstallableListing,
 } from './readPluginMarketplaceCatalog';
+import type { PluginListingRouteParams } from './model/pluginsSurfaceRoutes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
@@ -1078,7 +1083,8 @@ export function DiscoverStatusSummary(props: Readonly<{
     /** The query the results answer; null means no query has returned yet. */
     searchText?: string | null;
     onClearSearch?: () => void;
-    /** Asks every source again; offered on each source notice when a refresh can run. */
+    resolveSourceRetry?: PluginCatalogState['resolveDiscoverRetry'];
+    /** Retries the catalog when a notice has no source-specific recovery. */
     onRetry?: () => void;
     /** Opens Sources & registries, where a source that keeps failing is fixed. */
     onOpenSources?: () => void;
@@ -1181,28 +1187,31 @@ export function DiscoverStatusSummary(props: Readonly<{
                             detail.message,
                             t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
                         ]),
-                        onRetry: props.onRetry ?? (() => {}) };
+                        onRetry: props.resolveSourceRetry?.(issue.sourceId) ?? props.onRetry ?? (() => {}) };
                 })}
             />
-            {attentionIssues.map((issue) => (
-                <AttentionBanner
-                    key={issue.id}
-                    testID={`settings.plugins.marketplace.discover.issue.${issue.sourceId ?? 'index'}`}
-                    title={issue.summary ?? (issue.sourceId === null
-                        ? t('settingsPlugins.discover.diagnostic.indexTitle')
-                        : t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId }))}
-                    description={issue.sourceId === null || props.entryCount === 0
-                        ? undefined : t('settingsPlugins.discover.diagnostic.otherSourcesShown')}
-                    action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : null}
-                    secondaryAction={props.onOpenSources && issue.sourceId !== null
-                        ? { label: t('settingsPlugins.sourceAdministration.title'), onPress: props.onOpenSources }
-                        : null}
-                    details={issue.details.flatMap((detail) => [
-                        detail.message,
-                        t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
-                    ])}
-                />
-            ))}
+            {attentionIssues.map((issue) => {
+                const retry = props.resolveSourceRetry?.(issue.sourceId) ?? props.onRetry;
+                return (
+                    <AttentionBanner
+                        key={issue.id}
+                        testID={`settings.plugins.marketplace.discover.issue.${issue.sourceId ?? 'index'}`}
+                        title={issue.summary ?? (issue.sourceId === null
+                            ? t('settingsPlugins.discover.diagnostic.indexTitle')
+                            : t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId }))}
+                        description={issue.sourceId === null || props.entryCount === 0
+                            ? undefined : t('settingsPlugins.discover.diagnostic.otherSourcesShown')}
+                        action={retry ? { label: t('common.retry'), onPress: retry } : null}
+                        secondaryAction={props.onOpenSources && issue.sourceId !== null
+                            ? { label: t('settingsPlugins.sourceAdministration.title'), onPress: props.onOpenSources }
+                            : null}
+                        details={issue.details.flatMap((detail) => [
+                            detail.message,
+                            t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
+                        ])}
+                    />
+                );
+            })}
             {props.nonInstallable.length > 0 ? (
                 <ItemGroup title={t('settingsPlugins.surfaces.notShownTitle')}>
                     {props.nonInstallable.map((listing) => (
@@ -1237,7 +1246,7 @@ export function DiscoverListingsSection(props: Readonly<{
     entries: readonly PluginMarketplaceCatalogEntry[];
     presentation?: PluginsCollectionPresentation;
     /** The listing whose detail is open beside the collection. */
-    selectedListing?: Readonly<{ sourceId: string; pluginId: string }> | null;
+    selectedListing?: PluginListingRouteParams | null;
     loading: boolean;
     loadingMore: boolean;
     canLoadMore: boolean;
@@ -1295,7 +1304,7 @@ export function DiscoverListingsSection(props: Readonly<{
         items,
         keyOf: readDiscoverListingKey,
         groups,
-        openKey: props.selectedListing ? `${props.selectedListing.sourceId}:${props.selectedListing.pluginId}` : null,
+        openKey: props.selectedListing ? pluginMarketplaceListingKey(props.selectedListing) : null,
         onOpenChange,
     });
     const installedIdForEntry = React.useMemo(
@@ -1350,7 +1359,7 @@ export function DiscoverListingsSection(props: Readonly<{
 
 type DiscoverListingItem = Readonly<{ entry: PluginMarketplaceCatalogEntry; sectionId: string }>;
 
-const readDiscoverListingKey = (item: DiscoverListingItem) => `${item.entry.sourceId}:${item.entry.id}`;
+const readDiscoverListingKey = (item: DiscoverListingItem) => pluginMarketplaceListingKey(pluginMarketplaceListingPointer(item.entry));
 
 const DiscoverListingControlsContext = React.createContext<ReadonlyMap<string, React.ReactNode>>(new Map());
 
@@ -1379,7 +1388,7 @@ function discoverListingControl(entry: PluginMarketplaceCatalogEntry, props: Dis
         entry={entry}
         machineName={props.machineName}
         disabled={!props.canRunActions || props.isPluginActionInFlight(entry.id) || props.loading}
-        pending={props.isPluginActionInFlight(entry.id, entry.sourceId)}
+        pending={props.isPluginActionInFlight(entry)}
         disabledReason={props.installDisabledReason ?? undefined}
         installFromBrowse={props.installFromBrowse}
     />;
@@ -1412,7 +1421,7 @@ function DiscoverQuickInstall({ entry, machineName, disabled, pending, disabledR
             accessibilityLabel={buildActionRowAccessibilityLabel([label, entry.title, entry.sourceTitle]) ?? label}
             accessibilityHint={t('settingsPlugins.discover.installSubtitle', { source: entry.sourceTitle })}
             disabled={disabled}
-            onPress={() => installFromBrowse({ pluginId: entry.id, sourceId: entry.sourceId })}
+            onPress={() => installFromBrowse(pluginMarketplaceListingPointer(entry))}
         />
     );
 }
@@ -1425,8 +1434,7 @@ function useDiscoverListingAnatomy(props: DiscoverListingActionInputs & Readonly
     const { projectionByPluginId } = props;
     return React.useMemo(() => ({
         destination: ({ entry }) => ({ href: buildPluginsHomeRoute(host, {
-            view: 'browse', open: { kind: 'listing', sourceId: entry.sourceId, pluginId: entry.id,
-                ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) },
+            view: 'browse', open: { kind: 'listing', ...pluginMarketplaceListingPointer(entry) },
         }) }),
         glyph: ({ entry }) => {
             const pluginId = installedIdForEntry(entry) ?? entry.id;
@@ -1444,7 +1452,7 @@ function useDiscoverListingAnatomy(props: DiscoverListingActionInputs & Readonly
                 : pluginListingAdds(entry.contributions).map((add) => add.title))].filter(Boolean).join(' · ')),
         description: ({ entry }) => entry.description || null,
         // Healthy is quiet: only a withdrawal or "Installed" speaks; a withdrawal outranks "Installed".
-        reason: ({ entry }) => props.settlement?.pluginId === entry.id && props.settlement.sourceId === entry.sourceId
+        reason: ({ entry }) => props.settlement?.listing && matchesPluginMarketplaceListing(entry, props.settlement.listing)
             && (props.settlement.outcome === 'failed' || props.settlement.outcome === 'unknown') && installedIdForEntry(entry) === null ? (
             <Status
                 testID={`settings.plugins.marketplace.installOutcome.${entry.sourceId}.${entry.id}`}

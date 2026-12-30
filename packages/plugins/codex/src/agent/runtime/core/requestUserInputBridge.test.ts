@@ -133,7 +133,11 @@ describe('createCodexRequestUserInputBridge', () => {
           id: 'some_other_prompt',
           header: 'Question',
           question: 'Hello?',
-          options: [],
+          options: [
+            { label: 'Approve', description: 'Approve the design' },
+            { label: 'Reject', description: 'Reject the design' },
+            { label: 'Defer', description: 'Revisit later' },
+          ],
         },
       ],
     });

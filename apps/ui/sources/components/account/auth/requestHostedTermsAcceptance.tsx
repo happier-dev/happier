@@ -53,6 +53,7 @@ export function requestHostedTermsAcceptance(signal?: AbortSignal, consentLabel?
         modalId = Modal.show({
             component: TermsAcceptanceModal,
             props: { onDecision: settle, consentLabel },
+            onRequestClose: () => settle(false),
             onHostUnmount: () => settle(false),
         });
         if (!modalId) settle(false);

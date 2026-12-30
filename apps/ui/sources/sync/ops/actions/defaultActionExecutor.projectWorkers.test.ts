@@ -108,7 +108,7 @@ describe('worker Actions through the captured UI Home', () => {
     expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(2);
   });
 
-  it('opens a Workspace through its pushed row before the first Sync create admission', async () => {
+  it.each(['available', 'failed'] as const)('keeps the committed Workspace open when its pushed row read is %s', async pushedRead => {
     const { sync } = await import('@/sync/sync');
     const { storage } = await import('@/sync/domains/state/storage');
     const { createProjectAccountRowsSync } = await import('@/sync/engine/projects/projectAccountRowsSync');
@@ -127,10 +127,15 @@ describe('worker Actions through the captured UI Home', () => {
       value: { id: key.id, serverId: homeId, machineId: source.id, rootPath: workspace.rootPath, createdAtMs: 1 } } } });
     // Before the push, this client cannot recover the committed row by exact read.
     let rowDelivered = false;
+    let readFailed = false;
+    const readError = new Error('Workspace row read failed');
     const owner = createProjectAccountRowsSync({ scope,
       cipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) }),
       transport: { list: async () => ({ status: 'listed', coverage: 'complete', rows: [] }),
-        read: async () => rowDelivered ? { status: 'present', row } : { status: 'absent' },
+        read: async () => {
+          if (readFailed) throw readError;
+          return rowDelivered ? { status: 'present', row } : { status: 'absent' };
+        },
         mutate: async () => { throw new Error('unexpected mutation'); } },
       isCurrent: () => true, apply: (...args) => storage.getState().applyProjectAccountRowsForScope(scope, ...args) });
     await owner.refresh();
@@ -168,6 +173,7 @@ describe('worker Actions through the captured UI Home', () => {
       const opening = executor.executeConfirmed('projects.open', { serverId: homeId, machineId: source.id,
         source: { kind: 'folder', path: workspace.rootPath }, materialization: { kind: 'attach' } }, context)
         .then(result => { opened = true; return result; });
+      const outcome = opening.then(result => ({ result }), error => ({ error }));
       await vi.waitFor(async () => {
         if (opened) expect(await opening).toMatchObject({ ok: true, result: { kind: 'opened' } });
         expect(openAcknowledged).toBe(true);
@@ -177,6 +183,12 @@ describe('worker Actions through the captured UI Home', () => {
       // Reproduce the live caller: if Open already reported success, issue its first create now.
       // A corrected Open stays pending, so that same first create follows the pushed completion below.
       const prematureCreate = opened ? await create() : null;
+      if (pushedRead === 'failed') {
+        readFailed = true;
+        await owner.refreshKeys([buildProjectAccountRowPhysicalKeyV1(key)]);
+        expect(await outcome).toMatchObject({ result: { ok: true, result: { kind: 'opened', workspace } } });
+        readFailed = false;
+      }
       rowDelivered = true;
       await owner.refreshKeys([buildProjectAccountRowPhysicalKeyV1(key)]);
       expect(await opening).toMatchObject({ ok: true, result: { kind: 'opened', workspace } });
@@ -198,6 +210,7 @@ describe('worker Actions through the captured UI Home', () => {
       const firstCreate = prematureCreate ?? await create();
       expect(firstCreate, JSON.stringify(firstCreate))
         .toMatchObject({ ok: true, result: { artifactId: 'create-admitted' } });
+      expect(homes.requestsFor('/v1/actions/projects.open')).toHaveLength(1);
     } finally {
       Reflect.set(sync, 'pendingSettingsScope', priorScope);
       Reflect.set(sync, 'projectAccountRowsRuntime', priorOwner);

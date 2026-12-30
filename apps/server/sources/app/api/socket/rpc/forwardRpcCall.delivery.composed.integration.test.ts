@@ -65,6 +65,7 @@ describe('concurrent Machine RPC delivery through the real local relay', () => {
         const replies: unknown[] = [];
         const relay = async (request: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
             const reply = await forwardRpcCall({
+            scope: 'machine',
             io: source.io, targetUserId: 'account-one', method: request.method, callParams: request.params,
             callerSocketId: daemon.targetSocket.id, timeoutMs: null,
             machineAdmission: { actorAccountId: 'account-one', custodianAccountId: 'account-one', machineId,
@@ -89,10 +90,10 @@ describe('concurrent Machine RPC delivery through the real local relay', () => {
         expect(proof).toEqual({ status: 'ready' });
         // The exception must not enable arbitrary self-routed effects or an
         // unadmitted caller. Preserve the canonical relay rejection for both.
-        expect(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        expect(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, callerSocketId: daemon.targetSocket.id, timeoutMs: null })).toMatchObject({ ok: false });
         await daemon.targetSocket.join(buildRpcMethodRoom({ userId: 'account-one', method: `${machineId}:daemon.stop` }));
-        expect(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: `${machineId}:daemon.stop`,
+        expect(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: `${machineId}:daemon.stop`,
             callParams: {}, callerSocketId: daemon.targetSocket.id, timeoutMs: null,
             machineAdmission: { actorAccountId: 'account-one', custodianAccountId: 'account-one', machineId,
                 installationId: 'installed-post-stage', role: 'use', encryptionMode: mode } })).toMatchObject({ ok: false });
@@ -127,7 +128,7 @@ describe('concurrent Machine RPC delivery through the real local relay', () => {
         }
         const relay = (socket: Socket) => socket.on(SOCKET_RPC_EVENTS.CALL,
             async (request: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
-                ack(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                ack(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, callerSocketId: socket.id, timeoutMs: null }));
             });
         source.io.on('connection', relay);
@@ -203,7 +204,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
         });
         const relay = (socket: Socket) => socket.on(SOCKET_RPC_EVENTS.CALL,
             async (request: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
-                ack(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                ack(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, callerSocketId: socket.id, timeoutMs: null }));
             });
         source.io.on('connection', relay);
@@ -266,7 +267,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
             async (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
                 // The Home deadline is the controlled transport boundary; the
                 // client stays alive to consume its actual error envelope.
-                acknowledge(await forwardRpcCall({ io: source.io, targetUserId: 'account-one',
+                acknowledge(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one',
                     method: request.method, callParams: request.params, timeoutMs: hold && origin === 'Home' ? 10 : null, callerSocketId: socket.id }));
             });
         source.io.on('connection', relay);
@@ -311,7 +312,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
         await register(`${machineId}:capabilities.describe`);
         const relay = (socket: Socket) => {
             socket.on(SOCKET_RPC_EVENTS.CALL, async (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
-                acknowledge(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                acknowledge(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, callerSocketId: socket.id }));
             });
         };
@@ -375,7 +376,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
                 .mockRejectedValue(new Error('timeout reached: only 1 responses received out of 2'));
             const relay = (socket: Socket) => {
                 socket.on(SOCKET_RPC_EVENTS.CALL, async (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
-                    acknowledge(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                    acknowledge(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                         callParams: request.params, callerSocketId: socket.id }));
                 });
             };
@@ -412,7 +413,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
         const silentSubscriber = source.redis.duplicate();
         const relay = (socket: Socket) => {
             socket.on(SOCKET_RPC_EVENTS.CALL, async (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
-                acknowledge(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                acknowledge(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, timeoutMs: 400, callerSocketId: socket.id,
                     targetGuard: {
                         filterTargets: async targets => targets,
@@ -461,7 +462,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
         });
         const relay = (socket: Socket) => {
             socket.on(SOCKET_RPC_EVENTS.CALL, async (request: SocketRpcRequestPayload, acknowledge: (value: unknown) => void) => {
-                acknowledge(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                acknowledge(await forwardRpcCall({ scope: 'machine', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, timeoutMs: 2_000, callerSocketId: socket.id }));
             });
         };

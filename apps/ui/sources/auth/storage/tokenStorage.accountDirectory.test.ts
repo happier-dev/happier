@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { log } from '@/log';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -24,7 +25,9 @@ const {
     ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
 } = tokenStorageModule;
-const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+const { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint, upsertServerProfile } =
+    await import('@/sync/domains/server/serverProfiles');
+const { commitAccountServiceCreation } = await import('@/auth/accountDirectory/commitAccountServiceCreation');
 
 /** Fixed clock for pending-record fixtures built at collection time. */
 const PENDING_NOW = 1_000_000;
@@ -106,6 +109,32 @@ describe('TokenStorage Account Directory namespaces', () => {
         invoke.mockClear();
         await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: token('incoming-directory-account', 'refresh') })).resolves.toBe(true);
         expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+    });
+
+    it('keeps the previous service selected during a failed mail sign-in save', async () => {
+        const previous = { endpoint: 'https://previous-accounts.test', serverIdentityId: 'srv_previous' };
+        const incoming = { endpoint: 'https://incoming-accounts.test', serverIdentityId: 'srv_incoming' };
+        const signIn = { endpointUrl: incoming.endpoint, serverIdentityId: incoming.serverIdentityId, token: 'incoming-sign-in' };
+        await setAccountServiceEndpoint({ url: previous.endpoint, serverIdentityId: previous.serverIdentityId, source: 'user' });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(previous, { token: 'previous-sign-in' })).resolves.toBe(true);
+        const storage = localStorageHandle!;
+        const write = storage.setItemMock.getMockImplementation()!;
+        let failCredentialWrite = true;
+        storage.setItemMock.mockImplementation((key, value) => {
+            if (failCredentialWrite && key.includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('Storage write refused');
+            write(key, value);
+        });
+
+        await expect(commitAccountServiceCreation(signIn)).resolves.toBe(false);
+        expect(resolveSelectedAccountServiceEndpoint()).toMatchObject({ url: previous.endpoint, serverIdentityId: previous.serverIdentityId });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(previous)).resolves.toEqual({ token: 'previous-sign-in' });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(incoming)).resolves.toBeNull();
+
+        failCredentialWrite = false;
+        await expect(commitAccountServiceCreation(signIn)).resolves.toBe(true);
+        expect(resolveSelectedAccountServiceEndpoint()).toMatchObject({ url: incoming.endpoint, serverIdentityId: incoming.serverIdentityId });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(incoming)).resolves.toEqual({ token: signIn.token });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(previous)).resolves.toEqual({ token: 'previous-sign-in' });
     });
 
     it.each(['direct', 'oauth'] as const)('keeps outgoing desktop Account windows when replacement storage fails (%s)', async (entry) => {
@@ -744,6 +773,13 @@ describe('TokenStorage Account Directory namespaces', () => {
         await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('google')).resolves.toEqual({
             kind: 'absent',
         });
+        // A return that names its target is matched by that target alone.
+        await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('github', first)).resolves.toEqual({
+            kind: 'matched',
+            pending: first,
+        });
+        await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('github', { ...first, serverIdentityId: 'directory-other' }))
+            .resolves.toEqual({ kind: 'absent' });
     });
 
     it('persists only the canonical pre-redirect Directory target fields without inventing a server pending handle', async () => {
@@ -983,6 +1019,22 @@ describe('TokenStorage Account Directory namespaces', () => {
             value: { provider: 'github', proof: 'home-proof' },
             serverMismatch: true,
         });
+    });
+
+    it('removes the Directory credential and reports a failed deliberate sign-out note', async () => {
+        const directory = TokenStorage.accountDirectoryAuthCredentials;
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        expect(await directory.set(target, { token: 'directory-token' })).toBe(true);
+        const localStorage = localStorageHandle!;
+        localStorage.setItemMock.mockImplementation((key, value) => {
+            if (key.includes('home_deliberate_sign_out-directory-')) throw new Error('Storage write refused');
+            localStorage.store.set(key, value);
+        });
+        const report = vi.spyOn(log, 'log').mockImplementation(() => {});
+        await expect(directory.logout(target)).resolves.toBe(true);
+        await expect(directory.get(target)).resolves.toBeNull();
+        expect(report).toHaveBeenCalledWith('Could not remember the deliberate Account Service sign-out');
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(target)).toBe('unavailable');
     });
 
     it('removes every Home credential without clearing dedicated Account Service state', async () => {

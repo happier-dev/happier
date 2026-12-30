@@ -124,12 +124,15 @@ function restoreServices(input: NativeRestoreServiceInput) {
             }));
             return answers.includes(true);
         },
-        async readRunning(names: readonly string[]): Promise<string[] | null> {
+        /** `restarting`: also names a service that crashes and is started again and again, for a caller that stops them all. */
+        async readRunning(names: readonly string[], options?: Readonly<{ restarting: true }>): Promise<string[] | null> {
             // Every read borrows the admitted native project until it settles.
             const signal = input.context.operation.signal;
-            const observations = await Promise.allSettled(names.map(async name => ({
-                name, phase: (await lifecycle(name).inspect({ signal })).phase,
-            })));
+            const observations = await Promise.allSettled(names.map(async name => {
+                const { phase, readiness } = await lifecycle(name).inspect({ signal });
+                const restarting = options?.restarting && phase === 'unknown' && readiness === 'not_ready';
+                return { name, phase: restarting ? 'running' as const : phase };
+            }));
             const running: string[] = [];
             for (const observation of observations) {
                 if (observation.status === 'rejected') throw observation.reason;
@@ -173,6 +176,13 @@ const POSTGRES_HAS_CONTENT_SQL = `SELECT ${[
     + ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.${catalog}'::regclass`
     + " AND d.objid = o.oid AND d.deptype = 'e'))").join(' OR ')} OR EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)`;
 
+/** A restore stops the whole app, not only the services that mount the data: the others write through those. */
+async function readRunningApp(input: NativeRestoreServiceInput, services: ReturnType<typeof restoreServices>): Promise<string[]> {
+    const running = await services.readRunning(input.render.review.services.map(service => service.name), { restarting: true });
+    if (!running) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A service of the app has unknown native state' });
+    return running;
+}
+
 /** Native destination observation precedes backup credential acquisition. */
 type DatabaseObservation = Readonly<{ operationId: string; environmentId: string; revision: number }>;
 type PostgresTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'adapter' | 'database'>;
@@ -186,7 +196,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
     const readDatabaseWriters = async (targetService: string): Promise<string[]> => {
-        const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService));
+        const writers = await services.readRunning(input.activation.services.filter(name => name !== targetService), { restarting: true });
         if (!writers) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A database writer has unknown native state' });
         return writers;
     };
@@ -206,10 +216,7 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                     return relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative);
                 }).sort((a, b) => (b.target?.length ?? 0) - (a.target?.length ?? 0))[0];
                 if (!mounted?.source || mounted.type !== 'volume' && mounted.type !== 'bind') return unsupported();
-                const writers = input.render.review.services.filter(service => service.mounts.some(mount =>
-                    mount.type === mounted.type && mount.source === mounted.source && !mount.readOnly));
-                const writerServices = await services.readRunning(writers.map(service => service.name));
-                if (!writerServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A SQLite writer has unknown native state' });
+                const writerServices = await readRunningApp(input, services);
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
             const target = capture.target;
@@ -276,15 +283,11 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     let hasPrimaryError = false;
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
-            const runningServices = await services.readRunning(input.render.review.services.map(service => service.name));
-            if (!runningServices) throw new PluginError({ code: 'deployment_operation_not_started', message: 'A volume consumer has unknown native state' });
-            const running = new Set(runningServices);
-            const writerServices = input.render.review.services.filter(service => running.has(service.name) && service.mounts.some(mount =>
-                mount.type === 'volume' && mount.source === binding.volume && !mount.readOnly)).map(service => service.name);
+            const runningServices = await readRunningApp(input, services);
             const identity = createHash('sha256').update(capture.operationId).digest('base64url');
             return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
                 currentVolume: binding.physicalName, stagingVolume: `happier_${identity}_stage`,
-                hasMeaningfulData: true, writerServices, runningServices };
+                hasMeaningfulData: true, writerServices: runningServices, runningServices };
         });
     } catch (error) {
         hasPrimaryError = true;
@@ -403,7 +406,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         await input.onIncumbentServicesChanged?.([...stoppedServices]);
                         await input.onExpectedDownServicesChanged?.([...expectedDownServices]);
                         return { kind: 'health', status: active.health === 'healthy' || !request.destination.runningServices.length
-                            ? 'healthy' : 'unverified' };
+                            ? 'healthy' : 'unverified', ...(active.notStarted ? { notStarted: active.notStarted } : {}) };
                     }
                     case 'replacedVolumes':
                         return { ...completedControl, stdout: JSON.stringify(await input.project.readReplacedVolumes({ render: input.render, signal })) };
@@ -417,7 +420,9 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                             for (const name of request.services) {
                                 const lifecycle = nativeService(name);
                                 const result = await lifecycle.stop({ signal: input.context.operation.signal });
-                                if (!('status' in result) || result.status !== 'stopped') return { kind: 'outcome_unknown' };
+                                if (!('status' in result) || result.status !== 'stopped') {
+                                    throw new PluginError({ code: 'service_not_stopped', message: `Service ${name} did not stop`, details: { service: name } });
+                                }
                                 stoppedServices.add(name);
                                 await input.onIncumbentServicesChanged?.([...stoppedServices]);
                             }
@@ -467,14 +472,17 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 if (!attachment || !input.runtimeImage || !access) return unsupported();
                 const runtimeImage = input.runtimeImage;
                 if (!source) return executeAdmittedServiceCommand(await admitRestic(request));
-                const notRunning = (): never => { throw new PluginError({ code: 'backup_source_not_running',
-                    message: 'The service that holds this data is not running' }); };
+                const notRunning = (message = 'The service that holds this data is not running'): never => {
+                    throw new PluginError({ code: 'backup_source_not_running', message });
+                };
                 // A rollback takes a service added later out of what runs, while its data and its backup source stay.
                 if (!input.render.review.services.some(service => service.name === source.service)) return notRunning();
                 if (source.kind === 'volume') {
                     const mounted = input.render.review.services.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume));
-                    if (!mounted.some(service => service.name === source.service)) return unsupported();
+                    if (!mounted.some(service => service.name === source.service)) {
+                        return notRunning('The running deployment does not mount the configured backup volume on this service');
+                    }
                     const writable = mounted.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume && !mount.readOnly));
                     const writerNames = writable.map(service => service.name);
@@ -485,7 +493,8 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     // protected stage so ordinary Stop cannot strand a writer.
                     return machineNativeEffectAdmission.runStage(input.context, async () => {
                         try {
-                            const stopped = await execute({ kind: 'writers', operation: 'stop', services: writers });
+                            // A restore already stopped them and still expects them down.
+                            const stopped = writers.length ? await execute({ kind: 'writers', operation: 'stop', services: writers }) : completedControl;
                             if (stopped.kind !== 'completed' || stopped.exitCode !== 0) return { kind: 'outcome_unknown' };
                             const admitted = await input.project.admitResticCommand({ render: input.render, context: input.context,
                                 runtimeImage, request, selector: source, destinationAttachment: attachment, signal });
@@ -603,13 +612,13 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
  * without requiring a database source or invoking restore preparation. */
 export function withOwnServerNativeBackup<T>(input: OwnServerNativeRestoreInput,
     destinations: readonly NativeBackupTarget[] | undefined,
-    effect: (native: Pick<NativeRestore, 'signal' | 'executeBackup'> & Readonly<{ access: ResticAccessV1 }>) => Promise<T>): Promise<T> {
+    effect: (native: Pick<NativeRestore, 'signal' | 'executeBackup' | 'onBackupSettled'> & Readonly<{ access: ResticAccessV1 }>) => Promise<T>): Promise<T> {
     return withNativeRestore(input, undefined, native => effect({ ...native, access: native.access ?? unsupported() }), destinations?.length ? 'backup' : 'repository', destinations);
 }
 
 export type OwnServerNativeRestorePrepareCapture = Omit<DeploymentRestorePrepareInputV1,
     'access' | 'signal' | 'execute' | 'safetyBackup'> & Readonly<{
-        safetyBackup?: Omit<DeploymentBackupRunInputV1, 'access' | 'signal' | 'execute' | 'preMigrationBackup'>;
+        safetyBackup?: Omit<DeploymentBackupRunInputV1, 'access' | 'signal' | 'execute'>;
     }>;
 export type OwnServerNativeUploadRestorePrepareCapture = Omit<OwnServerNativeRestorePrepareCapture, 'source' | 'sourceFormat'>
     & Readonly<{ source: Extract<DeploymentRestorePrepareInputV1['source'], { kind: 'upload' }> }>;
@@ -681,7 +690,8 @@ async function resolveNativeRestore(factory: OwnServerNativeRestoreInputFactory,
         ...(admitted.copy ? { copy: admitted.copy } : {}) });
     if (resolved.kind === 'refused') throw new PluginError({ code: resolved.code, message: 'The restore backup capture is unavailable' });
     const capture: OwnServerNativeRestorePrepareCapture = { operationId: admitted.operationId, source: resolved.capture.source,
-        sourceFormat: resolved.capture.sourceFormat, destination: resolved.capture.destination, safetyBackup: admitted.safetyBackup };
+        sourceFormat: resolved.capture.sourceFormat, destination: resolved.capture.destination,
+        configuration: resolved.capture.configuration, safetyBackup: admitted.safetyBackup };
     return { capture, input: atRecordedRepository(await factory(resolved.capture), resolved.capture.repository) };
 }
 
@@ -691,15 +701,19 @@ function restoreOperation(capture: Pick<OwnServerNativeRestorePrepareCapture, 's
     return safety ? 'restoreWithSafety' as const : 'restore' as const;
 }
 
+function bindSafetyBackup(safety: OwnServerNativeRestorePrepareCapture['safetyBackup'],
+    native: Pick<NativeRestore, 'access' | 'signal' | 'executeBackup' | 'onBackupSettled'>): DeploymentBackupRunInputV1 | undefined {
+    return safety ? { ...safety, access: native.access ?? unsupported(), signal: native.signal, execute: native.executeBackup,
+        onSettled: native.onBackupSettled } : undefined;
+}
+
 async function prepareNativeRestore(capture: OwnServerNativeRestorePrepareCapture | OwnServerNativeUploadRestorePrepareCapture, native: NativeRestore,
     safetyNative: Pick<NativeRestore, 'access' | 'signal' | 'executeBackup' | 'onBackupSettled'> = native,
     upload?: AdmittedDeploymentRestoreUpload): Promise<OwnServerNativeRestorePrepareReceipt> {
-    const safety = capture.safetyBackup;
     const sourceFormat = upload ? await admitOwnServerRestoreUpload({ upload, destination: capture.destination, operationId: capture.operationId,
         signal: native.signal, execute: native.execute }) : 'sourceFormat' in capture ? capture.sourceFormat : unsupported();
     return { ...await prepareDeploymentRestoreV1({ ...capture, ...native, sourceFormat,
-        safetyBackup: safety ? { ...safety, access: safetyNative.access ?? unsupported(), signal: safetyNative.signal, execute: safetyNative.executeBackup,
-            onSettled: safetyNative.onBackupSettled } : undefined,
+        safetyBackup: bindSafetyBackup(capture.safetyBackup, safetyNative),
     }), ...(native.access ? { repository: { repository: native.access.repository, ...(native.access.s3 ? { s3: native.access.s3 } : {}) } } : {}) };
 }
 
@@ -738,12 +752,22 @@ export async function prepareOwnServerNativeRestore(input: OwnServerNativeRestor
         native => prepareNativeRestore(capture, native, native, 'upload' in nativeInput ? nativeInput.upload : undefined), operation, safetyBackup?.restoreTargets);
 }
 
+export type OwnServerNativeRestoreSafetyInput = Readonly<{
+    backup: NonNullable<OwnServerNativeRestorePrepareCapture['safetyBackup']>;
+    input: OwnServerNativeRestoreInput;
+}>;
+
 export function confirmOwnServerNativeRestore(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput,
-    capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare'>
-        & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>): Promise<DeploymentRestoreResultV1> {
-    if (capture.destination.adapter === 'managed-postgres-v1') return unsupported();
-    return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), capture.destination,
-        native => confirmDeploymentRestoreV1({ ...capture, ...native }));
+    capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare' | 'safetyBackup'>
+        & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>,
+    /** Where the replaced data is saved once the app has stopped, through that destination's own credentials. */
+    safety?: OwnServerNativeRestoreSafetyInput): Promise<DeploymentRestoreResultV1> {
+    const { destination } = capture;
+    if (destination.adapter === 'managed-postgres-v1') return unsupported();
+    return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), destination,
+        native => safety ? withOwnServerNativeBackup(safety.input, safety.backup.restoreTargets ?? [destination],
+            safetyNative => confirmDeploymentRestoreV1({ ...capture, ...native, safetyBackup: bindSafetyBackup(safety.backup, safetyNative) }))
+            : confirmDeploymentRestoreV1({ ...capture, ...native }));
 }
 
 export function recoverOwnServerNativeRestore(input: OwnServerNativeRestoreRecoveryInput,
@@ -753,31 +777,36 @@ export function recoverOwnServerNativeRestore(input: OwnServerNativeRestoreRecov
 
 /** One ID admission and one retained P42 group span both native phases. */
 export async function executeOwnServerNativeRestore(factory: OwnServerNativeRestoreInputFactory,
-    capture: OwnServerNativeRestoreByIdCapture): Promise<Extract<DeploymentRestoreResultV1, { kind: 'restored' }>> {
+    capture: Omit<OwnServerNativeRestoreByIdCapture, 'safetyBackup'>,
+    openSafety?: () => Promise<OwnServerNativeRestoreSafetyInput | undefined>): Promise<Extract<DeploymentRestoreResultV1, { kind: 'restored' }>> {
     const resolved = await resolveNativeRestore(factory, capture);
-    if (resolved.capture.destination.adapter === 'managed-postgres-v1') return unsupported();
-    const operation = restoreOperation(resolved.capture);
-    const result = await withNativeRestore(resolved.input, resolved.capture.destination, async native => {
-        const prepare = await prepareNativeRestore(resolved.capture, native);
-        const destination = prepare.destination;
-        return confirmDeploymentRestoreV1({ prepare, source: prepare.source,
-            sourceFormat: prepare.sourceFormat, destination, ...native,
-            async execute(request) {
-                if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
-                // Rollback has yet to reactivate the retained application. Confirm the
-                // restored database directly while the failed release is still installed.
-                const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
-                    argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${formatPostgresDatabaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
-                return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
-                    : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
-            } });
-    }, operation);
+    const { destination } = resolved.capture;
+    if (destination.adapter === 'managed-postgres-v1') return unsupported();
+    const safety = await openSafety?.();
+    const result = await withNativeRestore(resolved.input, destination, native => {
+        const restore = async (safetyNative: Parameters<typeof bindSafetyBackup>[1] = native) => {
+            const prepare = await prepareNativeRestore({ ...resolved.capture, safetyBackup: safety?.backup }, native, safetyNative);
+            return confirmDeploymentRestoreV1({ prepare, source: prepare.source, sourceFormat: prepare.sourceFormat,
+                destination: prepare.destination, ...native, safetyBackup: bindSafetyBackup(safety?.backup, safetyNative),
+                async execute(request) {
+                    if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
+                    // Rollback has yet to reactivate the retained application. Confirm the
+                    // restored database directly while the failed release is still installed.
+                    const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
+                        argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${formatPostgresDatabaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
+                    return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
+                        : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
+                } });
+        };
+        return safety ? withOwnServerNativeBackup(safety.input, safety.backup.restoreTargets ?? [destination], restore) : restore();
+    });
     if (result.kind !== 'restored') {
         throw new PluginError({ code: result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code ?? 'restore_failed',
             message: 'Native database recovery did not complete restoration',
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
-            details: { kind: result.kind, nextAction: result.nextAction, ...(result.steps ? { steps: result.steps } : {}),
-                ...(result.nativeFailure ? { nativeFailure: result.nativeFailure } : {}) } });
+            details: { kind: result.kind, nextAction: result.nextAction, ...(result.runningService ? { runningService: result.runningService } : {}), ...(result.steps ? { steps: result.steps } : {}),
+                ...(result.nativeFailure ? { nativeFailure: result.nativeFailure } : {}),
+                ...(result.recoveryFailureCause ? { recoveryFailureCause: result.recoveryFailureCause } : {}) } });
     }
     return result;
 }

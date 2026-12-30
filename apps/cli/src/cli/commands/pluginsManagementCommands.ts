@@ -10,6 +10,7 @@ import {
 
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
+  argvBeforeOptionTerminator,
   hasFlag,
   hasFlagValue,
   readCommandPositionals,
@@ -210,7 +211,8 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
   cursor?: number;
   limit?: number;
 }> | null {
-  if (args.some((argument) => argument === '--generation' || argument.startsWith('--generation='))) {
+  const optionArgs = argvBeforeOptionTerminator(args);
+  if (hasFlagValue(optionArgs, '--generation')) {
     throw new Error('Unknown option: --generation; use --occurrence');
   }
   const pluginId = readCommandPositionals(args, {
@@ -230,10 +232,10 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
     minimum: number,
     maximum: number,
   ): number | undefined => {
-    const inlineValues = args
+    const inlineValues = optionArgs
       .filter((argument) => argument.startsWith(`${flag}=`))
       .map((argument) => argument.slice(flag.length + 1).trim());
-    const separateCount = args.filter((argument) => argument === flag).length;
+    const separateCount = optionArgs.filter((argument) => argument === flag).length;
     if (inlineValues.length + separateCount > 1) {
       throw new Error(`${flag} may be specified only once`);
     }
@@ -250,10 +252,10 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
     }
     return value;
   };
-  const inlineMachineValues = args
+  const inlineMachineValues = optionArgs
     .filter((argument) => argument.startsWith('--machine='))
     .map((argument) => argument.slice('--machine='.length).trim());
-  const separateMachineCount = args.filter((argument) => argument === '--machine').length;
+  const separateMachineCount = optionArgs.filter((argument) => argument === '--machine').length;
   if (inlineMachineValues.length + separateMachineCount > 1) {
     throw new Error('--machine may be specified only once');
   }
@@ -315,7 +317,8 @@ async function printPluginLogsResult(
   result: MachinePluginInvocationLogReadResult,
 ): Promise<void> {
   if (result.kind === 'unavailable') {
-    await printPluginLogsFailure(args, result.code, 'The selected daemon could not provide plugin logs.');
+    const message = 'The selected daemon could not provide plugin logs.';
+    await printPluginLogsFailure(args, result.code, wantsJson(args) ? message : `${message} (${result.code})`);
     return;
   }
   if (wantsJson(args)) {
@@ -368,7 +371,7 @@ async function runPluginsLogsCommand(
     ?? (await import('./pluginInvocationLogsMachine')).readPluginInvocationLogsOnMachine;
   const { machineId: _machineId, cursor: requestedCursor, ...query } = request;
   if (!wantsJson(args)) printPluginLogsTarget(target);
-  const follow = args.includes('--follow');
+  const follow = hasFlag(args, '--follow');
   let cursor = requestedCursor;
   let logId: string | undefined;
   let waitForChanges = false;
@@ -1238,37 +1241,28 @@ async function resolveDevelopmentPluginReloadTarget(
   explicitPluginId: string | null,
 ): Promise<DevelopmentPluginReloadTarget> {
   if (explicitPluginId) {
-    const { readInstalledPluginCatalogEntry } = await import('@/plugins/projection/catalog/installed');
+    const { readInstalledPluginCatalogEntry, resolveInstalledPluginDevelopmentReloadTarget } = await import('@/plugins/projection/catalog/installed');
     const entry = await readInstalledPluginCatalogEntry({ pluginId: explicitPluginId });
-    if (!entry || entry.source.kind !== 'path' || entry.source.devWatch !== true) {
-      return {
-        ok: false,
-        code: entry ? 'development_source_required' : 'plugin_not_found',
-        message: entry
-          ? 'Explicit reload is supported only for development path plugins; use install/update with --dev or use rollback for this plugin.'
-          : `Unknown installed plugin id: ${explicitPluginId}`,
-      };
-    }
-    return { ok: true, pluginId: entry.pluginId, sourceRootPath: entry.source.locator };
+    return resolveInstalledPluginDevelopmentReloadTarget(explicitPluginId, entry);
   }
 
   const [
     currentDirectory,
-    { readInstalledPluginCatalog },
+    { readInstalledPluginCatalog, resolveInstalledPluginDevelopmentReloadTarget },
     { isCanonicalAbsolutePathInsideRoot },
   ] = await Promise.all([
     realpath(process.cwd()),
     import('@/plugins/projection/catalog/installed'),
     import('@/utils/path/expandHomeDirPath'),
   ]);
-  const developmentEntries = (await readInstalledPluginCatalog()).filter((entry) => (
-    entry.source.kind === 'path' && entry.source.devWatch === true
-  ));
-  const matches = (await Promise.all(developmentEntries.map(async (entry) => {
+  const developmentTargets = (await readInstalledPluginCatalog())
+    .map(entry => resolveInstalledPluginDevelopmentReloadTarget(entry.pluginId, entry))
+    .filter(target => target.ok);
+  const matches = (await Promise.all(developmentTargets.map(async (target) => {
     try {
-      const sourceRootPath = await realpath(entry.source.locator);
+      const sourceRootPath = await realpath(target.sourceRootPath);
       return isCanonicalAbsolutePathInsideRoot(sourceRootPath, currentDirectory)
-        ? { pluginId: entry.pluginId, sourceRootPath }
+        ? { pluginId: target.pluginId, sourceRootPath }
         : null;
     } catch {
       return null;

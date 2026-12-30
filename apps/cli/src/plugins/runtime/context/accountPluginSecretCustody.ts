@@ -17,12 +17,13 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { readStoredCredentials } from '@/persistence';
+import { logger } from '@/ui/logger';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { AccountSettingsMutationResult } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import { readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -224,7 +225,7 @@ type BoundAccountPluginSecretCustody = Readonly<{
         expectedRevision?: string;
         assertCurrent?: () => void;
     }>): Promise<Readonly<{ revision: string }>>;
-    /** Removes a binding and cleans up its unused binding-created resource. */
+    /** Detaches a binding and keeps its Saved Secret. */
     unbind(input: Readonly<{
         pluginId: string;
         secretId: string;
@@ -329,11 +330,14 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
         const isCredentialCurrent = () => { assertCurrent(); return true; };
         const home = createAccountServerActionDeps({ token: credentials.token, credentials, isCredentialCurrent }).homeDomainAction;
         if (!home) throw custodyError('plugin_secret_custody_unavailable', 'Account resource custody is unavailable');
-        const execute = createCliPersonalSavedSecretActionExecute({ credentials, home, isCredentialCurrent });
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials, home, isCredentialCurrent,
+            // Every deletion here follows a changed binding, so a value shared meanwhile stays for the others.
+            onlyIfUnshared: true });
         const result = await execute({ actionId, input, context: { surface: 'cli' } });
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) {
-            if (failure.data.errorCode === 'in_use' || failure.data.errorCode === 'not_found') return result;
+            // 'in_use' comes from the own reference check, 'resource_in_use' from the Home: both keep the secret.
+            if (['in_use', 'resource_in_use', 'not_found'].includes(failure.data.errorCode)) return result;
             throw custodyError(failure.data.errorCode === 'outcome_unknown' ? 'plugin_secret_outcome_unknown' : 'plugin_secret_custody_unavailable',
                 'Account resource mutation did not complete');
         }
@@ -384,21 +388,22 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
         },
     };
 
-    async function cleanup(before: AccountSecretSnapshot, after: AccountSecretSnapshot, assertCurrent: () => void) {
+    /** False when a removed value may still be stored. The binding change stays settled. */
+    async function cleanup(before: AccountSecretSnapshot, after: AccountSecretSnapshot, assertCurrent: () => void): Promise<boolean> {
         try {
-            assertCurrent();
             // This mutation authorizes retirement only of its removed binding-created refs.
             const retired = new Set(listUnreferencedPluginCreatedSecretResources(before.settings, after.settings));
-            if (retired.size === 0) return;
+            if (retired.size === 0) return true;
+            assertCurrent();
             const census = await resources.readCensus?.(assertCurrent, [...retired]);
             for (const ref of listUnreferencedPluginCreatedSecretResources(before.settings, after.settings, census)) {
                 if (!retired.has(ref)) continue;
                 await resources.delete({ ref, assertCurrent });
             }
+            return true;
         } catch {
-            // Retirement withdraws cleanup authority, not the settled binding outcome.
-            try { assertCurrent(); } catch { return; }
-            throw custodyError('plugin_secret_cleanup_failed', 'The binding changed but resource cleanup did not complete');
+            logger.warnLocalFile('[PLUGIN SECRETS] The binding changed but resource cleanup did not complete');
+            return false;
         }
     }
 
@@ -705,14 +710,16 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
                         return Object.freeze({ value: material.read(boundSecretId), revision: admitted.revision });
                     });
                 } catch (error) {
+                    const admissionStatus = error instanceof SavedSecretOperationAdmissionError
+                        ? savedSecretOperationAdmissionStatus(error.reason) : undefined;
                     const details = isPluginError(error) ? error.details : undefined;
-                    const materialStatus = details && typeof details === 'object' && !Array.isArray(details)
-                        && 'materialStatus' in details && typeof details.materialStatus === 'string' ? details.materialStatus : undefined;
+                    const materialStatus = admissionStatus ?? (details && typeof details === 'object' && !Array.isArray(details)
+                        && 'materialStatus' in details && typeof details.materialStatus === 'string' ? details.materialStatus : undefined);
                     throw custodyError(
                         'plugin_secret_custody_unavailable',
                         'Account plugin secret material is unavailable',
                         materialStatus ? { materialStatus } : undefined,
-                        isPluginError(error) ? error.retryable : true,
+                        admissionStatus ? admissionStatus === 'temporarily_unavailable' : isPluginError(error) ? error.retryable : true,
                     );
                 }
             },
@@ -759,9 +766,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
                         try {
                             await resources.delete({ ref: savedSecretId, assertCurrent });
                         } catch {
-                            try { assertCurrent(); } catch { throw error; }
-                            throw custodyError('plugin_secret_cleanup_failed', 'The binding was rejected but resource cleanup did not complete',
-                                { bindingErrorCode: isPluginError(error) ? error.code : 'plugin_secret_custody_unavailable' });
+                            logger.warnLocalFile('[PLUGIN SECRETS] The binding was rejected but resource cleanup did not complete');
                         }
                     }
                     throw error;
@@ -801,8 +806,11 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
                     assertCurrent,
                     (reread) => resolveBinding(reread, target) === null,
                 );
-                await cleanup(snapshot, after, assertCurrent);
-                return Object.freeze({ revision: stateForSettledMutation(after, target, assertCurrent).revision });
+                const cleaned = await cleanup(snapshot, after, assertCurrent);
+                const { revision } = stateForSettledMutation(after, target, assertCurrent);
+                // Delete promises that the entered value is gone, not only its binding.
+                if (!cleaned) throw custodyError('plugin_secret_cleanup_failed', 'The binding was removed but its stored value could not be deleted');
+                return Object.freeze({ revision });
             },
         });
         return custody;

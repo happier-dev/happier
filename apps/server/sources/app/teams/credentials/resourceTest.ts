@@ -1,4 +1,6 @@
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
+import type { TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams';
+import { readBrokerRequestPolicy } from './providerBrokerAdmission';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
 import { readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
@@ -18,12 +20,13 @@ type TeamCredentialResourceTestAuthorization = Readonly<{
     expectedResourceRevision: number;
     sourceBindingJson: string;
     source: TeamCredentialSourceBindingV1;
+    requestPolicy: TeamCredentialRequestPolicyV1 | null;
     brokerMachineId: string | null;
     brokerPoolId: string | null;
     verifiedCredentialEvidence: TeamOperationAuthenticationContext["authenticationEvidence"];
 }>;
 
-/** One authority decision shared by route, relay minting, and Home admission. */
+/** Who may test a shared credential. The Test route asks once; dispatch and Home admission carry its answer. */
 export async function authorizeTeamCredentialResourceTestActorInTx(
     tx: Tx,
     input: Readonly<{
@@ -87,7 +90,7 @@ export async function authorizeTeamCredentialResourceTestInTx(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         authentication: TeamOperationAuthenticationContext;
     }>,
@@ -101,12 +104,13 @@ export async function authorizeTeamCredentialResourceTestInTx(
             enabled: true,
             revision: true,
             sourceBindingJson: true,
+            requestPolicyJson: true,
             disclosureCeiling: true,
             brokerMachineId: true,
             brokerPoolId: true,
         },
     });
-    if (!resource || resource.teamId !== input.teamId) {
+    if (!resource || resource.teamId === null || resource.teamId !== input.teamId) {
         return { ok: false as const, error: "not_found_or_not_visible" as const };
     }
     const actorAuthorization = await authorizeTeamCredentialResourceTestActorInTx(tx, {
@@ -121,6 +125,8 @@ export async function authorizeTeamCredentialResourceTestInTx(
     }
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success) return { ok: false as const, error: "resource_corrupt" as const };
+    const requestPolicy = readBrokerRequestPolicy(resource.requestPolicyJson);
+    if (!requestPolicy) return { ok: false as const, error: "resource_corrupt" as const };
     const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId, source: source.data,
     });
@@ -144,6 +150,7 @@ export async function authorizeTeamCredentialResourceTestInTx(
             expectedResourceRevision: resource.revision,
             sourceBindingJson: resource.sourceBindingJson,
             source: source.data,
+            requestPolicy: requestPolicy.data,
             brokerMachineId: resource.brokerMachineId,
             brokerPoolId: resource.brokerPoolId,
             verifiedCredentialEvidence: actorAuthorization.verifiedCredentialEvidence,
@@ -222,6 +229,7 @@ export async function resolveAuthorizedTeamCredentialResourceTestPlacementInTx(
             custodianAccountId: authorization.custodianAccountId,
             expectedResourceRevision: authorization.expectedResourceRevision,
             source: authorization.source,
+            requestPolicy: authorization.requestPolicy,
             brokerPoolId: authorization.brokerPoolId,
             candidateMachineIds,
         },

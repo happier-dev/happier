@@ -40,7 +40,8 @@ export function listSessionBulkActionDescriptors(params: Readonly<{
 }>): SessionBulkActionDescriptor[] {
     const targets = params.targets;
     if (targets.length === 0) return [];
-    const hasStoppable = targets.some((target) => target.active === true && target.canStop === true);
+    const hasStoppable = targets.some((target) => target.canStopAfterPresenceExpiry === true
+        || (target.active === true && target.canStop === true));
     const hasArchivable = targets.some((target) => target.archived !== true && target.canArchive === true);
     const hasUnarchivable = targets.some((target) => target.archived === true && target.canUnarchive === true);
     const hasPinned = targets.some((target) => target.pinned === true);

@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -103,6 +102,17 @@ test('a live Metro releases superseded plugin graphs by reference and keeps only
     await utimes(join(root, 'old.chunk.bundle'), historical, historical);
     await utimes(root, historical, historical);
   }
+  // An open page still loads parts of the builds just before the current one.
+  const recent = ['c', 'd', 'e'].map(name => join(parent, 'artifacts/fixture', name.repeat(64)));
+  const lastNight = new Date(Date.now() - 13 * 60 * 60 * 1000);
+  const older = join(parent, 'artifacts/fixture', 'f'.repeat(64));
+  for (const [index, root] of [older, ...recent].entries()) {
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, 'old.chunk.bundle'), 'old unreferenced graph');
+    const time = new Date(lastNight.getTime() + index * 1000);
+    await utimes(join(root, 'old.chunk.bundle'), time, time);
+    await utimes(root, time, time);
+  }
   // A real live process stands in for Metro: bound to the inventory like the
   // dev server, with its cwd inside one graph. Only the /proc listing is
   // narrowed to it (OS boundary); state, inventory and deletion stay real.
@@ -116,12 +126,14 @@ test('a live Metro releases superseded plugin graphs by reference and keeps only
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const options = { projectDir: fileURLToPath(new URL('../../../../ui/', import.meta.url)), inventoryPath, statePath };
   const dry = await reapExpoPluginUiArtifacts({ ...options, dryRun: true });
-  assert.equal(dry.reclaimableRoots, 2, 'superseded graphs are nominated while Metro lives');
+  assert.equal(dry.reclaimableRoots, 3, 'superseded graphs are nominated while Metro lives');
   await stat(superseded);
   const result = await reapExpoPluginUiArtifacts(options);
-  assert.equal(result.reclaimedRoots, 2, 'a live Metro no longer pins every graph it ever served');
+  assert.equal(result.reclaimedRoots, 3, 'a live Metro no longer pins every graph it ever served');
   await assert.rejects(stat(superseded), { code: 'ENOENT' });
   await assert.rejects(stat(preparation), { code: 'ENOENT' });
+  await assert.rejects(stat(older), { code: 'ENOENT' }, 'half a day is enough for a build that three newer ones replaced');
+  for (const root of recent) await stat(root);
   await stat(inUse); // a graph a live process uses is never deleted
   assert.equal(await readFile(inventoryPath, 'utf8'), 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {};');
 });

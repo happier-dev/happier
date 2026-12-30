@@ -1,3 +1,4 @@
+import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { describe, expect, it } from 'vitest';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
@@ -39,6 +40,54 @@ describe('shared conversation readiness composition', () => {
         }).localFacts.thinkReadiness.code).toBe('runtime_unknown');
     });
 
+    it('reports the missing exact Voice Agent even when another Custom ACP command is available', () => {
+        const settings = settingsParse({ voice: { providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: { conversationMode: 'agent',
+                agent: { agentSource: 'agent', agentId: 'deleted-command',
+                    agentTargetKey: 'backend:deleted-command:configured:deleted-command' } } },
+        } } });
+        const sibling = AcpBackendDefinitionV1Schema.parse({
+            id: 'other-command', name: 'other-command', title: 'Other command',
+            launch: { kind: 'command', command: 'review', args: [] }, createdAt: 1, updatedAt: 1,
+        });
+        const input = {
+            ...inputs(settings),
+            agentSelection: projectVoiceConversationAgentSelection({
+                voice: settings.voice, presentation: 'gallery',
+                localAdapter: resolveLocalVoiceAdapterSettingsFromVoice(settings.voice),
+                backendEnabledByTargetKey: settings.backendEnabledByTargetKey, rememberedAgent: { lastUsedAgent: null },
+                acpCatalogSnapshot: { status: 'ready', revision: 3, record: { v: 1, definitions: [sibling] } },
+            }),
+        };
+        const gallery = projectVoiceConversationReadiness({ ...input, presentation: 'gallery' });
+        const expected = { code: 'voice_agent_selection_unavailable',
+            reasonKey: 'settingsVoice.local.machineErrors.agent_selection_unavailable' };
+        expect(gallery.localFacts.thinkReadiness).toMatchObject(expected);
+        expect(gallery.selectedProviderReadiness).toMatchObject(expected);
+        expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness).toMatchObject(expected);
+    });
+
+    it.each(['available', 'server_disabled'] as const)('reports a signed-out Codex Live probe despite a connected profile (%s)', (voiceAgentAvailability) => {
+        const settings = settingsParse({ voice: {
+            providerId: 'happier.agent.codex/realtime-codex',
+            providers: { 'happier.agent.codex/realtime-codex': { schemaVersion: 2, config: {
+                globalConnectedServices: { v: 1, bindingsByServiceId: {
+                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'codex-profile' },
+                } },
+            } } },
+        } });
+        const base = inputs(settings);
+        const input = {
+            ...base, voiceAgentAvailability,
+            connectedServices: { ...base.connectedServices, accountProfileConnectedServicesV2: [
+                { serviceId: 'openai-codex', profiles: [{ profileId: 'codex-profile', status: 'connected', kind: 'oauth' }] },
+            ] },
+            passiveRealtimeSetupResult: { v: 1, status: 'authentication_required' },
+        } satisfies Omit<Parameters<typeof projectVoiceConversationReadiness>[0], 'presentation'>;
+        expect(projectVoiceConversationReadiness({ ...input, presentation: 'gallery' }).checkedProviderReadiness?.code).toBe('credential_missing');
+        expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness.code).toBe('credential_missing');
+    });
+
     it('preserves the hosted-disabled outcome in gallery and semantic inspection', () => {
         const base = inputs(settingsParse({}));
         const entry = base.registry.list().find(candidate => candidate.selectionOptions?.some(option => option.modeId === 'happier'))!;
@@ -46,10 +95,14 @@ describe('shared conversation readiness composition', () => {
         const voice = selectVoiceProviderOption(base.settings.voice, base.registry, entry.providerId, option.id)!;
         const settings = { ...base.settings, voice };
         const input = { ...inputs(settings), happierVoiceSupported: false,
+            hostedVoiceUnavailableCause: 'hosted_voice_unconfigured' as const,
             availability: resolveVoiceProviderAvailability({ happierVoiceSupported: false, platformOs: 'web' }) };
         const gallery = projectVoiceConversationReadiness({ ...input, presentation: 'gallery' });
         const semantic = projectVoiceConversationReadiness({ ...input, presentation: 'inspection' });
-        expect(gallery.selectedProviderReadiness).toMatchObject({ status: 'unavailable', code: 'server_feature_disabled' });
+        expect(gallery.selectedProviderReadiness).toMatchObject({ status: 'unavailable', code: 'hosted_voice_unconfigured' });
+        expect(gallery.checkedProviderReadiness).toEqual(gallery.selectedProviderReadiness);
         expect(semantic.readiness).toEqual(gallery.selectedProviderReadiness);
+        const enabled = projectVoiceConversationReadiness({ ...inputs(settings), presentation: 'gallery' });
+        expect(enabled.checkedProviderReadiness?.code).not.toBe('hosted_voice_unconfigured');
     });
 });

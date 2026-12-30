@@ -1,7 +1,9 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
 import { DiscussionCommentItemModeV1Schema, type DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
-import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { DiscussionDraftRecipientsV2Schema, type DiscussionDraftRecipientV2, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -14,23 +16,35 @@ import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol
 import { SessionDraftDocumentV1Schema, SessionDraftSessionMessagingValueV1Schema, isMeaningfulSessionDraftRecipientValueV1, type SessionDraftDocumentV1, type SessionDraftExpectedRevisionV1, type SessionDraftSessionMessagingValueV1, type StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { SYNCED_SESSION_AUTHORING_FIELD_IDS_V2, SyncedSessionAuthoringValueV2Schema, type SyncedSessionAuthoringValueV2 } from '@happier-dev/protocol/sessions/authoring/index';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectOpenDraftDocumentV2Schema, type ProjectOpenDraftDocumentV2 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { ActionResolvedSessionTargetsV1Schema, ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { createActionExecuteResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { ReviewCommentDraftMessageV1Schema, type ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { log } from '@/log';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { areServerAccountScopesEqual, readServerAccountScopeKeyPrefix, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage, SessionDraftChangedInAnotherTabError } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
-import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { findLastIndex } from '@/utils/findLast';
+import { readServerUnreachableFetchCode, shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { NewSessionDraftLocalState } from './newSessionDraftLocalState';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { getSessionDraftDocumentField as getField, getSessionDraftDocumentFieldValue, type DraftFieldPathV1 } from './sessionDraftDocumentFields';
@@ -39,9 +53,11 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     serializeSessionDraftReplica,
+    SESSION_DRAFT_STORAGE_PREFIX,
     sessionDraftRowKey,
 } from './sessionDraftSerializedScope';
-import { clearNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { clearNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { readAttachmentDraftSourceId } from '@/components/sessions/attachments/attachmentDraftModel';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
 import { joinSubmittedComposerDocument } from '@/components/sessions/composer/composerDocumentOwner';
@@ -81,14 +97,23 @@ export type SessionDraftLaunchCurrentnessCapture = Readonly<{
      * the attempt id after a reload must replay the identical Action input.
      */
     configurationUpdatedAtMs?: number;
+    homePictureStart?: z.infer<typeof homePictureStartSchema>;
 }>;
+
+const homePictureStartSchema = z.strictObject({
+    scope: z.strictObject({ serverId: z.string(), accountId: z.string() }),
+    sourceIds: z.array(z.string()),
+    input: SessionSpawnNewHomeActionInputV2Schema,
+    // This retained phase also covers ordinary Home Starts with a prepared trigger address.
+    privateStart: z.optional(z.enum(['preparing', 'submitted'])),
+});
 
 const discussionDraftComposer = DiscussionDraftDocumentV2Schema.shape.composer.shape;
 const heldDiscussionComposerSchema = z.strictObject({
     text: discussionDraftComposer.text.shape.value,
     mentions: discussionDraftComposer.mentions.shape.value,
     attachments: z.optional(discussionDraftComposer.attachments.shape.value),
-    recipients: DiscussionInitialParticipantsV1Schema,
+    recipients: DiscussionDraftRecipientsV2Schema,
     passage: z.optional(DiscussionDraftPassageV2Schema),
 });
 export const DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS = ['composer.text', 'composer.mentions'] as const;
@@ -118,6 +143,8 @@ export type SessionDiscussionDraftMutationAttempt = Readonly<{ retryOnReconnect?
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
         heldComposer?: z.infer<typeof heldDiscussionComposerSchema>;
+        /** Device-local receipt, or null when the Home refused this review. */
+        reviewedAudience?: string | null;
     }
 )>;
 export type SessionDiscussionDraftMutationAttemptInput =
@@ -130,6 +157,17 @@ export type SessionMessagingDraftMutationAttempt = Readonly<{
     intent: SessionDraftSessionMessagingValueV1;
     /** Private, device-local execution custody; never read from a transcript or synchronized draft. */
     custody?: SessionMessagingDraftCustody;
+    homePictures?: SessionMessagingDraftHomePictures;
+    homePictureSendInput?: SessionMessageSendAuthoredInput;
+}>;
+
+const sessionMessagingDraftHomePicturesSchema = z.strictObject({
+    sourceIds: z.array(z.string()),
+    uploadIds: HomePictureUploadIdsV1Schema,
+});
+type SessionMessagingDraftHomePictures = Readonly<{
+    sourceIds: readonly string[];
+    uploadIds: readonly string[];
 }>;
 
 const sessionMessagingDraftCustodySchema = z.strictObject({
@@ -152,14 +190,22 @@ const submittedDraftFieldSchema = z.strictObject({ mutationId: z.string(), value
 /** A sent message's id and its own composer fields, under their own identities. */
 const submittedComposerDraftSchema = z.strictObject({
     localId: z.string(),
+    /** Waits for later Sends to settle before the composer can restore this message in order. */
+    refused: z.optional(z.literal(true)),
     text: submittedDraftFieldSchema,
     mentions: z.optional(submittedDraftFieldSchema),
     attachments: z.optional(submittedDraftFieldSchema),
 });
 type SubmittedComposerDraft = z.infer<typeof submittedComposerDraftSchema>;
 
+type UndeliveredFirstMessage = Readonly<{
+    localId: string;
+    currentness: SessionDraftCurrentness;
+    attachmentSourceIds: readonly string[];
+}>;
+
 export type SessionDraftLocalSupplement = Readonly<{
-    /** Messages that left the box at Send and aren't handed over yet, oldest first. */
+    /** Messages that left the box at Send and are still in this device's custody, oldest first. */
     submittedComposers?: readonly SubmittedComposerDraft[];
     /** Local action-operation correlation; never sealed or sent to the server. */
     launchUserAttemptId?: string;
@@ -169,6 +215,8 @@ export type SessionDraftLocalSupplement = Readonly<{
     launchCurrentnessCapture?: SessionDraftLaunchCurrentnessCapture;
     /** Crash-stable Discussion retry identity. The synchronized draft owns content. */
     discussionMutationAttempt?: SessionDiscussionDraftMutationAttempt;
+    /** Recovery after Session birth is local to the same draft and attachment sources. */
+    undeliveredFirstMessage?: UndeliveredFirstMessage;
     /** Device-local retry custody; the synchronized draft owns target and content. */
     sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
     /** Device-local New Session state that must not become part of the synchronized document. */
@@ -204,6 +252,12 @@ export type SessionDraftSnapshot = Readonly<{
     localSupplement: SessionDraftLocalSupplement;
 }>;
 
+/** Press-time content kept by a local Delete invocation. */
+export type SessionDraftDeletionSnapshot = Pick<SessionDraftSnapshot, 'address' | 'localSupplement'> & Readonly<{
+    document: SessionDraftDocumentV2 | null;
+    newSessionAttachmentSources?: readonly (readonly [string, string])[];
+}>;
+
 export type SessionComposerDraftSnapshot = Omit<SessionDraftSnapshot, 'document'> & Readonly<{
     composer: SessionDraftDocumentV1['composer'];
     documentVersion: 1 | 2;
@@ -226,14 +280,19 @@ export type ExistingSessionDraftPatch = Readonly<{
     sessionDiscussionSelectionSourceV1?: Omit<DiscussionSelectionSourceV1, 'draftCorrelationId'> | null;
     /** The session Git pane's commit message; `null` clears it. */
     scmCommitMessageV1?: string | null;
-    /** The session's new pull request form (sidebar or Details); `null` clears it. */
-    scmPullRequestV1?: SessionScmPullRequestDraftV1 | null;
+    /** The new pull request form for one checkout; a null value clears that checkout's draft. */
+    scmPullRequestV1?: Readonly<{ key: string; value: SessionScmPullRequestDraftV1 | null }>;
     /** Rowless Run authoring stays beside, rather than replacing, the parent composer. */
     executionRunLauncher?: Readonly<{
         key: string;
         patch: Readonly<{ text?: string; mentions?: readonly StrictJsonValue[]; attachments?: readonly StrictJsonValue[]; selection?: StrictJsonValue | null }>;
     }>;
 }>;
+
+export const CURRENT_SESSION_DRAFT_ROUTING_PATCH = {
+    routing: { recipient: { mode: 'manual', recipient: null } },
+    sessionMessaging: null,
+} satisfies ExistingSessionDraftPatch;
 
 export function executionRunLauncherDraftFieldPath(key: string, field: 'text' | 'mentions' | 'attachments' | 'selection') {
     return { kind: 'extension' as const, pluginId: 'happier', fieldId: `executionRunLauncherV1:${encodeURIComponent(key)}:${field}` };
@@ -321,11 +380,18 @@ const SESSION_SCM_PULL_REQUEST_DRAFT_PATH = Object.freeze({
     pluginId: 'happier',
     fieldId: 'scmPullRequestV1',
 });
-/** Git pane drafts ride on the Session draft but are not a message draft (no session-list mark, kept on send). */
-const SESSION_SCM_DRAFT_FIELD_KEYS: ReadonlySet<string> = new Set([
-    'extensions.happier.scmCommitMessageV1',
-    'extensions.happier.scmPullRequestV1',
-]);
+export function sessionScmPullRequestDraftFieldPath(key: string) {
+    return { ...SESSION_SCM_PULL_REQUEST_DRAFT_PATH,
+        fieldId: `${SESSION_SCM_PULL_REQUEST_DRAFT_PATH.fieldId}:${bytesToHex(sha256(utf8ToBytes(key)))}` };
+}
+
+/** Git pane drafts stay in the Session document without marking the message composer. */
+function isSessionScmDraftField(pluginId: string, fieldId: string): boolean {
+    const pullRequestId = SESSION_SCM_PULL_REQUEST_DRAFT_PATH.fieldId;
+    return pluginId === SESSION_SCM_PULL_REQUEST_DRAFT_PATH.pluginId
+        && (fieldId === SESSION_SCM_COMMIT_MESSAGE_DRAFT_PATH.fieldId
+            || fieldId === pullRequestId || fieldId.startsWith(pullRequestId + ':'));
+}
 
 const SessionScmPullRequestDraftV1Schema = z.strictObject({
     title: z.string(),
@@ -346,13 +412,14 @@ const SessionScmPullRequestDraftV1Schema = z.strictObject({
 
 const EMPTY_SESSION_SCM_DRAFT: SessionScmDraft = Object.freeze({ commitMessage: '', pullRequest: null });
 
-export function readSessionScmDraftFromDraft(document: SessionDraftDocumentV2 | null | undefined): SessionScmDraft {
+export function readSessionScmDraftFromDraft(document: SessionDraftDocumentV2 | null | undefined, pullRequestKey?: string | null): SessionScmDraft {
     const commitMessage = getField(document ?? null, SESSION_SCM_COMMIT_MESSAGE_DRAFT_PATH)?.value;
-    const pullRequest = createStoredReadSchema(SessionScmPullRequestDraftV1Schema).safeParse(getField(document ?? null, SESSION_SCM_PULL_REQUEST_DRAFT_PATH)?.value);
-    if (typeof commitMessage !== 'string' && !pullRequest.success) return EMPTY_SESSION_SCM_DRAFT;
+    const pullRequest = pullRequestKey == null ? null : createStoredReadSchema(SessionScmPullRequestDraftV1Schema)
+        .safeParse(getField(document ?? null, sessionScmPullRequestDraftFieldPath(pullRequestKey))?.value);
+    if (typeof commitMessage !== 'string' && !pullRequest?.success) return EMPTY_SESSION_SCM_DRAFT;
     return {
         commitMessage: typeof commitMessage === 'string' ? commitMessage : '',
-        pullRequest: pullRequest.success ? pullRequest.data : null,
+        pullRequest: pullRequest?.success ? pullRequest.data : null,
     };
 }
 
@@ -378,7 +445,7 @@ export type DiscussionSessionDraftPatch = Readonly<{
     attachments?: readonly StrictJsonValue[];
     passage?: (DocPassageRefV1 & Readonly<{ itemEncryptionMode?: DiscussionCommentItemModeV1 }>) | null;
     submission?: DiscussionDraftSubmittedContentV2 | null;
-    recipients?: readonly DiscussionInitialParticipantV1[];
+    recipients?: readonly DiscussionDraftRecipientV2[];
     replyTarget?: DiscussionReplyTargetV1 | null;
     /** New-discussion only: who is invited at create. */
     participants?: readonly DiscussionInitialParticipantV1[];
@@ -386,7 +453,28 @@ export type DiscussionSessionDraftPatch = Readonly<{
     title?: string;
 }>;
 
+export const NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH = Object.freeze({
+    kind: 'extension' as const, pluginId: 'happier', fieldId: 'botTemplateV1',
+});
+
+const FIRST_TURN_REVIEW_COMMENTS_PATH = { kind: 'extension', pluginId: 'happier', fieldId: 'firstTurnReviewCommentsV1' } as const;
+const firstTurnReviewCommentsSchema = createStoredReadSchema(z.array(ReviewCommentDraftMessageV1Schema));
+const firstTurnReviewCommentsByValue = new WeakMap<object, readonly ReviewCommentDraftMessageV1[]>();
+const NO_FIRST_TURN_REVIEW_COMMENTS: readonly ReviewCommentDraftMessageV1[] = [];
+
+export function readFirstTurnReviewComments(document: unknown): readonly ReviewCommentDraftMessageV1[] {
+    const value = getSessionDraftDocumentFieldValue(document, FIRST_TURN_REVIEW_COMMENTS_PATH);
+    if (!Array.isArray(value)) return NO_FIRST_TURN_REVIEW_COMMENTS;
+    const cached = firstTurnReviewCommentsByValue.get(value);
+    if (cached) return cached;
+    const parsed = firstTurnReviewCommentsSchema.safeParse(value);
+    const comments = parsed.success ? parsed.data : NO_FIRST_TURN_REVIEW_COMMENTS;
+    firstTurnReviewCommentsByValue.set(value, comments);
+    return comments;
+}
+
 export type NewSessionDraftPatch = Readonly<{
+    botTemplate?: StrictJsonValue;
     text?: string;
     mentions?: readonly StrictJsonValue[];
     attachments?: readonly StrictJsonValue[];
@@ -427,6 +515,20 @@ export type SessionDraftRepositoryScopedRuntime = Readonly<{
     transport: SessionDraftRepositoryTransport;
     cipher: SessionDraftRepositoryCipher;
     onFlushRetryRequested?: (error?: unknown) => void;
+}>;
+
+type DraftSaveTarget = Readonly<{
+    scope: SessionDraftRepositoryScope;
+    address: SessionDraftAddressV2;
+    lifetime?: ServerAccountScopeLifetime;
+    onTransportError?: (error: unknown) => void;
+}>;
+
+type DraftSaveRuntime = Readonly<{
+    runtime: SessionDraftRepositoryScopedRuntime;
+    isCurrent: () => boolean;
+    onTransportError?: (error: unknown) => void;
+    retryOnReconnect?: true;
 }>;
 
 export type ExistingSessionDraftProjection = Readonly<{
@@ -506,6 +608,8 @@ type PersistedReplica = {
      */
     unansweredFieldIds?: readonly (string | null)[];
     status: SessionDraftStatus;
+    /** The last save was kept on this device. An explicit save can try the Home again. */
+    keepLocal?: true;
     errorReason?: SessionDraftReplicaErrorReason;
     conflict: SessionDraftConflict | null;
     createdAt: number;
@@ -521,7 +625,7 @@ type ScopeState = {
     /** The replica object each draft record last held; a persist writes only the replicas that differ. */
     persisted: Map<string, PersistedReplica>;
     /** The drafts another tab holds a newer copy of, by record key; `true` when storage itself failed. */
-    persistenceError?: true | ReadonlySet<string>;
+    persistenceError?: true | ReadonlyMap<string, boolean>;
     unreadableRetainedContent?: boolean;
 };
 type Listener = () => void;
@@ -554,6 +658,7 @@ type RepositoryOptions = Readonly<{
 type RepositoryRuntime = Readonly<{
     epoch: number;
     scopeKey: string | null;
+    isCurrent?: () => boolean;
     transport?: SessionDraftRepositoryTransport;
     cipher: SessionDraftRepositoryCipher;
     syncEnabled: boolean;
@@ -580,7 +685,6 @@ type SessionDraftCensusProgress = {
     readonly unopened: Map<string, SessionDraftAddressV2>;
 };
 
-const STORAGE_PREFIX = 'session-drafts-repository-v1';
 
 function isIntrinsicDraftFieldDefault(path: DraftFieldPathV1, value: StrictJsonValue): boolean {
     if (path.kind === 'composer' && path.field === 'text') {
@@ -619,6 +723,44 @@ function areDraftFieldsSemanticallyEqual(
     if (!left && !right) return true;
     const present = left ?? right;
     return present !== null && isIntrinsicDraftFieldDefault(path, present.value);
+}
+
+/** Apply only this device's additions. The synced list owns the order and fate of the base records. */
+function mergeComposerAttachmentAdditions(
+    base: StrictJsonValue | undefined,
+    mine: StrictJsonValue,
+    synced: StrictJsonValue | undefined,
+): StrictJsonValue[] | null {
+    const previous = base ?? [];
+    const current = synced ?? [];
+    if (!Array.isArray(previous) || !Array.isArray(mine) || !Array.isArray(current)) return null;
+    // The composer appends new records after the ones it read. Any local removal,
+    // replacement or reorder needs the ordinary conflict question.
+    if (mine.length <= previous.length || !areJsonValuesEqual(previous, mine.slice(0, previous.length))) return null;
+
+    const instances = new Map<string, unknown>();
+    const keys = new Map<string, unknown>();
+    const merged = [...current];
+    for (const [index, raw] of [...current, ...mine.slice(previous.length)].entries()) {
+        if (!isRecord(raw)) return null;
+        const record = ComposerAttachmentDraftV1Schema.safeParse(raw);
+        if (!record.success) return null;
+        const { instanceId, attachment, key } = record.data;
+        const dedupeKey = buildComposerAttachmentDedupeKeyV1(attachment, key, instanceId);
+        // Compare the stored payload so even opaque presentation data is preserved.
+        const { instanceId: _instanceId, ...payload } = raw;
+        if (index >= current.length) {
+            const sameInstance = instances.get(instanceId);
+            const sameKey = keys.get(dedupeKey);
+            if ((sameInstance && !areJsonValuesEqual(sameInstance, payload))
+                || (sameKey && !areJsonValuesEqual(sameKey, payload))) return null;
+            if (sameInstance || sameKey) continue;
+            merged.push(raw);
+        }
+        instances.set(instanceId, payload);
+        keys.set(dedupeKey, payload);
+    }
+    return merged.length <= MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 ? merged : null;
 }
 
 function cloneDocument(document: SessionDraftDocumentV2): SessionDraftDocumentV2 {
@@ -807,6 +949,17 @@ function listFieldPaths(document: SessionDraftDocumentV2): DraftFieldPathV1[] {
     return paths;
 }
 
+/** Deleting a draft compares its content, independent of write and mutation identities. */
+function areDraftDocumentsSemanticallyEqual(left: SessionDraftDocumentV2 | null, right: SessionDraftDocumentV2 | null): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.target.kind !== right.target.kind) return false;
+    const paths = new Map([...listFieldPaths(left), ...listFieldPaths(right)].map(path => [pathKey(path), path]));
+    for (const path of paths.values()) {
+        if (!areDraftFieldsSemanticallyEqual(path, getField(left, path), getField(right, path))) return false;
+    }
+    return true;
+}
+
 function isNonEmptyArray(value: unknown): boolean {
     return Array.isArray(value) && value.length > 0;
 }
@@ -840,6 +993,23 @@ function hasNewSessionAuthoredContent(document: unknown): boolean {
     return value('automation') != null;
 }
 
+function readDraftDeletionAttachmentSources(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2) {
+    if (address.kind !== 'newSession') return undefined;
+    // Tray drops can live only in the file store. Use its occurrence and source identities.
+    return readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(address.draftId), scope)
+        .map(draft => [draft.id, readAttachmentDraftSourceId(draft)] as const);
+}
+
+function matchesDraftDeletionSnapshot(scope: SessionDraftRepositoryScope, expected: SessionDraftDeletionSnapshot, current: PersistedReplica): boolean {
+    const before = expected.localSupplement.newSessionLocalState;
+    const after = current.localSupplement.newSessionLocalState;
+    return areDraftDocumentsSemanticallyEqual(expected.document, current.localRawDocument)
+        && areJsonValuesEqual(before?.instructionsDraft ?? null, after?.instructionsDraft ?? null)
+        && areJsonValuesEqual(before?.actionDefault ?? null, after?.actionDefault ?? null)
+        && (expected.newSessionAttachmentSources === undefined
+            || areJsonValuesEqual(expected.newSessionAttachmentSources, readDraftDeletionAttachmentSources(scope, current.address)));
+}
+
 function hasLocalInstructionsAuthoring(localSupplement?: SessionDraftLocalSupplement): boolean {
     const instructions = readSessionInstructionsAuthoringDraft(localSupplement?.newSessionLocalState?.instructionsDraft);
     return Boolean(instructions && (instructions.title.trim() || instructions.markdown.trim()));
@@ -858,7 +1028,7 @@ function hasMeaningfulContent(
 ): boolean {
     const raw = isRecord(document) ? document : null;
     const targetKind = isRecord(raw?.target) ? raw.target.kind : null;
-    if (options?.localSupplement?.submittedComposers) return true;
+    if (options?.localSupplement?.submittedComposers || options?.localSupplement?.undeliveredFirstMessage) return true;
     const value = (path: DraftFieldPathV1) => getSessionDraftDocumentFieldValue(document, path);
     if (targetKind === 'projectOpen') {
         return value({ kind: 'projectOpen', field: 'selection' }) !== null
@@ -875,7 +1045,7 @@ function hasMeaningfulContent(
         const title = value({ kind: 'title' });
         return typeof title === 'string' && title.trim().length > 0;
     }
-    const counted = (pluginId: string, fieldId: string) => !(options?.excludeScmDrafts && SESSION_SCM_DRAFT_FIELD_KEYS.has(`extensions.${pluginId}.${fieldId}`));
+    const counted = (pluginId: string, fieldId: string) => !(options?.excludeScmDrafts && isSessionScmDraftField(pluginId, fieldId));
     const extensions = isRecord(raw?.extensions) ? raw.extensions : {};
     if (Object.entries(extensions).some(([pluginId, fields]) => isRecord(fields) && Object.keys(fields).some((fieldId) => counted(pluginId, fieldId)))) return true;
     if (targetKind === 'newSession') {
@@ -964,6 +1134,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         launchCurrentnessCapture?: SessionDraftLaunchCurrentnessCapture;
         discussionMutationAttempt?: SessionDiscussionDraftMutationAttempt;
         sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
+        undeliveredFirstMessage?: UndeliveredFirstMessage;
         newSessionLocalState?: NewSessionDraftLocalState;
         legacyNewSessionDraftV1?: true;
         legacyExistingSessionDraftV1?: true;
@@ -996,9 +1167,15 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         const currentness = readCapturedDraftCurrentness(captureCandidate.currentness, expectedAddress);
         if (capturedAttemptId === launchUserAttemptId && currentness) {
             const configurationUpdatedAtMs = captureCandidate.configurationUpdatedAtMs;
+            const homePictureStart = homePictureStartSchema.safeParse(captureCandidate.homePictureStart);
             normalized.launchCurrentnessCapture = {
                 userAttemptId: capturedAttemptId,
                 currentness,
+                ...(homePictureStart.success && (homePictureStart.data.privateStart === 'preparing'
+                    || (homePictureStart.data.privateStart === 'submitted' && homePictureStart.data.input.deferInitialInput
+                        && homePictureStart.data.input.initialTriggers !== undefined)
+                    || (homePictureStart.data.input.homePictureUploadIds?.length ?? 0) === homePictureStart.data.sourceIds.length)
+                    ? { homePictureStart: homePictureStart.data } : {}),
                 ...(typeof configurationUpdatedAtMs === 'number' && Number.isFinite(configurationUpdatedAtMs) && configurationUpdatedAtMs >= 0
                     ? { configurationUpdatedAtMs }
                     : {}),
@@ -1039,6 +1216,9 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     discussionId: expectedAddress.discussionId,
                     localId: value.localId.trim(),
                     ...(value.heldComposer === undefined ? {} : { heldComposer: createStoredReadSchema(heldDiscussionComposerSchema).parse(value.heldComposer) }),
+                    ...(value.reviewedAudience === undefined ? {} : {
+                        reviewedAudience: DiscussionReviewedAudienceV1Schema.safeParse(value.reviewedAudience).data ?? null,
+                    }),
                     ...(value.replyTarget === undefined ? {} : { replyTarget: createStoredReadSchema(DiscussionReplyTargetV1Schema).parse(value.replyTarget) }),
                     ...(value.retryOnReconnect === true ? { retryOnReconnect: true } : {}),
                     currentness,
@@ -1046,14 +1226,28 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
             }
         }
     }
+    const firstMessage = candidate.undeliveredFirstMessage;
+    if (expectedAddress.kind === 'session' && isRecord(firstMessage)) {
+        const localId = z.string().min(1).safeParse(firstMessage.localId);
+        const currentness = readCapturedDraftCurrentness(firstMessage.currentness, expectedAddress);
+        const attachmentSourceIds = z.array(z.string()).safeParse(firstMessage.attachmentSourceIds);
+        if (localId.success && currentness && attachmentSourceIds.success) {
+            normalized.undeliveredFirstMessage = { localId: localId.data, currentness, attachmentSourceIds: attachmentSourceIds.data };
+        }
+    }
     const messagingAttempt = candidate.sessionMessagingMutationAttempt;
     if (expectedAddress.kind === 'session' && isRecord(messagingAttempt)) {
         const currentness = readCapturedDraftCurrentness(messagingAttempt.currentness, expectedAddress);
         const intent = SessionDraftSessionMessagingValueV1Schema.safeParse(messagingAttempt.intent);
+        const homePictures = sessionMessagingDraftHomePicturesSchema.safeParse(messagingAttempt.homePictures);
+        const homePictureSendInput = SessionSendMessageInputSchema.safeParse(messagingAttempt.homePictureSendInput);
         if (currentness && intent.success && typeof messagingAttempt.localId === 'string' && messagingAttempt.localId.trim()) {
             normalized.sessionMessagingMutationAttempt = {
                 localId: messagingAttempt.localId.trim(), currentness, intent: intent.data,
                 ...(messagingAttempt.custody === undefined ? {} : { custody: readSessionMessagingDraftCustody(messagingAttempt.custody) }),
+                ...(homePictures.success && homePictures.data.sourceIds.length === homePictures.data.uploadIds.length
+                    ? { homePictures: homePictures.data,
+                        ...(homePictureSendInput.success ? { homePictureSendInput: homePictureSendInput.data } : {}) } : {}),
             };
         }
     }
@@ -1082,6 +1276,11 @@ export class SessionDraftRepository {
     private readonly scopeStates = new Map<string, ScopeState>();
     private readonly listeners = new Map<string, Set<Listener>>();
     private readonly listListeners = new Map<string, Set<Listener>>();
+    private readonly pendingHomeDrafts = new Map<string, {
+        addresses: Map<string, SessionDraftAddressV2>;
+        dispose: () => void;
+    }>();
+    private checkedStoredHomeDrafts = false;
     private readonly flushInFlight = new Map<string, Promise<SessionDraftFlushResult>>();
     /**
      * Drafts whose writer asked for a flush while one was already on the wire. Only those make the in-flight flush
@@ -1150,6 +1349,7 @@ export class SessionDraftRepository {
 
     configure(options: Readonly<{
         scope?: SessionDraftRepositoryScope;
+        isCurrent?: () => boolean;
         transport?: SessionDraftRepositoryTransport;
         cipher?: SessionDraftRepositoryCipher;
         syncEnabled: boolean;
@@ -1159,6 +1359,7 @@ export class SessionDraftRepository {
         this.runtime = {
             epoch: this.runtime.epoch + 1,
             scopeKey: options.scope ? serverAccountScopeKeySuffix(options.scope) : null,
+            isCurrent: options.isCurrent,
             transport: options.transport,
             cipher: options.cipher ?? this.runtime.cipher,
             syncEnabled: options.syncEnabled,
@@ -1175,26 +1376,154 @@ export class SessionDraftRepository {
     }
 
     private isCurrentRuntime(runtime: RepositoryRuntime): boolean {
-        return runtime.epoch === this.runtime.epoch;
+        return runtime.epoch === this.runtime.epoch && runtime.isCurrent?.() !== false;
     }
 
-    private isSyncEnabledForScope(scope: SessionDraftRepositoryScope): boolean {
-        return this.syncRuntime(scope) !== null;
+    private scopedHomeProfile(scope: SessionDraftRepositoryScope) {
+        if (this.runtime.scopeKey === this.scopeKey(scope) || isEmbedWindowContext()) return null;
+        return getServerProfileById(scope.serverId);
+    }
+
+    private canQueueHomeSave(scope: SessionDraftRepositoryScope): boolean {
+        return this.syncRuntime(scope) !== null || this.scopedHomeProfile(scope) !== null;
+    }
+
+    /** Restore demand after device storage opens, even for Homes with no mounted readers. */
+    async recoverStoredHomeDrafts(): Promise<void> {
+        if (this.checkedStoredHomeDrafts || isEmbedWindowContext()) return;
+        await this.storage.prepare?.();
+        if (this.checkedStoredHomeDrafts) return;
+        this.checkedStoredHomeDrafts = true;
+        const bindings: Promise<void>[] = [];
+        const restore = (scope: SessionDraftRepositoryScope, replica: PersistedReplica) => {
+            const binding = this.observePendingHomeDraft(scope, replica.address, replica, true);
+            if (binding) bindings.push(binding);
+        };
+        for (const key of this.storage.getAllKeys()) {
+            if (!key.startsWith(SESSION_DRAFT_STORAGE_PREFIX)) continue;
+            const suffix = key.slice(SESSION_DRAFT_STORAGE_PREFIX.length);
+            const parsed = readServerAccountScopeKeyPrefix(suffix);
+            if (!parsed) continue;
+            const { scope, length } = parsed;
+            const raw = this.storage.getString(key);
+            if (length === suffix.length && isLegacySessionDraftScopeRecord(raw)) {
+                for (const replica of this.getScopeStateWithAllReplicas(scope).replicas.values()) {
+                    restore(scope, replica);
+                }
+            } else if (suffix[length] === '/') {
+                const addressKey = suffix.slice(length + 1);
+                const restored = this.readStoredReplica(addressKey, raw);
+                if (typeof restored !== 'string') restore(scope, restored);
+            }
+        }
+        await Promise.all(bindings);
+    }
+
+    private observePendingHomeDraft(
+        scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2, replica: PersistedReplica | null, startup = false,
+    ): Promise<void> | undefined {
+        if (!this.needsHomeDraftRetry(replica) || isEmbedWindowContext() || !getServerProfileById(scope.serverId)) return;
+        const scopeKey = this.scopeKey(scope);
+        const key = canonicalSessionDraftAddressV2(address);
+        const pending = this.pendingHomeDrafts.get(scopeKey);
+        if (pending) {
+            pending.addresses.set(key, address);
+            return;
+        }
+
+        const addresses = new Map([[key, address]]);
+        let stopObserving: (() => void) | undefined;
+        const observe = (lifetime: ServerAccountScopeLifetime | null, replay: boolean) => {
+            if (stopObserving || !addresses.size || !lifetime?.isCurrent()) return;
+            let retrying: Promise<void> | undefined;
+            const wake = () => {
+                const active = this.syncRuntime(scope);
+                if (retrying || !lifetime.isCurrent() || (active && this.isCurrentRuntime(active))) return;
+                retrying = this.replayPendingHomeDrafts(lifetime, addresses).finally(() => { retrying = undefined; });
+                fireAndForget(retrying, { tag: 'sessionDraftRepository.replayPendingHomeDrafts' });
+            };
+            const unsubscribe = subscribeHomeAccountChange(event => {
+                if (event.source === 'connected') wake();
+            }, { serverIds: [scope.serverId], reconnect: { readNotCurrent: () => addresses.size > 0 } });
+            const stop = () => {
+                stopObserving = undefined;
+                unsubscribe();
+            };
+            const retirement = lifetime.onRetire(stop);
+            if (!lifetime.isCurrent()) return;
+            stopObserving = () => {
+                retirement.dispose();
+                stop();
+            };
+            if (replay) wake();
+        };
+        const bind = (replay: boolean) => this.resolveDraftHomeLifetime(scope).then(lifetime => observe(lifetime, replay));
+        const unsubscribeCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)
+                && event.kind === 'credentials_set' && (accountLeft || !event.previousCredentials)) {
+                fireAndForget(bind(true), { tag: 'sessionDraftRepository.bindPendingHomeDrafts' });
+            }
+        });
+        this.pendingHomeDrafts.set(scopeKey, { addresses, dispose: () => {
+            addresses.clear();
+            stopObserving?.();
+            unsubscribeCredentials();
+        } });
+
+        if (startup) return bind(true);
+        const known = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
+        if (known) {
+            if (areServerAccountScopesEqual(known.scope, scope)) observe(known, false);
+        } else {
+            fireAndForget(bind(false), { tag: 'sessionDraftRepository.bindPendingHomeDrafts' });
+        }
+    }
+
+    private async replayPendingHomeDrafts(lifetime: ServerAccountScopeLifetime, addresses: ReadonlyMap<string, SessionDraftAddressV2>): Promise<void> {
+        const { scope } = lifetime;
+        for (const address of addresses.values()) {
+            await this.flushInFlight.get(this.replicaListenerKey(scope, address));
+            if (!lifetime.isCurrent()) return;
+            if (this.needsHomeDraftRetry(this.readReplica(scope, address))) {
+                await this.flushSessionDraft({ scope, address, lifetime });
+            } else {
+                this.forgetPendingHomeDraft(scope, address);
+            }
+        }
+    }
+
+    private forgetPendingHomeDraft(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): void {
+        const key = this.scopeKey(scope);
+        const pending = this.pendingHomeDrafts.get(key);
+        if (pending?.addresses.delete(canonicalSessionDraftAddressV2(address)) && pending.addresses.size === 0) {
+            this.releasePendingHomeDrafts(key);
+        }
+    }
+
+    private releasePendingHomeDrafts(scopeKey: string): void {
+        const pending = this.pendingHomeDrafts.get(scopeKey);
+        this.pendingHomeDrafts.delete(scopeKey);
+        pending?.dispose();
     }
 
     /** Drops the drafts held in memory for the Accounts whose scope matches. */
     forgetScopes(matches: (scopeKey: string) => boolean): void {
         for (const scopeKey of this.scopeStates.keys()) if (matches(scopeKey)) this.scopeStates.delete(scopeKey);
+        for (const scopeKey of this.pendingHomeDrafts.keys()) {
+            if (matches(scopeKey)) this.releasePendingHomeDrafts(scopeKey);
+        }
         this.newListProjectionCache.clear();
         this.lastNewListProjection.clear();
     }
 
     resetForTests(): void {
+        this.checkedStoredHomeDrafts = false;
         this.submittedByThisPage.clear();
         this.scopeStates.clear();
         this.listeners.clear();
         this.listListeners.clear();
         this.flushInFlight.clear();
+        for (const scopeKey of this.pendingHomeDrafts.keys()) this.releasePendingHomeDrafts(scopeKey);
         this.flushRequestedDuringFlight.clear();
         this.exactReadInFlight.clear();
         this.observedTombstoneRevisions.clear();
@@ -1211,7 +1540,7 @@ export class SessionDraftRepository {
     }
 
     private storageKey(scope: SessionDraftRepositoryScope): string {
-        return `${STORAGE_PREFIX}:${this.scopeKey(scope)}`;
+        return `${SESSION_DRAFT_STORAGE_PREFIX}${this.scopeKey(scope)}`;
     }
 
     private replicaListenerKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
@@ -1313,6 +1642,7 @@ export class SessionDraftRepository {
             ...replica,
             address,
             localRawDocument,
+            keepLocal: replica.keepLocal === true ? true : undefined,
             errorReason: SESSION_DRAFT_REPLICA_ERROR_REASONS.find(reason => reason === replica.errorReason),
             // Records omit only exact duplicates (v2 compaction).
             baseRawDocument: !Object.prototype.hasOwnProperty.call(replica, 'baseRawDocument')
@@ -1374,13 +1704,13 @@ export class SessionDraftRepository {
         }
     }
 
-    private setPersistenceError(scope: SessionDraftRepositoryScope, failure: true | ReadonlySet<string> | undefined): void {
+    private setPersistenceError(scope: SessionDraftRepositoryScope, failure: true | ReadonlyMap<string, boolean> | undefined): void {
         const scopeKey = this.scopeKey(scope);
         const state = this.scopeStates.get(scopeKey);
         if (!state) return;
         const previous = state.persistenceError;
-        if (previous === failure || (previous instanceof Set && failure instanceof Set
-            && previous.size === failure.size && [...failure].every((key) => previous.has(key)))) return;
+        if (previous === failure || (previous instanceof Map && failure instanceof Map
+            && previous.size === failure.size && [...failure].every(([key, localEdits]) => previous.get(key) === localEdits))) return;
         state.persistenceError = failure;
         const addresses = [...state.replicas.values()].map((replica) => replica.address);
         if (addresses.some(isNewSessionListAddress)) this.newListProjectionCache.delete(scopeKey);
@@ -1415,9 +1745,9 @@ export class SessionDraftRepository {
     private isUnsaved(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): boolean {
         const failure = this.getScopeState(scope).persistenceError;
         if (failure === true) return true;
-        // Once the Home has every edit, the copy another tab keeps of this draft hides nothing.
-        return failure?.has(this.recordKey(scope, address)) === true
-            && this.readReplica(scope, address)?.pendingFieldMutations.length !== 0;
+        const localEdits = failure?.get(this.recordKey(scope, address));
+        return localEdits === true || (localEdits === false
+            && this.readReplica(scope, address)?.pendingFieldMutations.length !== 0);
     }
 
     private recordKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
@@ -1434,7 +1764,11 @@ export class SessionDraftRepository {
 
     private notifyBatch(scope: SessionDraftRepositoryScope, addresses: Iterable<SessionDraftAddressV2>): void {
         let newSessionListChanged = false;
+        const pending = this.pendingHomeDrafts.get(this.scopeKey(scope));
         for (const address of addresses) {
+            if (pending && !this.needsHomeDraftRetry(this.readReplica(scope, address))) {
+                this.forgetPendingHomeDraft(scope, address);
+            }
             const listenerKey = this.replicaListenerKey(scope, address);
             for (const listener of this.listeners.get(listenerKey) ?? []) listener();
             newSessionListChanged ||= isNewSessionListAddress(address);
@@ -1689,7 +2023,7 @@ export class SessionDraftRepository {
                 path: write.path,
                 mutationId: field?.mutationId ?? this.randomUUID(),
                 intent: 'edit',
-                baseMutationId: priorPending?.baseMutationId ?? getField(existing?.baseRawDocument ?? null, write.path)?.mutationId ?? null,
+                baseMutationId: priorPending ? priorPending.baseMutationId : getField(existing?.baseRawDocument ?? null, write.path)?.mutationId ?? null,
                 field,
             });
             changed = true;
@@ -1697,6 +2031,29 @@ export class SessionDraftRepository {
         // A Send turns an opener's untouched context into a kept draft, so that its attempt survives a reload.
         const launchKeepsContext = materializationIntent === 'launchInterrupted' && existing?.materialized === false;
         if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return false;
+        let conflict = existing?.conflict ?? null;
+        if (changed && existing && conflict) {
+            const paths = new Map<string, DraftFieldPathV1>();
+            for (const field of conflict.fields) {
+                paths.set(field.fieldId, field.path);
+                const message = messagePaths(field.path);
+                // A question on text also holds that version's references.
+                if (message && field.fieldId === pathKey(message.text)) paths.set(pathKey(message.mentions), message.mentions);
+            }
+            const fields: SessionDraftConflictField[] = [];
+            for (const [fieldId, path] of paths) {
+                const mine = getField(document, path);
+                const synced = getField(existing.baseRawDocument, path);
+                if (areDraftFieldsSemanticallyEqual(path, mine, synced)) {
+                    pending = pending.filter((mutation) => pathKey(mutation.path) !== fieldId);
+                    document = setField(document, path, synced);
+                } else {
+                    fields.push({ fieldId, path, mine: mine?.value ?? null, synced: synced?.value ?? null });
+                }
+            }
+            this.askOncePerMessage(document, existing.baseRawDocument, fields, pending);
+            conflict = fields.length > 0 ? { fields } : null;
+        }
         const now = this.now();
         const materialized = existing?.materialized === true
             || materializationIntent === 'seeded'
@@ -1711,7 +2068,7 @@ export class SessionDraftRepository {
         const entryContext = !materialized && address.kind === 'newSession';
         if (entryContext && !existing && materializationIntent !== 'seededContext') return false;
         const meaningfulContent = hasMeaningfulContent(document, address, { localSupplement: existing?.localSupplement });
-        const shouldSync = !entryContext && this.isSyncEnabledForScope(scope);
+        const shouldSync = !entryContext && this.canQueueHomeSave(scope);
         this.writeReplica(scope, {
             address,
             baseRevision: existing?.baseRevision ?? 'absent',
@@ -1720,8 +2077,9 @@ export class SessionDraftRepository {
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
             unansweredFieldIds: existing?.unansweredFieldIds,
-            status: shouldSync ? 'pending' : 'clean',
-            conflict: existing?.conflict ?? null,
+            keepLocal: existing?.keepLocal,
+            status: conflict ? 'conflict' : shouldSync && (!existing?.conflict || pending.length > 0) ? 'pending' : 'clean',
+            conflict,
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
             materialized: address.kind === 'newSession' ? materialized : meaningfulContent,
@@ -1734,6 +2092,7 @@ export class SessionDraftRepository {
     writeSessionDraftLocalSupplement(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
+        materializationIntent?: SessionDraftMaterializationIntent;
         patch: Readonly<{
             launchUserAttemptId?: string | null;
             embedNewSessionOwnerId?: string | null;
@@ -1791,7 +2150,10 @@ export class SessionDraftRepository {
         if (params.patch.legacyExistingSessionDraftV1 === null) delete nextSupplement.legacyExistingSessionDraftV1;
         else if (params.patch.legacyExistingSessionDraftV1 === true) nextSupplement.legacyExistingSessionDraftV1 = true;
         const meaningfulContent = isUnauthoredNewSessionContext(existing)
-            ? hasLocalInstructionsAuthoring(nextSupplement)
+            ? params.materializationIntent !== 'seededContext'
+                && hasLocalInstructionsAuthoring(nextSupplement)
+                && !areJsonValuesEqual(existing.localSupplement.newSessionLocalState?.instructionsDraft ?? null,
+                    nextSupplement.newSessionLocalState?.instructionsDraft ?? null)
             : existing.localRawDocument
                 && hasMeaningfulContent(existing.localRawDocument, params.address, { localSupplement: nextSupplement });
         this.writeReplica(params.scope, { ...existing, localSupplement: nextSupplement,
@@ -1857,11 +2219,12 @@ export class SessionDraftRepository {
             });
         }
         if (params.patch.scmPullRequestV1 !== undefined) {
+            const { key, value } = params.patch.scmPullRequestV1;
             writes.push({
-                path: SESSION_SCM_PULL_REQUEST_DRAFT_PATH,
-                value: params.patch.scmPullRequestV1 === null
+                path: sessionScmPullRequestDraftFieldPath(key),
+                value: value === null
                     ? undefined
-                    : StrictJsonValueSchema.parse(SessionScmPullRequestDraftV1Schema.parse(params.patch.scmPullRequestV1)),
+                    : StrictJsonValueSchema.parse(SessionScmPullRequestDraftV1Schema.parse(value)),
             });
         }
         if (params.patch.executionRunLauncher) {
@@ -1891,7 +2254,7 @@ export class SessionDraftRepository {
     }>): boolean {
         const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
         if (params.patch.replyTarget !== undefined) writes.push({ path: { kind: 'replyTarget' }, value: params.patch.replyTarget === null ? null : DiscussionReplyTargetV1Schema.parse(params.patch.replyTarget) });
-        if (params.patch.recipients !== undefined) writes.push({ path: { kind: 'recipients' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.recipients) });
+        if (params.patch.recipients !== undefined) writes.push({ path: { kind: 'recipients' }, value: DiscussionDraftRecipientsV2Schema.parse(params.patch.recipients) });
         if (params.patch.participants !== undefined) {
             if (params.address.kind !== 'newDiscussion') throw new Error('Only a new Discussion draft carries initial participants');
             writes.push({ path: { kind: 'participants' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.participants) });
@@ -1927,6 +2290,7 @@ export class SessionDraftRepository {
         if (params.patch.text !== undefined) writes.push({ path: { kind: 'composer', field: 'text' }, value: params.patch.text });
         if (params.patch.mentions !== undefined) writes.push({ path: { kind: 'composer', field: 'mentions' }, value: params.patch.mentions });
         if (params.patch.attachments !== undefined) writes.push({ path: { kind: 'composer', field: 'attachments' }, value: params.patch.attachments });
+        if (params.patch.botTemplate !== undefined) writes.push({ path: NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH, value: params.patch.botTemplate });
         for (const [fieldId, value] of Object.entries(params.patch.authoring ?? {})) {
             if (value !== undefined) writes.push({ path: { kind: 'authoring', fieldId: fieldId as keyof SyncedSessionAuthoringValueV2 }, value: value as StrictJsonValue });
         }
@@ -1999,11 +2363,20 @@ export class SessionDraftRepository {
         }
         if (isNewSessionListAddress(params.address)) this.newListProjectionCache.delete(this.scopeKey(params.scope));
         this.notify(params.scope, params.address);
+        this.observePendingHomeDraft(params.scope, params.address, this.readReplica(params.scope, params.address));
     }
 
     /** Only a `clean` save admits an Open effect; every other status keeps the choices and says why it can't. */
-    flushProjectOpenDraftForAdmission(params: Readonly<{ scope: SessionDraftRepositoryScope; draftId: string }>): Promise<SessionDraftFlushResult> {
-        return this.flushSessionDraft({ scope: params.scope, address: { kind: 'projectOpen', draftId: params.draftId } });
+    flushProjectOpenDraftForAdmission(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        draftId: string;
+        lifetime?: ServerAccountScopeLifetime;
+    }>): Promise<SessionDraftFlushResult> {
+        return this.flushSessionDraft({
+            scope: params.scope,
+            address: { kind: 'projectOpen', draftId: params.draftId },
+            lifetime: params.lifetime,
+        });
     }
 
     captureSessionDraftCurrentness(params: Readonly<{
@@ -2025,31 +2398,40 @@ export class SessionDraftRepository {
         return { address: params.address, mutationIds };
     }
 
-    /** Keep one interrupted Discussion submission beside its editable draft. */
+    /** Keep one Discussion submission beside its editable draft, including when it waits to reconnect. */
     setDiscussionDraftReconnect(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
         localId: string;
         retryOnReconnect: boolean;
+        holdComposer?: true;
         keepComposerOnReconnect?: true;
         participants?: readonly DiscussionInitialParticipantV1[];
+        reviewedAudience?: string | null;
     }>): boolean {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
         if (!replica || !attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== params.localId) return false;
-        if ((attempt.retryOnReconnect === true) === params.retryOnReconnect) return false;
+        const reviewedAudienceChanged = attempt.kind === 'post' && params.reviewedAudience !== undefined
+            && attempt.reviewedAudience !== params.reviewedAudience;
+        const holdComposer = attempt.kind === 'post' && !attempt.heldComposer
+            && (params.holdComposer || (params.retryOnReconnect && !params.keepComposerOnReconnect));
+        const reconnectChanged = (attempt.retryOnReconnect === true) !== params.retryOnReconnect;
+        if (!reviewedAudienceChanged && !reconnectChanged && !holdComposer) return false;
         const { retryOnReconnect: _previous, ...submitted } = attempt;
         const nextAttempt: SessionDiscussionDraftMutationAttempt = {
             ...submitted,
             ...(submitted.kind === 'create' && params.participants ? { participants: params.participants } : {}),
+            ...(submitted.kind === 'post' && params.reviewedAudience !== undefined
+                ? { reviewedAudience: params.reviewedAudience } : {}),
             ...(params.retryOnReconnect ? { retryOnReconnect: true } : {}),
         };
         const next = { ...replica, localSupplement: { ...replica.localSupplement, discussionMutationAttempt: nextAttempt } };
-        if (params.retryOnReconnect && nextAttempt.kind === 'post' && !params.keepComposerOnReconnect) {
+        if (holdComposer && nextAttempt.kind === 'post') {
             const parsed = DiscussionDraftDocumentV2Schema.safeParse(replica.localRawDocument);
             if (parsed.success && parsed.data.composer.text.mutationId === attempt.currentness.mutationIds['composer.text']) {
                 const { composer, recipients, passage } = parsed.data;
-                const heldComposer = nextAttempt.heldComposer ?? {
+                const heldComposer = {
                     text: composer.text.value,
                     mentions: composer.mentions.value,
                     ...(composer.attachments.mutationId === attempt.currentness.mutationIds['composer.attachments']
@@ -2065,6 +2447,7 @@ export class SessionDraftRepository {
                 }, true);
             }
         }
+        if (!reviewedAudienceChanged && !reconnectChanged) return false;
         this.writeReplica(params.scope, next);
         return true;
     }
@@ -2072,23 +2455,37 @@ export class SessionDraftRepository {
     releaseDiscussionDraftSubmission(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
+        localId?: string;
+        /** Restore to an empty editor while keeping the original post available for retry. */
+        keepAttempt?: true;
     }>): void {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
+        if (params.localId !== undefined && (attempt?.kind !== 'post' || attempt.localId !== params.localId)) return;
         const held = attempt?.kind === 'post' ? attempt.heldComposer : undefined;
-        const text = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'text' })?.value;
-        const attachments = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'attachments' })?.value;
+        const document = replica?.localRawDocument ?? null;
+        const text = getField(document, { kind: 'composer', field: 'text' })?.value;
+        const attachments = getField(document, { kind: 'composer', field: 'attachments' })?.value;
+        const restore = held && !text && !isNonEmptyArray(attachments)
+            && !getField(document, { kind: 'replyTarget' })?.value && !getField(document, { kind: 'passage' })?.value;
+        if (params.keepAttempt && (!restore || attempt?.kind !== 'post')) return;
         this.withAtomicScopeMutation(params.scope, () => {
             this.writeDiscussionSessionDraft({ ...params, patch: {
-                submission: null,
-                ...(held && !text ? {
+                ...(params.keepAttempt ? {} : { submission: null }),
+                ...(restore ? {
                     text: held.text, mentions: held.mentions, recipients: held.recipients,
                     replyTarget: attempt?.replyTarget ?? null,
-                    ...(held.attachments && !isNonEmptyArray(attachments) ? { attachments: held.attachments } : {}),
+                    ...(held.attachments ? { attachments: held.attachments } : {}),
                     ...(held.passage !== undefined ? { passage: held.passage } : {}),
                 } : {}),
             } });
-            this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: null } });
+            if (params.keepAttempt && attempt?.kind === 'post') {
+                const { heldComposer: _restored, ...retained } = attempt;
+                const currentness = this.captureSessionDraftCurrentness({ ...params, fieldIds: Object.keys(attempt.currentness.mutationIds) });
+                this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: { ...retained, currentness } } });
+            } else {
+                this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: null } });
+            }
         });
     }
 
@@ -2105,19 +2502,108 @@ export class SessionDraftRepository {
         if (params.localId !== undefined && params.localId !== (attempt?.kind === 'create' ? attempt.creationLocalId : attempt?.localId)) {
             return false;
         }
+        const ownsAttempt = attempt !== undefined && attempt.currentness.mutationIds.submission !== undefined
+            && attempt.currentness.mutationIds.submission === params.currentness.mutationIds.submission;
+        // A refusal can return the submitted text to the editor under a new field revision.
+        const currentness = ownsAttempt ? attempt.currentness : params.currentness;
         const current = this.captureSessionDraftCurrentness(params);
-        const composerIsCurrent = DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.every(field => params.currentness.mutationIds[field] !== undefined
-            && params.currentness.mutationIds[field] === current.mutationIds[field]);
+        const composerIsCurrent = DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.every(field => currentness.mutationIds[field] !== undefined
+            && currentness.mutationIds[field] === current.mutationIds[field]);
         // The editor still has to move the next question to the created Discussion, found by this attempt.
         if (params.localId !== undefined && params.address.kind === 'newDiscussion' && !composerIsCurrent) return false;
         const fieldIds = discussionSubmittedDraftFields(params.address).filter(field => composerIsCurrent
             || !DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.some(composerField => composerField === field));
         // Retire the accepted identity even if newer edits kept every captured field.
-        const ownsAttempt = attempt !== undefined && attempt.currentness.mutationIds.submission !== undefined
-            && attempt.currentness.mutationIds.submission === params.currentness.mutationIds.submission;
         if (!ownsAttempt) return this.clearCapturedDraftFields({ ...params, fieldIds }, replica);
         const { discussionMutationAttempt: _attempt, ...localSupplement } = replica.localSupplement;
-        return this.clearCapturedDraftFields({ ...params, fieldIds }, { ...replica, localSupplement }, true);
+        return this.clearCapturedDraftFields({ ...params, fieldIds, currentness }, { ...replica, localSupplement }, true);
+    }
+
+    retainUndeliveredFirstMessage(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        text: string;
+        mentions?: ExistingSessionDraftPatch['mentions'];
+        attachments?: ExistingSessionDraftPatch['attachments'];
+        reviewComments?: readonly ReviewCommentDraftMessageV1[];
+        localId: string;
+        attachmentSourceIds: readonly string[];
+    }>): boolean {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        return this.withAtomicScopeMutation(params.scope, () => {
+            const previous = this.readReplica(params.scope, address);
+            if (previous?.localSupplement.undeliveredFirstMessage) {
+                return previous.localSupplement.undeliveredFirstMessage.localId === params.localId;
+            }
+            if (previous?.localSupplement.submittedComposers || (previous?.localRawDocument
+                && hasMeaningfulContent(previous.localRawDocument, address))) return false;
+            this.writeExistingSessionDraft({ scope: params.scope, sessionId: params.sessionId,
+                patch: { text: params.text, mentions: params.mentions, attachments: params.attachments }, materializationIntent: 'seeded' });
+            if (params.reviewComments?.length) {
+                this.applyWrites(params.scope, address, [{
+                    path: FIRST_TURN_REVIEW_COMMENTS_PATH, value: StrictJsonValueSchema.parse(params.reviewComments),
+                }], 'seeded');
+            }
+            const replica = this.readReplica(params.scope, address);
+            if (!replica) return false;
+            this.writeReplica(params.scope, { ...replica, localSupplement: { ...replica.localSupplement, undeliveredFirstMessage: {
+                localId: params.localId,
+                attachmentSourceIds: [...params.attachmentSourceIds],
+                currentness: this.captureSessionDraftCurrentness({ scope: params.scope, address }),
+            } } });
+            return true;
+        });
+    }
+
+    editFirstTurnReviewComment(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        id: string;
+        edit(comment: ReviewCommentDraftMessageV1): ReviewCommentDraftMessageV1 | null;
+    }>): boolean {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        const comments = readFirstTurnReviewComments(this.readReplica(params.scope, address)?.localRawDocument);
+        if (!comments.some(comment => comment.id === params.id)) return false;
+        const next = comments.flatMap(comment => comment.id === params.id ? params.edit(comment) ?? [] : comment);
+        this.applyWrites(params.scope, address, [{ path: FIRST_TURN_REVIEW_COMMENTS_PATH,
+            value: next.length ? StrictJsonValueSchema.parse(next) : undefined }], 'userEdit');
+        return true;
+    }
+
+    clearUndeliveredFirstMessage(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        acceptedLocalId?: string;
+        emptied?: Readonly<{ text: string; hasFiles: boolean }>;
+    }>): void {
+        const address = { kind: 'session' as const, sessionId: params.sessionId };
+        const replica = this.readReplica(params.scope, address);
+        if (!replica?.localSupplement.undeliveredFirstMessage) return;
+        if (params.acceptedLocalId) {
+            const retry = replica.localSupplement.sessionMessagingMutationAttempt;
+            if (params.acceptedLocalId !== replica.localSupplement.undeliveredFirstMessage.localId
+                && !(retry?.localId === params.acceptedLocalId && retry.intent.kind === 'send' && retry.intent.target === params.sessionId)) return;
+        } else {
+            const document = replica.localRawDocument;
+            const attachments = document && getField(document, { kind: 'composer', field: 'attachments' })?.value;
+            if (!params.emptied || params.emptied.text.trim() || params.emptied.hasFiles || replica.localSupplement.submittedComposers
+                || (Array.isArray(attachments) && attachments.length) || readFirstTurnReviewComments(document).length) return;
+        }
+        this.withAtomicScopeMutation(params.scope, () => {
+            const retry = replica.localSupplement.sessionMessagingMutationAttempt;
+            const captured = retry?.localId === params.acceptedLocalId ? retry?.currentness
+                : replica.localSupplement.undeliveredFirstMessage?.currentness;
+            const field = replica.localRawDocument && getField(replica.localRawDocument, FIRST_TURN_REVIEW_COMMENTS_PATH);
+            if (field && field.mutationId === captured?.mutationIds[pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)]) {
+                const remaining = readFirstTurnReviewComments(replica.localRawDocument).filter(comment => comment.includeInPrompt === false);
+                this.applyWrites(params.scope, address, [{ path: FIRST_TURN_REVIEW_COMMENTS_PATH,
+                    value: remaining.length ? StrictJsonValueSchema.parse(remaining) : undefined }], 'userEdit');
+            }
+            const current = this.readReplica(params.scope, address);
+            if (!current) return;
+            const { undeliveredFirstMessage: _cleared, ...localSupplement } = current.localSupplement;
+            this.writeReplica(params.scope, { ...current, localSupplement });
+        });
     }
 
     readSessionMessagingDraftMutationAttempt(params: Readonly<{
@@ -2133,15 +2619,33 @@ export class SessionDraftRepository {
         sessionId: string;
         currentness: SessionDraftCurrentness;
         intent: SessionDraftSessionMessagingValueV1;
+        hasLocalPictureDrafts?: boolean;
+        attachmentSourceIds?: readonly string[];
     }>): SessionMessagingDraftMutationAttempt | null {
         const address = { kind: 'session', sessionId: params.sessionId } as const;
-        const replica = this.readReplica(params.scope, address);
-        if (!replica?.localRawDocument || !addressesEqual(params.currentness.address, address)) return null;
+        if (!addressesEqual(params.currentness.address, address)) return null;
+        let replica = this.readReplica(params.scope, address);
+        let currentness = params.currentness;
+        // A picture by itself is authored content, but its source lives in the local attachment store.
+        if (!replica && params.hasLocalPictureDrafts) {
+            this.applyWrites(params.scope, address, [], 'userEdit');
+            replica = this.readReplica(params.scope, address);
+            currentness = this.captureSessionDraftCurrentness({ scope: params.scope, address });
+        }
+        if (!replica?.localRawDocument) return null;
         const intent = SessionDraftSessionMessagingValueV1Schema.parse(params.intent);
+        const firstMessage = replica.localSupplement.undeliveredFirstMessage;
+        const sourceIds = params.attachmentSourceIds ?? [];
+        const isFirstMessage = firstMessage && intent.kind === 'send' && intent.target === params.sessionId
+            && firstMessage.attachmentSourceIds.length === sourceIds.length
+            && firstMessage.attachmentSourceIds.every((sourceId, index) => sourceId === sourceIds[index])
+            && ['composer.text', 'composer.mentions', 'composer.attachments', pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)].every(field =>
+                firstMessage.currentness.mutationIds[field] === currentness.mutationIds[field]);
         const retained = replica.localSupplement.sessionMessagingMutationAttempt;
-        if (retained && areSessionDraftCurrentnessCapturesEqual(retained.currentness, params.currentness)
+        if (retained && (!firstMessage || (isFirstMessage ? retained.localId === firstMessage.localId : retained.localId !== firstMessage.localId))
+            && areSessionDraftCurrentnessCapturesEqual(retained.currentness, currentness)
             && areJsonValuesEqual(StrictJsonValueSchema.parse(retained.intent), StrictJsonValueSchema.parse(intent))) return retained;
-        const attempt = { localId: this.randomUUID(), currentness: structuredClone(params.currentness), intent };
+        const attempt = { localId: isFirstMessage ? firstMessage.localId : this.randomUUID(), currentness: structuredClone(currentness), intent };
         this.writeReplica(params.scope, {
             ...replica, localSupplement: { ...replica.localSupplement, sessionMessagingMutationAttempt: attempt },
         });
@@ -2164,6 +2668,21 @@ export class SessionDraftRepository {
             StrictJsonValueSchema.parse(params.custody.targets))) throw new Error('Session message targets are already frozen');
         this.writeSessionDraftLocalSupplement({ scope: params.scope, address: attempt.currentness.address,
             patch: { sessionMessagingMutationAttempt: { ...attempt, custody: params.custody } } });
+        return true;
+    }
+
+    retainSessionMessagingDraftHomePictures(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        localId: string;
+        pictures: SessionMessagingDraftHomePictures;
+        sendInput?: SessionMessageSendAuthoredInput;
+    }>): boolean {
+        const attempt = this.readSessionMessagingDraftMutationAttempt(params);
+        if (!attempt || attempt.localId !== params.localId) return false;
+        this.writeSessionDraftLocalSupplement({ scope: params.scope, address: attempt.currentness.address,
+            patch: { sessionMessagingMutationAttempt: { ...attempt, homePictures: params.pictures,
+                ...(params.sendInput ? { homePictureSendInput: params.sendInput } : {}) } } });
         return true;
     }
 
@@ -2216,16 +2735,36 @@ export class SessionDraftRepository {
     readSessionDraftLaunchCapture(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
-        userAttemptId: string;
+        userAttemptId?: string;
     }>): SessionDraftLaunchCurrentnessCapture | null {
         const supplement = this.readReplica(params.scope, params.address)?.localSupplement;
         const capture = supplement?.launchCurrentnessCapture;
+        const userAttemptId = params.userAttemptId?.trim() ?? supplement?.launchUserAttemptId;
         return capture
-            && supplement?.launchUserAttemptId === params.userAttemptId.trim()
-            && capture.userAttemptId === params.userAttemptId.trim()
+            && supplement?.launchUserAttemptId === userAttemptId
+            && capture.userAttemptId === userAttemptId
             && addressesEqual(capture.currentness.address, params.address)
             ? capture
             : null;
+    }
+
+    retainSessionDraftHomePictureStart(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        userAttemptId: string;
+        start: NonNullable<SessionDraftLaunchCurrentnessCapture['homePictureStart']>;
+    }>): boolean {
+        const replica = this.readReplica(params.scope, params.address);
+        const capture = replica?.localSupplement.launchCurrentnessCapture;
+        if (!replica || !capture || capture.userAttemptId !== params.userAttemptId) return false;
+        this.writeReplica(params.scope, {
+            ...replica,
+            localSupplement: {
+                ...replica.localSupplement,
+                launchCurrentnessCapture: { ...capture, homePictureStart: params.start },
+            },
+        });
+        return true;
     }
 
     readSessionDraftLaunchCurrentness(params: Readonly<{
@@ -2279,26 +2818,55 @@ export class SessionDraftRepository {
         return true;
     }
 
+    /** A Continue of a local echo waits for this device's original Send to settle. */
+    async waitForSubmittedComposerDraft(
+        lifetime: ServerAccountScopeLifetime,
+        sessionId: string,
+        localId: string,
+    ): Promise<void> {
+        const { scope } = lifetime;
+        const address = { kind: 'session' as const, sessionId };
+        const isSending = () => this.readReplica(scope, address)?.localSupplement.submittedComposers
+            ?.some(submitted => !submitted.refused && submitted.localId === localId
+                && this.submittedByThisPage.has(submitted.text.mutationId));
+        if (!isSending()) return;
+        let unsubscribe = () => {};
+        let retirement: { dispose(): void } | undefined;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const retired = () => reject(new Error('Composer submission retired'));
+                retirement = lifetime.onRetire(retired);
+                const settle = () => { if (!isSending()) resolve(); };
+                unsubscribe = this.subscribeSessionDraft(scope, address, settle);
+                if (lifetime.isCurrent()) settle(); else retired();
+            });
+        } finally {
+            unsubscribe();
+            retirement?.dispose();
+        }
+    }
+
     /** Messages an earlier page sent and never settled; each is handed out once. */
     takeAbandonedSubmittedComposerDrafts(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>) {
         const abandoned = (this.readReplica(params.scope, params.address)?.localSupplement.submittedComposers ?? [])
-            .filter((submitted) => !this.submittedByThisPage.has(submitted.text.mutationId));
-        return abandoned.map(({ localId, ...fields }) => {
-            this.submittedByThisPage.add(fields.text.mutationId);
+            .filter(({ text, refused }) => !refused && !this.submittedByThisPage.has(text.mutationId));
+        return abandoned.map(({ localId, text, mentions, attachments }) => {
+            this.submittedByThisPage.add(text.mutationId);
             const currentness: SessionDraftCurrentness = { address: params.address, mutationIds: Object.fromEntries(
-                Object.entries(fields).flatMap(([field, value]) => value ? [[`composer.${field}`, value.mutationId]] : [])) };
+                Object.entries({ text, mentions, attachments }).flatMap(([field, value]) => value ? [[`composer.${field}`, value.mutationId]] : [])) };
             return { localId, currentness };
         });
     }
 
-    /** The sent message a capture names, while it is held. */
+    /** The unresolved sent message a capture names, while it is held. */
     readSubmittedComposerDraft(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
         currentness: SessionDraftCurrentness;
     }>): SubmittedComposerDraft | null {
+        const mutationId = params.currentness.mutationIds['composer.text'];
         return this.readReplica(params.scope, params.address)?.localSupplement.submittedComposers
-            ?.find((submitted) => submitted.text.mutationId === params.currentness.mutationIds['composer.text']) ?? null;
+            ?.find((submitted) => !submitted.refused && submitted.text.mutationId === mutationId) ?? null;
     }
 
     /** Refused or failed: the message returns to the composer, before anything written since. */
@@ -2310,13 +2878,29 @@ export class SessionDraftRepository {
         const submitted = this.readSubmittedComposerDraft(params);
         const replica = this.readReplica(params.scope, params.address);
         if (!submitted || !replica) return false;
-        this.writeReplica(params.scope, this.withRestoredSubmittedComposer(replica, submitted));
+        this.writeReplica(params.scope, this.settleSubmittedComposer(replica, submitted, 'refused'));
         return true;
     }
 
-    private withRestoredSubmittedComposer(replica: PersistedReplica, submitted: SubmittedComposerDraft): PersistedReplica {
-        const { submittedComposers, ...localSupplement } = replica.localSupplement;
-        const kept = (submittedComposers ?? []).filter((candidate) => candidate !== submitted);
+    private settleSubmittedComposer(
+        replica: PersistedReplica,
+        submitted: SubmittedComposerDraft,
+        outcome: 'accepted' | 'refused',
+    ): PersistedReplica {
+        const { submittedComposers = [], ...localSupplement } = replica.localSupplement;
+        const held: readonly SubmittedComposerDraft[] = outcome === 'refused'
+            ? submittedComposers.map((candidate) => candidate === submitted ? { ...candidate, refused: true } : candidate)
+            : submittedComposers.filter((candidate) => candidate !== submitted);
+
+        // Only restore the refused suffix. Any still-pending older Send can then return before it.
+        const firstToRestore = findLastIndex(held, (candidate) => !candidate.refused) + 1;
+        const next: PersistedReplica = { ...replica, localSupplement: firstToRestore > 0
+            ? { ...localSupplement, submittedComposers: held.slice(0, firstToRestore) }
+            : localSupplement };
+        return firstToRestore === held.length ? next : this.withRestoredSubmittedComposers(next, held.slice(firstToRestore));
+    }
+
+    private withRestoredSubmittedComposers(replica: PersistedReplica, submitted: readonly SubmittedComposerDraft[]): PersistedReplica {
         let document = replica.localRawDocument ?? createEmptyDocument(replica.address, this.randomUUID);
         let pending = [...replica.pendingFieldMutations];
         const current = {
@@ -2326,15 +2910,16 @@ export class SessionDraftRepository {
         };
         const read = (fields: Readonly<Partial<Record<keyof typeof current, Readonly<{ value: StrictJsonValue }> | null>>>) => {
             const text = typeof fields.text?.value === 'string' ? fields.text.value : '';
-            return { text, mentions: parseComposerStructuredInputMentionsForText(fields.mentions?.value, text).mentions,
-                attachments: Array.isArray(fields.attachments?.value) ? fields.attachments.value : [] };
+            const mentions = parseComposerStructuredInputMentionsForText(fields.mentions?.value, text).mentions;
+            const attachments: readonly StrictJsonValue[] = Array.isArray(fields.attachments?.value) ? fields.attachments.value : [];
+            return { text, mentions, attachments };
         };
-        const joined = joinSubmittedComposerDocument(read(submitted), read(current));
+        const joined = submitted.reduceRight((draft, message) => joinSubmittedComposerDocument(read(message), draft), read(current));
         for (const field of ['text', 'mentions', 'attachments'] as const) {
             const path = { kind: 'composer', field } as const;
             const value = StrictJsonValueSchema.parse(joined[field]);
             // An unchanged value keeps its identity, so the same Send can still be recognized.
-            const next = [submitted[field], current[field]].find((candidate) => candidate && areJsonValuesEqual(candidate.value, value))
+            const next = [...submitted.map(message => message[field]), current[field]].find((candidate) => candidate && areJsonValuesEqual(candidate.value, value))
                 ?? { mutationId: this.randomUUID(), value };
             if (next.mutationId === current[field]?.mutationId) continue;
             document = setField(document, path, next);
@@ -2343,8 +2928,7 @@ export class SessionDraftRepository {
                 baseMutationId: getField(replica.baseRawDocument, path)?.mutationId ?? null, field: next });
         }
         return { ...replica, localRawDocument: document, documentRevision: (replica.documentRevision ?? 0) + 1,
-            pendingFieldMutations: pending, localSupplement: kept.length > 0 ? { ...localSupplement, submittedComposers: kept } : localSupplement,
-            updatedAt: this.now(), materialized: true, deleteWhenEmpty: false };
+            pendingFieldMutations: pending, updatedAt: this.now(), materialized: true, deleteWhenEmpty: false };
     }
 
     clearSessionDraftCurrentnessLocal(params: Readonly<{
@@ -2366,10 +2950,7 @@ export class SessionDraftRepository {
         // The handover also ends the custody of the message that left the box at Send.
         const submitted = !params.fieldIds || params.fieldIds.includes('composer.text') ? this.readSubmittedComposerDraft(params) : null;
         if (!submitted) return this.clearCapturedDraftFields(params, replica);
-        const { submittedComposers, ...localSupplement } = replica.localSupplement;
-        const kept = (submittedComposers ?? []).filter((candidate) => candidate !== submitted);
-        return this.clearCapturedDraftFields(params, { ...replica,
-            localSupplement: kept.length > 0 ? { ...localSupplement, submittedComposers: kept } : localSupplement }, true);
+        return this.clearCapturedDraftFields(params, this.settleSubmittedComposer(replica, submitted, 'accepted'), true);
     }
 
     private clearCapturedDraftFields(
@@ -2418,7 +2999,7 @@ export class SessionDraftRepository {
             documentRevision: (replica.documentRevision ?? 0) + 1,
             pendingFieldMutations: pending,
             updatedAt: this.now(),
-            status: this.isSyncEnabledForScope(params.scope) ? 'pending' : 'clean',
+            status: this.canQueueHomeSave(params.scope) ? 'pending' : 'clean',
             conflict: null,
             materialized: meaningfulContent && !isUnauthoredNewSessionContext(replica),
             deleteWhenEmpty: !meaningfulContent,
@@ -2443,22 +3024,30 @@ export class SessionDraftRepository {
         return true;
     }
 
-    async deleteSessionDraft(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>): Promise<boolean> {
+    async deleteSessionDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        expectedSnapshot?: SessionDraftDeletionSnapshot | null;
+    }>): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
         const replica = this.readReplica(params.scope, params.address);
         if (!replica) return false;
-        const runtime = this.syncRuntime(params.scope);
-        if (!runtime) {
-            if (this.runtime.syncEnabled) return false;
-            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-            await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
-            return true;
-        }
-        return this.deleteSessionDraftWithScopedRuntime({
-            ...params,
-            runtime,
-            isCurrent: () => this.isCurrentRuntime(runtime),
+        const expectedSnapshot = params.expectedSnapshot === undefined
+            ? { address: replica.address, document: replica.localRawDocument, localSupplement: replica.localSupplement,
+                newSessionAttachmentSources: readDraftDeletionAttachmentSources(params.scope, params.address) }
+            : params.expectedSnapshot;
+        if (!expectedSnapshot || !addressesEqual(expectedSnapshot.address, params.address)
+            || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, replica)) return false;
+        return this.withDraftSaveRuntime<boolean>(params, undefined, {
+            run: runtime => this.deleteSessionDraftWithScopedRuntime({ ...params, expectedSnapshot, ...runtime }),
+            unavailable: async status => {
+                const current = this.readReplica(params.scope, params.address);
+                if (status === 'pending' || !current || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, current)) return false;
+                this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
+                await this.awaitDraftRemovalCleanup(params.scope, params.address);
+                if (this.storage.flush) await this.flushStorage(params.scope, params.address);
+                return true;
+            },
         });
     }
 
@@ -2466,45 +3055,104 @@ export class SessionDraftRepository {
     async deleteSessionDraftWithScopedRuntime(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
+        expectedSnapshot?: SessionDraftDeletionSnapshot | null;
         runtime: SessionDraftRepositoryScopedRuntime;
         isCurrent: () => boolean;
     }>): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
-        // The outbox may already have committed a newer remote revision while
-        // its acknowledgement is still in flight. Delete follows that same
-        // owner's save before capturing the revision for its tombstone.
-        await this.flushInFlight.get(this.replicaListenerKey(params.scope, params.address));
-        const replica = this.readReplica(params.scope, params.address);
-        if (!replica || !params.isCurrent()) return false;
+        const { scope, address } = params;
+        const atRequest = this.readReplica(scope, address);
+        if (!atRequest) return false;
+        const expectedSnapshot = params.expectedSnapshot === undefined
+            ? { address: atRequest.address, document: atRequest.localRawDocument, localSupplement: atRequest.localSupplement,
+                newSessionAttachmentSources: readDraftDeletionAttachmentSources(scope, address) }
+            : params.expectedSnapshot;
+        if (!expectedSnapshot || !addressesEqual(expectedSnapshot.address, address)) return false;
+        const key = this.replicaListenerKey(scope, address);
+        // Wait for the acknowledged Home revision while keeping the content that Delete targeted.
+        for (let active = this.flushInFlight.get(key); active; active = this.flushInFlight.get(key)) await active;
+        const replica = this.readReplica(scope, address);
+        if (!replica || !params.isCurrent() || !matchesDraftDeletionSnapshot(scope, expectedSnapshot, replica)) return false;
+        // A Home wake or a save must see the acknowledged tombstone and its
+        // local successor together, even if the wake arrives before the reply.
+        const deletion = this.commitDraftDeletion(params, replica, expectedSnapshot);
+        const flush = this.flushUntilRequestsSaved(params, params, deletion.then(({ status }) => ({ status })));
+        this.flushInFlight.set(key, flush);
+        const [outcome] = await Promise.all([deletion, flush]);
+        if (outcome.status === 'offline') throw outcome.error;
+        if (outcome.status === 'conflict' && params.isCurrent()) {
+            await this.materializeExactWithScopedRuntime({
+                ...params,
+                flushRebasedLocalMutations: () => this.flushSessionDraftWithScopedRuntime(params).then(() => undefined),
+            });
+        }
+        return outcome.deleted === true && params.isCurrent();
+    }
+
+    private async commitDraftDeletion(
+        params: Parameters<SessionDraftRepository['deleteSessionDraftWithScopedRuntime']>[0],
+        replica: PersistedReplica,
+        expectedSnapshot: SessionDraftDeletionSnapshot,
+    ): Promise<{ status: 'clean' | 'pending' | 'conflict'; deleted?: true } | { status: 'offline'; error: unknown }> {
+        const { scope, address } = params;
         let result: SessionDraftMutateResponseV2;
         try {
             result = await params.runtime.transport.mutate({
-                address: params.address,
+                address,
                 expectedRevision: replica.baseRevision,
                 content: null,
             });
         } catch (error) {
-            if (!params.isCurrent()) return false;
-            this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-            throw error;
+            if (!params.isCurrent()) return { status: 'pending' };
+            this.writeLatestReplicaStatus(scope, address, { status: 'offline' });
+            // The delete caller still receives this error. The outbox may have a
+            // different write queued behind the failed tombstone.
+            return { status: 'offline', error };
         }
-        if (!params.isCurrent()) return false;
-        if (result.status === 'updated') {
-            this.updateObservedTombstoneRevision(params.scope, result.record);
-            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-        } else {
-            await this.materializeExactWithScopedRuntime({
-                scope: params.scope,
-                address: params.address,
-                runtime: params.runtime,
-                isCurrent: params.isCurrent,
-                flushRebasedLocalMutations: () => this.flushSessionDraftWithScopedRuntime(params).then(() => undefined),
-            });
+        if (!params.isCurrent()) return { status: 'pending' };
+        if (result.status === 'conflict') return { status: 'conflict' };
+        this.updateObservedTombstoneRevision(scope, result.record);
+        const latest = this.readReplica(scope, address);
+        const successor = latest && !matchesDraftDeletionSnapshot(scope, expectedSnapshot, latest) ? latest : undefined;
+        const pending: DraftFieldMutationV1[] = [];
+        if (successor?.localRawDocument) {
+            for (const path of listFieldPaths(successor.localRawDocument)) {
+                const field = getField(successor.localRawDocument, path);
+                if (field) pending.push({ path, field, mutationId: field.mutationId, intent: 'edit', baseMutationId: null });
+            }
         }
-        await this.awaitDraftRemovalCleanup(params.scope, params.address);
-        if (!params.isCurrent()) return false;
-        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
-        return result.status === 'updated';
+        const status = this.applyAcknowledgedTombstone(params, result.record, successor, pending);
+        await this.awaitDraftRemovalCleanup(scope, address);
+        if (!params.isCurrent()) return { status: 'pending' };
+        if (this.storage.flush) await this.flushStorage(scope, address);
+        return latest && !successor ? { status, deleted: true } : { status };
+    }
+
+    private applyAcknowledgedTombstone(
+        { scope, address }: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>,
+        record: SessionDraftRecordV2,
+        latest: PersistedReplica | undefined,
+        pending: DraftFieldMutationV1[],
+    ): 'clean' | 'pending' {
+        if (!latest?.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, address,
+            { localSupplement: latest.localSupplement })) {
+            this.deleteReplica(scope, address, { authoritativeRemoval: true });
+            return 'clean';
+        }
+        const status = pending.length > 0 ? 'pending' : 'clean';
+        this.writeReplica(scope, {
+            ...latest,
+            baseRevision: record.revision,
+            baseRawDocument: null,
+            pendingFieldMutations: pending,
+            unansweredFieldIds: undefined,
+            status,
+            conflict: null,
+            createdAt: record.createdAt,
+            materialized: true,
+            deleteWhenEmpty: false,
+        });
+        return status;
     }
 
     /**
@@ -2675,38 +3323,31 @@ export class SessionDraftRepository {
         if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
-    flushSessionDraft(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2;
-        scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean }>;
-    }>): Promise<SessionDraftFlushResult> {
-        if (params.scoped) return this.flushSessionDraftWithScopedRuntime({ scope: params.scope,
-            address: params.address, ...params.scoped });
+    flushSessionDraft(params: DraftSaveTarget & Readonly<{ scoped?: DraftSaveRuntime }>): Promise<SessionDraftFlushResult> {
         const key = this.replicaListenerKey(params.scope, params.address);
         const existing = this.flushInFlight.get(key);
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushUntilRequestsSaved(params);
+        const promise = this.flushUntilRequestsSaved(params, params.scoped);
         this.flushInFlight.set(key, promise);
         return promise;
     }
 
-    /** Retry only the current runtime's recoverable outbox, sharing normal flush custody. */
+    /** Retry recoverable replicas through normal flush custody. */
     async retryPendingSessionDrafts(scope: SessionDraftRepositoryScope): Promise<void> {
         const runtime = this.syncRuntime(scope);
         if (!runtime) return;
-        if (this.storage.prepare) await this.storage.prepare();
         const isCurrent = () => this.isCurrentRuntime(runtime);
+        if (this.storage.prepare) await this.storage.prepare();
         if (!isCurrent()) return;
         const addresses = [...this.getScopeStateWithAllReplicas(scope).replicas.values()].map(replica => replica.address);
         let firstFailure: { error: unknown } | undefined;
         for (const address of addresses) {
             await this.flushInFlight.get(this.replicaListenerKey(scope, address));
             while (isCurrent()) {
-                const replica = this.readReplica(scope, address);
-                if (!replica || replica.conflict || (replica.status !== 'pending' && replica.status !== 'offline')) break;
-                // A sent message without an answer: its handover or return saves the draft, a retry has nothing to send.
-                if (replica.localSupplement.submittedComposers) break;
+                if (!this.needsHomeDraftRetry(this.readReplica(scope, address))) break;
                 let failure: { error: unknown } | undefined;
-                const result = await this.flushSessionDraftWithScopedRuntime({
-                    scope, address, runtime, isCurrent,
+                const result = await this.flushSessionDraft({
+                    scope, address,
                     onTransportError: error => { failure = { error }; },
                 });
                 if (failure) {
@@ -2726,25 +3367,39 @@ export class SessionDraftRepository {
         isCurrent: () => boolean;
         onTransportError?: (error: unknown) => void;
     }>): Promise<SessionDraftFlushResult> {
-        const key = this.replicaListenerKey(params.scope, params.address);
-        const existing = this.flushInFlight.get(key);
-        if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushUntilRequestsSaved(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError });
-        this.flushInFlight.set(key, promise);
-        return promise;
+        return this.flushSessionDraft({ scope: params.scope, address: params.address, scoped: params });
     }
 
     /** One flush in flight. A flush asked for after its last save, while it stored locally, saves again. */
-    private async flushUntilRequestsSaved(...args: Parameters<SessionDraftRepository['flushLoop']>): Promise<SessionDraftFlushResult> {
-        const [{ scope, address }, scoped] = args;
+    private async flushUntilRequestsSaved(
+        params: DraftSaveTarget,
+        scoped?: DraftSaveRuntime,
+        firstWrite?: Promise<SessionDraftFlushResult>,
+    ): Promise<SessionDraftFlushResult> {
+        const { scope, address } = params;
         const key = this.replicaListenerKey(scope, address);
         try {
             for (;;) {
-                const result = await this.flushLoop(...args);
-                await this.awaitDraftRemovalCleanup(scope, address);
-                if (this.storage.flush) await (result.status === 'local-only' && !scoped
-                    ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
-                if (!this.flushRequestedDuringFlight.delete(key) || this.readReplica(scope, address)?.status !== 'pending') return result;
+                let result: SessionDraftFlushResult;
+                const settlingDeletion = firstWrite !== undefined;
+                if (firstWrite) {
+                    result = await firstWrite;
+                    firstWrite = undefined;
+                    if (result.status === 'conflict' || !scoped?.isCurrent()) return result;
+                } else {
+                    result = await this.flushWithAvailableRuntime(params, scoped);
+                    await this.awaitDraftRemovalCleanup(scope, address);
+                    if (this.storage.flush) await (result.status === 'local-only' && !scoped
+                        ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
+                }
+                if (result.status === 'offline' || result.status === 'pending') {
+                    this.observePendingHomeDraft(scope, address, this.readReplica(scope, address));
+                } else {
+                    this.forgetPendingHomeDraft(scope, address);
+                }
+                if (!this.flushRequestedDuringFlight.delete(key)) return result;
+                const status = this.readReplica(scope, address)?.status;
+                if (status !== 'pending' && !(settlingDeletion && status === 'offline')) return result;
             }
         } finally {
             this.flushInFlight.delete(key);
@@ -2752,31 +3407,125 @@ export class SessionDraftRepository {
         }
     }
 
-    private async flushLoop(
-        params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>,
-        scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean; onTransportError?: (error: unknown) => void }>,
-    ): Promise<SessionDraftFlushResult> {
+    private async flushWithAvailableRuntime(params: DraftSaveTarget, scoped?: DraftSaveRuntime): Promise<SessionDraftFlushResult> {
         if (this.storage.prepare) await this.storage.prepare();
-        const runtime = scoped?.runtime ?? this.syncRuntime(params.scope);
-        if (!runtime) {
-            if (this.runtime.syncEnabled) return { status: 'pending' };
-            const replica = this.readReplica(params.scope, params.address);
-            if (replica?.deleteWhenEmpty) this.deleteReplica(params.scope, params.address);
-            else if (replica) this.writeReplica(params.scope, { ...replica, status: 'clean' });
-            return { status: 'local-only' };
+        const { scope, address } = params;
+        return this.withDraftSaveRuntime<SessionDraftFlushResult>(params, scoped, {
+            run: runtime => this.flushLoop(params, runtime),
+            continueAfterRetirement: result => result.status === 'pending',
+            beforeScopedOpen: () => this.readDraftFlushDisposition(this.readReplica(scope, address)),
+            unavailable: status => {
+                if (status === 'local-only') {
+                    const replica = this.readReplica(scope, address);
+                    if (replica?.deleteWhenEmpty) this.deleteReplica(scope, address);
+                    else if (replica) this.writeReplica(scope, { ...replica, status: 'clean', keepLocal: true });
+                }
+                return { status };
+            },
+            onOpenError: error => {
+                if (readServerUnreachableFetchCode(error) || shouldRetryError(error)) {
+                    this.writeLatestReplicaStatus(scope, address, { status: 'offline' });
+                    return { status: 'offline', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
+                }
+                this.writeLatestReplicaStatus(scope, address, { status: 'error', errorReason: 'transport' });
+                return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
+            },
+        });
+    }
+
+    private async withDraftSaveRuntime<TResult>(
+        { scope, address, lifetime, onTransportError }: DraftSaveTarget,
+        scoped: DraftSaveRuntime | undefined,
+        operation: Readonly<{
+            run: (source: DraftSaveRuntime) => Promise<TResult>;
+            unavailable: (status: 'pending' | 'local-only') => TResult | Promise<TResult>;
+            beforeScopedOpen?: () => TResult | undefined;
+            continueAfterRetirement?: (result: TResult) => boolean;
+            onOpenError?: (error: unknown) => TResult;
+        }>,
+    ): Promise<TResult> {
+        if (lifetime && (!lifetime.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope))) {
+            return operation.unavailable('pending');
         }
-        const isCurrent = scoped?.isCurrent ?? (() => this.isCurrentRuntime(runtime as SyncRepositoryRuntime));
+        if (scoped) return operation.run(scoped);
+        const activeRuntime = this.syncRuntime(scope);
+        const active = activeRuntime && {
+            runtime: activeRuntime,
+            isCurrent: () => this.isCurrentRuntime(activeRuntime) && (lifetime?.isCurrent() ?? true),
+            onTransportError,
+        };
+        if (active) {
+            const result = await operation.run(active);
+            if (active.isCurrent() || !operation.continueAfterRetirement?.(result)) return result;
+        }
+
+        const profile = active && !isEmbedWindowContext() ? getServerProfileById(scope.serverId) : this.scopedHomeProfile(scope);
+        if (!profile) return operation.unavailable(this.runtime.syncEnabled ? 'pending' : 'local-only');
+        const earlyResult = operation.beforeScopedOpen?.();
+        if (earlyResult !== undefined) return earlyResult;
+        const binding = lifetime ?? await this.resolveDraftHomeLifetime(scope);
+        if (!binding?.isCurrent()) return operation.unavailable('pending');
+
+        const { runWithSessionDraftRepositoryScopedRuntime } = await import('./runWithSessionDraftRepositoryScopedRuntime');
+        let opened = false;
+        try {
+            const result = await runWithSessionDraftRepositoryScopedRuntime({
+                binding,
+                activeRequest: createServerFetchAtEndpoint({ endpointUrl: profile.serverUrl, serverId: scope.serverId }),
+                sessionContextId: address.kind === 'session' ? address.sessionId : undefined,
+                onSyncDisabled: async () => {
+                    opened = true;
+                    return operation.unavailable('local-only');
+                },
+                operation: async ({ runtime, isCurrent }) => {
+                    opened = true;
+                    return operation.run({ runtime, isCurrent, retryOnReconnect: true });
+                },
+            });
+            return result ?? operation.unavailable('pending');
+        } catch (error) {
+            if (opened || !operation.onOpenError) throw error;
+            if (!binding.isCurrent()) return operation.unavailable('pending');
+            return operation.onOpenError(error);
+        }
+    }
+
+    private needsHomeDraftRetry(replica: PersistedReplica | null): boolean {
+        return !!replica && !replica.keepLocal
+            && (replica.status === 'pending' || replica.status === 'offline' || replica.status === 'clean')
+            && this.readDraftFlushDisposition(replica) === undefined;
+    }
+
+    private readDraftFlushDisposition(replica: PersistedReplica | null): SessionDraftFlushResult | undefined {
+        if (!replica?.localRawDocument && !replica?.deleteWhenEmpty) return { status: 'clean' };
+        if (replica.conflict) return { status: 'conflict' };
+        // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
+        if (replica.localSupplement.submittedComposers) return { status: 'pending' };
+        // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
+        if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
+        if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) return { status: 'clean' };
+        return undefined;
+    }
+
+    private async resolveDraftHomeLifetime(scope: SessionDraftRepositoryScope): Promise<ServerAccountScopeLifetime | null> {
+        const resolution = await resolveServerCredentialAccountScope(scope.serverId);
+        return resolution.kind === 'bound' && areServerAccountScopesEqual(resolution.scope, scope)
+            ? captureServerCredentialAccountScopeLifetime(resolution) : null;
+    }
+
+    private async flushLoop(
+        params: DraftSaveTarget,
+        scoped: DraftSaveRuntime,
+    ): Promise<SessionDraftFlushResult> {
+        const { runtime, isCurrent } = scoped;
+        const isRecoverable = (error: unknown) => shouldRetryError(error)
+            || (scoped.retryOnReconnect === true && readServerUnreachableFetchCode(error) !== null);
+        if (!isCurrent()) return { status: 'pending' };
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const replica = this.readReplica(params.scope, params.address);
-            if (!replica?.localRawDocument && !replica?.deleteWhenEmpty) return { status: 'clean' };
-            if (replica.conflict) return { status: 'conflict' };
-            // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
-            if (replica.localSupplement.submittedComposers) return { status: 'pending' };
-            // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
-            if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
-            if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) {
-                return { status: 'clean' };
-            }
+            if (!replica) return { status: 'clean' };
+            const disposition = this.readDraftFlushDisposition(replica);
+            if (disposition) return disposition;
             const submittedDocument = replica.localRawDocument ? cloneDocument(replica.localRawDocument) : null;
             const submittedMutations = [...replica.pendingFieldMutations];
             const shouldTombstone = replica.deleteWhenEmpty
@@ -2787,6 +3536,7 @@ export class SessionDraftRepository {
             // Nothing shown changes, so no subscriber is told.
             this.getScopeState(params.scope).replicas.set(canonicalSessionDraftAddressV2(params.address), {
                 ...replica,
+                keepLocal: undefined,
                 unansweredFieldIds: [...new Set([...replica.unansweredFieldIds ?? [], ...(shouldTombstone ? [null]
                     : listFieldPaths(submittedDocument!).map((path) => getField(submittedDocument, path)?.mutationId ?? null))])],
             });
@@ -2808,9 +3558,9 @@ export class SessionDraftRepository {
                         this.writeLatestReplicaStatus(params.scope, params.address, { status: 'unsupported' });
                         return { status: 'error', code: 'session_draft_epoch_unavailable' };
                     }
-                    if (error.reason === 'unreachable' && shouldRetryError(error.cause)) {
+                    if (error.reason === 'unreachable' && isRecoverable(error.cause)) {
                         this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-                        scoped?.onTransportError?.(error.cause);
+                        scoped.onTransportError?.(error.cause);
                         runtime.onFlushRetryRequested?.(error.cause);
                         return { status: 'offline', failureCause: projectActionFailureCauseV1(error.cause, 'session_draft.seal') };
                     }
@@ -2832,12 +3582,12 @@ export class SessionDraftRepository {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'unsupported' });
                     return { status: 'error', code: 'session_draft_epoch_unavailable' };
                 }
-                if (!shouldRetryError(error)) {
+                if (!isRecoverable(error)) {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'error', errorReason: 'transport' });
                     return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
                 }
                 this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-                scoped?.onTransportError?.(error);
+                scoped.onTransportError?.(error);
                 runtime.onFlushRetryRequested?.(error);
                 return { status: 'offline', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
             }
@@ -2850,24 +3600,8 @@ export class SessionDraftRepository {
                     const remaining = latest.pendingFieldMutations
                         .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
                         .map((mutation) => ({ ...mutation, baseMutationId: null }));
-                    if (!latest.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, params.address,
-                        { localSupplement: latest.localSupplement })) {
-                        this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-                        return { status: 'clean' };
-                    }
-                    this.writeReplica(params.scope, {
-                        ...latest,
-                        baseRevision: response.record.revision,
-                        baseRawDocument: null,
-                        pendingFieldMutations: remaining,
-                        unansweredFieldIds: undefined,
-                        status: remaining.length > 0 ? 'pending' : 'clean',
-                        conflict: null,
-                        createdAt: response.record.createdAt,
-                        materialized: true,
-                        deleteWhenEmpty: false,
-                    });
-                    if (remaining.length === 0) return { status: 'clean' };
+                    const status = this.applyAcknowledgedTombstone(params, response.record, latest, remaining);
+                    if (status === 'clean') return { status };
                     if (!this.flushRequestedDuringFlight.delete(this.replicaListenerKey(params.scope, params.address))) return { status: 'pending' };
                     continue;
                 }
@@ -2954,6 +3688,20 @@ export class SessionDraftRepository {
             if (areDraftFieldsSemanticallyEqual(mutation.path, remoteField, mutation.field)) {
                 localDocument = setField(localDocument, mutation.path, remoteField);
                 continue;
+            }
+            if (mutation.path.kind === 'composer' && mutation.path.field === 'attachments' && mutation.field) {
+                const base = getField(replica.baseRawDocument, mutation.path);
+                if ((base?.mutationId ?? null) === mutation.baseMutationId) {
+                    const merged = mergeComposerAttachmentAdditions(base?.value, mutation.field.value, remoteField?.value);
+                    if (merged !== null) {
+                        if (!areDraftFieldsSemanticallyEqual(mutation.path, remoteField, { value: merged })) {
+                            const field = { mutationId: this.randomUUID(), value: merged };
+                            localDocument = setField(localDocument, mutation.path, field);
+                            remaining.push({ ...mutation, field, mutationId: field.mutationId, baseMutationId: remoteField?.mutationId ?? null });
+                        }
+                        continue;
+                    }
+                }
             }
             localDocument = setField(localDocument, mutation.path, mutation.field);
             remaining.push(mutation);
@@ -3356,7 +4104,9 @@ export class SessionDraftRepository {
                 return false;
             }
             if (local.baseRevision === 'absent') {
-                if (local.deleteWhenEmpty) this.deleteReplica(scope, address);
+                // An older read can return before the first save acknowledges. Keep the pending
+                // clear so that acknowledgement cannot bring back the document that save carried.
+                if (local.deleteWhenEmpty && !local.unansweredFieldIds?.length) this.deleteReplica(scope, address);
                 return local.pendingFieldMutations.length > 0 && !local.deleteWhenEmpty;
             }
             // Access-filtered absence says nothing about the saved base. Rebase pending
@@ -3746,6 +4496,7 @@ const singleton = createSessionDraftRepository({
 
 export function configureSessionDraftRepository(options: Readonly<{
     scope?: SessionDraftRepositoryScope;
+    isCurrent?: () => boolean;
     transport?: SessionDraftRepositoryTransport;
     cipher?: SessionDraftRepositoryCipher;
     syncEnabled: boolean;
@@ -3762,6 +4513,16 @@ export async function forgetSessionDrafts(matches: (key: string) => boolean): Pr
 }
 
 export const getSessionDraftSnapshot = singleton.getSessionDraftSnapshot.bind(singleton);
+
+export function captureSessionDraftDeletionSnapshot(
+    scope: SessionDraftRepositoryScope,
+    address: SessionDraftAddressV2,
+): SessionDraftDeletionSnapshot | null {
+    const snapshot = getSessionDraftSnapshot(scope, address);
+    if (!snapshot) return null;
+    const { document, localSupplement } = snapshot;
+    return { address, document, localSupplement, newSessionAttachmentSources: readDraftDeletionAttachmentSources(scope, address) };
+}
 export const getSessionComposerDraftSnapshot = singleton.getSessionComposerDraftSnapshot.bind(singleton);
 export const subscribeSessionDraft = singleton.subscribeSessionDraft.bind(singleton);
 export const subscribeSessionDraftList = singleton.subscribeSessionDraftList.bind(singleton);
@@ -3780,13 +4541,19 @@ export const writeSessionDraftLocalSupplement = singleton.writeSessionDraftLocal
 export const captureSessionDraftCurrentness = singleton.captureSessionDraftCurrentness.bind(singleton);
 export const readSessionMessagingDraftMutationAttempt = singleton.readSessionMessagingDraftMutationAttempt.bind(singleton);
 export const retainSessionMessagingDraftCustody = singleton.retainSessionMessagingDraftCustody.bind(singleton);
+export const retainUndeliveredFirstMessage = singleton.retainUndeliveredFirstMessage.bind(singleton);
+export const editFirstTurnReviewComment = singleton.editFirstTurnReviewComment.bind(singleton);
+export const clearUndeliveredFirstMessage = singleton.clearUndeliveredFirstMessage.bind(singleton);
 export const getOrCreateSessionMessagingDraftMutationAttempt = singleton.getOrCreateSessionMessagingDraftMutationAttempt.bind(singleton);
+export const retainSessionMessagingDraftHomePictures = singleton.retainSessionMessagingDraftHomePictures.bind(singleton);
 export const clearSessionMessagingDraftMutationAttempt = singleton.clearSessionMessagingDraftMutationAttempt.bind(singleton);
 export const captureSessionDraftLaunchCurrentness = singleton.captureSessionDraftLaunchCurrentness.bind(singleton);
 export const readSessionDraftLaunchCapture = singleton.readSessionDraftLaunchCapture.bind(singleton);
+export const retainSessionDraftHomePictureStart = singleton.retainSessionDraftHomePictureStart.bind(singleton);
 export const readSessionDraftLaunchCurrentness = singleton.readSessionDraftLaunchCurrentness.bind(singleton);
 export const clearSessionDraftLaunchCurrentness = singleton.clearSessionDraftLaunchCurrentness.bind(singleton);
 export const holdSubmittedComposerDraft = singleton.holdSubmittedComposerDraft.bind(singleton);
+export const waitForSubmittedComposerDraft = singleton.waitForSubmittedComposerDraft.bind(singleton);
 export const takeAbandonedSubmittedComposerDrafts = singleton.takeAbandonedSubmittedComposerDrafts.bind(singleton);
 export const readSubmittedComposerDraft = singleton.readSubmittedComposerDraft.bind(singleton);
 export const restoreSubmittedComposerDraft = singleton.restoreSubmittedComposerDraft.bind(singleton);
@@ -3798,6 +4565,7 @@ export const moveNewSessionDraftToScope = singleton.moveNewSessionDraftToScope.b
 export const purgeSessionDraftPresentation = singleton.purgeSessionDraftPresentation.bind(singleton);
 export const flushSessionDraft = singleton.flushSessionDraft.bind(singleton);
 export const retryPendingSessionDrafts = singleton.retryPendingSessionDrafts.bind(singleton);
+export const recoverStoredHomeDrafts = singleton.recoverStoredHomeDrafts.bind(singleton);
 export const resolveSessionDraftConflict = singleton.resolveSessionDraftConflict.bind(singleton);
 export const retireDeletedSessionDraft = singleton.retireDeletedSessionDraft.bind(singleton);
 export const forgetHeldSessionDraft = singleton.forgetHeldSessionDraft.bind(singleton);

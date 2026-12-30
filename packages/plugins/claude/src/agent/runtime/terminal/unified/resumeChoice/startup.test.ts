@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE as PROTOCOL_CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
@@ -276,6 +277,24 @@ describe('createClaudeUnifiedResumeChoiceStartupHandler', () => {
   it('keeps the plugin-owned dialog source equal to the host Protocol discriminant', () => {
     expect(CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE)
       .toBe(PROTOCOL_CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE);
+  });
+
+  it('answers the recorded footerless startup effort chooser on its last row', async () => {
+    const screen = readFileSync(new URL('../__fixtures__/claude-2.1.274-effort-default-nudge.ansi', import.meta.url), 'utf8');
+    const focused = screen.replace(/^   .*Keep xhigh.*$/m, '     Keep xhigh')
+      .replace('     Switch Fable 5.1 to high effort', '   ❯ Switch Fable 5.1 to high effort');
+    const port = createFakeControlPort({ captures: [screen, focused, IDLE_COMPOSER] });
+    const handler = createClaudeUnifiedResumeChoiceStartupHandler({
+      ctx: createContext(), sessionId: 'session-1', port, settleMs: 0,
+      wait: async () => undefined,
+      runtimeConfig: { reasoningEffort: 'high', ultracode: false, model: null },
+      isRuntimeControlInFlight: () => false,
+    });
+    try {
+      expect(await handler.handle(parseClaudeScreenState(screen))).toBe('handled');
+      expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
+      expect(await handler.handle(parseClaudeScreenState(IDLE_COMPOSER))).toBe('unhandled');
+    } finally { await handler.dispose(); }
   });
 
   it('answers an orphan effort dialog toward the configured target', async () => {
@@ -743,7 +762,7 @@ describe('createClaudeUnifiedResumeChoiceStartupHandler', () => {
       signal = options?.signal;
       return pendingDecisionUntilAbort<Readonly<{ decision: 'approved' }>>(signal);
     });
-    const port = createFakeControlPort({ captures: [] });
+    const port = createFakeControlPort({ captures: [IDLE_COMPOSER] });
     const handler = createClaudeUnifiedResumeChoiceStartupHandler({
       ctx: createContext(requestDecision),
       sessionId: 'session-1',

@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { basename } from 'node:path';
+
+import { isRemotePluginArchiveLocator } from '@/plugins/store/install/archiveUrl';
+import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
 const SHA256_SRI_PATTERN = /^sha256-([A-Za-z0-9+/]{43}=)$/u;
@@ -26,33 +29,33 @@ export function archiveSha256IntegrityFromDigest(value: string): string {
   return `sha256-${Buffer.from(hex, 'hex').toString('base64')}`;
 }
 
-export async function resolveArchiveExpectedIntegrity(params: Readonly<{
+export function resolveArchiveClientLocator(locator: string): Readonly<{ locator: string; remote: boolean }> {
+  const remote = isRemotePluginArchiveLocator(locator);
+  return { locator: remote ? locator : resolveAbsolutePathFromWorkingDirectory(locator) ?? locator, remote };
+}
+
+export async function resolveArchiveInstallSource(params: Readonly<{
   locator: string;
   explicitIntegrity?: string | null;
-}>): Promise<string | undefined> {
+}>): Promise<Readonly<{ locator: string; expectedIntegrity?: string }>> {
+  const { locator, remote } = resolveArchiveClientLocator(params.locator);
   if (params.explicitIntegrity) {
-    return normalizeArchiveSha256Integrity(params.explicitIntegrity);
+    return { locator, expectedIntegrity: normalizeArchiveSha256Integrity(params.explicitIntegrity) };
   }
-  try {
-    new URL(params.locator);
-    return undefined;
-  } catch {
-    // Local pack outputs own a sibling .sha256 file. Other local archives
-    // retain the ordinary review-first flow when no sidecar is present.
-  }
+  if (remote || !locator.trim()) return { locator };
 
-  const archivePath = resolve(params.locator);
-  const digestPath = `${archivePath}.sha256`;
+  // Read the sidecar beside the same archive the daemon will open.
+  const digestPath = `${locator}.sha256`;
   let raw: string;
   try {
     raw = await readFile(digestPath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined;
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { locator };
     throw error;
   }
   const match = /^sha256:([a-f0-9]{64})  ([^\r\n]+)\r?\n?$/u.exec(raw);
-  if (!match || match[2] !== basename(archivePath)) {
+  if (!match || match[2] !== basename(locator)) {
     throw new Error(`Invalid archive SHA-256 sidecar: ${digestPath}`);
   }
-  return archiveSha256IntegrityFromDigest(match[1]!);
+  return { locator, expectedIntegrity: archiveSha256IntegrityFromDigest(match[1]!) };
 }

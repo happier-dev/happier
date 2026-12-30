@@ -1,12 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { writeFileSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
+import { SCM_OPERATION_ERROR_CODES, isScmPatchBoundToPath, parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/protocol';
 import { createGitWorkspace, createTestRpcManager, runGit as git, createTestGitScmBackendRegistry } from './testRpcHarness';
 
 describe('git RPC handlers', () => {
+    it.each([
+        { from: 'a/old name.txt', to: 'b/new name.txt' },
+        { from: 'a/old café.txt', to: 'b/new café.txt' },
+    ])('indexes both names of a Git rename from $from to $to', ({ from, to }) => {
+        const rootPath = createGitWorkspace('scm-patch-paths-');
+        const runGit = (...args: string[]) => git(rootPath, args);
+        const editedPath = 'same file.txt';
+        try {
+            mkdirSync(join(rootPath, 'a'));
+            mkdirSync(join(rootPath, 'b'));
+            writeFileSync(join(rootPath, from), 'renamed content\n');
+            writeFileSync(join(rootPath, editedPath), 'original content\n');
+            runGit('add', '--', from, editedPath);
+            runGit('commit', '-m', 'Add files');
+            runGit('mv', '--', from, to);
+            writeFileSync(join(rootPath, editedPath), 'edited content\n');
+            runGit('add', '--', editedPath);
+
+            const patch = runGit('-c', 'core.quotePath=true', 'diff', '--cached', '--find-renames');
+            const byPath = new Map(splitUnifiedDiffByFile(patch).flatMap(block => parseScmPatchPaths(block).map(path => [path, block] as const)));
+            const rename = byPath.get(from);
+            expect.soft(byPath.get(editedPath)).toBeDefined();
+            expect.soft(isScmPatchBoundToPath(editedPath, byPath.get(editedPath) ?? '')).toBe(true);
+            expect(rename).toBeDefined();
+            expect(byPath.get(to)).toBe(rename);
+            expect(parseScmPatchPaths(rename ?? '')).toEqual([from, to]);
+            expect(isScmPatchBoundToPath(from, rename ?? '')).toBe(false);
+            expect(isScmPatchBoundToPath(to, rename ?? '')).toBe(false);
+        } finally {
+            rmSync(rootPath, { recursive: true, force: true });
+        }
+    });
+
     it('stages file-level changes and reports them in snapshot totals', async () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'hello\n');

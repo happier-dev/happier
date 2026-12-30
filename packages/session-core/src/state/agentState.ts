@@ -2,12 +2,13 @@ import { z } from "zod/mini";
 import * as zMini from "zod/mini";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionPermissionAnsweringClientCategoryV1Schema, NativePermissionChoiceAvailabilityV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAnswerV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentationStateV1Schema } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 
 /** A tool may have no input; its missing key must not make the whole Session unreadable. */
 const storedToolInput = z.catch(z.any(), undefined);
@@ -15,6 +16,7 @@ const storedToolInput = z.catch(z.any(), undefined);
 const AgentStateObjectSchema = z.looseObject({
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
+    sessionAgentStatusV1: z.catch(z.optional(SessionAgentStatusV1Schema), undefined),
     // Protocol-owned schemas use Zod Mini, whose composition helpers live on the namespace.
     [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: zMini.optional(CurrentSessionPresentationStateV1Schema),
     controlledByUser: z.nullish(z.boolean()),
@@ -38,8 +40,11 @@ const AgentStateObjectSchema = z.looseObject({
         sidechainId: z.optional(z.unknown()),
         toolCallId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         questionV1: z.optional(SessionQuestionContextV1Schema),
+        questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
+        replacedRequestCreatedAt: z.optional(z.number()),
+        revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         pushNotifiedAt: z.optional(z.number()),
         /**
          * Optional provider-provided permission suggestions for this request.
@@ -58,9 +63,11 @@ const AgentStateObjectSchema = z.looseObject({
         arguments: storedToolInput,
         createdAt: z.nullish(z.number()),
         completedAt: z.nullish(z.number()),
+        revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         turnId: z.catch(z.optional(z.string().check(z.trim(), z.minLength(1))), undefined),
         answeringClientCategory: zMini.catch(zMini.optional(SessionPermissionAnsweringClientCategoryV1Schema), undefined),
         questionV1: z.optional(SessionQuestionContextV1Schema),
+        questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         answeredBy: z.optional(SessionQuestionHandlerV1Schema),
         status: z.enum(['canceled', 'denied', 'approved']),
@@ -73,6 +80,9 @@ const AgentStateObjectSchema = z.looseObject({
         allowTools: z.optional(z.unknown()),
         answers: z.optional(z.unknown()),
         structuredAnswersV1: z.optional(z.unknown()),
+        secretAnsweredQuestionIds: z.optional(z.array(z.string())),
+        answerDetails: z.optional(z.unknown()),
+        answeredByWorkflow: z.optional(z.unknown()),
         dialogId: z.optional(z.unknown()),
         dialogChoice: z.optional(z.unknown()),
         responseTarget: z.optional(z.unknown()),

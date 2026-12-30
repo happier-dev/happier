@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { activate as activateAccount } from '../accountRuntime.js';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -48,6 +49,7 @@ type RecordedResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
   body: unknown;
+  rawBody?: string;
 }>;
 
 /**
@@ -68,6 +70,7 @@ function host(options: Readonly<{
   listStatus?: 'complete' | 'truncated';
   responses?: readonly RecordedResponse[];
   binding?: unknown;
+  requestId?: string;
 }> = {}) {
   const responses = options.responses ?? [];
   let call = 0;
@@ -85,8 +88,6 @@ function host(options: Readonly<{
     kind: 'httpHeaders' as const,
     headers: { authorization: 'Bearer test-token-value' },
   }));
-  // The host answers the same authorized-target read two ways: `listAccounts` throws
-  // for a purpose it holds no selection for, and `getBinding` answers `null` there.
   const getBinding = vi.fn(async () => options.binding ?? null);
   const request = vi.fn(async (input: Readonly<{ url: string }>) => {
     const recorded = responses[call++];
@@ -95,12 +96,13 @@ function host(options: Readonly<{
       status: recorded.status,
       finalUrl: input.url,
       headers: recorded.headers,
-      body: new TextEncoder().encode(JSON.stringify(recorded.body)),
+      body: new TextEncoder().encode(recorded.rawBody ?? JSON.stringify(recorded.body)),
     };
   });
   return {
     context: {
       signal: new AbortController().signal,
+      requestId: options.requestId,
       services: {
         connectedAccounts: { listAccounts, materializeListedAccount, getBinding },
         http: { request },
@@ -180,6 +182,21 @@ describe('Sentry Triage source operations', () => {
     const refusedHost = host({ responses: [{ status: 403, headers: {}, body: {} }] });
     expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, refusedHost.context)))
       .toMatchObject({ kind: 'failed', failure: { class: 'permission' } });
+    const unreadableHost = host({ requestId: 'projects-req', responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }] });
+    expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, unreadableHost.context)))
+      .toMatchObject({ kind: 'failed', failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'projects-req' } });
+  });
+
+  it('keeps the request ID for an unreadable organizations response', async () => {
+    const harness = host({
+      origins: ['https://us.sentry.io'],
+      requestId: 'orgs-req',
+      responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }],
+    });
+    const result = TriageListInstancesResultV1Schema.parse(await listSentryInstances({ v: 1 }, harness.context));
+    expect(result).toMatchObject({
+      failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'orgs-req' },
+    });
   });
 
   it('exposes searchable project pages and provider-silent configured selection through the registered Action', async () => {
@@ -288,6 +305,41 @@ describe('Sentry Triage source operations', () => {
     expect(harness.request.mock.calls.every(([request]) => new URL(request.url).pathname === `/api/0/organizations/${ORGANIZATION_ID}/issues/${issueDetail.body.id}/`)).toBe(true);
     const declaration = PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === action);
     expect(declaration).toMatchObject({ dangerLevel: 'writesRemote', confirmation: expect.any(Object), surfaces: expect.arrayContaining(['agent', 'mcp', 'cli', 'ui']) });
+  });
+
+  it.each(['resolved', 'unresolved'] as const)('sets a linked incident issue to %s through the registered write', async (status) => {
+    const body = { status };
+    const previous = { ...issueDetail, body: { ...issueDetail.body, status: status === 'resolved' ? 'unresolved' : 'resolved' } };
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, previous, { status: 200, headers: {}, body },
+      { ...issueDetail, body: { ...issueDetail.body, status } }] });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
+    try {
+      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status }))
+        .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: issueDetail.body.id } } });
+      expect(harness.request.mock.calls.map(([request]) => request)).toMatchObject([
+        { method: 'GET' }, { method: 'GET' },
+        { method: 'PUT', body: new TextEncoder().encode(JSON.stringify(body)) }, { method: 'GET' },
+      ]);
+    } finally { await kit.dispose(); }
+  });
+
+  it('reports that no Sentry connection was available without writing an incident issue', async () => {
+    const harness = host();
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    harness.listAccounts.mockRejectedValueOnce(new PluginError({
+      code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' },
+    }));
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
+    try {
+      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status: 'resolved' }))
+        .resolves.toMatchObject({ kind: 'not_connected', summary: expect.stringMatching(/No connected Sentry/) });
+      expect(harness.request).not.toHaveBeenCalled();
+    } finally { await kit.dispose(); }
   });
 
   it('takes a person’s own press as the yes for every Sentry change, and still asks everybody else', () => {
@@ -400,16 +452,13 @@ describe('Sentry Triage source operations', () => {
     // Sentry deployment no request was ever sent to, and hide the one thing the
     // reader can act on.
     const harness = host();
-    harness.listAccounts.mockRejectedValue(new Error('purpose has no selected account'));
+    harness.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }));
 
     const result = await listSentryInstances({ v: 1 }, harness.context);
 
     expect(() => TriageListInstancesResultV1Schema.parse(result)).not.toThrow();
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(harness.getBinding).toHaveBeenCalledWith(
-      SENTRY_CONNECTED_ACCOUNT_PURPOSE,
-      { signal: harness.context.signal },
-    );
+    expect(harness.getBinding).not.toHaveBeenCalled();
     expect(harness.request).not.toHaveBeenCalled();
   });
 
@@ -456,6 +505,52 @@ describe('Sentry Triage source operations', () => {
       localInstanceKey: `https://de.sentry.io${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}`,
       keyStability: 'locatorDerived',
     });
+  });
+
+  it('keeps fitting organizations from both accounts when a self-hosted key exceeds the result schema', async () => {
+    const origin = `https://${'a'.repeat(60)}.${'b'.repeat(51)}.test`;
+    const cloudOrigin = 'https://us.sentry.io';
+    const cloudAccount = { ...ACCOUNT, accountId: 'account-2' };
+    const harness = host({
+      origins: [origin],
+      responses: [
+        {
+          status: 200,
+          headers: { link: `<${origin}/api/0/organizations/>; rel="next"; results="false"` },
+          body: [{ id: '42', slug: 'fitting', name: 'Fitting' }, { id: '123', slug: 'longer', name: 'Longer' }],
+        },
+        organizationsCloudPage,
+      ],
+    });
+    const listing = await harness.listAccounts();
+    const [selfHosted] = listing.accounts;
+    harness.listAccounts.mockResolvedValue({
+      ...listing,
+      accounts: [selfHosted!, {
+        ...selfHosted!,
+        account: cloudAccount,
+        connectedAccountOrigins: [cloudOrigin],
+        connectedAccountBases: [cloudOrigin],
+      }],
+    });
+    const kit = await createPluginTestkit({
+      manifest: SENTRY_PLUGIN.manifest,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount },
+      services: harness.context.services,
+    });
+    try {
+      const result = TriageListInstancesResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.listInstances, { v: 1 }));
+      const failure = { class: 'unsupportedContract', code: SENTRY_FAILURE_CODES.malformedOrganizationRow };
+      expect(result).toMatchObject({
+        kind: 'incomplete',
+        candidates: [
+          { binding: { account: ACCOUNT }, localInstanceKey: `${origin}${SENTRY_SCOPE_SEPARATOR}42` },
+          { binding: { account: cloudAccount }, localInstanceKey: `${cloudOrigin}${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}` },
+        ],
+        failures: [{ binding: { account: ACCOUNT }, failure }],
+        failure,
+      });
+    } finally { await kit.dispose(); }
   });
 
   it('carries every discovered organization instead of imposing a local thirty-two-instance ceiling', async () => {

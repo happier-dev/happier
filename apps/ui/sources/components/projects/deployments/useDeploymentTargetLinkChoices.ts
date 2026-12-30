@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDeploymentReadTransport, type DeploymentTargetLinkChoiceV1 } from './deploymentReadTransport';
@@ -26,7 +27,7 @@ export function useDeploymentTargetLinkChoices(params: Readonly<{
     ? [{ targetLink: row.targetLink, title: row.title ?? '', content: row.content }] : []),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [targetsKey]);
-  const missing = React.useMemo(() => targetsRef.current.filter(row => !row.content).map(row => row.targetLink),
+  const missing = React.useMemo(() => targetsRef.current.filter(row => !row.content && hasDeploymentArtifactContentV1(row.targetLink)).map(row => row.targetLink),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [targetsKey]);
   const [state, setState] = React.useState<Choices | null>(null);

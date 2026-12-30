@@ -191,12 +191,13 @@ describe('Discussions subscription and route locality cost contracts', () => {
         expect(counter).toBeDefined();
         counter!.reset();
 
-        for (const params of [
+        const routeChanges: Record<string, string>[] = [
             { workspacePathname: '/discussions/disc-2', serverId: 'srv-a', discussionId: 'disc-2', messageId: 'msg-1' },
             { workspacePathname: '/discussions/disc-2', serverId: 'srv-a', discussionId: 'disc-2', messageId: 'msg-2' },
             { workspacePathname: '/discussions/disc-3', serverId: 'srv-a', discussionId: 'disc-3', q: 'search' },
             { workspacePathname: '/discussions/disc-4', serverId: 'srv-a', discussionId: 'disc-4', view: 'compact' },
-        ]) {
+        ];
+        for (const params of routeChanges) {
             await screen.update(renderShell(params));
         }
 
@@ -374,7 +375,7 @@ describe('Discussions subscription and route locality cost contracts', () => {
         });
         const client = createDiscussionClient({ scope, availability: 'available' });
         vi.spyOn(client, 'participants').mockResolvedValue({ kind: 'succeeded', value: rosterResponse });
-        const repository = createDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+        const repository = createDiscussionRepository({ scope, address: { serverId }, client });
 
         let participantRenders = 0;
         const participantHook = await renderHook(() => {
@@ -383,7 +384,7 @@ describe('Discussions subscription and route locality cost contracts', () => {
                 repository,
                 discussionId: 'disc-model',
                 accountLifetime,
-                active: true,
+                summary: null,
                 enabled: true,
             });
         });

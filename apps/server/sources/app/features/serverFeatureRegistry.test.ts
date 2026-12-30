@@ -34,9 +34,9 @@ function readProducedEnabledBit(delta: FeaturesPayloadDelta, featureId: FeatureI
 describe('features/serverFeatureRegistry', () => {
     afterEach(() => resetSessionSystemRecordsProtocolV1ActivationForTests());
 
-    it('advertises Home acceptance of SCM viewport paging capability publications', () => {
+    it('advertises Home acceptance of filesystem and SCM paging capability publications', () => {
         expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.machines)
-            .toMatchObject({ scmComparisonIndexPaging: { protocolVersions: [1] }, scmStatusSnapshotPaging: { protocolVersions: [1] } });
+            .toMatchObject({ scmComparisonIndexPaging: { protocolVersions: [1] }, scmStatusSnapshotPaging: { protocolVersions: [1] }, filesystemDirectoryPaging: { protocolVersions: [1] } });
     });
 
     it('advertises Home acceptance of the Connected Account operation capability leaf', () => {
@@ -65,7 +65,7 @@ describe('features/serverFeatureRegistry', () => {
         expect(featuresSchema.safeParse(payload).success).toBe(true);
     });
 
-    it('assigns every server-represented catalog feature to exactly one registry or fixed-policy resolver', () => {
+    it('assigns server-represented catalog features to one producer, with retired direct live streaming defaulted off', () => {
         const featureProducers = [
             () => resolveSetupSurfacePolicyFeature(),
             ...serverFeatureRegistry,
@@ -78,9 +78,12 @@ describe('features/serverFeatureRegistry', () => {
                     (resolver) => readProducedEnabledBit(resolver({}), featureId) !== undefined,
                 ).length,
             }))
-            .filter(({ producerCount }) => producerCount !== 1);
+            .filter(({ featureId, producerCount }) =>
+                producerCount !== (featureId === 'machines.liveStream.directPeer' ? 0 : 1),
+            );
 
         expect(failures).toEqual([]);
+        expect(readProducedEnabledBit(resolveServerFeaturePayload({}, serverFeatureRegistry), 'machines.liveStream.directPeer')).toBe(false);
     });
 
     it('publishes conversations by default and enforces its sharing dependency', () => {

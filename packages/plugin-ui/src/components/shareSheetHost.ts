@@ -1,11 +1,12 @@
 import type * as React from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import type { ShareGrantRowPresentation } from './ShareGrantRow.js';
 import type { HappierShareHost } from '../presentation/sharing/ShareGrantRow.js';
 import type { HappierShareSheetButtonProps } from '../presentation/sharing/ShareSheet.js';
 import type { SharePrincipalPresentation } from './shareGrantModels.js';
 import type { SelectionListStep, SelectionListPagination, SelectionListHeightBehavior } from './shareSelectionListTypes.js';
 
-export type ShareSheetTextKey = 'common.add' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'homeGovernance.person.you' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.footnote' | 'shareSheet.group' | 'shareSheet.invite' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.searchIncomplete' | 'shareSheet.sendCopy' | 'shareSheet.tabs.link' | 'shareSheet.tabs.people' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale' | 'shareSheet.you';
+export type ShareSheetTextKey = 'common.add' | 'common.cancel' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'homeGovernance.person.you' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.folders.moveOut.gains' | 'shareSheet.footnote' | 'shareSheet.group' | 'shareSheet.invite' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.searchIncomplete' | 'shareSheet.sendCopy' | 'shareSheet.tabs.link' | 'shareSheet.tabs.people' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale' | 'shareSheet.you';
 export type ShareSheetListRequest = Readonly<{
     rootStep: SelectionListStep; syncActiveStep?: SelectionListStep;
     onActiveStepChange(step: SelectionListStep): void;
@@ -18,10 +19,12 @@ export type ShareSheetListRequest = Readonly<{
     /** A tabbed sheet's add field: bordered above the rows, with its Invite beside it. */
     inputPlacement?: 'field'; inputAside?: React.ReactNode;
 }>;
-export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'users' | 'plus' | 'lock' | 'live';
+export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'users' | 'plus' | 'lock' | 'live' | 'eye';
 /** App SDK/native bindings; directory acquisition, grants and sharing policy stay with callers. */
 export type ShareSheetHost = Readonly<{
-    usePresentation(): Readonly<{ host: HappierShareHost; phone: boolean; writeClipboard(value: string): Promise<boolean> }>;
+    /** `onFooterLayout`: the host hears where the sheet's action bar stands, so what floats at the window's foot stays off it. */
+    usePresentation(): Readonly<{ host: HappierShareHost; phone: boolean; writeClipboard(value: string): Promise<boolean>;
+        onFooterLayout?: (event: LayoutChangeEvent) => void }>;
     useSharePresentation(): HappierShareHost;
     useGrantRowPresentation(): ShareGrantRowPresentation;
     text(key: ShareSheetTextKey): string;

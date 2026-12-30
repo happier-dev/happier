@@ -92,7 +92,8 @@ export async function observeForRunStart<Host extends Materialization>(input: Re
     const unpreparedAgentId = materialization.readUnpreparedAgent(leaf);
     const availability = unpreparedAgentId === undefined ? checked
       : { code: 'target_unavailable', reason: 'agent_not_installed', agentId: unpreparedAgentId } as const;
-    if (typeof availability === 'boolean' || availability.reason !== 'agent_not_installed' || !availability.agentId) return availability;
+    if (typeof availability === 'boolean' || availability.code !== 'target_unavailable'
+      || availability.reason !== 'agent_not_installed' || !availability.agentId) return availability;
     if (!await (mayInstall ??= readMayInstall())) return checked;
     const missing = { ...availability, agentId: availability.agentId, blockId: leaf.blockId };
     if (input.admitted) return await installAndCheckAgain(missing, leaf, context, input.signal);

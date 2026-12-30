@@ -5,6 +5,7 @@ import { ICON_TASK } from '../icons';
 import type { KnownToolDefinition } from '../_types';
 import { SubAgentInputV2Schema, TaskInputV2Schema } from '@happier-dev/protocol/tools/v2/schemas';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { readSubagentToolDescription } from './readSubagentToolDescription';
 import { resolveSubagentToolPresentation } from './subAgentPresentation';
 
 const subAgentToolDefinition = {
@@ -14,11 +15,7 @@ const subAgentToolDefinition = {
             return agentId ? <AgentIcon agentId={agentId} size={size} /> : ICON_TASK(size, color);
         },
         isMutable: true,
-        extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            const raw = (opts.tool.input as any)?.description;
-            const description = typeof raw === 'string' ? raw.trim() : '';
-            return description.length > 0 ? description : null;
-        },
+        extractSubtitle: ({ tool }: { metadata: Metadata | null, tool: ToolCall }) => readSubagentToolDescription(tool.input),
         minimal: (opts: { metadata: Metadata | null, tool: ToolCall, messages?: Message[] }) => {
             // Check if there would be any filtered tasks
             const messages = opts.messages || [];

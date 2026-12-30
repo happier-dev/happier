@@ -8,6 +8,7 @@ import { hostedVoiceProviderUsageSchema, type HostedVoiceProviderUsage } from '@
 import { readArtifactBytesByAccountInTx } from '@/app/artifacts/artifactStorageService';
 import { openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
 import { readAttachedBackupVaultPrefixesInTx } from '@/app/backupVault/lifecycle';
+import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
@@ -74,10 +75,6 @@ export async function readOperatorCostRateHistoryInTx(tx: Tx): Promise<HomeEcono
     return projectRateHistory(await readOperatorCostRateVersions(tx));
 }
 
-export async function readOperatorCostRateHistory(): Promise<HomeEconomicsRatesV1> {
-    return projectRateHistory(await readOperatorCostRateVersions());
-}
-
 function projectRateHistory(versions: readonly CostRateVersion[]): HomeEconomicsRatesV1 {
     return { versions: versions.map(version => ({ ...version, effectiveAt: version.effectiveAt.toISOString() })) };
 }
@@ -123,13 +120,49 @@ export function rateCardEffectiveAt(versions: readonly CostRateVersion[], at: Da
     return selected.rates;
 }
 
+const utcDayMs = 86_400_000;
+
 export function dayBounds(dayKey: string): { start: Date; end: Date } {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) throw new Error('invalid_operator_cost_day');
     const start = new Date(`${dayKey}T00:00:00.000Z`);
     if (!Number.isFinite(start.getTime()) || start.toISOString().slice(0, 10) !== dayKey) {
         throw new Error('invalid_operator_cost_day');
     }
-    return { start, end: new Date(start.getTime() + 86_400_000) };
+    return { start, end: new Date(start.getTime() + utcDayMs) };
+}
+
+/** Apply the daily byte snapshot to each effective part of its UTC day. */
+function storagePriceWindows(versions: readonly CostRateVersion[], monthStart: string, end: Date) {
+    const startMs = dayBounds(monthStart).start.getTime();
+    const endMs = end.getTime();
+    const first = Math.max(0, versions.findLastIndex(version => version.effectiveAt.getTime() <= startMs));
+    const rates = versions.slice(first).flatMap(({ effectiveAt, rates }, index) =>
+        index === 0 || effectiveAt.getTime() < endMs
+            ? [{ at: effectiveAt.getTime(), ...usageMoneyFromNumber(rates.storageUsdPerGiBMonth) }]
+            : []);
+    const scale = rates.reduce((max, rate) => Math.max(max, rate.scale), 0);
+    const scaledRates = rates.map(({ at, units, scale: rateScale }) => ({
+        at, cents: units * 100n * 10n ** BigInt(scale - rateScale),
+    }));
+    const windows: Array<{ fromDay: string; toDay: string; weight: bigint }> = [];
+    let rateIndex = 0;
+    for (let day = startMs; day < endMs; day += utcDayMs) {
+        const dayEnd = day + utcDayMs;
+        let cursor = day;
+        let weight = 0n;
+        for (let next = scaledRates[rateIndex + 1]; next && next.at < dayEnd; next = scaledRates[rateIndex + 1]) {
+            weight += scaledRates[rateIndex]!.cents * BigInt(next.at - cursor);
+            cursor = next.at;
+            rateIndex++;
+        }
+        weight += scaledRates[rateIndex]!.cents * BigInt(dayEnd - cursor);
+        const toDay = new Date(dayEnd).toISOString().slice(0, 10);
+        const last = windows.at(-1);
+        if (last?.weight === weight) last.toDay = toDay;
+        else windows.push({ fromDay: new Date(day).toISOString().slice(0, 10), toDay, weight });
+    }
+    // A GiB-month spans 30 days. Keep exact decimal and time weights until the monthly rounding.
+    return { windows, denominator: 2n ** 30n * 30n * BigInt(utcDayMs) * 10n ** BigInt(scale) };
 }
 
 const erasedAccountIdPrefix = 'erased:';
@@ -168,8 +201,7 @@ async function materializeAccountCosts(
     const { start, end } = dayBounds(dayKey);
     if (!storageFetch && (await readUncoveredVoiceDays(db, start, end)).length === 0) return 0;
     const { versions } = await readOrSeedOperatorCostRateVersions(env);
-    const storageRates = rateCardEffectiveAt(versions, new Date(end.getTime() - 1));
-    if (!storageRates) return 0;
+    if (versions.length === 0) return 0;
     const b2Config = storageFetch ? readBackupVaultB2Config(env) : null;
     let b2: Awaited<ReturnType<typeof openBackupVaultB2>> | null = null;
     let count = 0;
@@ -214,32 +246,36 @@ async function materializeAccountCosts(
         }
     }
     const monthStart = `${dayKey.slice(0, 7)}-01`;
-    const earlierByAccount = new Map<string, { bytes: bigint; booked: number }>();
-    if (storageFetch && dayKey > monthStart) {
+    const pricing = storageFetch ? storagePriceWindows(versions, monthStart, end) : null;
+    const earlierByAccount = new Map<string, { weightedBytes: bigint; booked: number }>();
+    if (pricing && dayKey > monthStart) {
         const storageAccountIds = new Set([...accountIds, ...existing.map(row => row.accountId)]);
-        for (const ids of portableQueryChunks({ values: [...storageAccountIds], bindingsPerValue: 1, fixedBindings: 2 })) {
-            // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One monthly aggregate per provider bind-limit chunk.
-            const earlier = await db.accountDailyCostRollup.groupBy({
-                by: ['accountId'],
-                where: { accountId: { in: [...ids] }, dayKey: { gte: monthStart, lt: dayKey } },
-                _sum: { artifactBytes: true, vaultBytes: true, storageCents: true },
-            });
-            for (const { accountId, _sum } of earlier) {
-                earlierByAccount.set(accountId, {
-                    bytes: (_sum.artifactBytes ?? 0n) + (_sum.vaultBytes ?? 0n),
-                    booked: _sum.storageCents ?? 0,
+        for (const window of pricing.windows) {
+            if (window.fromDay === dayKey) break;
+            const toDay = window.toDay < dayKey ? window.toDay : dayKey;
+            for (const ids of portableQueryChunks({ values: [...storageAccountIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+                // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One range aggregate per price window and provider bind-limit chunk.
+                const earlier = await db.accountDailyCostRollup.groupBy({
+                    by: ['accountId'],
+                    where: { accountId: { in: [...ids] }, dayKey: { gte: window.fromDay, lt: toDay } },
+                    _sum: { artifactBytes: true, vaultBytes: true, storageCents: true },
                 });
+                for (const { accountId, _sum } of earlier) {
+                    const previous = earlierByAccount.get(accountId);
+                    earlierByAccount.set(accountId, {
+                        weightedBytes: (previous?.weightedBytes ?? 0n) + ((_sum.artifactBytes ?? 0n) + (_sum.vaultBytes ?? 0n)) * window.weight,
+                        booked: (previous?.booked ?? 0) + (_sum.storageCents ?? 0),
+                    });
+                }
             }
         }
     }
-    const storageRate = usageMoneyFromNumber(storageRates.storageUsdPerGiBMonth);
-    const storageRateCents = storageRate.units * 100n;
-    // The rate card uses a 30-day GiB-month. Round only the cumulative decimal amount.
-    const storageDenominator = 2n ** 30n * 30n * 10n ** BigInt(storageRate.scale);
+    const todayWeight = pricing?.windows.at(-1)?.weight ?? 0n;
     const storageBooking = (accountId: string, todayBytes: bigint): number => {
         const earlier = earlierByAccount.get(accountId);
-        const byteDays = (earlier?.bytes ?? 0n) + todayBytes;
-        const monthToDateCents = (byteDays * storageRateCents + storageDenominator / 2n) / storageDenominator;
+        const weightedBytes = (earlier?.weightedBytes ?? 0n) + todayBytes * todayWeight;
+        const denominator = pricing!.denominator;
+        const monthToDateCents = (weightedBytes + denominator / 2n) / denominator;
         return Math.max(0, Number(monthToDateCents) - (earlier?.booked ?? 0));
     };
     const canExecuteRaw = typeof (db as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function';
@@ -319,9 +355,9 @@ async function materializeAccountCosts(
         vaultBytes: bigint;
         measuredMask: number;
     }>;
-    const toCreate: CostRow[] = [];
-    const toUpdate: CostRow[] = [];
-    const withMeasuredVault: Array<{ row: CostRow; prefix: string }> = [];
+    type CostMeasurement = Readonly<{ row: CostRow; vaultPrefix?: string }>;
+    const withMeasuredVault: CostMeasurement[] = [];
+    const withoutMeasuredVault: CostMeasurement[] = [];
     const upsertRow = (tx: Tx, row: CostRow) => tx.accountDailyCostRollup.upsert({
         where: { accountId_dayKey: { accountId: row.accountId, dayKey } },
         create: row,
@@ -398,14 +434,21 @@ async function materializeAccountCosts(
         }
         return written;
     };
-    const writeVaultMeasurements = async () => {
-        for (const batch of portableQueryChunks({ values: withMeasuredVault, bindingsPerValue: 1, fixedBindings: 1 })) {
+    const writeMeasurements = async (measurements: readonly CostMeasurement[]) => {
+        for (const batch of portableQueryChunks({ values: measurements, bindingsPerValue: 1, fixedBindings: 1 })) {
             count += await inTx(async tx => {
-                const attached = await readAttachedBackupVaultPrefixesInTx(tx, batch.map(({ row }) => row.accountId));
+                // Erasure anonymizes the rows under this same fence before deleting the Account.
+                const present = new Set(await acquireAccountSessionOwnerMetadataFencesInTx(
+                    tx, batch.map(({ row }) => row.accountId), 'content',
+                ));
+                const attributable = batch.filter(({ row }) => present.has(row.accountId));
+                const attached = await readAttachedBackupVaultPrefixesInTx(tx,
+                    attributable.flatMap(({ row, vaultPrefix }) => vaultPrefix ? [row.accountId] : []),
+                );
                 const surviving: CostRow[] = [];
-                for (const { row, prefix } of batch) {
+                for (const { row, vaultPrefix } of attributable) {
                     // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
-                    if (attached.get(row.accountId) !== prefix) continue;
+                    if (vaultPrefix && attached.get(row.accountId) !== vaultPrefix) continue;
                     surviving.push(row);
                 }
                 if (surviving.length === 0) return 0;
@@ -436,7 +479,7 @@ async function materializeAccountCosts(
                 vaultBytes = (await b2.readStorage(vaultPrefix, false)).usageBytes;
                 measuredVaultPrefix = vaultPrefix;
             } catch (error) {
-                await writeVaultMeasurements().catch(writeError => {
+                await writeMeasurements(withMeasuredVault).catch(writeError => {
                     log({ module: 'economics', level: 'error', err: writeError }, 'Failed to save completed Vault cost measurements');
                 });
                 throw error;
@@ -469,15 +512,12 @@ async function materializeAccountCosts(
             continue;
         }
         if (measuredVaultPrefix) {
-            withMeasuredVault.push({ row, prefix: measuredVaultPrefix });
-        } else if (!previous) {
-            toCreate.push(row);
+            withMeasuredVault.push({ row, vaultPrefix: measuredVaultPrefix });
         } else {
-            toUpdate.push(row);
+            withoutMeasuredVault.push({ row });
         }
     }
-    await writeVaultMeasurements();
-    count += await writeCostRows(db, toCreate, toUpdate);
+    await writeMeasurements([...withMeasuredVault, ...withoutMeasuredVault]);
     return count;
 }
 

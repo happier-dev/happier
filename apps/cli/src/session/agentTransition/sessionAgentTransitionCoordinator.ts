@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { runFirstTransitionLaunch, type TransitionConnectedServiceAdmission } from './failedFirstLaunch';
 import type { admitConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -84,6 +85,7 @@ import {
   type SessionAgentTransitionActivationBriefV1,
 } from './buildSessionAgentTransitionActivationBrief';
 import {
+  projectAgentNativeReturnRuntimeDescriptor,
   captureDepartingAgentNativeResumeRecord,
   createLocalAgentNativeResumeRecordStore,
   readAgentNativeReturnAccountSettings,
@@ -98,7 +100,7 @@ import {
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { buildAcpConfiguredBackendV1, type AcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { resolveSessionContinuationTargetAgent, resolveSessionContinuationCurrentAgentId } from './sessionContinuationInspection';
-import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { prepareContinuationProviderCatalog, resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import { logger } from '@/ui/logger';
 import { readManualMultiProviderPoolTransitionSelection, type createMultiProviderPoolTransitionSelection } from './multiProviderPoolTransitionSelection';
 import { prepareTransitionConnectedServiceAdmission } from './sessionAgentTransitionConnectedServiceAdmission';
@@ -286,6 +288,12 @@ function mapTransportResolutionFailure(
   return code === 'encryption_material_unavailable' ? 'forbidden' : 'unsupported_operation';
 }
 
+type TransitionConnectedServiceBinding = Readonly<{
+  connectedServices: ConnectedServiceBindingsV2;
+  connectedServicesUpdatedAt: number;
+  materializationIdentity: ConnectedServiceMaterializationIdentityV1;
+}>;
+
 /**
  * The projector owns identity and state disposition; the canonical intent
  * writers own the selected target intents. An omitted model/mode/override means
@@ -298,6 +306,7 @@ function buildTargetCurrentViewProjection(params: Readonly<{
   selection: SessionAgentTransitionSelectionV1;
   modelSelectionRef: SessionModelRef | null;
   nativeResumeIdentity: AgentNativeResumeIdentityV1 | null;
+  nativeResumeRuntimeDescriptor: RuntimeDescriptorV1 | null;
   activationSeed: ReplaySeedV1 | null;
   /**
    * The TARGET Agent's connected-service binding, already resolved from the
@@ -305,11 +314,8 @@ function buildTargetCurrentViewProjection(params: Readonly<{
    * Resolved once by the caller and passed as a value so this projector stays
    * pure and a cutover retry re-derives byte-identical bytes.
    */
-  connectedServices: Readonly<{
-    connectedServices: ConnectedServiceBindingsV2;
-    connectedServicesUpdatedAt: number;
-    materializationIdentity: ConnectedServiceMaterializationIdentityV1;
-  }> | null;
+  connectedServices: Omit<TransitionConnectedServiceBinding, 'materializationIdentity'> | null;
+  materializationIdentity?: ConnectedServiceMaterializationIdentityV1;
   poolLeg?: Readonly<{ pin: MultiProviderPoolPinV1; permission: PermissionMode }>;
   updatedAtMs: number;
 }>): (metadata: Record<string, unknown>) => Record<string, unknown> {
@@ -317,13 +323,12 @@ function buildTargetCurrentViewProjection(params: Readonly<{
     let next = projectCurrentAgentSessionView(metadata, {
       // The target's OWN matched pair, recovered from this machine's record of
       // its previous departure (section 6.5), or `null` for a target that has
-      // never run here or cannot prove its native session. Nothing is ever
-      // carried across Agents: the projector clears every other Agent's key, and
-      // the returning Agent republishes its own runtime descriptor either way.
+      // never run here or cannot prove its native session. Clear the departing
+      // Agent's state before restoring the returning Agent's own descriptor.
       agentId: params.targetAgentId,
       configuredBackend: params.configuredBackend,
       nativeResumeIdentity: params.nativeResumeIdentity,
-      runtimeDescriptor: null,
+      runtimeDescriptor: params.nativeResumeRuntimeDescriptor,
       agentScopedCurrentState: 'clear',
     }) as Record<string, unknown>;
 
@@ -366,21 +371,17 @@ function buildTargetCurrentViewProjection(params: Readonly<{
       }) as Record<string, unknown>;
     }
 
-    // The projector cleared the SOURCE Agent's binding, its `updatedAt` and the
-    // materialized credential home that carried it. A target with a configured
-    // account default takes its own; a target without one continues on native
-    // CLI auth, exactly as a Session created for that Agent would.
+    // The current-view projector cleared the source Agent's bindings and home.
+    // The target may have a recorded home even without Connected Accounts.
     if (params.connectedServices) {
       next = {
         ...next,
         connectedServices: params.connectedServices.connectedServices,
         connectedServicesUpdatedAt: params.connectedServices.connectedServicesUpdatedAt,
-        // A materialized home is per-binding: reusing the source's id would
-        // point the target at the departed Agent's home, and an existing-Session
-        // spawn carrying connected bindings with NO identity is refused outright
-        // (`missing_identity_and_resume_state`).
-        connectedServiceMaterializationIdentityV1: params.connectedServices.materializationIdentity,
       };
+    }
+    if (params.materializationIdentity) {
+      next = { ...next, connectedServiceMaterializationIdentityV1: params.materializationIdentity };
     }
 
     if (params.poolLeg) {
@@ -427,7 +428,7 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
 }>): Promise<
   | Readonly<{
     ok: true;
-    connectedServices: Parameters<typeof buildTargetCurrentViewProjection>[0]['connectedServices'];
+    connectedServices: TransitionConnectedServiceBinding | null;
     /**
      * The Session Team slot bindings the target's Team defaults need, resolved
      * by the same owner against the same catalog read. The cutover carries them
@@ -719,6 +720,7 @@ async function completeCommittedTransition(params: Readonly<{
       sessionId,
       localId,
       rawSession: targetSession.rawSession,
+      sessionEncryptionMode: targetSession.mode,
       metadata: targetMetadata,
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.activatePinnedLeg && !params.runtimeRecovery?.resumeAfterTransition ? { crossesStopHold: true } : {}),
@@ -990,6 +992,7 @@ export async function runSessionAgentTransition(
   const target = await resolveSessionContinuationTargetAgent({
     readAgentCatalogSnapshot: deps.readAgentCatalogSnapshot,
     agentId: request.selection.agentId,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   const catalog = deps.readAgentCatalogSnapshot().agentDefinitionsById;
   const resolveCurrentAgentId = (metadata: Record<string, unknown>) => {
@@ -1072,10 +1075,18 @@ export async function runSessionAgentTransition(
     kind: 'launch_error', code: 'requester_session_not_current', message: 'The Session requester must reconnect to switch provider pool accounts.',
   });
   params.signal?.throwIfAborted();
+  if (params.operationContext) {
+    await prepareContinuationProviderCatalog({
+      selections: [request.selection],
+      operationContext: params.operationContext,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  }
   const providerPreflight = await deps.resolveCurrentProviderSpawnDefinitiveRejection({
     agentTargetKey: target.backendTargetKey,
     agentId: target.agentId,
     selection: request.selection,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   params.signal?.throwIfAborted();
   if (!providerPreflight.ok) return effects.rejected('target_unavailable');
@@ -1173,15 +1184,6 @@ export async function runSessionAgentTransition(
   }
   if (candidate && !admittedAuth) return effects.rejected('target_unavailable');
   if (params.runtimeRecovery) params.signal?.throwIfAborted();
-  const nativeBindings = admittedAuth && targetBinding ? {
-    v: 2 as const,
-    bindingsByServiceId: Object.fromEntries(Object.entries(targetBinding.connectedServices.bindingsByServiceId)
-      .map(([serviceId, binding]) => {
-        const credential = admittedAuth?.credentialBindings.find(value => value.serviceId === serviceId);
-        return [serviceId, binding.source === 'connected' && binding.selection === 'group' && credential
-          ? { ...binding, appliedProfileId: credential.profileId } : binding];
-      })),
-  } : targetBinding?.connectedServices;
 
   // A scoped caller must be able to acquire the replay lineage before any
   // source effect. Use the replay reader itself, including its native-return
@@ -1189,7 +1191,8 @@ export async function runSessionAgentTransition(
   if (params.callerInputAuthorization && 'grant' in params.callerInputAuthorization.binding) {
     const nativeReturn = target.configuredBackend ? null : await resolveAgentNativeReturnIdentity({
       store: deps.localAgentNativeResumeRecordStore, sessionId, targetAgentId: target.agentId,
-      sourceMetadata, targetBindings: nativeBindings,
+      sourceMetadata, targetBindings: targetBinding?.connectedServices,
+      admittedCredentials: admittedAuth?.credentialBindings,
       accountSettings: readTransitionAccountSettings(),
     });
     const lineage = await fetchForkTranscriptSegments({ credentials, startingSessionId: sessionId,
@@ -1207,9 +1210,23 @@ export async function runSessionAgentTransition(
     timeoutMs: params.strictIdleTimeoutMs ?? resolveSessionControlStopTimeoutMs(),
     ...(recoverySignal ? { signal: recoverySignal } : {}),
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    const failure = parseActionExecuteFailure(error);
+    if (!failure) throw error;
+    throw createActionExecuteFailureError({ ...failure, effectAttempted: false });
+  });
   recoverySignal?.throwIfAborted();
-  if (!idle?.ok) return effects.rejected('source_not_idle');
+  // The wait ran out while the Session still worked. Every other refusal keeps its own cause.
+  if (!idle.ok && idle.code === 'timeout') return effects.rejected('source_not_idle');
+  if (!idle.ok) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: idle.code,
+      error: idle.code,
+      effectAttempted: false,
+      ...(idle.candidates ? { details: { candidates: idle.candidates } } : {}),
+    });
+  }
 
   /* --------------------------------------------------------------------- *
    * 7.2 Quiesce and stop.
@@ -1390,7 +1407,7 @@ export async function runSessionAgentTransition(
       accountEncryptionMode: source.accountEncryptionCurrentness.mode });
     if (!metadata || resolveCurrentAgentId(metadata) !== sourceAgentId || !matchesPoolSource(metadata)) return;
     const restored = await deps.requestInactiveSessionResume({
-      credentials, sessionId, requestId: localId, rawSession: source.rawSession, metadata,
+      credentials, sessionId, requestId: localId, rawSession: source.rawSession, sessionEncryptionMode: source.mode, metadata,
       ...(params.runtimeRecovery.spawnSession ? { spawnSession: params.runtimeRecovery.spawnSession } : {}),
     }).catch(() => null);
     if (!restored?.ok) logger.debug('[SessionAgentTransition] Could not restore the source after cutover refusal');
@@ -1405,7 +1422,8 @@ export async function runSessionAgentTransition(
     sessionId,
     targetAgentId: target.agentId,
     sourceMetadata: stoppedMetadata,
-    targetBindings: nativeBindings,
+    targetBindings: targetBinding?.connectedServices,
+    admittedCredentials: admittedAuth?.credentialBindings,
     accountSettings: readTransitionAccountSettings(),
   });
 
@@ -1470,9 +1488,10 @@ export async function runSessionAgentTransition(
     selection: request.selection,
     modelSelectionRef,
     nativeResumeIdentity: nativeReturn?.identity ?? null,
+    nativeResumeRuntimeDescriptor: projectAgentNativeReturnRuntimeDescriptor(nativeReturn ?? null),
     activationSeed: brief.seed,
-    connectedServices: targetBinding && materializationIdentity
-      ? { ...targetBinding, materializationIdentity } : null,
+    connectedServices: targetBinding,
+    ...(materializationIdentity ? { materializationIdentity } : {}),
     ...(pin && targetLegIndex !== undefined && sourcePermission !== null
       ? { poolLeg: { pin: { ...pin, activeLegIndex: targetLegIndex }, permission: sourcePermission } } : {}),
     updatedAtMs,
@@ -1568,6 +1587,14 @@ export async function runSessionAgentTransition(
         ? stopped.sourceStopped('context_unavailable')
         : stopped.sourceStopped('cutover_conflict');
       await restoreDefiniteSource();
+      if (cutover.error === 'session_team_credential_binding_rejected') {
+        throw createActionExecuteFailureError({
+          ok: false,
+          errorCode: cutover.error,
+          error: cutover.error,
+          details: { reason: cutover.reason, partialResult },
+        });
+      }
       if (cutover.failure) {
         throw createActionExecuteFailureError({ ...cutover.failure.failure,
           details: { refusal: cutover.failure.failure.details, partialResult } });

@@ -208,7 +208,7 @@ export function SeoSiteSpeed(
       // The same page and device can still run on PageSpeed Insights.
       setLabNote({
         line: result.cause === 'chrome_missing' ? sourceSetup(text).lab.line
-          : text('plugins.seo.ui.installLighthouseOnThisMachine', 'Install Lighthouse on this Machine to measure with Local Chrome.'),
+          : text('plugins.seo.ui.couldNotPrepareLighthouseOnThisMachine', 'Happier could not prepare Lighthouse on this Machine.'),
         action: {
           title: sourceSetup(text).lab.action,
           onPress: () => {

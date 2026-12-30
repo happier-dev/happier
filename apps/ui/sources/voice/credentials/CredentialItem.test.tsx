@@ -405,6 +405,28 @@ describe('VoiceCredentialItem', () => {
     expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
   });
 
+  it('offers no review once the key is removed', async () => {
+    await setup(settingsParse({ voiceSettingsV1: { credentialBindings: [{
+      contribution, credentialSlotId: 'api-key', credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: {} },
+    }] } }));
+    const screen = await render({ rawCredentialReviewGrants: credentialSourceDeclaration.credentials?.sources[0]?.rawGrants ?? [] });
+    expect(screen.tree.findHostByTestId('credential')).not.toBeNull();
+    expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
+  });
+
+  it('offers Remove only where the shown key is bound', async () => {
+    await setup(secretSettings('savedSecret', 'stored-secret'));
+    const offered = async (machine: { machineId?: string; machineLabel?: string }) => {
+      const screen = await render(machine);
+      const items = screen.tree.findAllByType(DropdownMenu)[0]!.props.items.map((item: { id: string }) => item.id);
+      await screen.unmount();
+      return items;
+    };
+    expect(await offered({})).toEqual(['useSavedSecret', 'remove']);
+    // The computer only falls back to the Account's key: there is nothing of its own to remove.
+    expect(await offered({ machineId: 'machine-1', machineLabel: 'Tower' })).toEqual(['useSavedSecret']);
+  });
+
   it('replaces a dormant SavedSecret without changing the selected Connected Account', async () => {
     const connectedPurpose = { purpose: { consumer: contribution, purpose: 'voice.client-auth' },
       target: { kind: 'account' as const, account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'codex-account' } } };
@@ -487,7 +509,7 @@ describe('VoiceCredentialItem', () => {
     const screen = await render({ credentialSourceDeclaration: undefined });
     await gesture(screen);
     await alertPresented.promise;
-    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
     expect(account!.resources).toHaveLength(1);
     expect(binding()).toBeUndefined();
   });
@@ -499,7 +521,7 @@ describe('VoiceCredentialItem', () => {
     const screen = await render({ onChanged: changed });
     await gesture(screen);
     await alertPresented.promise;
-    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.local.voiceCredential.operationFailed'));
+    expect(boundary.alert).toHaveBeenCalledWith(t('common.error'), t('settingsVoice.realtimeProviders.operationFailed'));
     expect(changed).not.toHaveBeenCalled();
     expect(account!.resources).toHaveLength(1);
     expect(binding()).toBeUndefined();
@@ -564,6 +586,6 @@ describe('VoiceCredentialItem', () => {
     const onStatusChanged = vi.fn();
     const screen = await render({ onStatusChanged });
     expect(screen.tree.findAll(node => node.props.title === 'API key' && typeof node.props.onPress === 'function')[0]?.props.subtitle).toBe(t('voice.readiness.credential_unknown'));
-    await waitForTestEvent(screen.subscribe, () => expect(onStatusChanged).toHaveBeenCalledWith({ status: 'unknown', exists: false, usable: false, source: null, credentialIdentity: null }));
+    await waitForTestEvent(screen.subscribe, () => expect(onStatusChanged).toHaveBeenCalledWith({ status: 'unknown', exists: false, usable: false, requiresMachine: false, source: null, credentialIdentity: null }));
   });
 });

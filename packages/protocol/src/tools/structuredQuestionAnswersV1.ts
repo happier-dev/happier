@@ -17,6 +17,15 @@ export type StructuredQuestionAnswerDetailsV1 = Readonly<Record<string, Readonly
   note?: string;
 }>>>;
 
+/** The words shown for an answer already recorded or held for delivery. */
+export function formatStructuredQuestionAnswer(
+  chosenLabels: readonly string[],
+  detail?: StructuredQuestionAnswerDetailsV1[string],
+): string {
+  const answer = [...chosenLabels, detail?.freeText].filter(Boolean).join(', ') || '-';
+  return detail?.note ? `${answer}\n${detail.note}` : answer;
+}
+
 export const StructuredQuestionAnswerDetailsV1Schema = lazyZodSchema(() => z.record(
   z.string().check(z.minLength(1), z.maxLength(STRUCTURED_QUESTION_ANSWERS_V1_LIMITS.maxStringLength)),
   z.readonly(z.strictObject({

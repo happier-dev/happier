@@ -39,6 +39,7 @@ await prepareSessionFilesViewTestkit();
 const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { FileViewerBody } = await import('../file/FileViewerBody');
 const { FilePageHeader } = await import('../file/FilePageHeader');
+const { useWorkspaceFileShareActions } = await import('../file/useWorkspaceFileShareActions');
 const { PdfZoomMenu } = await import('@/components/ui/media/pdf/PdfZoomMenu');
 const { Modal, ModalProvider } = await import('@/modal');
 beforeEach(async () => {
@@ -77,6 +78,56 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); vi.unstubAllGlobals(); });
 
 describe('PDF File page header (lab files FV5)', () => {
+    it('hides exports and keeps Copy path for a managed PDF without held bytes', async () => {
+        const scope = fixture.scope;
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
+            managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' },
+            rootPath: scope.rootPath } as const;
+        const screen = await fixture.render(<ModalProvider>
+            <WorkspaceFileDetailsView scope={{ ...scope, workspace }} scopeId="project:pdf-managed" filePath={filePath} sessionIdForAugmentation={null} />
+        </ModalProvider>);
+        try {
+            const ids = screen.findByType(FilePageHeader).props.menuActions.map((item: { id: string }) => item.id);
+            expect(ids).toContain('copyPath');
+            expect(ids).not.toContain('download');
+            expect(ids).not.toContain('openInDefaultApp');
+            expect(ids).not.toContain('shareFile');
+        } finally { await screen.unmount(); }
+    });
+
+    it('saves complete held bytes for a managed file', async () => {
+        const scope = fixture.scope;
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
+            managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' },
+            rootPath: scope.rootPath } as const;
+        const held = { bytes: pdfBytes, fileName: 'retry-guide.pdf', mimeType: 'application/pdf' };
+        const createUrl = vi.spyOn(URL, 'createObjectURL');
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        let download: (() => Promise<void>) | undefined;
+        function FileActions() {
+            download = useWorkspaceFileShareActions({
+                workspaceScope: { ...scope, workspace }, path: filePath, actionScope: null,
+                machineReachable: true, unavailableReason: 'unavailable', cachedContent: held,
+            }).download;
+            return null;
+        }
+        const screen = await fixture.render(<FileActions />);
+        try {
+            expect(download).toBeDefined();
+            await act(async () => { await download?.(); });
+            expect(click).toHaveBeenCalledOnce();
+            const file = createUrl.mock.calls[0]?.[0];
+            if (!(file instanceof Blob)) throw new Error('Expected a PDF Blob');
+            expect(file.type).toBe('application/pdf');
+            expect(new Uint8Array(await file.arrayBuffer())).toEqual(pdfBytes);
+            expect(readInputs).toEqual([]);
+        } finally {
+            await screen.unmount();
+            createUrl.mockRestore();
+            click.mockRestore();
+        }
+    });
+
     it('carries the zoom menu and Find, and names the page count the viewer reports', async () => {
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:pdf-header" scope={fixture.scope} filePath={filePath} sessionIdForAugmentation={null} />

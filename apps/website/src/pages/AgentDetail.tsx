@@ -7,6 +7,8 @@ import {
 import { P, PageHeader, PageShell, Prose } from '../components/PageShell';
 import { InstallCommand } from '../components/InstallCommand';
 import { DOCS_URL, GUIDES_URL, WEB_APP_URL } from '../data/downloads';
+import { TERMINAL_DOCS_URL } from '../data/terminalFeature';
+import { USAGE_LIMITS_DOCS_URL } from '../data/usageLimits';
 import { rich, substitute } from '../i18n/rich';
 import type { ReactNode } from 'react';
 import { useSiteData } from '../i18n/siteData';
@@ -161,41 +163,6 @@ function InstallReality({ agent }: { agent: AgentRecord }) {
     }
 }
 
-/**
- * The hand-off sentence, per agent, from `runtime.localControl`.
- *
- * The old page rendered one template on all thirteen: "Typing happier {id}
- * gives you {vendor}'s own interface … and the same session is simultaneously
- * in the app." Both halves were wrong nearly everywhere.
- *
- *   • `happier <id>` draws HAPPIER's display, not the vendor's TUI. The shipped
- *     backends ship their own renderers — apps/cli/src/backends/claude/ui/
- *     RemoteModeDisplay.tsx, backends/codex/ui/CodexTerminalDisplay.tsx and the
- *     equivalents for the rest — and the ACP providers launch a stdio process
- *     with no TUI at all.
- *   • The vendor TUI is reached through local control, and the shipped manifest
- *     (remote-dev/packages/agents/src/manifest.ts) declares a usable strategy
- *     for exactly three: claude (:56, tmux), codex (:140, tmux) and opencode
- *     (:196, provider_attach). Kiro, Cursor and Grok declare
- *     `attachStrategy: 'unsupported'`; the other seven declare nothing.
- *   • "Simultaneously in the app" is wrong for the tmux pair as well: their
- *     topology is `exclusive`, so app messages queue while the TUI holds the
- *     session — "If you send a message from the app while Claude is locally
- *     controlled, Happier stores it in the pending queue first"
- *     (apps/docs/content/docs/providers/claude.mdx:32).
- *   • OpenCode is not exclusive, and the shipped docs say so outright: "the
- *     session stays writable from the app even when a terminal is attached"
- *     (apps/docs/content/docs/providers/opencode.mdx:120-127). It used to be
- *     introduced as the ONLY agent that behaves that way, which stopped being
- *     true: Claude Code's unified terminal runtime publishes `topology: 'shared'`
- *     with `remoteWritable: true` (remote-dev/apps/cli/src/backends/claude/
- *     localControl/buildClaudeAgentState.ts:31-48). What is still only true of
- *     OpenCode is that it needs no multiplexer and no setting turned on, so that
- *     is what the sentence says now.
- *   • For the ten with no strategy, `happier attach` still runs — it lists what
- *     is on that computer and leaves what it cannot reattach disabled, with the
- *     reason (apps/docs/content/docs/features/attach-to-session.mdx:47-52).
- */
 function TerminalHandoff({ agent }: { agent: AgentRecord }) {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
 
@@ -255,7 +222,7 @@ function RunsOnAccount({ agent }: { agent: AgentRecord }) {
                     {
                         1: (c: ReactNode) => (
                             <a
-                                href={docsHref('/features/connected-services')}
+                                href={USAGE_LIMITS_DOCS_URL}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="underline underline-offset-2"
@@ -308,7 +275,7 @@ export function AgentDetail({ slug }: { slug: string }) {
 
     return (
         <PageShell>
-            <nav aria-label={PAGE_PROSE.agentDetail.p11} className="mx-auto max-w-[1400px] px-6 pt-8 md:px-10">
+            <nav aria-label={PAGE_PROSE.agentDetail.p11} className="mx-auto max-w-[1400px] px-6 pt-24 md:px-10">
                 <a href={localeHref('/agents')} className="text-[13px] underline underline-offset-2" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.agentDetail.p12)}</a>
             </nav>
 
@@ -492,7 +459,7 @@ export function AgentDetail({ slug }: { slug: string }) {
                 <P>{rich(PAGE_PROSE.agentDetail.p7, { 1: (c: ReactNode) => <code className="font-mono">{c}</code> }, { id: agent.id, name: agent.name })}</P>
                 <TerminalHandoff agent={agent} />
                 <P>{rich(PAGE_PROSE.agentDetail.p8, { 1: (c: ReactNode) => <a
-                        href={docsHref('/features/attach-to-session')}
+                        href={TERMINAL_DOCS_URL}
                         target="_blank"
                         rel="noreferrer"
                         className="underline underline-offset-2"

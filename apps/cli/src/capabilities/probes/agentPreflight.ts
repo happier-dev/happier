@@ -1,3 +1,4 @@
+import { isSessionModelRefSourceBound, SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import { resolveModelProbeRuntimeTarget, type CloudModelProbeRuntimeTarget } from './resolveModelProbeRuntimeTarget';
@@ -33,7 +34,7 @@ import { getAgentModelConfig } from '@happier-dev/agents/models';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedServiceIds, resolveCatalogAgentConnectedServiceIds, readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveProbeBackendContext } from '@/rpc/handlers/capabilitiesProbeContext';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAgentProbeAccountScope, resolveAgentProbeRuntimeCacheKey } from './agentProbeRuntimeCacheKey';
 import {
     admitConnectedServiceAuthForSpawn,
     resolveConnectedServiceAuthForSpawn,
@@ -45,7 +46,6 @@ import { isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/pro
 import { resolveQualifiedPurposeBindingsForAgentProbe, type AgentSpawnQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { parseConnectedServiceBindingSelections } from '@/daemon/connectedServices/parseConnectedServicesBindings';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
-import { isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
@@ -105,6 +105,7 @@ export type CliProbeRequestContext = Readonly<{
     }>;
     machineAdmission?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1['machineAdmission'];
     signal?: AbortSignal;
+    withholdAccount?: true;
     deadlineSignal?: AbortSignal;
     deadlineAtMs?: number;
     cleanupScope?: PreflightCatalogCleanupScope;
@@ -473,25 +474,29 @@ export async function invokeCliPreflightMethod(
         materializationAgentId
         && hasConnectedServiceSelection,
     );
+    const modelSelection = SessionModelSelectionSchema.safeParse(params?.modelSelection);
+    const needsManagedServer = requiresMaterializedAuth || (modelSelection.success && isSessionModelRefSourceBound(modelSelection.data.ref));
+    const { machineAdmission, withholdAccount: requesterWithholdsAccount, guestCacheKey } = resolveAgentProbeAccountScope({
+        machineAdmission: requestContext.machineAdmission,
+        savedSecretOperationContext: dependencies.savedSecretOperationContext,
+        withholdAccount: requestContext.withholdAccount,
+    });
     const probeContext = await resolveProbeBackendContext(
         { ...params, agentId },
-        { requireCredentials: requiresMaterializedAuth, catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
+        { requireCredentials: requiresMaterializedAuth,
+          needsManagedServer,
+          nativeLocalModels: modelTarget?.kind === 'native' && !needsManagedServer,
+          catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
+          withholdAccount: requesterWithholdsAccount,
           accountContext: dependencies.accountContext },
     );
-    // Some Agents read other settings when they run for someone other than this computer's owner.
-    // Their lists are then read with the home that person's launch gets.
-    const privateHomeRequester = requestContext.machineAdmission
-        && !isCustodianRequesterAdmission({ machineAdmission: requestContext.machineAdmission })
-        && (await dependencies.agentCatalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.requesterEnvironment
-        ? requestContext.machineAdmission.actorAccountId : null;
+    const withholdAccount = probeContext.withholdAccount ?? requesterWithholdsAccount;
     const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
     // Cache evidence per Account without changing the executable occurrence
     // supplied to the invocation-services owner for native preparation.
-    const runtimeCacheKey = probeContext.credentials || privateHomeRequester
-        ? JSON.stringify([dependencies.agentRuntimeCacheKey ?? null,
-            probeContext.credentials ? resolveAccountSettingsScopeKey(probeContext.credentials) : null,
-            ...(privateHomeRequester ? [privateHomeRequester] : [])])
-        : dependencies.agentRuntimeCacheKey;
+    const runtimeCacheKey = resolveAgentProbeRuntimeCacheKey(
+        dependencies.agentRuntimeCacheKey, probeContext.credentials, guestCacheKey,
+    );
     const modelConfig = method === 'probeModels' ? getAgentModelConfig(agentId) : null;
     if (method === 'probeModels' && !isDynamicModelProbeEnabled({
         modelConfig,
@@ -506,12 +511,14 @@ export async function invokeCliPreflightMethod(
             acpCatalogSnapshot,
             savedSecretOperationContext: dependencies.savedSecretOperationContext,
             secretSources: dependencies.secretSources,
-            machineAdmission: requestContext.machineAdmission,
+            machineAdmission,
             ...(requestContext.signal ? { signal: requestContext.signal } : {}),
             ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
             backendTarget: probeContext.backendTarget,
             runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
             runtimeKindOverride: probeContext.runtimeKindOverride,
+            homeServerIds: probeContext.homeServerIds,
+            withholdAccount,
             pluginSettings: probeContext.pluginSettings,
             configOptionOverrides,
             modelId,
@@ -552,7 +559,7 @@ export async function invokeCliPreflightMethod(
             credentials: probeContext.credentials,
             processEnv: { ...processEnv, ...explicitEnvironment },
             savedSecretOperationContext: dependencies.savedSecretOperationContext,
-            machineAdmission: requestContext.machineAdmission,
+            machineAdmission,
             secretSources: dependencies.secretSources,
             // Shared lazy preparation materializes profile secrets strictly under
             // the deduped operation's own signal, never the first caller's signal.
@@ -605,8 +612,9 @@ export async function invokeCliPreflightMethod(
         const nativeLaunchEnvironment = method === 'probeCatalogs'
             ? await resolveAgentNativeHomeLaunchEnvironment({
                 agent: dependencies.agentCatalogEntry,
-                settings: probeContext.accountSettings ?? {},
+                settings: withholdAccount ? {} : probeContext.accountSettings ?? {},
                 pluginSettings: probeContext.pluginSettings,
+                admittedPluginSettings: withholdAccount ? probeContext.pluginSettings : undefined,
                 environment: { ...processEnv, ...explicitEnvironment, ...(initialProfile?.env ?? {}) },
                 signal: options.signal,
             })
@@ -649,7 +657,8 @@ export async function invokeCliPreflightMethod(
                 if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(options.signal)) throw error;
                 throw new PreflightPreparationResponseError(mapConnectedServicePreflightError(materializationAgentId, error));
             }
-        } else if (privateHomeRequester) {
+        } else if (requesterWithholdsAccount &&
+            (await dependencies.agentCatalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.requesterEnvironment) {
             connectedEnv = await prepareRequesterHomeProbeEnvironment({ agentId, cwd,
                 runtimeSpec: registrySnapshot.agentDefinitionsById.get(agentId)?.runtimeSpec,
                 processEnv: profileProcessEnv, signal: options.signal });
@@ -674,12 +683,15 @@ export async function invokeCliPreflightMethod(
                 await launchDisposePromise;
             }
         };
+        const reportCleanupFailure = (error: unknown) => {
+            logger.warnLocalFile('[agent-preflight] Prepared model probe launch cleanup failed', {
+                agentId,
+                error: projectActionFailureCauseV1(error, 'capabilities.preflight.cleanup', { allowUnknownErrorCode: false }),
+            });
+        };
         const dispose = async () => {
-            try {
-                await disposePreparedLaunch();
-            } finally {
-                await connectedEnv.cleanup?.();
-            }
+            await disposePreparedLaunch().catch(reportCleanupFailure);
+            await connectedEnv.cleanup?.().catch(reportCleanupFailure);
         };
 
         try {
@@ -748,14 +760,7 @@ export async function invokeCliPreflightMethod(
                     });
                 }
                 if (preparationLifetime.signal.aborted || options.signal?.aborted) {
-                    try {
-                        await disposePreparedLaunch();
-                    } catch (cleanupError) {
-                        logger.warnLocalFile('[agent-preflight] Prepared model probe launch cleanup failed', {
-                            agentId,
-                            error: cleanupError,
-                        });
-                    }
+                    await disposePreparedLaunch().catch(reportCleanupFailure);
                     options.signal?.throwIfAborted();
                 }
                 if (method === 'probeModels' && !isProviderSourceModelCatalogConfidenceUsable(preparedLaunch.catalogConfidence)) {
@@ -885,13 +890,15 @@ export async function invokeCliPreflightMethod(
                 acpCatalogSnapshot,
                 savedSecretOperationContext: dependencies.savedSecretOperationContext,
                 secretSources: dependencies.secretSources,
-                machineAdmission: requestContext.machineAdmission,
+                machineAdmission,
                 ...(requestContext.signal ? { signal: requestContext.signal } : {}),
                 ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
                 ...(requestContext.cleanupScope ? { cleanupScope: requestContext.cleanupScope } : {}),
                 backendTarget: probeContext.backendTarget,
                 runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
                 runtimeKindOverride: probeContext.runtimeKindOverride,
+                homeServerIds: probeContext.homeServerIds,
+                withholdAccount,
                 pluginSettings: probeContext.pluginSettings,
                 configOptionOverrides,
                 modelId,
@@ -960,13 +967,15 @@ export async function invokeCliPreflightMethod(
         acpCatalogSnapshot,
         savedSecretOperationContext: dependencies.savedSecretOperationContext,
         secretSources: dependencies.secretSources,
-        machineAdmission: requestContext.machineAdmission,
+        machineAdmission,
         ...(operationSignal ? { signal: operationSignal } : {}),
         ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
         ...(requestContext.cleanupScope ? { cleanupScope: requestContext.cleanupScope } : {}),
         backendTarget: probeContext.backendTarget,
         runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
         runtimeKindOverride: probeContext.runtimeKindOverride,
+        homeServerIds: probeContext.homeServerIds,
+        withholdAccount,
         pluginSettings: probeContext.pluginSettings,
         configOptionOverrides,
         modelId,
@@ -981,12 +990,13 @@ export async function invokeCliPreflightMethod(
         commandArgsSuffix: prepared.commandArgsSuffix,
         profileCacheKey: prepared.profileCacheKey,
         connectedServiceSelectionCacheKey: prepared.connectedServiceSelectionCacheKey,
+        bypassCache: params?.bypassCache === true,
     };
 
       const runProbe = async (): Promise<CapabilitiesInvokeResponse> => {
       operationSignal?.throwIfAborted();
       if (method === 'probeCatalogs') {
-          return { ok: true, result: await probeAgentCatalogs({ ...commonProbeArgs, bypassCache: params?.bypassCache === true }) };
+          return { ok: true, result: await probeAgentCatalogs(commonProbeArgs) };
       }
       if (method === 'probePassiveRealtimeSetup') {
         const result = await withPreflightSessionControlsProbeEnvironment({
@@ -1003,6 +1013,8 @@ export async function invokeCliPreflightMethod(
             backendTarget: probeContext.backendTarget,
             runtimeDescriptorV1: probeContext.runtimeDescriptorV1,
             runtimeKindOverride: probeContext.runtimeKindOverride,
+            homeServerIds: probeContext.homeServerIds,
+            withholdAccount,
             pluginSettings: probeContext.pluginSettings,
             probeKind: 'passiveRealtimeSetup',
             cwd,
@@ -1151,7 +1163,7 @@ export async function invokeCliPreflightMethod(
             ...(requestContext.signal ? { signal: requestContext.signal } : {}),
             ...(requestContext.deadlineSignal ? { deadlineSignal: requestContext.deadlineSignal } : {}),
             isCacheWriteCurrent: () => dependencies.isAgentRegistryCurrent?.() ?? true,
-            bypassCache: params?.bypassCache === true, currentOnly: params?.currentOnly === true,
+            currentOnly: params?.currentOnly === true,
             includeConfiguredDefaultModel: params?.includeConfiguredDefaultModel === true
                 && typeof params.cwd === 'string' && params.cwd.trim().length > 0 && isAbsolute(cwd),
           }) };

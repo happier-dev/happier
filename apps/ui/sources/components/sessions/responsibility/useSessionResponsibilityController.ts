@@ -138,7 +138,7 @@ export function useSessionResponsibilityController(
     const [candidates, setCandidates] = React.useState<SessionResponsibilityCandidatesState>(EMPTY_CANDIDATES);
     // Last-good safe projection survives refresh/offline/candidate failure.
     const [lastGoodSummary, setLastGoodSummary] = React.useState<SessionAccessAccountSummaryV1 | null>(null);
-    const requestRevision = React.useRef(0);
+    const candidateRequest = React.useRef<Readonly<{ query: string | undefined }> | null>(null);
     const mutationInFlight = React.useRef(false);
     const mutationRevision = React.useRef(0);
     // The one shared approval owner, keyed by this exact target: a target change
@@ -151,7 +151,7 @@ export function useSessionResponsibilityController(
     const approvalPending = pendingApproval !== null || approval.approvalPending;
 
     React.useEffect(() => {
-        requestRevision.current += 1;
+        candidateRequest.current = null;
         setCandidates(EMPTY_CANDIDATES);
         setFailure(null);
         setPendingApproval(null);
@@ -200,7 +200,7 @@ export function useSessionResponsibilityController(
     // or becomes read-only with a localized "Access changed" result.
     React.useEffect(() => {
         if (availability === 'editable') return;
-        requestRevision.current += 1;
+        candidateRequest.current = null;
         setCandidates(EMPTY_CANDIDATES);
     }, [availability]);
 
@@ -211,7 +211,8 @@ export function useSessionResponsibilityController(
 
     const loadCandidates = React.useCallback(async (input?: Readonly<{ query?: string; cursor?: string }>) => {
         if (availability !== 'editable') return;
-        const revision = ++requestRevision.current;
+        const request = { query: input?.query };
+        candidateRequest.current = request;
         setCandidates((current) => ({
             ...current,
             // Previous results stay visible while a search refreshes rather than
@@ -228,7 +229,7 @@ export function useSessionResponsibilityController(
                 availability: collaborationAvailability,
                 isCurrent,
             });
-            if (requestRevision.current !== revision || !isCurrent()) return;
+            if (candidateRequest.current !== request || !isCurrent()) return;
             setCandidates((current) => ({
                 loading: false,
                 failed: false,
@@ -240,7 +241,7 @@ export function useSessionResponsibilityController(
                 ? null
                 : current);
         } catch (error) {
-            if (requestRevision.current !== revision || !isCurrent()) return;
+            if (candidateRequest.current !== request || !isCurrent()) return;
             const authenticationFailed = error instanceof SessionResponsibilityError
                 && (error.failure === 'session_access_authentication_required'
                     || error.failure === 'session_access_authentication_unavailable');
@@ -249,7 +250,7 @@ export function useSessionResponsibilityController(
             // basis the Home has just withdrawn, so they go with the control.
             if (error instanceof SessionResponsibilityError
                 && provesSessionResponsibilityAuthorityLoss(error.failure)) {
-                requestRevision.current += 1;
+                candidateRequest.current = null;
                 setAuthorityLost(true);
                 setCandidates(EMPTY_CANDIDATES);
                 setFailure(error.failure);
@@ -307,7 +308,7 @@ export function useSessionResponsibilityController(
             // capability is stale and the disclosed candidate identities lose
             // their basis. Reloading the page under the same refused basis
             // would only be refused again, so the control closes instead.
-            requestRevision.current += 1;
+            candidateRequest.current = null;
             setAuthorityLost(true);
             setCandidates(EMPTY_CANDIDATES);
             return;
@@ -317,14 +318,15 @@ export function useSessionResponsibilityController(
             // Team authentication loss revokes the basis on which private
             // candidate identities were disclosed. Invalidate any in-flight
             // page and clear the last accepted page immediately.
-            requestRevision.current += 1;
+            candidateRequest.current = null;
             setCandidates(EMPTY_CANDIDATES);
         }
         if (failureKind === 'assignee-unavailable') {
             // The chosen person's access changed between the picker and the
             // commit. This Account's own authority is intact, so the page is
             // reloaded rather than guessing which row went stale.
-            void loadCandidates();
+            const query = candidateRequest.current?.query;
+            void loadCandidates(query ? { query } : undefined);
         }
         if (failureKind === 'unknown') {
             try {

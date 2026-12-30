@@ -2,6 +2,7 @@ import {
   buildBackgroundServiceRepairPlan as buildSharedBackgroundServiceRepairPlan,
   type HappierService,
 } from '@happier-dev/cli-common/happierRuntime';
+import { resolveDaemonServiceNamespace } from '@happier-dev/cli-common/service';
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonServiceListEntry } from '@/daemon/service/cli';
@@ -204,9 +205,13 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
   preferredMode: DaemonServiceMode;
   services: readonly DaemonServiceListEntry[];
 }>): BackgroundServiceRepairPlan {
+  const namespace = resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(params.currentReleaseChannel).publicLabel);
+  const servicesInNamespace = params.services.filter((service) =>
+    resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(service.releaseChannel).publicLabel) === namespace,
+  );
   const currentHappierHomeDir = resolveHappierHomeDirComparableKey(params.currentHappierHomeDir);
   const repairableExternalDefaultServices = currentHappierHomeDir
-    ? params.services.filter((service) =>
+    ? servicesInNamespace.filter((service) =>
       isSameModeDefaultFollowingService(service, params.preferredMode)
       && (
         resolveHappierHomeDirComparableKey(service.happierHomeDir, service.platform) === null
@@ -219,7 +224,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     : [];
   const repairableExternalDefaultServicesSet = new Set(repairableExternalDefaultServices);
   const unknownHomeRepairableServices = currentHappierHomeDir
-    ? params.services.filter((service) => {
+    ? servicesInNamespace.filter((service) => {
       if (repairableExternalDefaultServicesSet.has(service)) {
         return false;
       }
@@ -248,7 +253,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const foreignHomeDefaultServices = params.services.filter((service) =>
+  const foreignHomeDefaultServices = servicesInNamespace.filter((service) =>
     isForeignHomeService({
       entry: service,
       currentHappierHomeDir: params.currentHappierHomeDir,
@@ -267,7 +272,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const foreignHomePinnedCurrentServerServices = params.services.filter((service) =>
+  const foreignHomePinnedCurrentServerServices = servicesInNamespace.filter((service) =>
     isForeignHomeService({
       entry: service,
       currentHappierHomeDir: params.currentHappierHomeDir,
@@ -285,7 +290,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const repairableServices = params.services.filter((service) => (
+  const repairableServices = servicesInNamespace.filter((service) => (
     !repairableExternalDefaultServicesSet.has(service)
     &&
     !isForeignHomeService({
@@ -329,10 +334,14 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     return { currentReleaseChannel: params.currentReleaseChannel, existingServices: [...params.services], actions: [], manualWarnings: sharedPlan.manualWarnings };
   }
 
+  const removedPaths = new Set(sharedPlan.actions.flatMap((action) =>
+    action.kind === 'remove-service' ? [action.service.definitionPath] : [],
+  ));
   const driftedCompatibleDefaultService = orderedRepairableServices.find((service) =>
     service.targetMode === 'default-following'
     && service.releaseChannel === params.currentReleaseChannel
     && service.installed === true
+    && !removedPaths.has(service.path)
     && service.installedDefinitionMatchesExpected === false,
   ) ?? null;
 
@@ -375,7 +384,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
         mode: action.service.scope,
         releaseChannel: action.service.releaseChannel,
         targetMode: action.service.targetMode,
-        instanceId: action.service.instanceId,
+        instanceId: action.service.instanceId ?? 'default',
         ...readServicePreservedInstallOptionsByPath({
           uid: params.uid,
           services: orderedRepairableServices,

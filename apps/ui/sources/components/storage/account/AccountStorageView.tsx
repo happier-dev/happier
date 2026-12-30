@@ -49,7 +49,7 @@ import {
 } from '@/components/artifacts/artifactBrowserModel';
 import { artifactKindFact } from '@/components/artifacts/artifactKindPresentation';
 import { sync } from '@/sync/sync';
-import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
+import { artifactRemovalWithdrawsPublicLink, confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
 import { canRemoveArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -299,6 +299,7 @@ export function AccountStorageBody(
       {limit?.state === 'full' ? (
         <ArtifactQuotaNotice
           testID="storage:quota"
+          standing="full"
           placement="page-section"
           quota={{
             budget: 'account',
@@ -466,6 +467,13 @@ function AccountCapacityRow(
           {props.unread ? <Text style={stylesheet.capacityTitle}>—</Text> : <StorageSizePending width={96} />}
         </View>
         <View style={stylesheet.capacityPendingBar} />
+        {/* The legend's line and the note's line, so nothing under the row moves when the sizes land. */}
+        {props.unread ? null : (
+          <View style={stylesheet.capacityPendingLines}>
+            <View style={stylesheet.capacityPendingLine}><StorageSizePending width={260} /></View>
+            <View style={stylesheet.capacityPendingLine}><StorageSizePending width={210} /></View>
+          </View>
+        )}
       </View>
     );
   }
@@ -1146,7 +1154,8 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       const lines = verb === 'delete' ? artifacts.map(({ item, artifact }) => describeSelectedArtifactRemoval(itemTitle(item), artifact))
         : targets.map(({ label }) => label);
       if (!await confirmSelectedRemoval(lines, verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
-        : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'))) return;
+        : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'),
+        verb === 'delete' && artifacts.some(({ artifact }) => artifactRemovalWithdrawsPublicLink(artifact)))) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
       if (verb === 'remove' && changedCount > 0) props.onChanged?.();
@@ -1180,11 +1189,11 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
     if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || trims.has(target.key)) return null;
-    const freesBytes = target.trimPreviewBytes;
-    const limitAfter = limit && freesBytes !== undefined
-      ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) }
+    const { trimPreviewBytes, billedTrimPreviewBytes } = target;
+    const limitAfter = limit && billedTrimPreviewBytes !== undefined
+      ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - billedTrimPreviewBytes)) }
       : null;
-    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
+    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: trimPreviewBytes, limitAfter });
     if (!confirmed || !trims.begin(target.key)) return null;
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });
@@ -1351,6 +1360,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     height: theme.space.s10,
     borderRadius: theme.space.s4,
     backgroundColor: theme.colors.border.default,
+  },
+  capacityPendingLines: {
+    marginTop: theme.space.s8 - theme.space.s10,
+    gap: theme.space.s6,
+  },
+  capacityPendingLine: {
+    height: happierPageTextMetrics('meta').lineHeight,
+    justifyContent: 'center',
   },
   sectionNote: {
     ...Typography.default(),

@@ -2,14 +2,19 @@ import * as React from 'react';
 import { View, type TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
-import { DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
-import { isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DiscussionTaskReturnEditionsPreviewV1Schema, DiscussionTextMessageContentV1Schema, readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
+import { isDiscussionTaskReturnApproval, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { firstMarkdownProse, stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 
+import { projectDiscussionMessageReferences } from '@/components/discussions/discussionTimelineProjection';
+import { useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { t } from '@/text';
+import type { TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
 
 /**
  * The one reading of an agent's private Discussion draft awaiting its decision: wherever the approval is
@@ -21,28 +26,67 @@ export type DiscussionDraftApproval = Readonly<{
     answer: string | null;
     /** How the answer starts, as plain words, where a row has room for one line. */
     firstLine: string | null;
+    discussionId: string | null;
+    /** A Task's result: its title goes out with the words, and Post waits until the readers were shown. */
+    returnedTask: ReturnType<typeof readDiscussionReturnedTask>;
+    returnedWords: string | null;
+    returnLocalId: string | null;
+    /** Null when the private sources and the references to be posted cannot be matched. */
+    returnedEditions: readonly TaskReturnEdition[] | null;
     postLabel: string;
     declineLabel: string;
 }>;
 
+type DraftSessionLabels = Pick<NonNullable<Parameters<typeof projectDiscussionMessageReferences>[1]>, 'session' | 'isSessionVisible'>;
+
 /** Null when the request is not a Discussion publication. */
-export function readDiscussionDraftApproval(request: ApprovalRequest): DiscussionDraftApproval | null {
+export function readDiscussionDraftApproval(request: ApprovalRequest, labels: DraftSessionLabels = {}): DiscussionDraftApproval | null {
     if (!isSessionDiscussionApprovalPublicationV1(request)) return null;
-    const answer = readDraftAnswerText(request.actionArgs);
+    const args = request.actionArgs;
+    const operands = typeof args === 'object' && args !== null ? args : null;
+    const discussionId = operands && 'discussionId' in operands && typeof operands.discussionId === 'string' ? operands.discussionId : null;
+    const content = operands && 'content' in operands ? DiscussionTextMessageContentV1Schema.safeParse(operands.content) : null;
+    const returnedTask = content?.success && request.v === 2 && request.executionOriginV1.caller.kind === 'session'
+        ? readDiscussionReturnedTask({ producerV1: { kind: 'agent' }, content: content.data }) : null;
+    const words = returnedTask && content?.success ? content.data.parts[2] : null;
+    const returnedWords = words?.t === 'text' ? words.text.slice(2) : null;
+    const returnLocalId = returnedTask && operands && 'localId' in operands && typeof operands.localId === 'string'
+        ? operands.localId : null;
+    const references = readDiscussionReturnedEditions(content?.success && returnedTask ? content.data : null);
+    const preview = isDiscussionTaskReturnApproval(request) && request.v === 2
+        ? DiscussionTaskReturnEditionsPreviewV1Schema.safeParse(request.preview) : null;
+    const sources = preview?.success ? preview.data.taskReturnEditions : [];
+    const returnedEditions = sources.flatMap(source => {
+        const reference = references.find(item => item.artifactId === source.copyId);
+        return reference && source.artifactId !== source.copyId ? [{ ...source, title: reference.title }] : [];
+    });
+    const exactEditions = returnedEditions.length === sources.length && returnedEditions.length === references.length
+        && new Set(returnedEditions.map(edition => edition.copyId)).size === sources.length;
+    const answer = content?.success
+        ? projectDiscussionMessageReferences(returnedTask ? readDiscussionReturnedTaskWords(content.data) : content.data, labels).parts
+            .map(part => typeof part === 'string' ? part : part.marker).join('').trim() || null
+        : null;
     return {
-        answer,
+        answer, discussionId, returnedTask, returnedWords, returnLocalId, returnedEditions: exactEditions ? returnedEditions : null,
         firstLine: answer === null ? null : firstMarkdownProse(answer) || stripMarkdown(answer) || null,
         postLabel: t('session.collaboration.discussion.draftReview.post'),
         declineLabel: t('session.collaboration.discussion.draftReview.decline'),
     };
 }
 
-function readDraftAnswerText(actionArgs: unknown): string | null {
-    const content = typeof actionArgs === 'object' && actionArgs !== null && 'content' in actionArgs
-        ? DiscussionTextMessageContentV1Schema.safeParse(actionArgs.content) : null;
-    const text = content?.success
-        ? content.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('').trim() : '';
-    return text.length > 0 ? text : null;
+/** The draft with the Sessions it mentions named as the Discussion names them. */
+export function useDiscussionDraftApproval(request: ApprovalRequest | null, serverId: string | null): DiscussionDraftApproval | null {
+    const addresses = React.useMemo(() => {
+        const ids = new Set<string>();
+        if (request) readDiscussionDraftApproval(request, { session: id => { ids.add(id); return null; } });
+        return [...ids].map(sessionId => ({ serverId, sessionId }));
+    }, [request, serverId]);
+    const names = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true));
+    const isSessionVisible = useSessionRecordingVisibility();
+    return React.useMemo(() => request ? readDiscussionDraftApproval(request, {
+        session: id => names[addresses.findIndex(address => address.sessionId === id)] ?? null,
+        isSessionVisible: sessionId => isSessionVisible({ serverId, sessionId }),
+    }) : null, [addresses, isSessionVisible, names, request, serverId]);
 }
 
 const ANSWER_LINES = 4;

@@ -14,7 +14,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 as encryptDataKeyForRecipientV0 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
 import { decryptDataKeyFromPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -25,7 +25,8 @@ import { switchConnectionToActiveServer } from '@/sync/runtime/orchestration/con
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { SessionMetadataOwnerMigrationPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 // Substitute native UI boundaries only; the default Action executor and its
 // account-scoped Session HTTP dependency remain real.
@@ -64,14 +65,15 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
         if (!metadata) throw new Error('Canonical Session fixture must include readable metadata');
         const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'same', metadata });
         if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner metadata fixture');
-        const ownerMetadata = mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
+        const plainOwner = currentSession.ownerMetadata;
+        const ownerWithKey = (key: Uint8Array) => mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: contentKeys.secretKey },
-            ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
-        }) : currentSession.ownerMetadata;
-        let wireMetadata = currentSession.metadata;
+            ownerMetadata: { ...plainOwner.v, ...nameSessionInOwnerMetadataV1('same', key) }, randomBytes: tweetnacl.randomBytes,
+        }) : plainOwner;
+        let wireMetadata = JSON.stringify(metadata);
         if (mode === 'e2ee') {
-            const [encryptedShared] = await new AES256Encryption(dataKey).encrypt([JSON.parse(currentSession.metadata)]);
+            const [encryptedShared] = await new AES256Encryption(dataKey).encrypt([metadata]);
             if (!encryptedShared) throw new Error('Expected encrypted Session shared metadata');
             wireMetadata = encodeBase64(encryptedShared, 'base64');
         }
@@ -83,14 +85,16 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
                 contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(contentKeys.publicKey),
                 recipientEnvelopeReadiness: { status: 'available' },
             } satisfies AccountEncryptionCurrentnessResponse;
-        const session = SessionCurrentProjectionRecordV1Schema.parse({
-            ...currentSession,
+        const { ownerMetadata: _ownerMetadata, ...historicalSession } = currentSession;
+        let session = SessionCurrentProjectionRecordV1Schema.parse({
+            ...historicalSession,
             seq: 0, active: true, activeAt: 2, updatedAt: 2,
             encryptionMode: mode, dataEncryptionKey: mode === 'e2ee' ? callerEnvelope : null,
-            metadata: wireMetadata, ownerMetadata,
+            metadata: wireMetadata, metadataLayoutVersion: 0,
         });
         let body: Record<string, unknown> | null = null;
         let posts = 0;
+        const effects: string[] = [];
         let legacyWrappedKey = 'existing-legacy-wrapped-key';
         let legacyPosts = 0;
         const physicalBodies: string[] = [];
@@ -101,6 +105,19 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(accountCurrentness);
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/sessions/same' && init?.method === 'PATCH') {
+                const patch = SessionMetadataOwnerMigrationPatchV1Schema.parse(JSON.parse(String(init.body)));
+                expect(patch.source.metadata).toEqual({ version: session.metadataVersion, ciphertext: wireMetadata });
+                effects.push('migrate');
+                session = SessionCurrentProjectionRecordV1Schema.parse({
+                    ...session, metadataLayoutVersion: 1,
+                    metadataVersion: patch.source.metadata.version + 1, metadata: patch.target.sharedMetadata.ciphertext,
+                    ownerMetadata: patch.target.ownerMetadata,
+                    agentStateVersion: patch.source.agentState.version + 1, agentState: patch.target.agentState.ciphertext,
+                });
+                return Response.json({ success: true, metadataLayoutVersion: 1,
+                    sharedMetadata: { version: session.metadataVersion }, agentState: { version: session.agentStateVersion } });
+            }
             if (path === '/v2/sessions/same') return Response.json({ session });
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
             if (path === '/v1/sessions/same/public-share') {
@@ -112,6 +129,7 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
                     useCount:0,isConsentRequired:false,updatedAt:2 } }));
             }
             if (path === '/v1/public-shares') {
+                effects.push('publish');
                 posts += 1;
                 physicalBodies.push(String(init?.body));
                 body = JSON.parse(String(init?.body));
@@ -126,6 +144,9 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
             availability:'available',actionId:'session.public_link.create',input:{sessionId:'same',isConsentRequired:false},
             onPublicLinkIssued: async material => { await Promise.resolve(); issued.push(material); },
         });
+        // The public viewer requires the owner/shared tuple to have already committed.
+        expect(effects).toEqual(['migrate', 'publish', 'publish']);
+        expect(session.metadataLayoutVersion).toBe(1);
         expect(issued).toHaveLength(1);
         expect(legacyPosts).toBe(0);
         expect(legacyWrappedKey).toBe('existing-legacy-wrapped-key');
@@ -170,6 +191,14 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
         expect(privatelyIssued).toHaveLength(1);
         expect(privatelyIssued[0]).toMatchObject({ shareId: 'share', audience: 'anonymous' });
         expect(new URL(privatelyIssued[0]!.url).hash.length > 0).toBe(true);
+        expect(posts).toBe(5);
+        expect(effects.filter(effect => effect === 'migrate')).toHaveLength(1);
+        if (mode === 'plain') return;
+        // The key the Home serves beside the Session isn't the one its owner metadata names: no link is made from it.
+        session = { ...session, ownerMetadata: ownerWithKey(new Uint8Array(32).fill(32)) };
+        await expect(executeSessionAccessHttpAction({scope:{serverId:target.id,accountId:'target-account'},
+            availability:'available',actionId:'session.public_link.create',input:{sessionId:'same',isConsentRequired:false},
+        })).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
         expect(posts).toBe(5);
     });
 });

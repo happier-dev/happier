@@ -504,13 +504,9 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               sourceReadRoots: [],
               createdWorkspaceMediaPaths,
               persistedWorkspaceMediaPaths,
-              // Cleanup custody is durably admitted from the staging manifest
-              // before each destination write: the crash window between file
-              // creation and the post-item recordCreatedWorkspaceMedia call
-              // below can no longer orphan created workspace media. Intent
-              // entries for candidates that were never created (dedupe or
-              // failure) garbage-collect as a no-op; the later record call is
-              // an idempotent dedupe for entries already admitted here.
+              // Record cleanup custody before each write. The staging
+              // manifest keeps custody if a write completes before post-write
+              // bookkeeping, including when a later attempt reuses the file.
               ...(workingDirectory
                 ? {
                     recordIntendedWorkspaceMedia: async (media) => {
@@ -693,7 +689,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           remoteSessionId: current.linked.remoteSessionId,
           direction: 'older',
           maxBytes: CAPTURE_MAX_BYTES,
-          maxItems: 1,
         }));
         if (currentPage.truncated) {
           throw new ExternalSessionMaterializeSourceInterruptionError(
@@ -709,7 +704,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: current.linked.remoteSessionId,
         cursor: sourceSnapshotEvidenceRef,
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }), 'External session transcript source could not be revalidated before continuation.');
       requireContinuousReadAfter(readAfter, sourceSnapshotEvidenceRef);
     },
@@ -852,7 +846,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }))).tailCursor === null;
       yield {
         groupId: `historical-final-validation:${catchUpIndex}`,
@@ -977,7 +970,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           remoteSessionId: current.linked.remoteSessionId,
           cursor: finalTail,
           maxBytes: CAPTURE_MAX_BYTES,
-          maxItems: 1,
         }), 'External session transcript source could not be read before finalization.');
         requireContinuousReadAfter(continuity, finalTail);
         yield {
@@ -1068,7 +1060,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: current.linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }));
       const requiredDiagnostics = finalPage.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
       if (finalPage.truncated && requiredDiagnostics.length === 0) {

@@ -1,5 +1,6 @@
 import {
     SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
+    SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION,
     SessionReadBatchRequestV1Schema,
     SessionReadBatchResponseV1Schema,
     SessionReadBatchTurnsV1Schema,
@@ -27,8 +28,11 @@ import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './
 import type { SessionTurnsReadResponse } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
-import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
+import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
+import { projectDefaultFollowRelevance } from '@/app/session/personal/projection';
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
+import { readCommittedQuestionCorrectionInputsInTx } from '@/app/session/messages/readCommittedSessionMessage';
+import { registerSessionWorkTimelineRoute } from './registerSessionWorkTimelineRoute';
 
 // The page producer already decodes and admits stored content. Keep canonical
 // admission for every other batch field, including the retained row identity.
@@ -55,6 +59,7 @@ const admittedTurnsProjection = z.readonly(z.safeExtend(SessionTurnsProjectionV1
 
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
+    registerSessionWorkTimelineRoute(app);
     app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1 | Buffer;
         Querystring: { initialTranscript?: unknown; projection?: unknown } }>('/v2/sessions/read-batch', {
         preHandler: app.authenticate,
@@ -84,6 +89,11 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             && !request.body.includeMessages && request.body.underSessionId === undefined
             && authentication.authority === 'present_user' && !authentication.contentDisclosureSessionId
             && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized;
+        const includeQuestionCorrections = request.query.projection === SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION
+            && request.body.includeSnapshot && request.body.includeTurns === false
+            && !request.body.includeMessages && request.body.underSessionId === undefined
+            && authentication.authority === 'present_user' && !authentication.contentDisclosureSessionId
+            && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized;
         const detailInput = {
             userId: request.userId, sessionIds: request.body.sessionIds, authentication,
             accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
@@ -91,13 +101,13 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
             ownerMetadataOnly,
         };
-        const fast = request.body.includeSnapshot && !request.body.includeMessages && !includeInitialTranscript
+        const fast = request.body.includeSnapshot && !request.body.includeMessages && !includeInitialTranscript && !includeQuestionCorrections
             ? await readComponent(() => tryReadSessionBatchPostgresSingleStatement({
                 ...detailInput, includeTurns: sharedTurnResults !== undefined,
             }))
             : null;
         const captured = fast ?? (request.body.sessionIds.length ? await readComponent(() => inReadSnapshot(async tx => {
-            const transcriptAccess = request.body.includeSnapshot && (request.body.includeMessages || includeInitialTranscript)
+            const transcriptAccess = request.body.includeSnapshot && (request.body.includeMessages || includeInitialTranscript || includeQuestionCorrections)
                 ? new Map<string, SessionTranscriptAccessWitness>() : undefined;
             const details = request.body.includeSnapshot ? await readComponent(() => readSessionDetails({
                 ...detailInput,
@@ -125,10 +135,20 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             const ruleProjection = admittedIds.length ? await readComponent(async () => {
                 const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: request.userId, authentication });
                 return { receiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows),
+                    defaultFollowPreferences: readAccountDefaultFollowPreferences(ruleRows),
                     boundaries: await loadSessionRuleReadBoundariesInTx(tx, { accountId: request.userId, authentication,
                         sessionIds: admittedIds, ruleRows }) };
             }) : undefined;
-            return { details, turnResults, messageResults, ruleProjection };
+            const correctionSessions = includeQuestionCorrections && details && !('status' in details)
+                ? [...details].flatMap(([id, result]) => {
+                    const witness = transcriptAccess?.get(id);
+                    return result.status === 'fulfilled' && result.value.status === 200
+                        && witness?.decision.status === 'allowed' && witness.decision.access.level === 'owner'
+                        ? [witness.row] : [];
+                }) : [];
+            const corrections = correctionSessions.length
+                ? await readComponent(() => readCommittedQuestionCorrectionInputsInTx(tx, correctionSessions)) : undefined;
+            return { details, turnResults, messageResults, ruleProjection, corrections };
         })) : undefined);
         const snapshotFailure = captured && 'status' in captured ? captured : undefined;
         const components = captured && !('status' in captured) ? captured : undefined;
@@ -165,6 +185,10 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                     });
                 }
             }
+            const corrections = components && 'corrections' in components ? components.corrections : undefined;
+            if (result.detail?.status === 200 && corrections && !('status' in corrections)) {
+                result.questionCorrections = corrections.get(sessionId);
+            }
             const messageResults = components && 'messageResults' in components ? components.messageResults : undefined;
             const initialTranscript = includeInitialTranscript && result.detail?.status === 200
                 && messageResults && ('status' in messageResults || messageResults.has(sessionId));
@@ -193,7 +217,8 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                         boundaries: ruleProjection.boundaries.get(row.session.id) ?? [] });
                     // Adds server-computed rule facts to an already admitted detail; it does not re-validate the record.
                     row.result.detail = { ...row.detail, body: { ...row.detail.body, session: {
-                        ...row.session, viewer: { ...row.viewer, ...(ruleReadStates.length ? { ruleReadStates } : {}) },
+                        ...row.session, viewer: { ...projectDefaultFollowRelevance(row.viewer, 'defaultFollowPreferences' in ruleProjection
+                            ? ruleProjection.defaultFollowPreferences : undefined), ...(ruleReadStates.length ? { ruleReadStates } : {}) },
                         ...(row.session.ownerAccountId === request.userId && ruleProjection.receiverCounts
                             ? { receivedRuleCount: ruleProjection.receiverCounts.get(row.session.id) ?? 0 } : {}),
                     } } };

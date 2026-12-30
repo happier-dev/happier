@@ -12,7 +12,7 @@ import {
     serializeAutomationStoredDefinitionExecutionRecipeV1,
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
@@ -543,11 +543,11 @@ describe("automation daemon routes (integration)", () => {
         return sqlCount;
     }
 
-    it("claims the first pinned 0.2 Run through V3 with a single Home policy snapshot at 1 and 50 candidates", async () => {
+    it("claims the first pinned 0.2 Run through V3 with the same SQL cost at 1 and 50 candidates", async () => {
         const cold = await claimPinnedV2Template(1);
         const warmOne = await claimPinnedV2Template(1);
         const warmFifty = await claimPinnedV2Template(50);
-        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 24, warmOne: 23, warmFifty: 23 });
+        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 18, warmOne: 18, warmFifty: 18 });
     });
 
 
@@ -911,6 +911,23 @@ describe("automation daemon routes (integration)", () => {
                 const okBody = okResponse.json() as any;
                 expect(okBody.ok).toBe(true);
                 expect(typeof okBody.leaseExpiresAt).toBe("number");
+
+                vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+                try {
+                    const continued = await app.inject({
+                        method: "POST",
+                        url: `/v3/automations/runs/${run.id}/heartbeat`,
+                        headers: heartbeatHeaders({
+                            machineId: "machine-1",
+                            body: okRequestBody,
+                            nonce: "heartbeat-after-workflows-disabled",
+                        }),
+                        payload: okRequestBody,
+                    });
+                    expect(continued.statusCode, continued.body).toBe(200);
+                } finally {
+                    vi.unstubAllEnvs();
+                }
 
                 const deniedBody = {
                     machineId: "machine-2",

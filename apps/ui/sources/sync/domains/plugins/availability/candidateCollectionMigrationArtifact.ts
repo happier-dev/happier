@@ -1,7 +1,9 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { resolvePluginCollectionMigrationArtifactOwnerV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import {
+    isPluginUiHermesBytecodeArtifactV1,
     PluginUiArtifactsManifestEntryV2Schema,
     type PluginUiArtifactDigestV1,
     type PluginUiArtifactFileV1,
@@ -9,7 +11,6 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import {
     isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
-    type PluginAccountPluginUiArtifactLinkV1,
     type PluginReleaseFactsV1,
 } from '@happier-dev/protocol/plugins/availability';
 import {
@@ -17,11 +18,6 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@/sync/domains/plugins/registrationProjections';
 
-import {
-    createPluginReactNativeArtifactLeaseCacheSink,
-    getInstalledPluginReactNativeBundleCache,
-    type PluginReactNativeBundleCache,
-} from '@/components/plugins/reactNative/bundleCache';
 import {
     loadPluginReactNativeBundleExport,
     type PluginReactNativeLoaderBackend,
@@ -40,10 +36,6 @@ import {
     type PluginSelectedArtifactIdentity,
     type PluginSelectedArtifactLease,
 } from './artifactLease';
-import {
-    materializePluginReactNativeArtifactLeaseInCache,
-    type PluginReactNativeArtifactLeaseCacheSink,
-} from './reactNativeArtifactLease';
 
 /** Immutable target facts selected before any candidate code is loaded. */
 export type CandidatePluginCollectionMigrationArtifactTarget = Readonly<{
@@ -67,7 +59,7 @@ export type CandidatePluginCollectionMigrationArtifactLoadInput = Readonly<{
     target: CandidatePluginCollectionMigrationArtifactTarget;
     /** Exact signed target graph, never a current Account-hosted graph. */
     artifactGraph: unknown;
-    /** Dedicated target-bundle cache identity; it cannot name the incumbent renderer. */
+    /** The executable identity of the exact target bundle. */
     cacheIdentity: PluginReactNativeBundleCacheIdentity;
     appExact?: PluginArtifactSourceCandidate & Readonly<{ kind: 'appExact' }>;
     /**
@@ -116,8 +108,6 @@ export type CandidatePluginCollectionMigrationArtifactLoadResult =
     }>;
 
 export type CandidatePluginCollectionMigrationArtifactLoaderDependencies = Readonly<{
-    getCache: () => PluginReactNativeBundleCache;
-    createCacheSink: (lifetime: ActiveServerAccountScopeLifetime) => PluginReactNativeArtifactLeaseCacheSink;
     loadBundleExport: typeof loadPluginReactNativeBundleExport;
     createAccountHostedTargetSource: typeof createActivePluginAccountHostedArtifactTargetSourceCandidate;
     loaderBackend?: PluginReactNativeLoaderBackend;
@@ -126,11 +116,6 @@ export type CandidatePluginCollectionMigrationArtifactLoaderDependencies = Reado
 
 function defaultDependencies(): CandidatePluginCollectionMigrationArtifactLoaderDependencies {
     return {
-        getCache: getInstalledPluginReactNativeBundleCache,
-        createCacheSink: (lifetime) => createPluginReactNativeArtifactLeaseCacheSink({
-            cache: getInstalledPluginReactNativeBundleCache(),
-            lifetime,
-        }),
         loadBundleExport: loadPluginReactNativeBundleExport,
         createAccountHostedTargetSource: createActivePluginAccountHostedArtifactTargetSourceCandidate,
     };
@@ -161,39 +146,10 @@ function matchesTargetGraph(input: Readonly<{
         && input.graph.hostUiApiRange === input.target.artifact.hostUiApiRange
         && input.graph.executable.exports.includes('collectionMigrations')
         && input.cacheIdentity.pluginId === input.target.release.pluginId
+        && input.cacheIdentity.artifactId === input.target.artifact.artifactId
         && input.cacheIdentity.contributionId === input.target.artifact.contributionId
         && input.cacheIdentity.artifactDigest === input.target.artifact.digest
         && input.cacheIdentity.platform === input.target.artifact.platform;
-}
-
-function matchesAccountHostedTargetGraph(input: Readonly<{
-    facts: PluginReleaseFactsV1;
-    graph: PluginUiArtifactsManifestEntryV2;
-    link: PluginAccountPluginUiArtifactLinkV1;
-}>): boolean {
-    const { graph, link } = input;
-    const owner = resolvePluginCollectionMigrationArtifactOwnerV1(
-        input.facts.normalizedManifest.contributes.accountCollections,
-    );
-    if (!owner) return false;
-    const slot = input.facts.uiSlots.find((candidate) => (
-        candidate.contributionId === owner.contributionId
-        && candidate.artifactId === graph.artifactId
-        && candidate.tier === graph.tier
-        && candidate.artifactDigest === graph.digest
-        && candidate.hostUiApiRange === graph.hostUiApiRange
-    ));
-    return link.release.pluginId === input.facts.ref.pluginId
-        && link.release.version === input.facts.ref.version
-        && graph.tier === 'reactNative'
-        && graph.artifactId === owner.reference.artifactId
-        && graph.executable.exports.includes(owner.reference.exportName)
-        && graph.artifactId === link.artifactId
-        && graph.tier === link.tier
-        && graph.digest === link.artifactDigest
-        && graph.hostUiApiRange === link.hostUiApiRange
-        && slot !== undefined
-        && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, link);
 }
 
 /**
@@ -219,10 +175,10 @@ export async function resolveCandidatePluginCollectionMigrationArtifactAccountHo
     );
     if (!owner) return Object.freeze({ kind: 'unavailable' as const });
     const reader = input.reader ?? createActivePluginAccountHostedArtifactReader();
-    const candidates: Array<Extract<
+    const candidates = new Map<string, Extract<
         CandidatePluginCollectionMigrationArtifactAccountHostedTargetResult,
         { kind: 'available' }
-    >> = [];
+    >>();
     for (const slot of input.facts.uiSlots) {
         if (
             slot.tier !== 'reactNative'
@@ -242,19 +198,22 @@ export async function resolveCandidatePluginCollectionMigrationArtifactAccountHo
         });
         if (!isCurrent()) return Object.freeze({ kind: 'unavailable' as const });
         if (result.kind !== 'available') continue;
-        const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(result.value.archive.artifactGraph);
+        const { link, archive } = result.value;
+        const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(archive.artifactGraph);
         if (
             !graph.success
             || graph.data.tier !== 'reactNative'
-            || !matchesAccountHostedTargetGraph({
-                facts: input.facts,
-                graph: graph.data,
-                link: result.value.link,
-            })
-        ) {
-            continue;
-        }
-        candidates.push(Object.freeze({
+            || link.release.pluginId !== input.facts.ref.pluginId
+            || link.release.version !== input.facts.ref.version
+            || !isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, link)
+            || graph.data.artifactId !== link.artifactId
+            || graph.data.digest !== link.artifactDigest
+            || graph.data.hostUiApiRange !== link.hostUiApiRange
+            || !graph.data.executable.exports.includes(owner.reference.exportName)
+        ) continue;
+        const graphKey = createCanonicalJsonSigningInput(graph.data);
+        if (candidates.has(graphKey)) continue;
+        candidates.set(graphKey, Object.freeze({
             kind: 'available' as const,
             candidateTarget: Object.freeze({
                 release: input.facts.ref,
@@ -279,8 +238,8 @@ export async function resolveCandidatePluginCollectionMigrationArtifactAccountHo
             }),
         }));
     }
-    return candidates.length === 1
-        ? candidates[0]!
+    return candidates.size === 1
+        ? candidates.values().next().value!
         : Object.freeze({ kind: 'unavailable' as const });
 }
 
@@ -420,9 +379,7 @@ async function materializeExactCandidateSource(input: Readonly<{
             artifact: input.artifact,
             artifactGraph: input.graph,
             source: materialized.source,
-            files: new Map(materialized.files.map(
-                ({ file, bytes }) => [file.relativePath, { file, bytes }] as const,
-            )),
+            files: new Map(materialized.files.map((entry) => [entry.file.relativePath, entry])),
         }),
     });
 }
@@ -497,28 +454,21 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
             });
             if (materializedSource.kind !== 'available') return unavailable(materializedSource.code);
             const candidateLease = materializedSource.candidateLease;
-            const cache = dependencies.getCache();
-            const cached = await materializePluginReactNativeArtifactLeaseInCache({
-                lease: candidateLease.lease,
-                cacheIdentity: input.cacheIdentity,
-                accountScope: input.accountLifetime.scope,
-                cacheSink: dependencies.createCacheSink(input.accountLifetime),
-                isCurrent: () => callCurrent(input),
-            });
-            if (cached.kind !== 'available') {
-                candidateLease.dispose();
-                return unavailable(cached.code === 'artifact_lease_revoked'
-                    ? 'candidate_currentness_changed'
-                    : 'candidate_source_unavailable');
-            }
-            if (!cached.isCurrent()) {
+            const { lease } = candidateLease;
+            const entry = await lease.readFile(lease.artifactGraph.entry);
+            lease.releaseFiles();
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
+            }
+            if (entry.kind !== 'available' || isPluginUiHermesBytecodeArtifactV1(entry.bytes)) {
+                candidateLease.dispose();
+                return unavailable('candidate_source_unavailable');
             }
             let loaded: Awaited<ReturnType<typeof loadPluginReactNativeBundleExport>>;
             try {
                 loaded = await dependencies.loadBundleExport({
-                    cache,
+                    bytes: entry.bytes,
                     identity: input.cacheIdentity,
                     moduleReference: Object.freeze({ exportName: 'collectionMigrations' }),
                     ...(dependencies.loaderBackend ? { backend: dependencies.loaderBackend } : {}),
@@ -528,7 +478,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_unavailable');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -543,7 +493,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_invalid');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -587,7 +537,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_invalid');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -603,7 +553,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                     }),
                     collectionContracts: Object.freeze([...collectionContracts]),
                     collectionMigrations,
-                    isCurrent: cached.isCurrent,
+                    isCurrent: lease.isCurrent,
                     dispose: candidateLease.dispose,
                 }),
             });

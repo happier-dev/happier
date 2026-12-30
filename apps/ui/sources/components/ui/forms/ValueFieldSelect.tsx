@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
+import { useUnistyles, type UnistylesThemes } from 'react-native-unistyles';
 import { HAPPIER_SEGMENTED_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { DropdownMenu, type DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -8,6 +8,47 @@ import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 
 const TRIGGER_STYLE = { justifyContent: 'center' } as const;
 const DISABLED_TRIGGER_STYLE = { justifyContent: 'center', opacity: HAPPIER_SEGMENTED_METRICS.disabledOpacity } as const;
+
+/** The bordered field a value is chosen in: this select's own trigger, also for a field that opens a richer picker. */
+export function renderValueFieldTrigger(theme: UnistylesThemes[keyof UnistylesThemes], field: Readonly<{
+    testID: string;
+    label: string;
+    title: string;
+    /** A quieter half after the chosen value. */
+    detail?: string;
+    leading?: React.ReactNode;
+    open: boolean;
+    onPress: () => void;
+    disabled?: boolean;
+    invalid?: boolean;
+    fieldSpan: 'content' | 'column' | 'row' | 'intrinsic';
+}>) {
+    return (
+        <HappierPressable
+            testID={`${field.testID}.trigger`}
+            onPress={field.onPress}
+            disabled={field.disabled}
+            accessibilityRole="button"
+            accessibilityLabel={`${field.label}: ${field.title}${field.detail ? `, ${field.detail}` : ''}`}
+            expanded={field.open}
+            hasPopup="menu"
+            // A field that cannot change now paints at the disabled step its row's segmented choice uses, so
+            // the row reads as held, not merely unresponsive.
+            style={field.disabled ? DISABLED_TRIGGER_STYLE : TRIGGER_STYLE}
+        >
+            {renderDropdownItemTriggerRightElement({
+                detail: field.title,
+                open: field.open,
+                detailColor: theme.colors.text.secondary,
+                ...(field.detail ? { secondary: field.detail, secondaryColor: theme.colors.text.tertiary } : {}),
+                chevronColor: theme.colors.text.secondary,
+                field: resolveFieldBoxColors(theme, field.invalid ? 'invalid' : 'idle'),
+                leading: field.leading,
+                fieldSpan: field.fieldSpan,
+            })}
+        </HappierPressable>
+    );
+}
 
 export type ValueFieldSelectItem = Readonly<{
     id: string;
@@ -18,7 +59,11 @@ export type ValueFieldSelectItem = Readonly<{
     category?: string;
     /** A line under the choice in the menu (a Session's folder and age). */
     subtitle?: string;
+    /** Further words the menu's search finds the choice by. */
+    searchText?: string;
     disabled?: boolean;
+    /** One of several independent on/off choices: a box that checks, beside `selectedId`'s single choice. */
+    checked?: boolean;
 }>;
 
 /**
@@ -78,8 +123,9 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
         ...(item.icon ? { icon: item.icon } : {}),
         ...(item.category === undefined ? {} : { category: item.category }),
         ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
+        ...(item.searchText === undefined ? {} : { searchText: item.searchText }),
         ...(item.disabled ? { disabled: true } : {}),
-        checked: item.id === props.selectedId,
+        ...(item.checked === undefined ? { checked: item.id === props.selectedId } : { checked: item.checked, multiSelect: true }),
         testID: `${props.testID}:${item.id}`,
     })), [props.items, props.selectedId, props.testID]);
     const selected = props.items.find((item) => item.id === props.selectedId)
@@ -111,31 +157,11 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
             popoverPortalWebTarget="body"
             // Pushed inside a phone sheet, the menu's band names what is being chosen beside its Back.
             popoverAccessibilityLabel={props.label}
-            trigger={({ toggle }) => (
-                <HappierPressable
-                    testID={`${props.testID}.trigger`}
-                    onPress={toggle}
-                    disabled={props.disabled}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${props.label}: ${selectedTitle}${props.selectedDetail ? `, ${props.selectedDetail}` : ''}`}
-                    expanded={open}
-                    hasPopup="menu"
-                    // A field that cannot change now paints at the disabled step its row's segmented choice uses, so
-                    // the row reads as held, not merely unresponsive.
-                    style={props.disabled ? DISABLED_TRIGGER_STYLE : TRIGGER_STYLE}
-                >
-                    {renderDropdownItemTriggerRightElement({
-                        detail: selectedTitle,
-                        open,
-                        detailColor: theme.colors.text.secondary,
-                        ...(props.selectedDetail ? { secondary: props.selectedDetail, secondaryColor: theme.colors.text.tertiary } : {}),
-                        chevronColor: theme.colors.text.secondary,
-                        field: resolveFieldBoxColors(theme, props.invalid ? 'invalid' : 'idle'),
-                        leading: selected?.icon,
-                        fieldSpan: props.fieldSpan ?? (props.fill ? 'row' : props.compact ? 'intrinsic' : 'content'),
-                    })}
-                </HappierPressable>
-            )}
+            trigger={({ toggle }) => renderValueFieldTrigger(theme, {
+                testID: props.testID, label: props.label, title: selectedTitle, detail: props.selectedDetail,
+                leading: selected?.icon, open, onPress: toggle, disabled: props.disabled, invalid: props.invalid,
+                fieldSpan: props.fieldSpan ?? (props.fill ? 'row' : props.compact ? 'intrinsic' : 'content'),
+            })}
         />
     );
 });

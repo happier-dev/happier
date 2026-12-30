@@ -13,15 +13,18 @@ const maybeCaptureSentryMonitorCheckIn = vi.fn(async ({ run }: { run: () => Prom
     await run();
 });
 const readRetentionPolicyFromEnv = vi.fn();
-const resolveEffectiveRetentionEnabled = vi.fn();
-const hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled = vi.fn();
 const runRetentionSweep = vi.fn(async () => ({ deleted: 0, byRule: {}, details: {} }));
 const logRetentionSweepCompleted = vi.fn();
 const logRetentionSweepFailed = vi.fn();
 const acquireRetentionSweepLock = vi.fn();
 
-const { db } = createDbMocks({ simpleCache: ['findMany'] } as const);
-db.simpleCache.findMany.mockResolvedValue([]);
+const { db: delegates } = createDbMocks({ simpleCache: ['findMany', 'findUnique'] } as const);
+delegates.simpleCache.findMany.mockResolvedValue([]);
+delegates.simpleCache.findUnique.mockResolvedValue(null);
+const db = {
+    ...delegates,
+    $queryRaw: vi.fn(async () => []),
+};
 const transaction = createDbTransactionMock(() => ({ ...db, ...inTxPostgresControlStatementMock }));
 installDbModuleMock({ db: transaction.wrapDb(db) });
 
@@ -31,15 +34,6 @@ vi.mock('@/app/monitoring/sentryMonitors', () => ({
 
 vi.mock('@/app/retention/config/readRetentionPolicyFromEnv', () => ({
     readRetentionPolicyFromEnv,
-}));
-
-vi.mock('@/app/retention/config/retentionPolicyState', () => ({
-    resolveEffectiveRetentionEnabled,
-}));
-
-vi.mock('@/app/retention/config/retentionDomains', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/app/retention/config/retentionDomains')>()),
-    hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled,
 }));
 
 vi.mock('./runRetentionSweep', () => ({
@@ -90,10 +84,9 @@ function createPolicy(intervalMs: number) {
 
 describe('startRetentionWorker', () => {
     beforeEach(() => {
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         vi.useFakeTimers();
         vi.clearAllMocks();
-        resolveEffectiveRetentionEnabled.mockReturnValue(true);
-        hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled.mockReturnValue(false);
         acquireRetentionSweepLock.mockResolvedValue({
             release: vi.fn(async () => {}),
         });
@@ -101,6 +94,7 @@ describe('startRetentionWorker', () => {
 
     afterEach(() => {
         vi.useRealTimers();
+        vi.unstubAllEnvs();
     });
 
     it('uses a lock ttl floor that is longer than very short retention intervals', async () => {
@@ -180,8 +174,6 @@ describe('startRetentionWorker', () => {
     it('starts the Automation retention sweep when global retention is disabled', async () => {
         const policy = { ...createPolicy(15_000), enabled: false };
         readRetentionPolicyFromEnv.mockReturnValue(policy);
-        resolveEffectiveRetentionEnabled.mockReturnValue(false);
-        hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled.mockReturnValue(true);
 
         const { startRetentionWorker } = await import('./startRetentionWorker');
         const worker = startRetentionWorker({ readEnv });

@@ -4,19 +4,30 @@ import {
     type TerminalProvisioningV2Response,
 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import tweetnacl from 'tweetnacl';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import type { AccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import {
+    AccountRecipientKeyUnavailableError,
+    requireAccountSealCurrentnessProofV1,
+    requireOwnAccountSealRecipientV1,
+} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { PairingContentRelinkRequiredError, type PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import type { LegacyAuthCredentials } from '@/auth/storage/authCredentials';
 import {
     type AuthCredentials,
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
     isRotatedContentAuthCredentials,
+    readAccountE2eeCustody,
 } from '@/auth/storage/tokenStorage';
-import { decodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { parseToken } from '@/utils/auth/parseToken';
 
 function equalBytesConstantTime(left: Uint8Array, right: Uint8Array): boolean {
     if (left.length !== right.length) return false;
@@ -60,7 +71,7 @@ export async function resolveProvisioningMaterial(
     const key = encryption.getContentPrivateKey();
     const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey);
     if (!currentness.contentKeyFingerprint || fingerprint !== currentness.contentKeyFingerprint) {
-        throw new Error('Account encryption material does not match the current Account content key');
+        throw new AccountEncryptionMaterialUnavailableError('Account encryption material does not match the current Account content key');
     }
     const contentRoot = isLegacyAuthCredentials(credentials)
         ? deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url'))
@@ -98,4 +109,54 @@ export async function resolveTerminalProvisioningMaterial(
     if (await matchesRotatedTerminalProvisioningCurrentness(material, currentness)) return material;
     contentRoot.fill(0);
     throw new PairingContentRelinkRequiredError();
+}
+
+/** Only a recovery-key device can sign the machine's installation binding. */
+export function hasActiveTerminalRecoveryKey(credentials: AuthCredentials): credentials is LegacyAuthCredentials {
+    return isLegacyAuthCredentials(credentials) && readAccountE2eeCustody(credentials) === 'active';
+}
+
+/** The active recovery key must match both keys named by a Restricted installation. */
+export async function requireRestrictedTerminalPairingAccount(params: Readonly<{
+    credentials: AuthCredentials;
+    homeId: string;
+    currentness: AccountEncryptionCurrentnessResponse;
+    contentRoot: Uint8Array;
+}>): Promise<AccountPqCurrentBinding> {
+    const { credentials, homeId, currentness, contentRoot } = params;
+    if (!hasActiveTerminalRecoveryKey(credentials)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
+    await requireOwnAccountSealRecipientV1({ homeId, signedXWingRecipient,
+        own: { accountId: parseToken(credentials.token), xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) } });
+    const recoverySecret = decodeBase64(credentials.secret, 'base64url');
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    try {
+        const signingKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+        if (signingKey !== signedXWingRecipient.binding.mlDsa65Pk) {
+            throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        }
+        return signedXWingRecipient.binding;
+    } finally {
+        signingSeed.fill(0);
+        recoverySecret.fill(0);
+    }
+}
+
+/** Before requesting a rental, prove this device can approve its future Restricted sign-in. */
+export async function requireTerminalRecoveryDeviceForRental(params: Readonly<{
+    credentials: AuthCredentials;
+    homeId: string;
+    readCurrentness: () => Promise<AccountEncryptionCurrentnessResponse>;
+}>): Promise<AccountPqCurrentBinding> {
+    const { credentials, homeId } = params;
+    if (!hasActiveTerminalRecoveryKey(credentials)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const currentness = await params.readCurrentness();
+    const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
+    if (material.type === 'tokenOnly') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    try {
+        return await requireRestrictedTerminalPairingAccount({ credentials, homeId, currentness, contentRoot: material.contentRoot });
+    } finally {
+        material.contentRoot.fill(0);
+        if (material.type === 'dataKey') material.key.fill(0);
+    }
 }

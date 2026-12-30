@@ -6,7 +6,11 @@ import { setImmediate } from 'node:timers/promises';
 import { getHeapSnapshot } from 'node:v8';
 
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
-import { HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD, HAPPIER_MAX_UTF8_BYTES_KEYWORD } from './protocolComposableSchema.js';
+import {
+  HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD,
+  HAPPIER_MAX_UTF8_BYTES_KEYWORD,
+  normalizePluginJsonSchema,
+} from './protocolComposableSchema.js';
 
 describe('Protocol JSON Schema compiler lifetime', () => {
   it.each(['draft-07', 'draft-2020-12'] as const)(
@@ -98,6 +102,36 @@ describe('Protocol JSON Schema compiler lifetime', () => {
       }
     },
   );
+
+  it('lets go of normalized schemas nobody holds any more and keeps reusing a live one', async () => {
+    const inspector = new Session();
+    inspector.connect();
+    const declare = (title: string) => ({ type: 'object', title, properties: { name: { type: 'string' } } });
+    const live = normalizePluginJsonSchema(declare('live'));
+    const retired: WeakRef<object>[] = [];
+    const prepareAndRetire = () => {
+      for (let index = 0; index < 5; index++) {
+        const normalized = normalizePluginJsonSchema(declare(`retired ${index}`));
+        expect(compileProtocolJsonSchema(normalized, 'draft-07')({ name: 'Al' })).toBe(true);
+        retired.push(new WeakRef(normalized));
+      }
+    };
+    const collectGarbage = () => new Promise<void>((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', error => {
+      if (error) reject(error);
+      else resolve();
+    }));
+    try {
+      prepareAndRetire();
+      for (let pass = 0; pass < 2; pass++) {
+        await setImmediate();
+        await collectGarbage();
+      }
+      expect(retired.filter(ref => ref.deref()).length).toBe(0);
+      expect(normalizePluginJsonSchema(declare('live'))).toBe(live);
+    } finally {
+      inspector.disconnect();
+    }
+  });
 
   it.each(['draft-07', 'draft-2020-12'] as const)(
     'reuses a %s schema identity while isolating distinct schemas with equal IDs',

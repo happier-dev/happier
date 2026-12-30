@@ -27,6 +27,7 @@ import { IntegrationsPage } from './pages/IntegrationsPage';
 import { INTEGRATION_COUNT, INTEGRATION_GROUPS } from './r11/engines/integrations';
 import { Home } from './pages/Home';
 import { OpenPage } from './pages/OpenPage';
+import { R11OpenPage } from './pages/R11OpenPage';
 import { PlansPage } from './pages/PlansPage';
 import { R11HomePage } from './pages/R11HomePage';
 import { R11EnterprisePage } from './pages/R11EnterprisePage';
@@ -39,6 +40,7 @@ import { R11CodexRemotePage } from './pages/R11CodexRemotePage';
 import { R11UseCasePage } from './pages/R11UseCasePage';
 import { R11UseCasesIndexPage } from './pages/R11UseCasesIndexPage';
 import { USE_CASES } from './r11/useCases';
+import { featurePreview, SOCIAL_PREVIEWS } from './r11/socialPreviews';
 import { TOOLS, toolFor } from './r11/tools/catalog';
 import { LlmsTxtPage, SchemaGeneratorPage, SeoGeoChecklistPage, SerpPreviewPage, ToolsIndexPage } from './r11/tools/ToolPages';
 import { SecurityPage } from './pages/SecurityPage';
@@ -51,6 +53,7 @@ import { TerminalPage } from './pages/TerminalPage';
 import { UsageLimitsPage } from './pages/UsageLimitsPage';
 import { VsRemoteControlPage } from './pages/VsRemoteControlPage';
 import { WhyPage } from './pages/WhyPage';
+import { CommunityPage } from './pages/CommunityPage';
 import { preloadTagsFor } from './components/Picture';
 import { EditorialFeaturePage } from './r11/components/EditorialFeaturePage';
 import { R11_FEATURE_ROUTES, terminalData, usageData } from './r11/featureRoutes';
@@ -77,6 +80,10 @@ function AgentsIndexRoute() {
 
 function AgentDetailRoute({ agent }: { agent: (typeof AGENTS)[number] }) {
     return useI18n().locale === 'en' ? <R11AgentDetailPage agent={agent} /> : <AgentDetail slug={agent.slug} />;
+}
+
+function OpenRoute() {
+    return useI18n().locale === 'en' ? <R11OpenPage /> : <OpenPage />;
 }
 
 function SecurityRoute() {
@@ -428,8 +435,7 @@ const USAGE_LIMITS: Route = {
     ogTitle: 'A usage limit should not end your session.',
     ogDescription:
         'Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...featurePreview('/features/usage-limits'),
     jsonLd: [
         webPage('/features/usage-limits', 'webpage', 'Usage limits and account pooling in Happier'),
         {
@@ -454,15 +460,14 @@ const TERMINAL: Route = {
     // "Happier keeps your terminal" and the share card's "Keep your terminal. Or
     // never open one." are both legible only to a reader who already knows what
     // Happier is. The agents are the nouns people search for, so the agents are
-    // in the title; tmux is in the description for the same reason.
+    // in the title.
     title: 'Claude Code and Codex in your terminal, and in the app',
     description:
-        'Run Claude Code, Codex or OpenCode in their own TUI and follow the same session from your phone. Attach over tmux, or hand control back to the app.',
+        'Use Claude Code, Codex or OpenCode in the terminal and follow the same session from your phone. See what each agent supports for local attachment.',
     ogTitle: 'Keep your Claude Code, Codex and OpenCode terminals, or work from the app',
     ogDescription:
         'One session, two front ends: the provider’s own TUI in your shell and Happier on your phone. Same session id, same transcript, same queue on both sides of the switch.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...featurePreview('/features/terminal'),
     jsonLd: [
         webPage('/features/terminal', 'webpage', 'Terminal and TUI control in Happier'),
         {
@@ -546,7 +551,7 @@ const SECURITY: Route = {
     path: '/security',
     title: 'End-to-end encryption in Happier — what the relay sees',
     description:
-        'See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.',
+        'End-to-end encrypted sessions, with post-quantum-ready encryption for Session keys. See what is covered, what the relay can read, and what it can’t.',
     ogTitle: 'End-to-end encryption in Happier',
     ogDescription:
         'Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.',
@@ -635,16 +640,31 @@ const DOWNLOAD: Route = {
 const WHY: Route = {
     path: '/why',
     locales: ['en'],
-    title: 'Why Happier — 14 reasons developers switch and stay',
+    title: 'Why Happier: the reasons people switch and stay',
     description:
         `Run ${NAMED_AGENTS.length} coding agents with ${ACTIONS_TOTAL.toLocaleString('en-US')} actions, ${BUNDLED_PLUGIN_COUNT} built-in plugins, end-to-end encryption, and zero vendor lock-in.`,
     ogTitle: 'Why Happier — Same agents, a far better workspace',
     ogDescription:
-        'Fourteen concrete reasons developers run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
+        'From swarms and goals to shared keys and a phone app: why people run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/why', 'webpage', 'Why Happier')],
     render: () => <WhyPage />,
+};
+
+const COMMUNITY: Route = {
+    path: '/community',
+    locales: ['en'],
+    title: 'The Happier community: share what you make with AI agents',
+    description:
+        'First-time builders, engineers, designers and hobbyists share workflows, Bots, designs and prompts. Ask anything, take what helps, and give some back.',
+    ogTitle: 'There’s a seat for you',
+    ogDescription:
+        'Whoever you are and whatever you make: bring it, take what others made, and ask when you’re stuck.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/community', 'webpage', 'The Happier community')],
+    render: () => <CommunityPage />,
 };
 
 const FEATURES_HUB: Route = {
@@ -749,7 +769,7 @@ const OPEN: Route = {
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/open', 'webpage', 'How Happier stays free')],
-    render: () => <OpenPage />,
+    render: () => <OpenRoute />,
 };
 
 const SUPPORTERS: Route = {
@@ -835,8 +855,7 @@ const USE_CASES_INDEX: Route = {
     description: 'Every Happier use case, each following one job from start to finish through the real app.',
     ogTitle: 'What people do with Happier',
     ogDescription: 'Each use case follows one job from start to finish, through the real app and the features it relies on.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...SOCIAL_PREVIEWS['use-cases'],
     jsonLd: [webPage('/use-cases', 'webpage', 'Happier use cases')],
     render: () => <R11UseCasesIndexPage />,
 };
@@ -848,8 +867,7 @@ const USE_CASE_ROUTES: ReadonlyArray<Route> = USE_CASES.map((uc) => ({
     description: uc.metaDescription,
     ogTitle: uc.ogTitle,
     ogDescription: uc.ogDescription,
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...SOCIAL_PREVIEWS['use-cases'],
     jsonLd: [webPage(`/use-cases/${uc.slug}`, 'webpage', uc.title)],
     render: () => <R11UseCasePage useCase={uc} />,
 }));
@@ -976,6 +994,7 @@ const TOOL_ROUTES: ReadonlyArray<Route> = [
 export const ROUTES: ReadonlyArray<Route> = [
     HOME,
     WHY,
+    COMMUNITY,
     FEATURES_HUB,
     INTEGRATIONS,
     PLANS,
@@ -1137,7 +1156,7 @@ export function headTagsFor(route: Route, locale: Locale = DEFAULT_LOCALE): stri
         `<meta property="og:title" content="${escapeAttr(meta.ogTitle)}" />`,
         `<meta property="og:description" content="${escapeAttr(meta.ogDescription)}" />`,
         `<meta property="og:image" content="${escapeAttr(ogImage)}" />`,
-        `<meta property="og:image:type" content="image/png" />`,
+        `<meta property="og:image:type" content="${ogImage.endsWith('.jpg') ? 'image/jpeg' : 'image/png'}" />`,
         `<meta property="og:image:width" content="1200" />`,
         `<meta property="og:image:height" content="630" />`,
         `<meta property="og:image:alt" content="${escapeAttr(meta.ogImageAlt)}" />`,

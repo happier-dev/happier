@@ -4,6 +4,7 @@ import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/
 
 import type { ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import { readManagedHomeCreationProgress, selectManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import {
   isManagedCreationInterrupted,
@@ -88,8 +89,9 @@ export function presentNewSessionManagedRun(
   const made = draft.retainedMachine?.machine;
   const deleting = made?.desired === 'delete';
   // A Home refusal remains the result of Send while the Home removes the computer.
-  const refusedByHome = deleting && readManagedHomeCreationProgress(made)?.kind === 'failed';
-  if (deleting && !refusedByHome && (progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed)) return null;
+  // So does this app's own refusal of the computer the Home returned.
+  const refused = deleting && readManagedHomeCreationProgress(made)?.kind === 'failed' || progress.kind === 'failed' && progress.removed === true;
+  if (deleting && !refused && (progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed)) return null;
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
@@ -106,12 +108,13 @@ export function presentNewSessionManagedRun(
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
-    onCancel: refusedByHome ? undefined : draft.cancel,
+    onCancel: refused ? undefined : draft.cancel,
     // Nothing runs anymore, so what the button does is delete the computer that is left.
     ...((made ? made.allocation === 'bound' || made.allocation === 'may-exist' : progress.kind === 'failed' && progress.managedId)
       ? { cancelLabel: t('common.delete') } : {}),
   };
   if (progress.kind === 'idle') {
+    if (draft.preparingPreset) return { kind: 'line', label: t('common.loading'), startedAtMs: null, busy: false, onCancel: draft.cancel };
     // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
     const retained = draft.retainedMachine;
     if (!retained || !isManagedCreationInterrupted(retained.machine))
@@ -196,20 +199,25 @@ export function presentNewSessionManagedRun(
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
       : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
-    const cause = left ? [...new Set([...(stoppedByPerson ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
+    const needsAnotherMachine = progress.kind === 'failed' && (progress.code === 'insufficient_credits'
+      || progress.code === 'request_conflict' && selection.selection.kind === 'preset' && !progress.managedId && !made);
+    const addressMissing = run.failureCode === 'home_sign_in_address_missing';
+    const primaryCause = addressMissing ? t('managedMachines.creation.homeSignInAddressMissing') : run.failure.cause;
+    const cause = left ? [...new Set([...(stoppedByPerson || !primaryCause ? [] : [primaryCause]), left])].join(' ') : primaryCause;
     return {
       kind: 'run',
       title: run.title,
       mark,
       steps: run.steps,
       activeStepStartedAtMs: null,
-      failure: { cause, ...(details ? { details } : {}) },
+      failure: { cause, ...(details ? { details } : {}),
+        ...(addressMissing ? { recovery: <HomeSignInAddressSetup scope={draft.targetScope} /> } : {}),
+      },
       ...note,
       busy: false,
       // What failed is the Delete, so that is what Retry repeats.
       ...(removalFailed ? { onRetry: draft.cancel, onChooseAnother: draft.changeMachine } : {
-        // New hours come next month, so another try can't start it: another machine can.
-        ...(progress.kind === 'failed' && progress.code === 'insufficient_credits' ? {} : retryOf(retry)),
+        ...(needsAnotherMachine ? {} : retryOf(retry)),
         ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
         ...forward,
       }),

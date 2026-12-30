@@ -9,6 +9,16 @@ export type AgentSignInNativeLaunchReview = Readonly<{
   confirmationRequired: boolean;
 }>;
 
+type SignInStartOperations = Readonly<{
+  prepare(request: AgentSignInPrepareRequest): Promise<unknown>;
+  beginConnect(command: ConnectedAccountDaemonCommand): Promise<ConnectedAccountAttemptResponse>;
+  ensureTerminal(request: DaemonTerminalEnsureRequest): Promise<DaemonTerminalEnsureResponse>;
+  closeTerminal(terminalId: string): Promise<DaemonTerminalCloseResponse>;
+  /** Host-local review of this exact prepared launch; false stops before any native launch. */
+  reviewNativeSignInLaunch?(review: AgentSignInNativeLaunchReview): Promise<boolean>;
+  signal?: AbortSignal;
+}>;
+
 /**
  * One sequence; the existing terminal and Connected Account owners retain execution. A host with its person
  * present (the app's own press) supplies `reviewNativeSignInLaunch`; every other surface reaches this only after
@@ -16,15 +26,21 @@ export type AgentSignInNativeLaunchReview = Readonly<{
  */
 export async function startMachineAgentSignIn(
   input: AgentSignInPrepareRequest & { machineId: string },
-  operations: Readonly<{
-    prepare(request: AgentSignInPrepareRequest): Promise<unknown>;
-    beginConnect(command: ConnectedAccountDaemonCommand): Promise<ConnectedAccountAttemptResponse>;
-    ensureTerminal(request: DaemonTerminalEnsureRequest): Promise<DaemonTerminalEnsureResponse>;
-    closeTerminal(terminalId: string): Promise<DaemonTerminalCloseResponse>;
-    /** Host-local review of this exact prepared launch; false stops before any native launch. */
-    reviewNativeSignInLaunch?(review: AgentSignInNativeLaunchReview): Promise<boolean>;
-    signal?: AbortSignal;
-  }>,
+  operations: SignInStartOperations,
+): Promise<MachinesAgentsSignInStartOutput> {
+  return await runMachineAgentSignIn(input, operations);
+}
+
+type SignInTerminalOperations = Readonly<{
+  listTerminals(): Promise<DaemonTerminalListResponseV1 | null>;
+  closeTerminal(terminalId: string): Promise<DaemonTerminalCloseResponse>;
+  signal?: AbortSignal;
+}>;
+
+async function runMachineAgentSignIn(
+  input: AgentSignInPrepareRequest & { machineId: string },
+  operations: SignInStartOperations,
+  replacement?: Pick<MachinesAgentsSignInRestartInput, 'terminalId'> & Pick<SignInTerminalOperations, 'listTerminals'>,
 ): Promise<MachinesAgentsSignInStartOutput> {
   const { machineId, ...request } = input;
   const cancelled = { ok: false as const, errorCode: 'sign_in_cancelled', error: 'Sign-in cancelled' };
@@ -42,53 +58,63 @@ export async function startMachineAgentSignIn(
     if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
   }
   const terminalKey = machineAgentSignInTerminalKey(machineId, request.agentId, request.definitionId);
+  if (replacement) {
+    const current = await verifySignInTerminal(terminalKey, replacement.terminalId, replacement.listTerminals, operations.signal);
+    if (!current.ok) return current;
+  }
   // Acquisition must retain its response even after cancellation: only that
   // response identifies the process that needs closing. The daemon owns reuse
   // and initial dimensions; visual attachment is not launch admission.
   let ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
-  // One terminal serves every way into this agent's sign-in, so the daemon hands back whichever is still open. A launch
-  // asked for by name has to be the one that runs: the person's other, unfinished sign-in gives way to it.
-  if (ensured.ok && ensured.reused && request.launchId && !operations.signal?.aborted) {
+  // One live PTY owns this key. Resolve the requested launch through Ensure before releasing it.
+  // A named Start joins a matching PTY. Restart replaces the exact acquired PTY even when its launch matches.
+  if (ensured.ok && ensured.reused && !operations.signal?.aborted
+    && (replacement || request.launchId && ensured.agentLoginLaunchMatched !== true)) {
+    if (replacement && ensured.terminalId !== replacement.terminalId) return signInTerminalChanged;
     const closed = await operations.closeTerminal(ensured.terminalId);
     if (!closed.ok) return closed;
     ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
   }
   if (!ensured.ok) return ensured;
   if (operations.signal?.aborted) {
+    // A joined sign-in belongs to the device that started it.
+    if (ensured.reused) return cancelled;
     const closed = await operations.closeTerminal(ensured.terminalId);
     return closed.ok ? cancelled : closed;
   }
   return { terminalKey, terminalId: ensured.terminalId };
 }
 
+const signInTerminalChanged = {
+  ok: false as const, errorCode: 'sign_in_terminal_changed', error: 'The acquired sign-in terminal is no longer current.',
+};
+
+async function verifySignInTerminal(
+  key: string, terminalId: string, listTerminals: SignInTerminalOperations['listTerminals'], signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const listed = await listTerminals();
+  signal?.throwIfAborted();
+  if (!listed) return { ok: false as const, errorCode: 'sign_in_unavailable', error: 'Terminal listing is unavailable.' };
+  if (!listed.ok) return listed;
+  return listed.terminals.some((terminal) => terminal.terminalId === terminalId && terminal.terminalKey === key)
+    ? { ok: true as const }
+    : signInTerminalChanged;
+}
+
 /** Close only the process acquired by this sign-in, never a newer terminal with the same key. */
 export async function cancelMachineAgentSignIn(
   input: MachinesAgentsSignInCancelInput,
-  operations: Readonly<{
-    listTerminals(): Promise<DaemonTerminalListResponseV1 | null>;
-    closeTerminal(terminalId: string): Promise<DaemonTerminalCloseResponse>;
-    signal?: AbortSignal;
-  }>,
+  operations: SignInTerminalOperations,
 ): Promise<MachinesAgentsSignInCancelOutput> {
-  operations.signal?.throwIfAborted();
-  const listed = await operations.listTerminals();
-  operations.signal?.throwIfAborted();
-  if (!listed) return { ok: false, errorCode: 'sign_in_unavailable', error: 'Terminal listing is unavailable.' };
-  if (!listed.ok) return listed;
   const key = machineAgentSignInTerminalKey(input.machineId, input.agentId, input.definitionId);
-  if (!listed.terminals.some((terminal) => terminal.terminalId === input.terminalId && terminal.terminalKey === key)) {
-    return { ok: false, errorCode: 'sign_in_terminal_changed', error: 'The acquired sign-in terminal is no longer current.' };
-  }
-  return await operations.closeTerminal(input.terminalId);
+  const current = await verifySignInTerminal(key, input.terminalId, operations.listTerminals, operations.signal);
+  return current.ok ? await operations.closeTerminal(input.terminalId) : current;
 }
 
 export async function restartMachineAgentSignIn(
-  input: MachinesAgentsSignInRestartInput,
-  operations: Parameters<typeof startMachineAgentSignIn>[1] & Parameters<typeof cancelMachineAgentSignIn>[1],
+  { terminalId, ...input }: MachinesAgentsSignInRestartInput,
+  operations: SignInStartOperations & SignInTerminalOperations,
 ): Promise<MachinesAgentsSignInStartOutput> {
-  const closed = await cancelMachineAgentSignIn(input, operations);
-  if (!closed.ok) return closed;
-  return await startMachineAgentSignIn({ machineId: input.machineId, agentId: input.agentId, method: 'native',
-    ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }),
-    ...(input.launchId ? { launchId: input.launchId } : {}) }, operations);
+  return await runMachineAgentSignIn({ ...input, method: 'native' }, operations, { terminalId, listTerminals: operations.listTerminals });
 }

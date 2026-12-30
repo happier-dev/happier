@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { access, readFile } from 'node:fs/promises';
@@ -8,9 +7,8 @@ import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { fakeChromeCommandLine } from '../../testkit/core/fake_chrome_command_line.mjs';
-import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
-import { killProcessTree, spawnProc } from '../proc/proc.mjs';
-import { runQaBrowserSession } from './qa_browser.mjs';
+import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
+import { runQaBrowserSession } from './qa_browser_session.mjs';
 
 // Chromium's CDP reply is an external boundary. The authored remote command,
 // custody pipe, worker launch, profile and cleanup execute in real processes.
@@ -55,8 +53,9 @@ else if(!session.startsWith('hstack-discovery-'))fs.writeFileSync(${JSON.stringi
         url: 'http://127.0.0.1:3000/', env: { ...process.env, TMPDIR: root }, onReady: resolveReady,
       }, {
         signalSource: signals,
-        capture: async (command, args) => captureDevTargetSyncFixture(command, args)
-          ?? { ok: true, exitCode: 0, out: '', err: '' },
+        // What the session sends for the browser arrives for real; other SSH questions just succeed.
+        capture: async (_command, args, options) => options.input ? await runCaptureResult('/bin/bash', ['-c', args.at(-1)], options)
+          : { ok: true, exitCode: 0, out: '', err: '' },
         spawnProcess: (label, _command, args, env, options) => {
           if (label.startsWith('browser-forward:')) {
             // Replace only SSH: a separate live process ends cleanly on demand.

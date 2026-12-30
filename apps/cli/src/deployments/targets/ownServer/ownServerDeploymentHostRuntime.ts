@@ -57,7 +57,6 @@ import { resolvePrivateServiceLocalContainerAddress } from './privateServiceLoca
 import type { ServiceExportMachineForward } from '@/daemon/peer/iroh/serviceExportMachineForward';
 import { privateServiceForwardAcquisitionError, projectDeploymentFailure } from '../../deploymentFailure';
 import { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost, prepareOwnServerBackupRepositoryOperandsForHost } from './backupDestination';
-import { materializeCaddyInitialConfigV1 } from './caddyRouteMaterialization';
 import { enrollOwnServerAppServices } from './appEnrollment';
 import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 export { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost } from './backupDestination';
@@ -71,7 +70,7 @@ export type OwnServerSecretLaunchAdmissionRequest = Readonly<{
     installationId: string;
     environmentId: string;
     /** The opened Environment these secrets will be used with, or null when none of them is opened. */
-    environment: Parameters<typeof requireSecretsSavedForEnvironment>[0]['environment'] | null;
+    environment: (Parameters<typeof requireSecretsSavedForEnvironment>[0]['environment'] & Readonly<{ plainContent?: true }>) | null;
     materialization: OwnServerDeploymentMaterialization
         | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'copySourceRead' }>;
     /** Restoration consumes the current receipt's original accepted generation. */
@@ -82,6 +81,7 @@ export type OwnServerSecretLaunchAdmissionRequest = Readonly<{
 }>;
 export type OwnServerSecretLaunchAdmission = Readonly<{
     grants: LaunchInput['grants'];
+    requiredGrantAnchor?: LaunchInput['requiredGrantAnchor'];
     assertCurrent(): Promise<void>;
     release?(): void | Promise<void>;
 }>;
@@ -143,7 +143,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             const { content } = snapshot;
             if (content) requireDeploymentSavedForEnvironment(environment.content.secretAnchor, content);
             const hostSignal = host.signal ?? new AbortController().signal;
-            const signal = request.context.signal ? AbortSignal.any([hostSignal, request.context.signal]) : hostSignal;
+            const requestSignal = request.context.signal;
+            const signal = requestSignal ? AbortSignal.any([hostSignal, requestSignal]) : hostSignal;
+            const readSignal = () => {
+                const current = request.context.signal;
+                return current && current !== requestSignal ? AbortSignal.any([hostSignal, current]) : signal;
+            };
             signal.throwIfAborted();
             if (request.input.serverId !== host.serverId || request.input.environmentId !== environment.environment.id) return refuse('target_mismatch');
             const identity = readInstallationIdentityIfExistsSync();
@@ -161,6 +166,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     && member.installationId === identity.installationId))) return refuse('target_mismatch');
 
             const assertAuthority = async () => {
+                const signal = readSignal();
                 signal.throwIfAborted();
                 const authorization = request.context.externalActionExecutionAuthorization;
                 if (authorization && !authorization.requesterAccountProjection) return refuseDeploymentAuthorization('requester_account_projection_missing');
@@ -285,7 +291,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     registryConfigDirectory = await mkdtemp(join(registryRoot, 'native-'));
                 }
                 const { exec, nativeIo, settleNative } = createOwnServerNativeRuntime({ cwd: backupRepositoryDirectory ?? releasePath,
-                    ...(buildExecutionDirectory ? { buildExecutionDirectory } : {}), signal, nativeIoSignal: hostSignal,
+                    ...(buildExecutionDirectory ? { buildExecutionDirectory } : {}),
+                    get signal() { return readSignal(); }, nativeIoSignal: hostSignal,
                     isCurrent: () => !released });
                 const retainedLease = lease;
                 let referenceContainerNetwork: Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['prepareReferenceContainerNetwork']>>[0] | undefined;
@@ -312,7 +319,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     const existing = retained.bridge;
                     retained.bridge ??= acquirePrivateServiceContainerBridge({ ...network,
                         networkId: network.networkId, forward, route: { key: retained.routeKey },
-                        preserveHttpOrigin: retained.preserveHttpOrigin, signal: hostSignal });
+                        preserveHttpOrigin: retained.preserveHttpOrigin, isRetained: referenceForwards.isRetained, signal: hostSignal });
                     try {
                         const bridge = await retained.bridge;
                         if (!existing || !ensureTelemetryRunning || forward !== telemetryForward) return bridge;
@@ -382,6 +389,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     installationId: identity.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url') };
                 const secrets: OwnServerDeploymentRuntimeAcquisition['secrets'] = {
                     installationXWingSeed: privateSeed, grants: admission.grants,
+                    requiredGrantAnchor: admission.requiredGrantAnchor,
                     registryConfigBaseDir: registryConfigDirectory,
                     async resolveNonSecret(source) {
                         // These primitives belong to the already admitted acquisition.
@@ -397,7 +405,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                         return refuse('collector_unreachable', { reason: 'collector_route_unavailable' });
                                     const route = await (collectorDomain ??= snapshot.readTelemetryCollectorDomain({ environmentId: environment.environment.id,
                                         targetLinkId: request.input.targetLinkId ?? environment.environment.runtimeTargetLinkId!,
-                                        collectorMachineId, deployment: snapshot.deployment,
+                                        collectorMachineId, deployment: snapshot.deployment, environmentOwner: environment.environment.owner,
                                         context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
                                         ? refuse(route.reason,
@@ -745,18 +753,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 }
                 return [...choices, ...managedChoices];
             } finally {
-                try { await native?.settleNative(); }
-                finally {
-                    released = true;
-                    try { await project?.dispose(); }
-                    finally {
-                        try { await source?.abort(); }
-                        finally {
-                            try { await capturedSource?.folderExport?.dispose(); }
-                            finally { await rm(root, { recursive: true, force: true }); }
-                        }
-                    }
-                }
+                const phase = 'deployment.own_server.runtime.cleanup';
+                await settleDeploymentCleanup('native_processes', () => native?.settleNative(), phase);
+                released = true;
+                await settleDeploymentCleanup('compose_project', () => project?.dispose(), phase);
+                await settleDeploymentCleanup('deployment_source', () => source?.abort(), phase);
+                await settleDeploymentCleanup('folder_export', () => capturedSource?.folderExport?.dispose(), phase);
+                await settleDeploymentCleanup('backup_review_directory', () => rm(root, { recursive: true, force: true }), phase);
             }
         },
         prepareDomainCaddy(request) {
@@ -779,12 +782,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             // public listeners/publications already serving sibling Domains.
             const servesPublicly = !request.environment.ingress || request.environment.ingress.kind === 'edgeCaddy'
                 && request.environment.ingress.edgeMachineId === host.machineId;
-            const publicIngress = servesPublicly
+            const startsPublic = servesPublicly || !!request.stoppedPublicBindings?.length;
+            const publicIngress = startsPublic
                 || request.retainedCaddy?.servers.some(server => server.tls && server.endpoints.length > 0) === true;
-            if (publicIngress) exposures.push(...nativeCaddyProfile.publicPortRequirements.map(requirement => ({
+            if (publicIngress) exposures.push(...(request.stoppedPublicBindings ?? nativeCaddyProfile.publicPortRequirements.map(requirement => ({
                 requirementId: requirement.id, exposure: requirement.exposure, protocol: requirement.protocol,
                 containerPort: requirement.containerPort, hostPort: requirement.hostPort, hostAddress: request.publicAddress,
-            })));
+            }))));
             let candidates = request.privateNetworks.filter(network => network.state === 'ready'
                 && network.interfaceName && network.networkIdentity && (!networks.length || network.networkIdentity === networks[0]));
             // Only another Machine's Caddy and telemetry need a private network here. Otherwise keep the one already served.
@@ -806,20 +810,15 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             const bindings = createNativeCaddyBindings({ originPort: nativeCaddyProfile.portRequirement.containerPort,
                 exposures, privateNetworks: request.privateNetworks });
             if (bindings.status !== 'ready') return bindings;
-            const privateSeedInput = { adminSocket: '/run/happier-caddy/admin.sock',
-                originListen: [`:${nativeCaddyProfile.portRequirement.containerPort}`] as const };
-            const publicSeedInput = { ...privateSeedInput,
-                publicListen: [`:${nativeCaddyProfile.publicPortRequirements[1].containerPort}`] as const,
-                publicHttpListen: [`:${nativeCaddyProfile.publicPortRequirements[0].containerPort}`] as const };
             const input = createNativeCaddySetupInput({ daemonGroup: request.daemonGroup, daemonGroupId: request.daemonGroupId,
                 rootlessDaemonUsername: request.rootlessDaemonUsername,
-                routedNetworks, initialConfig: JSON.stringify(materializeCaddyInitialConfigV1(publicIngress ? publicSeedInput : privateSeedInput)),
+                routedNetworks, initialConfig: nativeCaddyProfile.initialConfig(publicIngress ? 'public' : 'private'),
                 bindings: { privateBinding: bindings.privateBinding, publicBindings: bindings.publicBindings } });
             // Both owned startup seeds are exact known predecessors of each
-            // other. The native file owner still rejects every other digest.
+            // other. The native file owner also accepts the exact old Software seed.
             // Live routes/certificates remain in Caddy's separate autosave state.
             const steps = createCaddyContainerSetupSteps(input, {
-                previousInitialConfig: JSON.stringify(materializeCaddyInitialConfigV1(publicIngress ? privateSeedInput : publicSeedInput)),
+                previousInitialConfig: nativeCaddyProfile.initialConfig(publicIngress ? 'private' : 'public'),
             });
             return { status: 'ready', input, steps,
                 async ensure({ setup, context, actionId, installationId, dockerEngineId, run, signal }) {
@@ -854,7 +853,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 // This address names the ports it is about to serve; what others serve is observed.
                                 if (input.privateBinding || input.publicBindings?.length) await setup.settleCaddyFirewall!({ machineId: host.machineId, installationId,
                                     operationId, basis, caddy: { privateBinding: input.privateBinding,
-                                        ...(servesPublicly ? { publicBindings: input.publicBindings } : {}) },
+                                        ...(startsPublic ? { publicBindings: input.publicBindings } : {}) },
                                     caddyObservation: { privateNetworks: [...request.privateNetworks] },
                                     runNative: run, native, elevation, signal });
                             } }));
@@ -867,7 +866,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         acquire,
         acquireRetention: acquireNative,
         acquireTeardown: acquireNative,
-        acquireTeardownReview: acquireNative,
+        acquireNativeRead: acquireNative,
         acquireCandidate(request, environment) {
             return acquire({ actionId: 'deployments.deploy', context: request.context, executionRole: 'build',
                 input: { serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId },

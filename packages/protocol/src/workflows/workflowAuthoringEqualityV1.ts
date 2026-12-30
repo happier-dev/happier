@@ -1,7 +1,7 @@
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { PluginJsonSchemaV2 } from '../plugins/contributions/jsonSchema.js';
 import { walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from './workflowV1.js';
 
 function sameOwnKeyOrder(
   left: Readonly<Record<string, unknown>> | undefined,
@@ -58,14 +58,18 @@ export function sameWorkflowResultFieldOrderV1(left: readonly WorkflowBlock[], r
   return before.every((block, index) => {
     const counterpart = after[index]!;
     if (block === counterpart) return true;
-    return !('result' in block) || block.result?.kind !== 'json'
-      || ('result' in counterpart && counterpart.result?.kind === 'json'
-        && schemaPropertyOrdersEqual(block.result.schema, counterpart.result.schema));
+    const result = block.kind === 'code' ? block.output : 'result' in block ? block.result : undefined;
+    if (result?.kind !== 'json') return true;
+    const counterpartResult = counterpart.kind === 'code' ? counterpart.output
+      : 'result' in counterpart ? counterpart.result : undefined;
+    return counterpartResult?.kind === 'json' && schemaPropertyOrdersEqual(result.schema, counterpartResult.schema);
   });
 }
 
-/** Saved authoring content includes visible result-field order; execution and Plan identity remain semantic. */
+/** Compare saved authoring content across JSON round trips while preserving visible result-field order. */
 export function sameWorkflowDefinitionAuthoringContentV1(left: WorkflowDefinitionV1, right: WorkflowDefinitionV1): boolean {
   if (left === right) return true;
-  return sameStrictJsonValue(left, right) && sameWorkflowResultFieldOrderV1(left.blocks, right.blocks);
+  return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true }) && sameWorkflowResultFieldOrderV1(
+    workflowDefinitionInvocationBlocksV1(left), workflowDefinitionInvocationBlocksV1(right),
+  );
 }

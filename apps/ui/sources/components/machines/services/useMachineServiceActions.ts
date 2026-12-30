@@ -1,4 +1,3 @@
-import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { MachineServiceWatchMutationResultV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -6,13 +5,12 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { showMachineTerminalSheet } from '@/components/machines/terminal/MachineTerminalSheet';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useServiceCheckPlacement } from './useServiceCheckPlacement';
 
 /** A project-level watch's own Compose members, only when there is a choice to make; one member needs no selector. */
 const NO_MEMBERS: readonly string[] = Object.freeze([]);
@@ -34,9 +32,11 @@ type UnwatchOutcome = Readonly<{ kind: 'unwatched' }>
 export function useMachineServiceActions(input: Readonly<{
   serverId: string; machineId: string; machineName: string; service: MachineServiceRowV1; offline: boolean; active: boolean;
 }>) {
-  const manage = useServerScopedMachine(input.serverId, input.machineId, canManageMachine);
   const execution = useMountedActionExecution(input.serverId);
   const { service } = input;
+  const offersCheck = input.active && !input.offline && execution.ready
+    && (Boolean(service.watchId) || service.authority === 'infrastructure');
+  const { canManage, place } = useServiceCheckPlacement(input.serverId, input.machineId, offersCheck);
   const key = JSON.stringify([input.serverId, input.machineId, service.serviceId, service.generation,
     service.watchId, service.watchRevision]);
   const currentKey = React.useRef(key);
@@ -46,7 +46,7 @@ export function useMachineServiceActions(input: Readonly<{
     key: string; binding: typeof execution.binding; pending: boolean; outcome: UnwatchOutcome | null;
   }> | null>(null);
   const current = record?.key === key && record.binding === execution.binding ? record : null;
-  const enabled = manage && !input.offline && execution.ready;
+  const enabled = canManage && !input.offline && execution.ready;
   const generation = service.generation;
   const command = enabled && service.capabilities.exec === true && generation !== null;
   const composeServices = service.native?.composeServices;
@@ -58,7 +58,9 @@ export function useMachineServiceActions(input: Readonly<{
   }) : null;
   const watchId = service.watchId;
   const watchRevision = service.watchRevision;
-  const canAddCheck = input.active && enabled && (Boolean(watchId) || service.authority === 'infrastructure');
+  const placement = offersCheck ? place(service.baseUrl) : null;
+  const addCheckRefusal = placement?.kind === 'refused' ? placement.reason : null;
+  const canAddCheck = placement?.kind === 'open';
   const healthProjection = useDaemonMergedProjectionInputs({
     serverId: input.serverId, machineId: input.machineId, enabled: canAddCheck,
     accountLifetime: execution.binding, sections: HEALTH_SETUP_SECTIONS,
@@ -100,13 +102,11 @@ export function useMachineServiceActions(input: Readonly<{
   const addCheck = canAddCheck && healthProjection.phase !== 'idle' && healthProjection.phase !== 'loading' && execution.binding ? async () => {
     const binding = execution.binding;
     if (!binding?.isCurrent()) return;
-    const baseUrl = service.baseUrl;
-    const loopback = baseUrl && URL.canParse(baseUrl) && isLoopbackHostname(new URL(baseUrl).hostname);
     const outcome = await execution.executeForPresentation(ACTION_INVOKE_ACTION_ID_V1, {
       action: HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1,
       input: {
         subject: { kind: 'machineService', machineId: input.machineId, serviceId: service.serviceId },
-        ...(loopback ? { monitoringMachineId: input.machineId } : {}),
+        ...(placement.monitoringMachineId ? { monitoringMachineId: placement.monitoringMachineId } : {}),
         newSourceSetup: true,
       },
     }, { externalActionTarget: { kind: 'machine', machineId: input.machineId } });
@@ -119,5 +119,5 @@ export function useMachineServiceActions(input: Readonly<{
       });
     }
   } : null;
-  return { command, members, shell, unwatch, addCheck, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
+  return { command, members, shell, unwatch, addCheck, addCheckRefusal, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
 }

@@ -5,7 +5,10 @@ import { isSessionRuntimeRunning, projectUiSessionRuntimeAwareness } from '@/syn
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
+import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { presentMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -14,22 +17,31 @@ import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resol
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { storage } from '@/sync/domains/state/storage';
+import { waitForPendingComposerSelection } from '@/sync/domains/permissions/permissionModeApply';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { canUseDirectPendingDeliveryActions, type PendingMessagesPresentation } from './pendingMessageVisualState';
+import { readReplacedMachinePendingActivation } from './resolvePendingActivationBanner';
 
 export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 'localId'>): string {
     return typeof message.localId === 'string' && message.localId.length > 0 ? message.localId : message.id;
 }
 
-export function getPendingMessageSendPresentation(session: Session | null) {
-    const canSteerNow = canSteerUserMessageNow({ session });
-    const { backgroundActive, working } = derivePendingMessagesRuntimePresentation(session);
+export function getPendingMessageSendPresentation(session: Session | null, runTurn?: Readonly<{ inFlight: boolean | undefined }>) {
     // The button is the whole warning, so it names an ended turn whether or not the Agent could take the message mid-turn.
-    const endsRunningTurn = canSteerNow || (working && session !== null && isSessionRuntimeRunning(session));
+    let endsRunningTurn: boolean;
+    let backgroundActive = false;
+    if (runTurn) {
+        endsRunningTurn = runTurn.inFlight === true;
+    } else {
+        const runtime = derivePendingMessagesRuntimePresentation(session);
+        backgroundActive = runtime.backgroundActive;
+        endsRunningTurn = canSteerUserMessageNow({ session }) || (runtime.working && session !== null && isSessionRuntimeRunning(session));
+    }
     return {
+        endsRunningTurn,
         sendNowActionLabel: endsRunningTurn ? t('session.pendingMessages.actions.sendNowInterrupt')
             : backgroundActive ? t('session.pendingMessages.actions.sendToAgentNow') : t('session.pendingMessages.actions.sendNow'),
     };
@@ -79,15 +91,41 @@ export async function sendPendingMessageWithIntent(opts: {
     const { message } = opts;
     if (opts.isCurrent?.() === false) return;
     if (!canUseDirectPendingDeliveryActions(message, undefined, opts.session)) return;
+    const pendingModeWrite = waitForPendingComposerSelection(opts.sessionId, opts.serverId ?? opts.session?.serverId);
+    if (pendingModeWrite && (!(await pendingModeWrite) || opts.isCurrent?.() === false)) return;
+    const interrupts = opts.deliveryIntent === 'interrupt_and_send' && getPendingMessageSendPresentation(opts.session).endsRunningTurn;
+    const context = { surface: 'ui', authority: 'present_user', defaultSessionId: opts.sessionId,
+        serverId: opts.serverId, expectedAccountId: opts.expectedAccountId } as const;
     try {
+        const localId = getPendingMaterializingKey(message);
+        const homeId = opts.serverId ?? opts.session?.serverId;
+        if (opts.deliveryIntent === 'interrupt_and_send' && homeId && !isEmbedWindowContext()
+            && message.pendingDeliveryStatus === 'server_queued' && !message.recipient
+            && readReplacedMachinePendingActivation(opts.session)?.requestId === localId) {
+            await emitSessionResumeRequest(opts.sessionId, homeId, undefined, { heldOriginalLocalId: localId });
+            return;
+        }
         const result = await opts.executor.execute('session.pending.sendNow', {
-            sessionId: opts.sessionId, localId: getPendingMaterializingKey(message), serverId: opts.serverId,
+            sessionId: opts.sessionId, localId, serverId: opts.serverId,
             ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
             deliveryIntent: opts.deliveryIntent,
-        }, { surface: 'ui', authority: 'present_user', defaultSessionId: opts.sessionId,
-            serverId: opts.serverId, expectedAccountId: opts.expectedAccountId });
-        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) presentSendNowFailure(opts.session, opts.serverId, result);
+        }, context);
+        if (opts.isCurrent?.() === false || result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)) return;
+        if (isEmbedWindowContext() || readRecord(result.details).pendingDeliveryAlreadyUnderway !== true) {
+            presentSendNowFailure(opts.session, opts.serverId, result);
+            return;
+        }
+        if (!interrupts) return;
+        const stop = await Modal.confirm(
+            t('session.pendingMessages.deliveryAlreadyUnderway.title'),
+            t('session.pendingMessages.deliveryAlreadyUnderway.body'),
+            { cancelText: t('common.ok'), confirmText: t('common.stop'), destructive: true },
+        );
+        if (stop && opts.isCurrent?.() !== false) {
+            requireActionSuccess(await opts.executor.execute('session.turn.cancel', { sessionId: opts.sessionId }, context));
+        }
     } catch (error) {
+        if (opts.isCurrent?.() === false) return;
         Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.pendingMessages.errors.sendFailed'));
     }
 }

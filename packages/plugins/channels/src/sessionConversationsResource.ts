@@ -12,7 +12,6 @@ import {
 import {
   isChannelStateJsonRecord,
   readConversationBindingManagementRows,
-  readConversationConnectionManagementPage,
   readConversationConnectionManagementRows,
   type ConversationBindingManagementRow,
   type ConversationConnectionManagementRow,
@@ -171,9 +170,7 @@ async function fetchChannelsSessionConversationsSnapshot(
     }
   }
   if (bindings.length === 0) {
-    if (!includeLastDeliveries) return { bindings, attention: [], externalConversations: [] };
-    const { connections } = await readConversationConnectionManagementRows({ collection, signal });
-    return { bindings, connections, attention: [], externalConversations: [] };
+    return { bindings, ...(includeLastDeliveries ? { connections: [] } : {}), attention: [], externalConversations: [] };
   }
 
   const uniqueConnectionIds = [...new Set(bindings.map(binding => binding.connectionId))];
@@ -202,10 +199,8 @@ async function fetchChannelsSessionConversationsSnapshot(
     return chunkRows.flat();
   };
   const [connections, frontierRows, deliveries] = await Promise.all([
-    includeLastDeliveries
-      ? readConversationConnectionManagementRows({ collection, signal }).then(page => page.connections)
-      : readConversationConnectionManagementPage({ collection, connectionIds: uniqueConnectionIds, signal })
-        .then(page => page.connections),
+    readConversationConnectionManagementRows({ collection, connectionIds: uniqueConnectionIds, signal })
+      .then(page => page.connections),
     readFrontiers(),
     readConversationOutwardDeliveryLastDeliveries({
       deliveriesCollection: accountStorage.collection(CHANNEL_DELIVERIES_COLLECTION),
@@ -337,19 +332,12 @@ async function readChannelsSessionConversations(
   return JSON.stringify(await readSharedChannelsSessionConversations(options, true));
 }
 
-export async function readChannelsSessionConversationsSummary(
-  options: PluginDynamicResourceInvocationOptionsV1,
-): Promise<Readonly<{ conversations: number; attention: number }>> {
-  const { bindings, attention } = await readSharedChannelsSessionConversations(options, false);
-  return { conversations: bindings.length, attention: attention.length };
-}
-
 type ChannelsSessionConversationsFacts = Readonly<{
   conversationCount: number;
   attentionCount: number;
 }>;
 
-async function readChannelsSessionConversationsFacts(
+export async function readChannelsSessionConversationsFacts(
   options: PluginDynamicResourceInvocationOptionsV1,
 ): Promise<ChannelsSessionConversationsFacts> {
   const { bindings, attention } = await readSharedChannelsSessionConversations(options, false);

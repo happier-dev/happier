@@ -97,6 +97,15 @@ describe('spoken Action owner outcomes', () => {
         result: { ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable', explanation } } })).toBe(explanation);
     }
   });
+  it('leaves a waited answer in the Action result without also summarizing it as a tool outcome', () => {
+    const answer = 'The tests passed.\n\n1. Run `pnpm test`.\n2. See the attached logs.';
+    const params = { toolName: 'sendSessionMessage', toolInput: { sessionId: 'session-1', message: 'Run the tests', reply: 'wait' },
+      toolResult: { ok: true, status: 'replied', localId: 'message-1', title: 'Ridge', outcome: { kind: 'answer', text: answer,
+        messageRef: { kind: 'session', session: { serverId: 'home-1', sessionId: 'session-1' }, messageId: 'answer-1' } } },
+      shareFilePaths: true, shareSessionSummary: true };
+    expect(resolveVoiceToolResultHumanSummary(params)).toBeNull();
+    expect(resolveVoiceToolResultHumanSummary({ ...params, outcomeOnly: true })).toBeNull();
+  });
   it('speaks the disabled Memory write separately from a pending approval', () => {
     const entry = { t: 'action_execute', args: { actionId: 'memory.remember', input: {} } };
     const refusal = { ok: false, errorCode: 'action_disabled', error: 'action_disabled',
@@ -203,19 +212,43 @@ describe('spoken Action owner outcomes', () => {
     })).toBeNull();
   });
 
-  it.each([false, true])('reports only admission for an asynchronous send (envelope=%s)', envelope => {
+  it.each([
+    { status: 'accepted', says: t('voiceSurface.sessionSendQueued', { title: 'Willow Plan' }) },
+    { status: 'alreadyAccepted', says: t('voiceSurface.sessionSendAlreadyQueued', { title: 'Willow Plan' }) },
+  ])('reports only admission for an asynchronous send ($status)', ({ status, says }) => {
     const input = { message: 'Write a file', reply: 'none' };
-    const result = { status: 'accepted', localId: 'message-1' };
-    expect(resolveSpokenActionOutcome({ t: envelope ? 'action_execute' : 'sendSessionMessage',
-      args: envelope ? { actionId: 'session.message.send', input } : input,
-      result: envelope ? { ok: true, result } : { ok: true, ...result },
-    })).toBe(t('session.askRecord.sent'));
+    const result = { status, localId: 'message-1', title: 'Willow Plan' };
+    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: input, result: { ok: true, ...result } })).toBe(says);
+    expect(resolveSpokenActionOutcome({ t: 'action_execute', args: { actionId: 'session.message.send', input },
+      result: { ok: true, result } })).toBe(says);
   });
 
-  it.each(['wait', 'return'])('leaves requested answers with the reply owner (reply=%s)', reply => {
-    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { message: 'Answer me', reply },
-      result: { ok: true, status: 'accepted', localId: 'message-1' },
-    })).toBeNull();
+  it('keeps the queued receipt when the Session failed to wake', () => {
+    const entry = { t: 'sendSessionMessage', args: { message: 'Check the tests' } };
+    for (const result of [
+      { status: 'accepted', localId: 'message-1', startFailure: { kind: 'launch_retired', spawnNonce: 'wake-1', wrapperPid: 10 } },
+      { status: 'failed', localId: 'message-1', code: 'resume_failed',
+        admissionResult: { status: 'accepted', localId: 'message-1' } },
+    ]) {
+      expect(resolveSpokenActionOutcome({ ...entry, result: { ok: true, title: 'Willow Plan', ...result } }))
+        .toBe(`${t('voiceSurface.sessionSendQueued', { title: 'Willow Plan' })}. ${t('session.resumeFailed')}`);
+    }
+  });
+
+  it('can confirm delivery from the exact input reference, and uses the actual answer when present', () => {
+    const inputMessageRef = { kind: 'session', session: { serverId: 'home', sessionId: 'willow' }, messageId: 'delivered-1' };
+    const entry = { t: 'sendSessionMessage', args: { message: 'Check the tests' } };
+    const result = { ok: true, status: 'replied', localId: 'message-1', title: 'Willow Plan' };
+    expect(resolveSpokenActionOutcome({ ...entry, result: { ...result, outcome: { kind: 'pass' } } })).toBe(t('session.askRecord.noAnswer'));
+    expect(resolveSpokenActionOutcome({ ...entry, result: { ...result, inputMessageRef, outcome: { kind: 'pass' } } })).toBe('Sent to Willow Plan');
+    expect(resolveSpokenActionOutcome({ ...entry, result: { ...result, inputMessageRef,
+      outcome: { kind: 'answer', text: 'All 18 passed.' } } })).toBe('All 18 passed.');
+  });
+
+  it('leaves an in-call answer with its reply owner and reports the receipt for a later answer', () => {
+    const result = { ok: true, status: 'accepted', localId: 'message-1' };
+    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { message: 'Answer me', reply: 'wait' }, result })).toBeNull();
+    expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { message: 'Answer me', reply: 'return' }, result })).toBe(t('voiceSurface.sessionSendQueued', {}));
   });
 
   it.each([
@@ -241,18 +274,17 @@ describe('spoken Action owner outcomes', () => {
     })).toBe(unsureSend);
   });
 
-  it('reports a fanout as sent only when every destination accepted it', () => {
+  it('preserves a queued destination beside an uncertain one in a fanout', () => {
     const accepted = { target: { serverId: 'home', sessionId: 'worker' },
       result: { ok: true, result: { status: 'accepted', localId: 'message-1' } } };
     const unknown = { target: { serverId: 'home', sessionId: 'other' },
       result: { ok: true, result: { status: 'outcomeUnknown', localId: 'message-2', code: 'session_input_pending' } } };
     const entry = { t: 'sendSessionMessage', args: { message: 'Write a file' } };
-    expect(resolveSpokenActionOutcome({ ...entry,
-      result: { ok: true, kind: 'fanout', results: [accepted] },
-    })).toBe(t('session.askRecord.sent'));
+    const first = t('voiceSurface.sessionSendBatchRecipient', { number: 1 });
+    const second = t('voiceSurface.sessionSendBatchRecipient', { number: 2 });
     expect(resolveSpokenActionOutcome({ ...entry,
       result: { ok: true, kind: 'fanout', results: [accepted, unknown] },
-    })).toBe(unsureSend);
+    })).toBe(`${t('voiceSurface.sessionSendQueued', { title: first })}\n${second}: ${unsureSend}`);
   });
 
   it.each([

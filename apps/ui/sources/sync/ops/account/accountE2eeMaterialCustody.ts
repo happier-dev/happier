@@ -1,8 +1,12 @@
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { readAccountEncryptionOffAtMsV1, sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import type { AuthContextType } from '@/auth/context/AuthContext';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
-import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { parseToken } from '@/utils/auth/parseToken';
 import {
     holdsAccountE2eeMaterial,
@@ -72,45 +76,111 @@ export async function followAccountEncryptionChange(params: Readonly<{
     await switchConnectionToActiveServer();
 }
 
-/**
- * An explicit sign-in on a device that still holds this Account's keys as active: true when the Home
- * reports the Account as Plain, which the person is then asked about. Only that case reads the Home, once.
- * An unreadable Home leaves the keys active, so the device keeps refusing instead of guessing.
- */
+export function hasAcceptedPlainAccount(
+    credentials: AuthCredentials, homeId: string | undefined, ciphertext: string | undefined,
+): boolean {
+    if (!homeId || !ciphertext || !holdsAccountE2eeMaterial(credentials)) return false;
+    try {
+        const acceptedAt = readAccountEncryptionOffAtMsV1({
+            ciphertext, homeId, accountId: parseToken(credentials.token),
+            material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true),
+        });
+        return acceptedAt !== null && acceptedAt > (credentials.encryptionOffAtMs ?? -1);
+    } catch {
+        return false;
+    }
+}
+
+/** Share only a person's affirmative decision. The local sign-in can continue if this Home can't save it. */
+export async function savePlainAccountAcceptance(
+    credentials: AuthCredentials, homeId: string | undefined, request: ServerFetch, signal?: AbortSignal,
+): Promise<void> {
+    if (!homeId || signal?.aborted || !holdsAccountE2eeMaterial(credentials)) return;
+    try {
+        const encryptionOffStatement = sealAccountEncryptionOffStatementV1({
+            accountId: parseToken(credentials.token), homeId, offAtMs: Date.now(),
+            material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true), randomBytes: getRandomBytes,
+        });
+        await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ encryptionOffStatement }), signal,
+        }, { retry: 'none' });
+    } catch {
+        // Keep the person's local choice. Another device can ask when it needs the answer.
+    }
+}
+
+type HomeTarget = Readonly<{ serverUrl: string; serverId?: string }>;
+
+async function withSignInHomeRequest<T>(
+    target: HomeTarget, credentials: AuthCredentials,
+    use: (homeId: string, request: ServerFetch) => Promise<T>,
+): Promise<T | undefined> {
+    const home = target.serverId ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId }) : null;
+    if (!home) return undefined;
+    const acquired = await acquireAccountServiceAuthTransport({
+        serverIdentityId: home.serverIdentityId,
+        canonicalServerUrl: home.canonicalServerUrl,
+        certificateScope: 'home',
+    }, { runtimeOrigin: home.endpointUrl });
+    try {
+        return await use(home.serverIdentityId, createServerFetchAtEndpoint({
+            endpointUrl: home.endpointUrl,
+            serverId: home.serverId,
+            credentials,
+            ...acquired.transport,
+            runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+        }));
+    } finally {
+        await acquired.close().catch(() => console.warn('Could not release the sign-in Home transport.'));
+    }
+}
+
+/** The affirmative action in Account Settings and on the Home admission card. */
+export async function keepAccountE2eeMaterial(params: Readonly<{
+    credentials: AuthCredentials;
+    captured: Pick<CapturedAccountSettingsRequest, 'target'>
+        & Partial<Pick<CapturedAccountSettingsRequest, 'request' | 'prepareCredentialAdoption'>>;
+    persistCredentials: AuthContextType['loginWithCredentials'];
+}>): Promise<boolean> {
+    const { credentials, captured } = params;
+    if (captured.request) {
+        const home = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: captured.target.serverId });
+        await savePlainAccountAcceptance(credentials, home?.serverIdentityId, captured.request);
+    } else {
+        await withSignInHomeRequest(captured.target, credentials, (homeId, request) =>
+            savePlainAccountAcceptance(credentials, homeId, request)).catch(() => undefined);
+    }
+    return await persistAccountE2eeMaterialCustody({ ...params, custody: 'historical' });
+}
+
+/** An explicit sign-in can retire the active pin for the same Account after the person's answer. */
 export async function verifyPlainAccountForExplicitSignIn(params: Readonly<{
     previous: AuthCredentials | null;
     credentials: AuthCredentials;
-    target: Readonly<{ serverUrl: string; serverId?: string }>;
-}>): Promise<boolean> {
+    target: HomeTarget;
+}>): Promise<'accepted' | 'declined' | undefined> {
     const { previous, credentials, target } = params;
-    if (!previous || !holdsAccountE2eeMaterial(previous) || readAccountE2eeCustody(previous) !== 'active') return false;
+    if (!previous || !holdsAccountE2eeMaterial(previous) || readAccountE2eeCustody(previous) !== 'active') return;
     try {
-        if (parseToken(previous.token) !== parseToken(credentials.token)) return false;
-        const home = target.serverId ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId }) : null;
-        if (!home) return false;
-        const acquired = await acquireAccountServiceAuthTransport({
-            serverIdentityId: home.serverIdentityId,
-            canonicalServerUrl: home.canonicalServerUrl,
-            certificateScope: 'home',
-        }, { runtimeOrigin: home.endpointUrl });
-        try {
-            const request = createServerFetchAtEndpoint({
-                endpointUrl: home.endpointUrl,
-                serverId: home.serverId,
-                credentials,
-                ...acquired.transport,
-                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
-            });
-            const { mode } = await fetchAccountEncryptionMode(credentials, {
+        if (parseToken(previous.token) !== parseToken(credentials.token)) return;
+        return await withSignInHomeRequest(target, credentials, async (homeId, request): Promise<'accepted' | 'declined' | undefined> => {
+            const { mode, identity } = await fetchAccountEncryptionMode({ token: credentials.token }, {
                 request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
                 usage: 'fresh-authority',
+                includeIdentity: true,
                 retry: 'none',
             });
-            return mode === 'plain';
-        } finally {
-            await acquired.close();
-        }
+            if (mode !== 'plain') return;
+            if (hasAcceptedPlainAccount(previous, homeId, identity?.encryptionOffStatement)) return 'accepted';
+            const { confirmUnencryptedAccountSignIn } = await import('@/components/account/confirmAccountKeyDiscard');
+            if (!await confirmUnencryptedAccountSignIn()) return 'declined';
+            const material = holdsAccountE2eeMaterial(credentials) ? credentials : previous;
+            await savePlainAccountAcceptance({ ...material, token: credentials.token }, homeId, request);
+            return 'accepted';
+        });
     } catch {
-        return false;
+        // An unreadable Home leaves the active pin in place.
+        return undefined;
     }
 }

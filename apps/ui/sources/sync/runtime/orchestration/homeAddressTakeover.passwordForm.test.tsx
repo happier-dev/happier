@@ -40,7 +40,10 @@ describe('An open password page of a saved plain-HTTP Home', () => {
         const text = screen!.getTextContent();
         expect([t('errors.homeIdentityMismatch', { home: "Alice's Home" }), t('settingsAccount.nativePassword.offline')].some((message) => text.includes(message)), text).toBe(true);
     });
-    beforeEach(takeover.prepare);
+    beforeEach(() => {
+        takeover.prepare();
+        installPasswordKdfWorkerBoundary();
+    });
     afterEach(async () => {
         await screen?.unmount();
         screen = null;
@@ -70,7 +73,9 @@ describe('An open password page of a saved plain-HTTP Home', () => {
 
             if (answers === 'the Home') {
                 await vi.waitFor(async () => { await act(async () => {}); expect(machine.requestedPaths()).toContain(path); });
-                expect(machine.received.some((request) => request.includes(PASSWORD))).toBe(true);
+                // The Home gets a key derived on this device, never the typed password.
+                expect(machine.received.some((request) => request.includes('authKey') && request.includes(EMAIL))).toBe(true);
+                expect(machine.received.some((request) => request.includes(PASSWORD))).toBe(false);
                 return;
             }
             await attemptEnds();
@@ -89,7 +94,6 @@ describe('An open password page of a saved plain-HTTP Home', () => {
             fields: ['email', 'password', 'confirm'], props: { action: 'provision', mode: 'keyed',
                 admission: { kind: 'native_email_verification', token: 'C'.repeat(43) } } },
     ] as const)('asks again after the key was derived for an encrypted Account ($way)', async ({ submit, next, fields, props }) => {
-        installPasswordKdfWorkerBoundary();
         const { envelope } = await preparePasswordCredentialMaterialV1({ password: PASSWORD, secret: new Uint8Array(32).fill(9) });
         const Derivation = globalThis.Worker;
         let started = createDeferred<void>(), finish = createDeferred<void>();
@@ -132,8 +136,7 @@ describe('An open password page of a saved plain-HTTP Home', () => {
         stranger = await startMachine(STRANGER);
         const address = `http://127.0.0.1:${stranger.port}`;
         const signIn = (serverIdentityId: string) => loginEmailPassword({ email: EMAIL, password: PASSWORD, credentialTarget: 'account_directory',
-            target: { endpointUrl: address, canonicalServerUrl: address, addressAnchorUrl: address, serverId: serverIdentityId, serverIdentityId,
-                certificateTarget: { status: 'unavailable', reason: 'no_approved_application_origin' } } }).catch((error: unknown) => error);
+            target: { endpointUrl: address, canonicalServerUrl: address, addressAnchorUrl: address, serverId: serverIdentityId, serverIdentityId } }).catch((error: unknown) => error);
         await signIn(STRANGER);
         expect(stranger.requestedPaths()).toContain('/v1/auth/email/login');
         stranger.forgetRequests();

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configuration } from '@/configuration';
@@ -65,6 +65,35 @@ function selectUnsupportedTarget(registry: ReturnType<typeof createMachineLiveSt
     target: { kind: 'window', displayId: ':not-an-x11-display', pid: 42, windowId: 7 }, executablePath: '/managed/cua-driver' });
   registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
     capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
+}
+
+/** Both drivers answer at the native process boundary; returns the window as the second one names it. */
+function installBothDrivers() {
+  const agentTarget = { ...cuaTarget, windowId: 'atspi:1.42:/window/1' };
+  const window = { id: agentTarget.windowId, pid: 42, title: 'Fixture', app_name: 'Fixture', bounds: { x: 20, y: 30, width: 200, height: 100 } };
+  native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Fixture' }] } }
+    : name === 'get_screen_size' ? { structuredContent: { width: 800, height: 600, scale_factor: 1 } }
+      : name === 'get_window_state' ? { ...captureResult(), structuredContent: { ...captureResult().structuredContent,
+        elements: [{ element_index: 0, element_token: 's12345678:0', role: 'button' }] } }
+        : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+          : { structuredContent: { effect: 'unverifiable' } });
+  processBoundary.calls.length = 0;
+  processBoundary.spawn.mockImplementation((_path: string, args: string[]) => {
+    processBoundary.calls.push(args);
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(), exitCode: null });
+    queueMicrotask(() => {
+      const data = args.includes('list-windows') ? [window]
+        : args.includes('permissions') ? { screen_recording: { state: 'granted' }, accessibility: { state: 'granted' } }
+        : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
+          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
+            : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
+              : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
+      child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
+      child.emit('close', 0, null);
+    });
+    return child;
+  });
+  return agentTarget;
 }
 
 describe('native computer route authority', () => {
@@ -244,6 +273,56 @@ describe('native computer route authority', () => {
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     } finally { await routes.dispose(); }
   });
+  it('preserves the selected window label, identity and PNG through the Session capture Action', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'computer-selected-window-'));
+    const homeDescriptor = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+    Object.defineProperty(configuration, 'happyHomeDir', { ...homeDescriptor, value: home });
+    const targetLabel = 'Fixture design';
+    const selected = { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: targetLabel };
+    const neighbour = { ...selected, window_id: 456 };
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    let selectedAvailable = true;
+    let captureNumber = 0;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'list_windows') {
+        return { structuredContent: { windows: selectedAvailable ? [neighbour, selected] : [neighbour] } };
+      }
+      if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
+      if (args.window_id !== selected.window_id) throw new Error('Expected the exact selected window');
+      return { content: [{ type: 'image', mimeType: 'image/png', data: image }],
+        structuredContent: { ...captureResult().structuredContent, capture_id: `capture-${++captureNumber}`,
+          screenshot_width: 1, screenshot_height: 1 } };
+    });
+    const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry(),
+      executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    try {
+      const request = { machineId: 'machine' };
+      const human = { ...agentContext, surface: 'ui' as const, authority: 'present_user' as const };
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget, access: 'see' }, human))
+        .toMatchObject({ consentGranted: true });
+      const { executor, requests } = policyExecutor(routes);
+      const context = { ...agentContext, surface: 'mcp' as const };
+      for (const captureId of ['capture-1', 'capture-2']) {
+        const captured = await executor.execute('computer.capture', request, context);
+        if (!captured.ok) throw new Error(JSON.stringify(captured));
+        const result = ComputerCaptureResponseV1Schema.parse(captured.result);
+        if (result.status !== 'captured' || !('media' in result)) throw new Error('Expected Session capture media');
+        expect(result).toMatchObject({ captureId, target: cuaTarget, provider: 'cua', targetLabel,
+          media: { width: 1, height: 1, file: { mimeType: 'image/png' } } });
+        expect(await readFile(join(home, result.media.file.path))).toEqual(Buffer.from(image, 'base64'));
+      }
+      expect(requests).toHaveLength(0);
+
+      selectedAvailable = false;
+      expect(await executor.execute('computer.capture', request, context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(requests[0]).toMatchObject({ preview: { computerApprovalDisplay: { requiresTargetSelection: true } } });
+    } finally {
+      await routes.dispose();
+      Object.defineProperty(configuration, 'happyHomeDir', homeDescriptor);
+      await rm(home, { recursive: true, force: true });
+    }
+  });
   it.each(['see', 'control'] as const)('replays an unchanged MCP clipboard Ask on its admitted Machine with %s access', async access => {
     const registry = createMachineLiveStreamCaptureRegistry();
     const source = createComputerCaptureSource({ sessionId: 'session', target: cuaTarget, access: access === 'see' ? 'see' : 'use', executablePath: '/managed/cua-driver' });
@@ -324,7 +403,7 @@ describe('native computer route authority', () => {
         'computer.clipboard.read': [surface], 'computer.clipboard.write': [surface],
       } });
       expect(await executor.execute('computer.clipboard.read', { machineId: 'machine' }, { ...context, actionsSettings }))
-        .toMatchObject({ ok: false, errorCode: 'computer_consent_required' });
+        .toMatchObject({ ok: false, errorCode: 'computer_consent_required', error: expect.stringContaining('person') });
       await source.observe();
       // A source's first admitted invocation grants its existing per-source consent.
       expect(await routes.dispatch('computer.clipboard.read', { machineId: 'machine' }, { ...context, bypassApprovals: true }))
@@ -385,29 +464,7 @@ describe('native computer route authority', () => {
   });
 
   it.skipIf(process.platform !== 'linux')('selects and queries both providers in one Session and refuses elements bound to the other provider', async () => {
-    const agentTarget = { ...cuaTarget, windowId: 'atspi:1.42:/window/1' };
-    const window = { id: agentTarget.windowId, pid: 42, title: 'Fixture', app_name: 'Fixture', bounds: { x: 20, y: 30, width: 200, height: 100 } };
-    native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Fixture' }] } }
-      : name === 'get_screen_size' ? { structuredContent: { width: 800, height: 600, scale_factor: 1 } }
-        : name === 'get_window_state' ? { ...captureResult(), structuredContent: { ...captureResult().structuredContent,
-          elements: [{ element_index: 0, element_token: 's12345678:0', role: 'button' }] } }
-          : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
-            : { structuredContent: { effect: 'unverifiable' } });
-    processBoundary.calls.length = 0;
-    processBoundary.spawn.mockImplementation((_path: string, args: string[]) => {
-      processBoundary.calls.push(args);
-      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(), exitCode: null });
-      queueMicrotask(() => {
-        const data = args.includes('list-windows') ? [window]
-          : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
-            : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
-              : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
-                : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
-        child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
-        child.emit('close', 0, null);
-      });
-      return child;
-    });
+    const agentTarget = installBothDrivers();
     const registry = createMachineLiveStreamCaptureRegistry();
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
       resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'cua' }) });
@@ -460,6 +517,103 @@ describe('native computer route authority', () => {
         .toMatchObject({ status: 'interrupted', provider: 'cua' });
     } finally { await routes.dispose(); }
   });
+
+  it('stops the open share after another driver became the default', async () => {
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const settings = { enabledProviders: ['cua', 'agent-desktop'] as const, defaultProvider: 'agent-desktop' as const };
+    const source = createComputerCaptureSource({ sessionId: 'session', provider: 'cua',
+      target: { kind: 'display', displayId: ':fixture' }, executablePath: '/managed/provider' });
+    registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
+      capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
+    const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+      resolveProviderSettings: () => ({ ...settings, enabledProviders: [...settings.enabledProviders] }) });
+    const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+    try {
+      expect(await routes.dispatch('computer.control.interrupt', { machineId: 'machine' }, person))
+        .toMatchObject({ status: 'interrupted', provider: 'cua', sourceId: source.sourceId });
+      expect(await routes.dispatch('computer.target.close', { machineId: 'machine', provider: 'agent-desktop' }, person))
+        .toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
+      expect(await routes.dispatch('computer.target.close', { machineId: 'machine' }, person))
+        .toMatchObject({ status: 'dispatched', provider: 'cua', sourceId: source.sourceId });
+      expect(source.isClosed()).toBe(true);
+      expect(registry.list()).toHaveLength(0);
+      expect(await routes.dispatch('computer.target.get', { machineId: 'machine' }, person)).toMatchObject({ provider: 'agent-desktop' });
+    } finally { await routes.dispose(); }
+  });
+
+  it.skipIf(process.platform !== 'linux').each([['cua', 'agent-desktop'], ['agent-desktop', 'cua']] as const)(
+    'works on in the share opened with %s after %s became the default, and looks afresh after Hand back', async (opened, nextDefault) => {
+      const agentTarget = installBothDrivers();
+      const target = opened === 'cua' ? cuaTarget : agentTarget;
+      const elementId = opened === 'cua' ? '0' : '@s1:e1';
+      let defaultProvider: 'cua' | 'agent-desktop' = opened;
+      const registry = createMachineLiveStreamCaptureRegistry();
+      const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+        resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider }) });
+      const request = { machineId: 'machine' };
+      const agent = { ...agentContext, bypassApprovals: true };
+      const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+      const look = async () => {
+        const seen = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', request, agent));
+        if (!('captureId' in seen) || !seen.captureId) throw new Error(`No look: ${JSON.stringify(seen)}`);
+        return seen;
+      };
+      const click = (captureId: string) => routes.dispatch('computer.input', { ...request, captureId,
+        operation: { kind: 'element', elementId, action: 'click' } }, agent);
+      try {
+        expect(await routes.dispatch('computer.target.select', { ...request, target }, person)).toMatchObject({ provider: opened });
+        const { sourceId } = registry.list()[0]!;
+        defaultProvider = nextDefault;
+        const before = await look();
+        expect(before).toMatchObject({ provider: opened, sourceId });
+        expect(await click(before.captureId!)).toMatchObject({ status: 'dispatched', provider: opened });
+
+        expect(await routes.dispatch('computer.control.interrupt', request, person)).toMatchObject({ status: 'interrupted', provider: opened, sourceId });
+        expect(await routes.dispatch('computer.control.handBack', request, person)).toMatchObject({ status: 'dispatched', provider: opened });
+        // What the person did in between is unknown, so the look from before no longer counts.
+        expect(await click(before.captureId!)).toMatchObject({ status: 'failed', provider: opened });
+        const after = await look();
+        expect(after).toMatchObject({ provider: opened, sourceId });
+        expect(await click(after.captureId!)).toMatchObject({ status: 'dispatched', provider: opened });
+        expect(registry.list().map(entry => entry.sourceId)).toEqual([sourceId]);
+      } finally { await routes.dispose(); }
+    });
+
+  it.skipIf(process.platform !== 'linux').each([['cua', 'agent-desktop'], ['agent-desktop', 'cua']] as const)(
+    'shares the next window through the new default and only then ends the share %s opened', async (opened, nextDefault) => {
+      const agentTarget = installBothDrivers();
+      const targets = { cua: cuaTarget, 'agent-desktop': agentTarget };
+      let defaultProvider: 'cua' | 'agent-desktop' = opened;
+      const registry = createMachineLiveStreamCaptureRegistry();
+      const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/provider', registry,
+        resolveProviderSettings: () => ({ enabledProviders: ['cua', 'agent-desktop'], defaultProvider }) });
+      const request = { machineId: 'machine' };
+      const person = { ...agentContext, authority: 'present_user' as const, surface: 'ui' as const };
+      const select = (input: object) => routes.dispatch('computer.target.select', { ...request, ...input }, person);
+      const openProviders = () => registry.list().map(entry => entry.computer?.provider);
+      try {
+        await select({ target: targets[opened] });
+        const first = registry.list()[0]!.computer!;
+        defaultProvider = nextDefault;
+
+        expect(await routes.dispatch('computer.targets.list', { ...request, displayId: cuaTarget.displayId }, agentContext)).toMatchObject({ provider: nextDefault,
+          targets: expect.arrayContaining([expect.objectContaining({ target: targets[nextDefault] })]) });
+        // The new driver doesn't know this window, so nothing replaces the open share.
+        expect(await select({ target: targets[opened] })).toMatchObject({ ok: false, errorCode: 'computer_target_not_available' });
+        expect(first.isClosed()).toBe(false);
+        expect(registry.list().map(entry => entry.sourceId)).toEqual([first.sourceId]);
+
+        expect(await select({ target: targets[nextDefault] })).toMatchObject({ provider: nextDefault, selectedTarget: targets[nextDefault] });
+        expect(first.isClosed()).toBe(true);
+        expect(openProviders()).toEqual([nextDefault]);
+
+        // A driver asked for by name works beside the other one, and an ordinary choice leaves it alone.
+        expect(await select({ provider: opened, target: targets[opened] })).toMatchObject({ provider: opened });
+        expect(openProviders().sort()).toEqual(['agent-desktop', 'cua']);
+        expect(await select({ target: targets[nextDefault], access: 'see' })).toMatchObject({ provider: nextDefault, access: 'see' });
+        expect(openProviders().sort()).toEqual(['agent-desktop', 'cua']);
+      } finally { await routes.dispose(); }
+    });
 
   it('lets an Agent close only its own target directly and honors saved Ask', async () => {
     const registry = createMachineLiveStreamCaptureRegistry();

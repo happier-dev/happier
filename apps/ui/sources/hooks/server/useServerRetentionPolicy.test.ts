@@ -79,6 +79,26 @@ async function renderPolicyHook(serverId: string) {
 }
 
 describe('useServerRetentionPolicy', () => {
+    it('never displays the previous Home policy after the selected Home changes', async () => {
+        const answer: { current: RetentionAnswer } = { current: async () => jsonResponse(FULL_POLICY) };
+        const home = await setUpHome(answer);
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const other = await upsertServerProfile({ serverUrl: 'https://other-retention.example', name: 'Other', source: 'manual' });
+        const { renderHook } = await import('@/dev/testkit');
+        const { useServerRetentionPolicy } = await import('./useServerRetentionPolicy');
+        const hook = await renderHook(useServerRetentionPolicy, { initialProps: home.id });
+        expect(hook.getCurrent().status).toBe('ready');
+
+        answer.current = async () => jsonResponse({ error: 'unavailable' }, 503);
+        const observed: string[] = [];
+        hook.subscribe(() => observed.push(hook.getCurrent().status));
+        await hook.rerender(other.id);
+        expect(observed[0]).toBe('loading');
+        expect(observed).not.toContain('ready');
+        expect(hook.getCurrent().status).toBe('failed');
+        await hook.unmount();
+    });
+
     it('stays loading through a slow full read and never shows the features snapshot as a verdict', async () => {
         let answerFullPolicy: (() => void) | null = null;
         const server = await setUpHome({

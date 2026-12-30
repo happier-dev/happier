@@ -1,0 +1,69 @@
+// A car boot sale. A small car backs in, the boot goes up, and what was in it is on show: no shop, no papers. The car is a folder: every thing is a
+// file, and the number plate says which folder. Teddy and the big sports bag keep their seat belts on: .env, .git and node_modules are not for sale.
+// Truth: apps/docs extras/deploy-an-app.mdx "Upload a folder without Git": Vercel or Cloudflare Pages, a review of count, size and exclusions, Deploy again.
+import { arm, arms, figure } from '../../home/scenes/crew/parts.js';
+import { STILL, clamp, ease, hash, lerp, outExpo, press, set, timeline } from '../scene.js';
+import { mark } from '../markup.js';
+import { somebody } from '../teams/people.js';
+
+const HOSTS = [['vercel', 'Vercel', 'rye-party.vercel.app'], ['cloudflare', 'Cloudflare Pages', 'rye-party.pages.dev']];
+const GROUND = 404, OPEN = 0.55;
+/** Each thing: its file, where it stands, and what it is. */
+const THINGS = [
+  ['index.html', -332, '<path d="M-46-112h92v112h-92z" fill="#c98d3c"/><path d="M-37-103h74v94h-74z" fill="#fff6e2"/><path d="M-37-103h74v26h-74z" fill="#e5794e"/><text y="-52" class="dbo__pt">Summer</text><text y="-36" class="dbo__pt">party</text><path d="M-20-24h40" stroke="#d8c5a0" stroke-width="5" stroke-linecap="round"/>'],
+  ['party.js', -206, '<path d="M0-86V-6M-22 0h44" stroke="#6b6f86" stroke-width="7" stroke-linecap="round"/><g class="dbo__spin"><circle cy="-88" r="33" fill="#9fb4ff"/><path d="M-31-98h62M-33-86h66M-29-74h58M-16-117q-12 28 0 58M0-121v66M16-117q12 28 0 58" stroke="#5d73cf" stroke-width="2.400" fill="none"/><path d="M-19-106h9v7h-9zM6-83h9v7H6z" fill="#fff"/></g>'],
+  ['style.css', 212, '<path d="M-34-44h30V0h-30z" fill="#e9eef2"/><path d="M-34-34h30v16h-30z" fill="#e2503f"/><path d="M4-44h30V0H4z" fill="#e9eef2"/><path d="M4-34h30v16H4z" fill="#f4b942"/><path d="M-15-88h30v44h-30z" fill="#dfe6ea"/><path d="M-15-78h30v16h-30z" fill="#3f9b74"/><path d="M8-92q22-14 20-34" stroke="#b5764b" stroke-width="7" stroke-linecap="round" fill="none"/><path d="M22-124q0-22 10-26 6 14 2 28z" fill="#3f9b74"/>'],
+  ['photos/', 322, '<path d="M-28-58l-6-34 44-8 6 34z" fill="#fffaf0"/><path d="M-23-62l-4-22 32-6 4 22z" fill="#7fb1e6"/><path d="M-2-52l8-40 42 8-8 40z" fill="#fffaf0"/><path d="M6-56l5-26 28 5-5 26z" fill="#f3b26a"/><path d="M-48-52h96l-8 52h-80z" fill="#b98149"/><path d="M-46-36h92M-43-18h86" stroke="#8d5d30" stroke-width="4"/>'],
+  ['map.svg', 424, '<path d="M-24 0h48M0-4v-16" stroke="#8d5d30" stroke-width="8" stroke-linecap="round"/><circle cy="-56" r="35" fill="#4fa3d8"/><path d="M-24-76q20-12 30 2t-12 18-16 12-10-20zM12-52q16-6 20 6t-14 22-10-14z" fill="#7cc48a"/><path d="M16-94a42 42 0 0 1 0 76" fill="none" stroke="#c98d3c" stroke-width="6" stroke-linecap="round"/>'],
+];
+const LATE = ['cake.html', -452, '<path d="M-44-6h88v6h-88z" fill="#e9eef2"/><path d="M-36-44h72v38h-72z" fill="#e58fa8"/><path d="M-36-44h72v12q-9 12-18 0-9 12-18 0-9 12-18 0-9 12-18 0z" fill="#fff6ee"/><path d="M0-46v-24" stroke="#8fb0ff" stroke-width="6" stroke-linecap="round"/><path d="M0-90q9 10 0 18-9-8 0-18z" fill="#ffc65c"/>'];
+const thing = ([file, , art], i) => `<g class="dbo__i" data-i="${i}">${art}<g transform="translate(0 20)"><path d="M-${file.length * 4.6 + 12}-13h${file.length * 9.2 + 24}v26h-${file.length * 9.2 + 24}l-8-13z" fill="#ffd564"/><text class="dbo__tag" y="5">${file}</text></g></g>`;
+/** Who stays in the car, belt on. */
+const STAY = [
+  ['.env', -84, '<circle cx="-20" cy="-52" r="12" fill="#b0743f"/><circle cx="20" cy="-52" r="12" fill="#b0743f"/><path d="M-30 20c0-30 60-30 60 0z" fill="#b0743f"/><circle cy="-30" r="29" fill="#c98a50"/><ellipse cy="-20" rx="13" ry="10" fill="#f0cfa4"/><circle cx="-10" cy="-35" r="3.600" fill="#2c1c12"/><circle cx="10" cy="-35" r="3.600" fill="#2c1c12"/><ellipse cy="-24" rx="4.500" ry="3" fill="#2c1c12"/>'],
+  ['.git', 0, '<path d="M-24-54h48v70h-48z" fill="#3f6cae"/><path d="M-24-54h8v70h-8z" fill="#2d5089"/><path d="M-8-42h24v18H-8z" fill="#fffaf0"/><path d="M-4-10h16M-4 0h12" stroke="#9fbdea" stroke-width="4" stroke-linecap="round"/>'],
+  ['node_modules', 86, '<path d="M-40 18q-10-58 20-66h40q32 8 22 66z" fill="#5b8f57"/><path d="M-26-46q8-22 26-22t26 22" fill="none" stroke="#3c6a3a" stroke-width="7"/><path d="M-40-14q40 12 80 0" fill="none" stroke="#3c6a3a" stroke-width="4"/><path d="M10-46l10-16 6 14z" fill="#e9eef2"/><path d="M-20-48q-12-16-22-4l10 14z" fill="#e2503f"/>'],
+];
+const stay = ([name, x, art], i) => `<g transform="translate(${x} 270)"><g class="dbo__st" data-k="${i}">${art}<path d="M-26-22L30 14" stroke="#20242e" stroke-width="8"/></g><rect x="-${name.length * 3.7 + 9}" y="4" width="${name.length * 7.4 + 18}" height="21" rx="10.500" fill="#17130b"/><text class="dbo__nm" y="19">${name}</text></g>`;
+const LID = '<path d="M-138 168h276l12 128h-300z" fill="#f0705a"/><path d="M-112 182h224l8 54h-240z" fill="#8fc0d6"/><path d="M-100 190h70l-20 40h-56z" fill="#c4e2ee"/><path d="M-20 262h40v10h-40z" fill="#a63a28"/>';
+const CAR = `<g class="dbo__car"><ellipse cx="0" cy="${GROUND}" rx="212" ry="16" fill="#000" opacity=".22"/><path d="M-160 ${GROUND - 46}h52v46h-40q-12 0-12-12zM108 ${GROUND - 46}h52v34q0 12-12 12h-40z" fill="#1c1d24"/><path d="M-152 300L-134 158q6-26 34-26h200q28 0 34 26l18 142z" fill="#d95741"/><path d="M-138 168h276l12 128h-300z" fill="#241a1c"/><path d="M-138 168h276l4 40h-284z" fill="#3a2b2d"/><g fill="#54403f"><rect x="-112" y="204" width="56" height="34" rx="10"/><rect x="-28" y="204" width="56" height="34" rx="10"/><rect x="56" y="204" width="56" height="34" rx="10"/></g>${STAY.map(stay).join('')}
+  <path d="M-178 318q2-26 28-26h300q26 0 28 26l2 40q0 14-14 14h-332q-14 0-14-14z" fill="#e2604a"/><path d="M-176 332h352v8h-352z" fill="#b8432f"/><rect x="-172" y="304" width="40" height="24" rx="8" fill="#ffb4a2"/><rect x="132" y="304" width="40" height="24" rx="8" fill="#ffb4a2"/><rect x="-74" y="342" width="148" height="28" rx="6" fill="#fffaf0"/><text class="dbo__pl" y="362">summer-party/</text><g class="dbo__lid">${LID}</g></g>`;
+/** The neighbours, who came earlier. */
+const other = (x, y, k, c, d) => `<g transform="translate(${x} ${y}) scale(${k})"><path d="M-160 -46h52v46h-52zM108-46h52v46h-52z" fill="#1c1d24"/><path d="M-138-232h276l14-86h-304z" fill="${d}"/><path d="M-152-104L-134-246q6-26 34-26h200q28 0 34 26l18 142z" fill="${d}"/><path d="M-130-232h260l12 120h-284z" fill="#241a1c"/><path d="M-90-112v-60h54v60zM-24-112v-40h46v40zM40-112v-76h60v76z" fill="var(--stuff)"/><path d="M-178-86q2-26 28-26h300q26 0 28 26l2 40q0 14-14 14h-332q-14 0-14-14z" fill="${c}"/></g>`;
+const CROWD = Array.from({ length: 9 }, (_, i) => ({ who: somebody(i * 5 + 2), x: [-664, 566, -770, 676, -868, 786, -960, 890, 985][i], late: 0.75 + i * 0.16, z: 0.9 + hash(i, 4) * 0.12 }));
+const guest = ({ who }) => { const a = arms(who); return `<g class="dbo__g">${figure(who)}<path d="${arm(-a.dx, a.dy, -36, -56, a.long, -1)}${arm(a.dx, a.dy, 36, -56, a.long)}" fill="none" stroke="${a.sleeve}" stroke-width="15" stroke-linecap="round"/></g>`; };
+const SELLER = 'priya', KID = { hair: 'bob', tint: 4, skin: 2, cloth: '#58a9cf' };
+const line = (h, again) => `<b>${again ? 113 : 112} files, 3.4 MB, live on ${HOSTS[h][1]}.</b> Three things stay in the car.`;
+
+export const html = `<div class="dbo"><div class="dbo__s"><svg class="dbo__v" viewBox="-1000 0 2000 470" aria-hidden="true"><path d="M-3000 296q700-40 1500-26t1500 0 1500 6 1500 20v1200h-6000z" fill="var(--field)"/>${other(-560, 316, 0.62, '#8c7bd0', '#7a69bd')}${other(-830, 322, 0.66, '#5f9d8b', '#4e8675')}${other(545, 316, 0.62, '#e0b04a', '#c99634')}${other(810, 322, 0.66, '#7a9cc9', '#6485b2')}
+    <g class="dbo__crowd">${CROWD.map(guest).join('')}</g><path d="M-470 ${GROUND + 6}h940l24 44h-988z" fill="var(--rug)"/><path d="M-456 ${GROUND + 14}h912M-464 ${GROUND + 40}h928" stroke="var(--rug-2)" stroke-width="5"/>${CAR}
+    <g class="dbo__who" transform="translate(-566 ${GROUND + 26})">${figure(SELLER)}<path class="dbo__wa" fill="none" stroke="${arms(SELLER).sleeve}" stroke-width="15" stroke-linecap="round"/></g>${THINGS.map(thing).join('')}${thing(LATE, 5)}
+    <g class="dbo__kid"><g>${figure(KID)}<path class="dbo__ka" fill="none" stroke="${KID.cloth}" stroke-width="15" stroke-linecap="round"/></g></g></svg>
+    <p class="dbo__at">${HOSTS.map(([id]) => mark(id)).join('')}<b>${HOSTS[0][2]}</b></p><p class="dbo__q">How much is the teddy?</p><p class="dbo__q dbo__q--a">Not for sale.</p></div>
+  <div class="dbo__k"><div role="group" aria-label="Where the folder goes">${HOSTS.map(([id, name], i) => `<button type="button" aria-pressed="${!i}">${mark(id)}${name}</button>`).join('')}</div><button type="button" class="go">Deploy again</button></div><p class="dbo__t"><span aria-live="polite">${line(0)}</span></p></div>`;
+
+export function mount(host) {
+  const el = host.querySelector('.dbo'), all = (s) => [...el.querySelectorAll(s)], $ = (s) => el.querySelector(s), car = $('.dbo__car'), lid = $('.dbo__lid'), things = all('.dbo__i'), guests = all('.dbo__g'), stays = all('.dbo__st'), kid = $('.dbo__kid'), kidArm = $('.dbo__ka'), sheArm = $('.dbo__wa'), spin = $('.dbo__spin'), sign = $('.dbo__at'), [ask, no] = all('.dbo__q'), says = $('.dbo__t span'), hosts = all('.dbo__k [role] button'), again = $('.dbo__k .go'), n = (v) => v.toFixed(1), K = arms(KID), P = arms(SELLER);
+  /** Since when this car is here, since when its boot was opened again, and which place it stands on. */
+  let began = 0, redo = -9, twice = false, on = 0, clock = 0, small = innerWidth < 820; addEventListener('resize', () => { small = innerWidth < 820; }); const LEN = 13;
+  /** A phone has room for three things and the cake. */
+  const SMALL = [-240, -158, null, 236, null, 30], at = (i) => (small ? SMALL[i] : (i === 5 ? LATE : THINGS[i])[1]);
+  function frame(t) {
+    clock = t; let u = STILL ? 6 : t - began; if (!STILL && u > LEN && t - redo > 7) { began = t; redo = -9; twice = false; set(again, 'Deploy again'); pick((on + 1) % 2); u = 0; }
+    const v = t - redo, shut = !STILL && v < 0.62 ? 1 - Math.abs(clamp(v / 0.62) * 2 - 1) ** 2 : 0, come = STILL ? 1 : outExpo(clamp(u / 0.5)), lift = STILL ? 1 : clamp((u - OPEN) / 0.22) * (1 - shut), wob = STILL ? 0 : Math.exp(-Math.max(0, u - OPEN - 0.2) * 6) * Math.sin(u * 30) * 0.07 * (u > OPEN + 0.2 ? 1 : 0), shake = u < 0.5 && !STILL ? Math.sin(u * 60) * 2 : 0, z = lerp(0.5, 1, come);
+    car.setAttribute('transform', `translate(0 ${n(lerp(-70, 0, come) + shake)}) translate(0 ${GROUND}) scale(${(z * (1 + shut * 0.03)).toFixed(3)} ${(z * (1 - shut * 0.05)).toFixed(3)}) translate(0 -${GROUND})`);
+    const flap = lerp(1, -0.72, lift) + wob; lid.setAttribute('transform', `translate(0 168) scale(1 ${flap.toFixed(3)}) translate(0 -168)`);
+    things.forEach((g, i) => { g.style.display = at(i) === null ? 'none' : ''; const from = i === 5 ? v - 0.42 : Math.min(u - OPEN - 0.12 - i * 0.07, 9), there = i === 5 ? twice : true, k = STILL ? (i < 5 ? 1 : 0) : clamp(from / 0.42), hop = i < 5 && !STILL && v > 0.4 && v < 0.9 ? Math.sin(clamp((v - 0.4 - i * 0.04) / 0.3) * Math.PI) * 26 : 0; g.style.opacity = there && k > 0 ? 1 : 0; if (!there) return; const x = at(i), pop = k < 1 ? 1 : 1 + Math.exp(-(from - 0.42) * 7) * Math.sin((from - 0.42) * 22) * 0.12; g.setAttribute('transform', `translate(${n(lerp(0, x, ease(k)))} ${n(lerp(GROUND - 130, GROUND + 18, k * k) - Math.sin(k * Math.PI) * 120 - hop)}) scale(${(lerp(0.4, small ? 0.86 : 1, k) / pop).toFixed(3)} ${(lerp(0.4, small ? 0.86 : 1, k) * pop).toFixed(3)})`); });
+    spin.setAttribute('transform', `rotate(${n(Math.sin(t * 1.6) * 9)} 0 -88)`);
+    guests.forEach((g, i) => { const { x, late, z: s } = CROWD[i], w = STILL ? 1 : clamp((u - late) / 1.3), side = Math.sign(x), hop = w < 1 ? Math.abs(Math.sin(t * 10 + i)) * 8 : Math.abs(Math.sin(t * 1.7 + i * 2)) * 2.4; g.style.opacity = w > 0 ? 1 : 0; g.setAttribute('transform', `translate(${n(lerp(x + side * 620, x, 1 - (1 - w) ** 2))} ${n(GROUND + 8 - hop)}) scale(${s.toFixed(2)}) rotate(${n(Math.sin(t * 1.3 + i * 1.7) * 1.6)})`); });
+    // Somebody small has seen the teddy.
+    const w = STILL ? 1 : clamp((u - 1.4) / 0.9), wants = STILL || (u > 2.2 && u < 7), kx = lerp(small ? 420 : 900, small ? 130 : 122, 1 - (1 - w) ** 2); kid.style.opacity = w > 0 ? 1 : 0; kid.setAttribute('transform', `translate(${n(kx)} ${n(GROUND + 46 - (w < 1 ? Math.abs(Math.sin(t * 12)) * 9 : wants ? Math.abs(Math.sin(t * 6)) * 5 : 0))}) scale(.66)`); kidArm.setAttribute('d', `${arm(-K.dx, K.dy, wants ? -92 : -36, wants ? -196 : -56, wants ? 100 : K.long, -1)}${arm(K.dx, K.dy, 38, -58, K.long)}`);
+    const denies = STILL || (u > 3.4 && u < 7); sheArm.setAttribute('d', `${arm(-P.dx, P.dy, -40, -60, P.long, -1)}${denies ? arm(P.dx, P.dy, 66 + Math.sin(t * 11) * 9 * !STILL, -182, P.long) : arm(P.dx, P.dy, 62, -88, P.long)}`);
+    stays.forEach((g, i) => { g.setAttribute('transform', `translate(0 ${n(STILL ? 0 : -Math.abs(Math.sin(t * 2.2 + i * 1.2)) * 2.4)}) rotate(${n(i === 0 && denies ? Math.sin(t * 9) * 4 : 0)})`); });
+    sign.toggleAttribute('data-on', STILL || (u > 0.9 && !shut)); ask.toggleAttribute('data-on', STILL || (u > 2.3 && u < 6.6)); no.toggleAttribute('data-on', STILL || (u > 3.5 && u < 7.2));
+  }
+  function pick(i) { on = i; press(hosts, i); el.dataset.at = HOSTS[i][0]; set(sign.lastElementChild, HOSTS[i][2]); says.innerHTML = line(i, twice); }
+  el.dataset.at = HOSTS[0][0]; const scene = timeline({ el, frame });
+  hosts.forEach((b, i) => { b.onclick = () => { if (i !== on) { began = clock; redo = -9; twice = false; } pick(i); scene.redraw(); }; });
+  again.onclick = () => { twice = true; redo = clock; pick(on); if (STILL) things[5].style.opacity = 1; scene.redraw(); if (STILL) { things[5].style.opacity = 1; things[5].setAttribute('transform', `translate(${at(5)} ${GROUND + 18})`); } };
+}

@@ -6,12 +6,15 @@ import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } 
 import Color from 'color';
 import { useRouter } from 'expo-router';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { HomePlanet } from '@/components/atmosphere/HomePlanet';
+import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { LaunchCurtain } from '@/components/appShell/workspace/AppLaunchState';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -55,6 +58,8 @@ import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/gl
 import { HomeCompletedBots } from './HomeCompletedBots';
 import { HomeBotFaces } from './HomeBotFaces';
 import { VoiceBriefButton } from '@/components/voice/brief/VoiceBriefButton';
+import { executeVoiceBriefOperation } from '@/components/voice/brief/voiceBriefActionRuntime';
+import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { HOME_HUB_COMPOSER_SECTION_ID } from './HomeHubSectionList';
 import { setHomeArrivalMotionPending } from './homeArrival';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -437,6 +442,50 @@ async function lay(screen: Awaited<ReturnType<typeof renderHome>>, places: Reado
 }
 
 describe('HomeHub', () => {
+    it('uncovers Retry after a cold Home layout read fails and opens the Account layout', async () => {
+        settings.layout = { order: ['attention', 'automations', 'start'], hidden: ['setup'] };
+        const firstRead = createDeferred<Response>();
+        let layoutReads = 0;
+        const launch = startTestLaunchCurtain();
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
+        function LaunchSurface({ children }: React.PropsWithChildren) {
+            const mounted = useLaunchDestinationBodyMounted();
+            return <>{children}<LaunchCurtain />{React.createElement('LaunchBody', { mounted })}</>;
+        }
+        try {
+            const home = await renderHome(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
+                if (bootstrap) return bootstrap;
+                if (path === `/v1/artifacts/${artifact.artifactId}` && ++layoutReads === 1) return firstRead.promise;
+                return artifact.request(input, init);
+            }, 'stored', LaunchSurface);
+            screen = home;
+            await vi.waitFor(() => expect(layoutReads).toBe(1));
+            const launchBodyMounted = () => home.findAllByType('LaunchBody')[0]?.props.mounted;
+            await act(async () => launch.releaseShell());
+            await launch.paint();
+            expect(home.findByTestId('launch-curtain')).not.toBeNull();
+            expect(launchBodyMounted()).toBe(false);
+
+            await act(async () => firstRead.resolve(Response.json({ invalid: 'artifact response' })));
+            await vi.waitFor(() => expect(home.findByTestId('home-hub.layout.retry')).not.toBeNull());
+            await launch.paint();
+            expect(home.findByTestId('launch-curtain')).toBeNull();
+            expect(launchBodyMounted()).toBe(true);
+            expect(home.findByTestId('home-hero')).toBeNull();
+            expect(shownSections(home.getTextContent())).toEqual([]);
+
+            await home.pressByTestIdAsync('home-hub.layout.retry');
+            await vi.waitFor(() => expect(shownSections(home.getTextContent())).toEqual(['attention', 'automations', 'start']));
+            expect(home.findByTestId('home-hub.layout.retry')).toBeNull();
+            expect(holdsText(home.findByTestId('home-hero')!, 'section:start')).toBe(false);
+        } finally {
+            await screen?.unmount();
+            launch.dispose();
+        }
+    });
+
     it('mounts the live Home planet only after the launch curtain has left', async () => {
         settings.measureAtmosphere = true;
         settings.viewport = { width: 1100, height: 900 };
@@ -787,9 +836,28 @@ describe('HomeHub', () => {
     it('puts the phone Bot faces under the greeting, before Done while you were away, once', async () => {
         settings.viewport = { width: 390, height: 900 };
         settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
-        const screen = await renderHome();
+        let show!: () => void;
+        function PhoneHome({ children }: React.PropsWithChildren) {
+            const [visible, setVisible] = React.useState(false);
+            show = () => setVisible(true);
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/home',
+                stackOwned: true, visible, focused: false, isFocused: () => false,
+            }}>{children}</DestinationInstanceContext.Provider>;
+        }
+        const screen = await renderHome(undefined, 'stored', PhoneHome);
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
+            const serverId = connection!.home.id;
+            await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId, [
+                createSessionListRenderableSessionFixture({
+                    id: 'phone-bot', serverId, metadataLayoutVersion: 1,
+                    metadata: { path: '', bot: { kind: 'bot' }, name: 'Helper' },
+                }),
+            ], { source: 'ordinary', mode: 'replace' }); });
+            expect(screen.findHostByTestId('home-bot-faces')).toBeNull();
+            await act(async () => show());
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-bot-faces')).not.toBeNull());
             const below = screen.findHostByTestId('home-hub.below-hero')!;
             const order = below.findAll(node => node.type === HomeBotFaces.type || node.type === HomeCompletedBots.type)
                 .map(node => node.type === HomeBotFaces.type ? 'faces' : 'done');
@@ -943,28 +1011,6 @@ describe('HomeHub', () => {
         expect(rpc).toHaveBeenCalledTimes(0);
     });
 
-    it('keeps the default composer hidden after an initial layout read failure and retries the Account layout', async () => {
-        settings.layout = { order: ['attention', 'automations', 'start'], hidden: ['setup'] };
-        let failRead = true;
-        const screen = await renderHome(async (input, init) => {
-            // Keep this Home reachable: a bootstrap failure would replace the layout error with
-            // the canonical Home-unreachable page, before this case can exercise layout recovery.
-            const bootstrap = createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init);
-            if (bootstrap) return bootstrap;
-            if (failRead && new URL(String(input)).pathname === `/v1/artifacts/${artifact.artifactId}`) {
-                return Response.json({ invalid: 'artifact response' });
-            }
-            return artifact.request(input, init);
-        });
-        await vi.waitFor(() => expect(screen.findByTestId('home-hub.layout.error')).not.toBeNull());
-        expect(screen.findByTestId('home-hero')).toBeNull();
-        expect(shownSections(screen.getTextContent())).toEqual([]);
-        failRead = false;
-        await screen.pressByTestIdAsync('home-hub.layout.retry');
-        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['attention', 'automations', 'start']));
-        expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(false);
-    });
-
     it('shows the Account\'s sections in its order, never hiding "Start a session" or "Needs your attention"', async () => {
         settings.layout = { order: ['automations', 'start'], hidden: ['setup', 'start', 'attention'] };
         const screen = await renderHome();
@@ -979,6 +1025,38 @@ describe('HomeHub', () => {
         // The composer leads Home by default, so it stands in the hero under the greeting, once.
         await vi.waitFor(() => expect(shownSections(leading.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         expect(holdsText(hero!, 'section:start')).toBe(true);
+    });
+
+    it.each(['hero', 'brief'] as const)('keeps list moves aligned with the saved order with the %s open', async omitted => {
+        widgets.projection = widgetProjectionOf([{ pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' }],
+            { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const copy = (id: string): WidgetInstanceV1 => ({ v: 1, id, definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} });
+        const first = copy('first-card'), last = copy('last-card');
+        const [leading, following] = omitted === 'hero' ? ['start', 'attention'] : ['attention', 'start'];
+        settings.layout = { order: [leading, first.id, following, 'setup', 'automations', 'reviews', last.id], hidden: [],
+            items: [first, last].map(instance => ({ kind: 'widget', instance, frameStyle: 'card' })) };
+        const screen = await renderHome(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(buildServerFeaturesResponse({ voiceEnabled: true }));
+            }
+            return artifact.request(url, init);
+        });
+        if (omitted === 'brief') {
+            await vi.waitFor(() => expect(screen.findByTestId('home-brief-me')).toBeTruthy());
+            await act(async () => { expect(executeVoiceBriefOperation('request').ok).toBe(true); });
+            await vi.waitFor(() => expect(shownSections(screen.getTextContent())).not.toContain('attention'));
+        } else {
+            expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(true);
+        }
+        await lay(screen, { [first.id]: 300, [last.id]: 550 });
+        const entriesFor = (id: string) => openEntries(screen.findAllByType(ItemRowActions)
+            .find(node => node.props.overflowTriggerTestID === `home-hub.${id}.menuTrigger`)!);
+        expect(entriesFor(last.id).some((entry: { id: string }) => entry.id === 'moveDown')).toBe(false);
+        const move = entriesFor(first.id).find((entry: { id: string }) => entry.id === 'moveUp');
+        expect(move).toBeDefined();
+        await act(async () => move.onPress());
+        await vi.waitFor(() => expect(artifact.layout().order.slice(0, 2)).toEqual([first.id, leading]));
     });
 
     it('keeps the Home look panel open after None, so Planet can be chosen again', async () => {
@@ -1582,14 +1660,34 @@ describe('HomeHub plugin widgets', () => {
         }
     });
 
-    it('opens Add from a group\'s empty slot and puts the new widget into that group', async () => {
+    it('offers saved groups at the top level and adds only widgets that fit a Home group slot', async () => {
         widgets.projection = widgetProjectionOf([
-            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' },
+            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app',
+                sizeDeclaration: { sizes: ['small', 'wide'], defaultSize: 'wide' } },
+            { pluginId: 'acme.ci', localId: 'report', title: 'Wide report', target: 'app',
+                sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' } },
         ], { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
         const only: WidgetInstanceV1 = { v: 1, id: 'grouped-only', definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} };
-        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'full',
+        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'half',
             frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance: only, size: 'small' }] }] };
-        const screen = await renderHome();
+        const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
+        const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const fragment = WidgetLayoutFragmentV1Schema.parse({ v: 1, id: 'saved-checks', name: 'Saved checks',
+            inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } },
+            group: { width: 'full', children: [{ kind: 'widget', instance: { v: 1, definition: only.definition, bindings: {} } }] },
+        });
+        const inventory = createArtifactStoreBoundary({ ownerAccountId: () => 'account-home', encryptionMode: 'plain' });
+        inventory.replaceStoredRow(createPlainArtifactHttpFixture({ id: fragment.id, title: fragment.name,
+            isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            rawHeader: buildWidgetLayoutFragmentArtifactHeaderV1(fragment), body: JSON.stringify(fragment) }, 'account-home'));
+        const screen = await renderHome(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/artifacts' && url.searchParams.get('kind') === 'widget_layout_fragment') {
+                const response = await inventory.handle(`${url.pathname}${url.search}`, init);
+                if (response) return response;
+            }
+            return artifact.request(input, init);
+        });
         await lay(screen, { [only.id]: 300 });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
         // While customizing, the lone widget keeps its half beside an empty slot.
@@ -1598,22 +1696,32 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        const pickerEntries = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
+            .flatMap((section: WidgetAddSection) => section.entries);
+        const savedGroup = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
+            .flatMap((section: WidgetAddSection) => section.entries).find((row: { title: string }) => row.title === fragment.name);
         await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
         await screen.pressByTestIdAsync('home-hub.customizing.add');
-        await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        await vi.waitFor(() => expect(savedGroup(openedPicker())).toBeDefined());
+        expect(pickerEntries(openedPicker())).toEqual(expect.arrayContaining([expect.objectContaining({ title: 'Wide report' })]));
         await act(async () => { openedPicker()!.props.onRequestClose(); });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         await screen.pressByTestIdAsync('home-hub.section.happier.slot.add');
         await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        await vi.waitFor(() => expect(openedPicker()?.props.pendingSections).toEqual([]));
         const surface = openedPicker()!;
-        const entry = surface.props.sections.flatMap((section: WidgetAddSection) => section.entries)
-            .find((candidate: { title: string }) => candidate.title === 'Checks')!;
+        expect(savedGroup(surface)).toBeUndefined();
+        const entries: WidgetAddSection['entries'] = pickerEntries(surface) ?? [];
+        const entry = entries.find(candidate => candidate.title === 'Checks')!;
         const setup = entry.setup!();
+        expect.soft(entries.find(candidate => candidate.title === 'Wide report')).toBeUndefined();
+        expect.soft(setup.initial).toMatchObject({ size: 'small' });
+        expect.soft(setup.sizeChoices?.sizes).toEqual(['small']);
         await act(async () => { await expect(setup.submit(setup.initial)).resolves.toMatchObject({ ok: true }); });
         await vi.waitFor(() => {
             const group = storedItems().find(item => item.kind === 'group');
-            expect(group?.kind === 'group' ? group.children.length : 0).toBe(2);
+            expect(group).toMatchObject({ kind: 'group', children: [expect.anything(), { kind: 'widget', size: 'small' }] });
         });
     });
 

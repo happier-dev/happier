@@ -1,13 +1,14 @@
 import { Profiler, type ContextType } from 'react';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
-  TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { CaptureEndpoints } from '@happier-dev/plugins-telemetry/capture-views';
@@ -34,7 +35,11 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -80,7 +85,14 @@ vi.mock('@/modal', () => modal.module);
 vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
   (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock(),
 );
-afterEach(standardCleanup);
+beforeEach(() => {
+  // React DOM reads the browser event while the web fixture starts a transition.
+  vi.stubGlobal('window', new EventTarget());
+});
+afterEach(() => {
+  standardCleanup();
+  vi.unstubAllGlobals();
+});
 
 const { DeploymentTelemetryPanel, TelemetryRequestDetail } = await import('./DeploymentTelemetryPanel');
 const { DeploymentEnvironmentTelemetry } = await import('./DeploymentEnvironmentTelemetry');
@@ -184,7 +196,7 @@ async function settle() {
 
 function panel(
   invoke: ReturnType<typeof collector>['invoke'],
-  detail: ReturnType<typeof setUpDetail>,
+  detail: React.ComponentProps<typeof DeploymentTelemetryPanel>['detail'],
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
     'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>> & { announcedOfflineMachineId?: string },
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
@@ -288,6 +300,19 @@ type Answer = ReturnType<typeof answers>;
 const isTraceAnswer = (answer: Answer): answer is Extract<Answer, { findings: readonly unknown[] }> => 'findings' in answer;
 
 describe('Environment Telemetry tabs', () => {
+  it('presents a denied Environment Telemetry read as an access refusal', async () => {
+    const { invoke } = collector(call => {
+      if (call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+      }
+      return answers(call);
+    });
+    const screen = await mount(invoke, 'reader');
+    try {
+      expect(screen.getTextContent()).toContain(t('ui.pluginUi.actionDenied'));
+    } finally { await screen.unmount(); }
+  });
+
   it('explains how to recover from a signed release comparison refusal', async () => {
     const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
       ? { ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' }
@@ -429,15 +454,22 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('opens the Trace an Environment log line belongs to and returns to the same Logs', async () => {
+  it.each(['correlated', 'ambiguous', 'uncorrelated single route'] as const)('opens an Environment log trace with %s request evidence', async (evidence) => {
     const request = { id: 'req-checkout', worktree: 'environment:production', kind: 'span', source: 'otlp', at: Date.now(),
       traceId: 'trace-checkout', spanId: 'root', spanKind: 2, serviceName: 'api', endpointMethod: 'POST', endpointRoute: '/checkout' };
-    const logs = [{ id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api',
-      severityNumber: 17, traceId: request.traceId, bodyPrefix: 'checkout failed', bodyPrefixTruncated: false }];
+    const downstream = { ...request, id: 'req-stock', spanId: 'stock', parentSpanId: 'root', at: request.at + 2,
+      serviceName: 'stock', endpointRoute: '/reserve' };
+    const child = { ...request, id: 'checkout-child', spanId: 'child', parentSpanId: 'root', spanKind: 1, at: request.at + 1,
+      endpointMethod: null, endpointRoute: null };
+    const log = { id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: request.at + 1, serviceName: 'api',
+      severityNumber: 17, traceId: request.traceId, spanId: evidence === 'correlated' ? child.spanId : null,
+      bodyPrefix: 'checkout failed', bodyPrefixTruncated: false };
     const { invoke, calls } = collector(call => {
-      if (call.actionId.endsWith('/capture/logs/list')) return { ok: true, source, items: logs };
+      if (call.actionId.endsWith('/capture/logs/list')) return { ok: true, source, items: [log] };
       if (call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) return { ok: true, source, traceId: request.traceId,
-        summaries: [request], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+        summaries: evidence === 'uncorrelated single route' ? [log, request] : [downstream, child, log, request],
+        repeatedQueries: [], slowChildSpans: [], logCorrelations: [{ logId: log.id, traceId: log.traceId, spanId: log.spanId,
+          spanObservationId: evidence === 'correlated' ? child.id : null }] };
       return answers(call);
     });
     const screen = await renderScreen(panel(invoke, setUpDetail(), { initialTelemetryTab: 'logs' }));
@@ -447,8 +479,17 @@ describe('Environment Telemetry tabs', () => {
       await settle();
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1).map(call => call.input))
         .toEqual([expect.objectContaining({ source, traceId: request.traceId })]);
-      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('POST /checkout');
+      const title = screen.findByTestId('project-deployments.telemetry.request')!
+        .findAll(node => node.props.variant === 'title')
+        .flatMap(node => [node.props.children]).filter(child => typeof child === 'string');
+      const check = screen.findByTestId('project-deployments.telemetry.request.add-check');
+      if (evidence === 'correlated') {
+        expect(title).toContain('POST /checkout');
+        expect(check).not.toBeNull();
+      } else {
+        expect(title).toContain('api');
+        expect(check).toBeNull();
+      }
       await screen.pressByTestIdAsync('project-deployments.telemetry.request.back');
       await settle();
       expect(screen.findByTestId('project-deployments.telemetry.request')).toBeNull();
@@ -775,6 +816,87 @@ describe('Environment Telemetry tabs', () => {
     }
   });
 
+  it('shows the Product snippet when the collector public listener is ready despite a private warning', async () => {
+    const app = { environmentId: 'production', targetLinkId: 'collector-link', deploymentId: 'collector-deploy',
+      controller: { machineId: 'collector-host', installationId: 'collector-installation' } };
+    const domainId = 'collector-domain';
+    const content = { contentArtifactId: 'collector-domain-artifact', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const account = await createSecretSettingsTestHarness({ async handleRequest(path, init) {
+      if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+        return createMachineReadBatchResponseFixture(init.body, id => id === 'collector'
+          ? { ...createPlainMachineRowFixture({ id, accountId: account.scope.accountId }), deploymentApp: app } : null);
+      }
+      if (!path.startsWith(`/v1/deployments/environments/${app.environmentId}/domains`)) return null;
+      const placement = { ...account.scope, environmentId: app.environmentId, targetLinkId: app.targetLinkId, domainId,
+        ...app.controller, actionOperationId: 'domain-operation', requestId: 'domain-request', nativeServer: 'private' };
+      return Response.json({ ok: true, environmentId: app.environmentId, revision: 1, nextCursor: null, domains: [{
+        v: 1, id: domainId, environmentId: app.environmentId, targetLinkId: app.targetLinkId, revision: 1, state: 'warning',
+        ...content, createdByAccountId: account.scope.accountId, createdAtMs: 1, updatedAtMs: 1,
+        placements: [
+          { placement, content, desired: true, listener: 'privateOrigin', telemetryCollector: { machineId: 'collector', deploymentId: app.deploymentId } },
+          { placement: { ...placement, nativeServer: 'https' }, content, desired: true, listener: 'public' },
+        ],
+        dnsHealth: { status: 'up', evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'dns' }, author: { kind: 'process' }, text: 'DNS ready' }] } },
+        networkExposure: [
+          { ...app.controller, nativeServer: 'private', listener: 'privateOrigin',
+            observation: { kind: 'unavailable', reason: 'private_scope_unenforceable', requiredFact: 'reachabilityPosture' } },
+          { ...app.controller, nativeServer: 'https', listener: 'public',
+            observation: { kind: 'ready', listener: 'public', localOrigin: true, fallback: false,
+              listeners: [{ tls: true, automaticHttpsDisabled: false, endpoints: [
+                { audience: 'wildcard', hostPort: 443, containerPort: 443, protocol: 'tcp' },
+              ] }] } },
+        ],
+      }] });
+    } });
+    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: content.contentArtifactId, title: 'Collector', isDecrypted: true,
+      header: { kind: 'deployment-domain.v1', title: 'Collector' },
+      body: JSON.stringify({ hostname: 'collector.example.test', target: { kind: 'telemetry' } }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, account.scope.accountId));
+    const context = await captureLazyActionAccountContext(account.scope.serverId);
+    const emptyTrend = { totalEvents: 0, uniqueActors: null, buckets: [] };
+    const emptyBreakdown = { rows: [], hasMore: false };
+    const { invoke } = collector(call => {
+      switch (call.actionId) {
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: return { trend: emptyTrend, previous: emptyTrend, pageviews: emptyTrend, breakdowns: {
+          device: emptyBreakdown, service: emptyBreakdown, path: emptyBreakdown, referrer: emptyBreakdown,
+          event: emptyBreakdown, browser: emptyBreakdown,
+        } };
+        case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1: return emptyBreakdown;
+        case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1: return { events: [], hasMore: false };
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1: return { definition: null, steps: [] };
+        default: return answers(call, { ...source, serverId: account.scope.serverId });
+      }
+    });
+    const base = setUpDetail();
+    const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({
+      id: app.targetLinkId, environmentId: app.environmentId, activeDeploymentId: app.deploymentId,
+      machines: [app.controller.machineId], members: [{ ...app.controller, state: 'active' }],
+    });
+    const detail = { ...base, environment: { ...base.environment, serverId: account.scope.serverId,
+      controllerMachineId: app.controller.machineId, runtimeTargetLinkId: runtimeTargetLink.id },
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: runtimeTargetLink }], runtimeTargetLink,
+      builtInUrls: null, secretRevisions: [], memberVersions: {},
+      content: { ...base.content, eventsPublicKey: 'pub_collector_123', telemetry: { ...base.content.telemetry, events: true } } };
+    const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
+      <TelemetryCaptureFixtureProvider invoke={invoke}>
+        <DeploymentEnvironmentTelemetry detail={detail} environmentName="Production" lifetime={context.accountLifetime}
+          active servingReceipt={null} demand={{ mounted: true, visible: true, focused: true }}
+          initialTelemetryTab="product" onChanged={() => {}} />
+      </TelemetryCaptureFixtureProvider>
+    </ModalProvider></AppPresentationPlatformProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.product.onboarding')).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findAllByType(CodeBlockView).map(block => block.props.code).join('\n'))
+        .toContain('https://collector.example.test/v1/analytics/script.js'));
+    } finally {
+      await screen.unmount();
+      context.dispose();
+      await account.dispose();
+    }
+  });
+
   it.each([
     { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, targetKind: 'vercel', showsTracingIntegration: true },
     { pluginId: 'happier.deploy.cloudflare', targetKind: 'cloudflare-workers', showsTracingIntegration: false },
@@ -805,7 +927,6 @@ describe('Environment Telemetry tabs', () => {
             environmentName="Production"
             active={active}
             servingReceipt={null}
-            controller={null}
             demand={{ mounted: true, visible: active, focused: active }}
             onChanged={() => {}}
           />
@@ -986,9 +1107,9 @@ describe('Environment Telemetry tabs', () => {
     });
     const reads = createTelemetryCaptureReads(invoke, { scope: lifetime.scope, collectorMachineId: 'collector',
       environmentId: source.environmentId, serverIdentityId: source.serverId });
-    const retained = await reads.appLlmCalls(selection, 1_000, 2_000, null);
+    const retained = await reads.summaries('traces', 1_000, 2_000, null, undefined, { appLlmCalls: selection });
     const selected = retained.items.find(item => item.id === 'call-b');
-    expect(selected?.genAi).toEqual(genAi);
+    expect(selected).toHaveProperty('genAi', genAi);
     if (!selected) throw new Error('Expected a retained App LLM call');
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>
@@ -1967,6 +2088,162 @@ describe('Environment Telemetry capability views', () => {
     return { ...detail, content: { ...detail.content, telemetry } };
   };
 
+  it('retries Metrics after a refresh fails with a retained empty read', async () => {
+    let result: 'empty' | 'failure' | 'populated' = 'empty';
+    const good = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null });
+    const { invoke } = collector(call => {
+      if (call.actionId.endsWith('/capture/metrics/read')) {
+        if (result === 'failure') {
+          return { ok: false, errorCode: 'action_forbidden', error: 'Collector access is unavailable' };
+        }
+        if (result === 'empty') return { view: 'overview', services: [], selected: null, metrics: null };
+      }
+      return good(call);
+    });
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: true, appLlmCost: false, exceptions: false }),
+      { initialTelemetryTab: 'metrics' }, transport));
+    const empty = 'project-deployments.telemetry.metrics.empty';
+    const retry = 'project-deployments.telemetry.metrics.retry';
+    try {
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+      result = 'failure';
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).not.toBeNull();
+      result = 'populated';
+      await screen.pressByTestIdAsync(retry);
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.metrics.card')).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('explains a withdrawn saved collector and opens its replacement picker', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-withdrawal-home' } };
+    const shared = createMachineFixture({
+      id: 'guest-collector', active: false, presenceProtocolVersion: 1,
+      metadata: createMachineMetadataFixture({ host: 'Garden Studio' }),
+    });
+    const share = createPlainSharedMachineRowFixture({ id: shared.id, custodianAccountId: 'friend', machine: shared });
+    const detail = setUpDetail('manager', shared.id);
+    let pending = createDeferred<unknown>();
+    const { invoke } = collector(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 ? pending.promise : answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: false, lifetime: home }, transport));
+    const recovery = 'project-deployments.telemetry.choose-collector';
+    try {
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home still lists the shared computer even when it is offline.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access }]); });
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.keptOn', { machine: 'Garden Studio' }));
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access, metadata: null, availability: undefined }]); });
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home's next complete list omits the withdrawn computer.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, []); });
+      expect(screen.getTextContent()).not.toContain(t('deploymentTelemetry.recording.nextDeploy'));
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.collectorMissing'));
+      await screen.pressByTestIdAsync(recovery);
+      expect(screen.findByTestId('project-deployments.telemetry.collector.field')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+      // Nothing was ever recorded there: an empty answer doesn't bring the computer back.
+      await act(async () => pending.resolve({ ok: true, source, items: [] }));
+      await settle();
+      expect(screen.findByTestId(recovery)).not.toBeNull();
+      pending = createDeferred<unknown>();
+      pending.resolve({ ok: true, source, items: [checkout] });
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId(recovery)).toBeNull();
+    } finally {
+      try {
+        if (screen.findByTestId('project-deployments.telemetry.cancel')) {
+          await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+        }
+      } finally { await screen.unmount(); }
+    }
+  });
+
+  it('keeps view-only Environment capture readable with an unlisted collector, and shows known offline presence', async () => {
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-home', accountId: 'environment-reader' } };
+    const base = setUpDetail('reader');
+    const detail = { ...base, content: { ...base.content, eventsPublicKey: 'pub_collector_reader', telemetry: { events: true } } };
+    const collectorMachine = createMachineFixture({ id: 'collector', active: false, presenceProtocolVersion: 1 });
+    const share = createPlainSharedMachineRowFixture({ id: collectorMachine.id, custodianAccountId: 'collector-owner', machine: collectorMachine });
+    await publishMachineInventoryForTest(home.scope, []);
+    const { invoke } = collector(answers);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true, lifetime: home }));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-missing')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.choose-collector')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.menu')).toBeNull();
+
+      // A separate computer share gives the member a trustworthy offline observation.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...collectorMachine, access: share.access }]); });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-offline')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('only warns an Environment manager with an unlisted collector while the capture read fails', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-manager-capture-home' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    let unreachable = false;
+    const { invoke } = collector(call => unreachable && call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1
+      ? { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }
+      : answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied: true, lifetime: home }, transport));
+    const missing = () => screen.findByTestId('project-deployments.telemetry.collector-missing');
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(missing()).toBeNull();
+      unreachable = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(missing()).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.retry')).not.toBeNull();
+      unreachable = false;
+      await screen.pressByTestIdAsync('project-deployments.telemetry.retry');
+      await settle();
+      expect(missing()).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('renders the unlisted collector as unavailable and non-editable in a view-only Environment sheet', async () => {
+    const { showDeploymentTelemetrySheet } = await import('./DeploymentTelemetrySheet');
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-sheet-home', accountId: 'environment-reader' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await act(async () => { showDeploymentTelemetrySheet({ detail: setUpDetail('reader'), lifetime: home,
+        environmentName: 'Production', setTelemetry: vi.fn(), setBindings: vi.fn(), onSaved: vi.fn() }); });
+      expect(screen.findByTestId('project-deployments.telemetry.no-access')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      const field = screen.findByTestId('project-deployments.telemetry.collector.field');
+      expect(field).not.toBeNull();
+      const rows = screen.findAllByTestId('project-deployments.telemetry.collector');
+      expect(rows.some(row => row.props.disabled === true || row.props['aria-disabled'] === true)).toBe(true);
+      expect(rows.some(row => typeof row.props.onPress === 'function' || typeof row.props.onClick === 'function')).toBe(false);
+    } finally {
+      try { await screen.pressByTestIdAsync('project-deployments.telemetry.cancel'); }
+      finally { await screen.unmount(); }
+    }
+  });
+
   it.each([true, false])('opens Settings with one total status read (panel demand: %s)', async telemetryApplied => {
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
     const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied }));
@@ -1984,6 +2261,69 @@ describe('Environment Telemetry capability views', () => {
       });
       await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
       expect(statusReads()).toBe(1);
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows the binding recipients on Telemetry after Settings closes', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Telemetry save', serverUrl: 'https://telemetry-save.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const base = setUpDetail();
+    const environment = { ...base.environment, serverId: account.accountLifetime.scope.serverId };
+    const detail = { ...base, environment };
+    const save = vi.fn(() => ({ ok: true, environmentId: environment.id, revision: environment.revision + 1,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
+      ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+      actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: environment.projectSourceId, revision: 1 },
+      execute: save });
+    const { invoke } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
+    vi.mocked(modal.module.Modal.prompt).mockResolvedValueOnce('25');
+    const screen = await renderScreen(panel(invoke, detail, { lifetime: account.accountLifetime }));
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.menu.settings')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu.settings');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.sampling')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.sampling');
+      await waitForHomeGovernance(() => {
+        expect(save).toHaveBeenCalled();
+        expect(screen.findByTestId('project-deployments.telemetry.sampling')).toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+    } finally { await screen.unmount(); account.dispose(); await homes.reset(); }
+  });
+
+  it.each([
+    { entry: 'combined lens with LLM only', combined: true, metrics: false, appLlmCost: true,
+      visible: 'project-deployments.telemetry.llm.calls.frame' },
+    { entry: 'combined lens without either capability', combined: true, metrics: false, appLlmCost: false,
+      visible: 'project-deployments.telemetry.metrics.unavailable' },
+    { entry: 'combined lens with both capabilities', combined: true, metrics: true, appLlmCost: true,
+      visible: 'project-deployments.telemetry.metrics.card' },
+    { entry: 'ordinary navigation', combined: false, metrics: false, appLlmCost: false,
+      visible: 'telemetry.capture.endpoint.POST /checkout' },
+  ])('opens the expected view for $entry', async ({ combined, metrics, appLlmCost, visible }) => {
+    const { telemetryTabForInsights } = await import('./deploymentInsightsNavigation');
+    const capabilities = { metrics, appLlmCost, exceptions: false };
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: now, appLlmCost: now, exceptions: null }));
+    const screen = await renderScreen(panel(invoke, detailWith(capabilities),
+      { initialTelemetryTab: combined ? telemetryTabForInsights('metrics') : undefined }));
+    try {
+      await settle();
+      expect(screen.findByTestId(visible)).not.toBeNull();
+      if (combined) {
+        expect(calls.some(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)).toBe(false);
+        await screen.pressByTestIdAsync('project-deployments.telemetry.tab:endpoints');
+        await settle();
+        expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      }
     } finally { await screen.unmount(); }
   });
 
@@ -2115,6 +2455,57 @@ describe('Environment Telemetry capability views', () => {
       expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
     } finally { await direct.unmount(); }
+  });
+
+  it('loads older LLM calls, drops them on a filter change, and opens an older call’s trace', async () => {
+    const first = { ...call, at: now - 60_000 };
+    const older = { ...first, id: 'call-older', traceId: 'trace-older', at: now - 120_000 };
+    const nextCursor = { at: first.at, id: first.id };
+    const { invoke, calls } = collector(read => {
+      if (read.actionId.endsWith('/capture/traces/list')) {
+        const input = read.input as { appLlmCalls?: { serviceName?: string }; page?: { before?: unknown } };
+        if (input.page?.before) return { ok: true, source, items: [older] };
+        return { ok: true, source, items: [first], ...(!input.appLlmCalls?.serviceName ? { nextCursor } : {}) };
+      }
+      if (read.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) return {
+        ok: true, source, traceId: older.traceId, summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [],
+      };
+      return capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null })(read);
+    });
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { initialTelemetryTab: 'llmCalls', telemetryApplied: true }));
+    const pager = 'telemetry.capture.llmCalls.older';
+    const olderRow = 'telemetry.capture.llmCall.call-older';
+    const serviceFilter = 'project-deployments.telemetry.llm.service';
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.llmCalls');
+      await screen.pressByTestIdAsync(pager);
+      await settle();
+      expect(screen.findByTestId(olderRow)).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.llmCall.call-1')).not.toBeNull();
+      expect(calls.filter(read => read.actionId.endsWith('/capture/traces/list'))).toContainEqual(
+        expect.objectContaining({ input: expect.objectContaining({ page: expect.objectContaining({ before: nextCursor }) }) }),
+      );
+      await screen.pressByTestIdAsync(serviceFilter);
+      await vi.waitFor(() => expect(screen.findByTestId(`${serviceFilter}:billing-api`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${serviceFilter}:billing-api`);
+      await settle();
+      expect(screen.findByTestId(olderRow)).toBeNull();
+      expect(screen.findByTestId(pager)).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.llmCall.call-1')).not.toBeNull();
+      await screen.pressByTestIdAsync(serviceFilter);
+      await vi.waitFor(() => expect(screen.findByTestId(`${serviceFilter}:`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${serviceFilter}:`);
+      await settle();
+      await screen.pressByTestIdAsync(pager);
+      await settle();
+      await screen.pressByTestIdAsync(olderRow);
+      await settle();
+      expect(calls.filter(read => read.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1))
+        .toEqual([expect.objectContaining({ input: expect.objectContaining({ traceId: older.traceId }) })]);
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+    } finally { await screen.unmount(); }
   });
 
   it('refreshes the open LLM tab on collector change and stops the reads when it closes', async () => {
@@ -2307,15 +2698,100 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([
+    { offset: 60, scenario: 'keeps the viewer’s calendar across local midnight' },
+    { offset: 0, scenario: 'shows unpriced days as gaps and mixed days as partial' },
+  ])('$scenario in the Environment LLM cost chart', async ({ offset }) => {
+    const [{ createCaptureRuntime }, { captureMigrations }, { createCaptureSelectedSourceReaders },
+      { createPostgresqlObservationNormalizer }, { DatabaseCaptureCostsReadInputV1Schema, TELEMETRY_COSTS_READ_ACTION_ID_V1 },
+      { StackedSeriesChart }, { readUsageAppCallsAccounting }, { UsageAnalyticsQueryRequestSchema }] = await Promise.all([
+      import('../../../../../../packages/plugins/telemetry/src/runtime'),
+      import('../../../../../../packages/plugins/telemetry/src/store/capture'),
+      import('../../../../../../packages/plugins/telemetry/src/actions'),
+      import('@happier-dev/databases/postgresql'),
+      import('@happier-dev/database-protocol'),
+      import('@happier-dev/plugin-ui/presentation'),
+      import('@happier-dev/plugin-sdk/usage'),
+      import('@happier-dev/protocol/usage/usageAnalyticsContracts'),
+    ]);
+    const midnight = Date.parse('2026-12-28T00:00:00Z') - offset * 60_000;
+    const viewedAt = midnight + 5 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(viewedAt);
+    const viewerOffset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-offset);
+    onTestFinished(() => { clock.mockRestore(); viewerOffset.mockRestore(); });
+    const sqlite = createCaptureSqliteFixture();
+    onTestFinished(() => sqlite.close());
+    for (const migration of captureMigrations) await migration.up(sqlite.db);
+    const runtime = await createCaptureRuntime({
+      database: sqlite.db, publish() {}, normalizeStatement: createPostgresqlObservationNormalizer(),
+    });
+    const partition = `environment:${source.environmentId}`;
+    const readers = createCaptureSelectedSourceReaders({ source, partition, runtime });
+    const tokens = { input: 1_000_000, output: 100_000, total: null, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+    const incomplete = { ...tokens, reasoning: null, cacheRead: null, cacheWrite: null };
+    await runtime.store.write([
+      { id: 'priced', at: midnight - 36 * 3_600_000, tokens, tokenCategories: tokens },
+      { id: 'unpriced', at: midnight - 60_000, tokens: incomplete, tokenCategories: null },
+      { id: 'mixed-unpriced', at: midnight + 60_000, tokens: incomplete, tokenCategories: null },
+      { id: 'mixed-priced', at: midnight + 120_000,
+        tokens: { ...tokens, input: 2_000_000, output: 200_000 },
+        tokenCategories: { ...tokens, input: 2_000_000, output: 200_000 } },
+    ].map(({ id, at, tokens: measured, tokenCategories }) => ({
+      id, at, worktree: partition, kind: 'span', source: 'otlp',
+      genAi: { ...call.genAi, tokens: measured, tokenCategories, reportedCost: null },
+    })));
+    const base = capabilityAnswers({ metrics: null, appLlmCost: viewedAt, exceptions: null });
+    const readCosts = (input: unknown) => readers.readCapturedCosts(DatabaseCaptureCostsReadInputV1Schema.parse(input));
+    const { invoke } = collector(request => request.actionId === TELEMETRY_COSTS_READ_ACTION_ID_V1 ? readCosts(request.input) : base(request));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true }, transport));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.window:week');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
+      await settle();
+      const chart = screen.tree.root.findByType(StackedSeriesChart);
+      const points = chart.props.series[0]!.points.slice(-3);
+      expect(points.map(point => [Number(point.id) * 1000, point.x, point.y])).toEqual([
+        [midnight - 2 * 86_400_000, 'Dec 26', 0.45],
+        [midnight - 86_400_000, 'Dec 27', null],
+        [midnight, 'Dec 28', 0.90],
+      ]);
+      expect(chart.props.gapBucketIds).toContain(points[1]!.id);
+      expect(points[2]!.annotation).toBe(t('usage.board.charts.coveragePartialShort'));
+      expect(screen.getTextContent()).toContain('at least $1.35');
+
+      const usage = await readUsageAppCallsAccounting({
+        execute: async (action, input) => {
+          if (action === 'deployments.environments.list') return { ok: true, nextCursor: null, items: [
+            createDeploymentEnvironmentHeaderV1({ id: source.environmentId, serverId: source.serverId, telemetryMachineId: 'collector' }),
+          ] };
+          if (!input || typeof input !== 'object' || !('input' in input)) throw new Error('Expected collector Action input');
+          return readCosts(input.input);
+        },
+        serverId: source.serverId, environmentIds: [source.environmentId],
+        request: UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', timeZoneOffsetMinutes: offset,
+          dateRange: { startMs: viewedAt - 7 * 86_400_000, endMs: viewedAt } }),
+        readCatalog: transport.readPrices, readOverrides: () => ({}),
+      });
+      expect(usage.series?.map(bucket => [bucket.bucketStartMs, bucket.eventCount])).toEqual(
+        points.map((point, index) => [Number(point.id) * 1000, index === 2 ? 2 : 1]),
+      );
+    } finally { await screen.unmount(); }
+  });
+
   it('plots the reported money when there is no catalog price and presents coverage once', async () => {
+    // The collector's hours start on the clock's hour.
+    const hourStart = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
     const base = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
     const { invoke } = collector(request => {
       if (!request.actionId.endsWith('/capture/costs/read')) return base(request);
       return { ok: true, source, since: now - 86_400_000, until: now,
-        items: [{ bucketStartMs: now - 3_600_000, route: null, provider: 'openai',
+        items: [{ bucketStartMs: hourStart, route: null, provider: 'openai',
           modelId: 'unlisted-for-axis-fixture', requestedModel: null, operation: 'chat', callCount: 1,
           tokens: { input: 900, output: 340, total: null, reasoning: null, cacheRead: null, cacheWrite: null },
-          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: now - 3_000_000, lastSeenMs: now - 180_000 }],
+          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: hourStart, lastSeenMs: hourStart + 180_000 }],
         coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded', callCount: 1,
           tokenCategoryCallCount: 0, reportedCostCallCount: 1 } };
     });
@@ -2693,7 +3169,9 @@ describe('Environment Telemetry capability views', () => {
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
     let eventName = 'signup';
     let receiveBatch: () => void = () => { throw new Error('The active Product view did not subscribe'); };
-    const subscribe: typeof observeHostedChanges = (address, onChanged) => {
+    let watchResult: Parameters<typeof observeHostedChanges>[2];
+    const subscribe: typeof observeHostedChanges = (address, onChanged, onWatchResult) => {
+      watchResult = onWatchResult;
       expect(address.lifetime.scope).toEqual(scope);
       expect(address).toMatchObject({ serverId: homeIdentity, environmentId: hostedDetail.environment.id });
       receiveBatch = onChanged;
@@ -2701,7 +3179,7 @@ describe('Environment Telemetry capability views', () => {
     };
     const fixture = createCaptureSqliteFixture();
     onTestFinished(() => fixture.close());
-    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
     const partition = hostedDetail.environment.id;
     let publishCommitted = false;
     const analytics = createSqliteAnalyticsStore(fixture.db, (changedPartition) => {
@@ -2929,6 +3407,13 @@ describe('Environment Telemetry capability views', () => {
       expect(hostedCalls.filter(call => call.operation === 'overview')).toHaveLength(2);
       await waitForHomeGovernance(() => expect(activeActorCounts('2').every(count => count > 0)).toBe(true));
       expect(retentionReads()).toBe(2);
+      const retryWatch = vi.fn(() => watchResult?.(null, retryWatch));
+      await act(async () => watchResult?.('hosted_analytics_watch_unavailable', retryWatch));
+      expect(screen.findByTestId(`${testId}.unavailable`)).not.toBeNull();
+      expect(screen.findByTestId(`${testId}.events.row.first-purchase`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${testId}.unavailable-action`);
+      expect(retryWatch).toHaveBeenCalledOnce();
+      expect(screen.findByTestId(`${testId}.unavailable`)).toBeNull();
       const beforeComparison = hostedCalls.length;
       const beforeComparisonEnvironmentReads = comparisonEnvironmentReads;
       const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
@@ -3136,7 +3621,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(screen.findByTestId(state === 'receiving' ? `${root}.trend` : `${root}.unavailable`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${root}.more`);
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(erase);
     } finally {
       await screen.unmount();

@@ -1,6 +1,6 @@
-import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { observeHostedAnalyticsChanges } from '@/deployments/observeHostedAnalyticsChanges';
 import {
@@ -47,7 +47,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -77,9 +77,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readPluginInvocationRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolvePluginObservationAccount, type ReadLocalPluginObservationAccount } from './observationAccount';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
@@ -115,6 +113,7 @@ export type PluginActionsServiceSeed = Readonly<{
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
     actionInput?: PluginInvocationServicesSeed['actionInput'];
     currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
+    scopedArtifactId?: PluginInvocationServicesSeed['scopedArtifactId'];
     approvedBy?: PluginInvocationServicesSeed['approvedBy'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
     finiteOperation?: PluginInvocationServicesSeed['finiteOperation'];
@@ -142,7 +141,7 @@ export type PluginActionsServiceSeed = Readonly<{
 }>;
 
 export type PluginActionsHostExecutor = Readonly<{
-    readLocalObservationAccount?(): Promise<Readonly<{ token: string; serverUrl: string; serverId: string }> | null>;
+    readLocalObservationAccount?: ReadLocalPluginObservationAccount;
     execute(
         actionId: ActionId,
         input: unknown,
@@ -241,6 +240,20 @@ function composeActionSignal(retirementSignal: AbortSignal, ...callerSignals: re
         if (signal && !signals.includes(signal)) signals.push(signal);
     }
     return signals.length === 1 ? retirementSignal : AbortSignal.any(signals);
+}
+
+type ContributedActionMachineOptions = Pick<ActionExecutionOptions, 'machineId' | 'machineAvailability'>;
+
+function readContributedActionMachinePlacement(
+    options: ContributedActionMachineOptions | undefined,
+    isContributedAction: boolean,
+): Pick<ActionExecutorContext, 'contributedActionMachineTarget'> | undefined {
+    if (options?.machineId === undefined) return undefined;
+    const machineId = typeof options.machineId === 'string' ? options.machineId.trim() : undefined;
+    if (!isContributedAction || !machineId) {
+        throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
+    }
+    return { contributedActionMachineTarget: { machineId, availability: options.machineAvailability } };
 }
 
 function readExpectedExecutionRouting(value: unknown): PluginMachineExecutionRoutingV1 | undefined {
@@ -553,7 +566,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
     const invokeContributedActionWithCaller = async (
         target: AdmittedTargetedOperationExecutionBinding | PluginContributionRef,
         input: JsonValue,
-        options: PluginCancellationOptions | undefined,
+        options: (PluginCancellationOptions & ContributedActionMachineOptions) | undefined,
         originalOperation: unknown,
         captureExecutionOrigin: boolean,
         expectedExecutionOrigin?: unknown,
@@ -566,6 +579,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const signal = composeActionSignal(params.seed.signal, options?.signal, agentWitness?.signal,
             params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
         throwIfInactive(params.seed, signal, undefined, true);
+        const machinePlacement = admittedTargetedOperation ? undefined : readContributedActionMachinePlacement(options, true);
         const parsedExpectedExecutionOrigin = readExpectedExecutionOrigin(expectedExecutionOrigin);
         const parsedExpectedExecutionRouting = readExpectedExecutionRouting(expectedExecutionRouting);
         const actionCaller = resolveInvocationActionCaller(params.seed, agentWitness);
@@ -589,8 +603,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const originalApprovalContext = inherited ? { ...inherited, presentUserConfirmation: undefined,
             presentUserApproval: undefined, expectedContributedActionOccurrenceId: undefined } : undefined;
         const sessionInputSource = readAgentInputSource(agentWitness);
-        const approvalContext = sessionInputSource || agentWitness?.nativeRealtimeAdmission
-            ? { ...originalApprovalContext, ...(sessionInputSource ? { sessionInputSource } : {}),
+        const approvalContext = machinePlacement || sessionInputSource || agentWitness?.nativeRealtimeAdmission
+            ? { ...originalApprovalContext, ...machinePlacement, ...(sessionInputSource ? { sessionInputSource } : {}),
                 ...(agentWitness?.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const, signal } : {}) }
             : originalApprovalContext;
         const invoke = (invocationInput: JsonValue | undefined,
@@ -713,36 +727,19 @@ export function createPluginInvocationActionsService(params: Readonly<{
         });
     };
     const readObservationAccount = async () => {
-        const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
-        const { authorization, carried } = readPluginInvocationRequester(
-            source, params.seed.externalActionContext?.externalActionExecutionAuthorization,
+        const account = await resolvePluginObservationAccount(
+            params.seed, () => params.actionExecutor.readLocalObservationAccount?.() ?? Promise.resolve(null),
         );
-        const requesterId = params.seed.admittedRequesterAccountId
-            ?? readAdmittedActionRequesterAccountId(source, authorization);
-        const requester = carried
-            ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
-        const unavailable = () => createPluginActionHandlerNotStartedError({
+        if (!account) throw createPluginActionHandlerNotStartedError({
             code: 'plugin_action_read_observation_unavailable', message: 'Read observation requires requester Account custody',
         });
-        let account: { token: string; serverUrl: string };
-        if (requester) {
-            const token = requester.credentials.token;
-            const accountId = readAccountIdFromToken(token);
-            if (!accountId || accountId !== requesterId || !await requester.isCurrent()) throw unavailable();
-            account = { token, serverUrl: requester.serverHttpBaseUrl };
-        } else {
-            const local = await params.actionExecutor.readLocalObservationAccount?.();
-            if (!local || params.seed.externalActionContext || params.seed.admittedRequesterAccountId === null
-                || (requesterId !== undefined && requesterId !== readAccountIdFromToken(local.token))
-                || !await canUseLocalRuntimeAccount(source, readAccountIdFromToken(local.token), local.serverId)) throw unavailable();
-            account = local;
-        }
-        return account;
+        return { token: account.credentials.token, serverUrl: account.serverUrl };
     };
     const observe: ActionsService['observe'] = async (action, input, invalidate, options) => {
         const sourceSignal = composeActionSignal(params.seed.signal, options?.signal);
         throwIfInactive(params.seed, sourceSignal, undefined, true);
         if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 || action === 'artifact.get') {
+            readContributedActionMachinePlacement(options, false);
             if (options?.expectedExecutionOrigin || options?.expectedExecutionRouting) {
                 throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
             }
@@ -779,6 +776,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                         onRows(rows) {
                             if (rows.some(row => row.kind === 'artifact' && row.entityId === artifactId)) observation.invalidate();
                         },
+                        onReconnected: () => observation.invalidate(),
                         onError: () => observation.retire?.(),
                     }));
                     return { status: 'executed', value: null };
@@ -806,10 +804,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // Only opaque host-admitted target-operation handles use the separate
         // exact-operation contract above, never an arbitrary contribution ref.
         const contributionRef = typeof actionOrRef === 'string' ? null : actionOrRef;
-        const machineId = typeof options?.machineId === 'string' ? options.machineId.trim() : undefined;
-        if (options?.machineId !== undefined && (!contributionRef || !machineId)) {
-            throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
-        }
+        const machinePlacement = readContributedActionMachinePlacement(options, contributionRef !== null);
         const canonicalActionId = contributionRef ? 'action.invoke' : actionOrRef;
         const canonicalInput = contributionRef
             ? { action: contributionRef, ...(input === undefined ? {} : { input }) }
@@ -976,7 +971,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
-            ...(machineId ? { contributedActionMachineTarget: { machineId, availability: options?.machineAvailability } } : {}),
+            ...machinePlacement,
             ...(workspaceOperation ? { operationOwnerUpdate: { update: update => {
                 workspaceOperation.operationOwnerUpdate.update(update);
                 if (update.progress?.approval) workspaceOperation.operationAcceptance.accept(update.progress.approval);
@@ -1040,6 +1035,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(pressedSend ? { presentUserSessionSend: pressedSend } : {}),
             ...(source?.mountedHostedUiEffect && actionId !== ACTION_INVOKE_ACTION_ID_V1
                 ? { mountedHostedUiEffect: true as const } : {}),
+            ...(source?.presentUserArtifactUpdate && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+                ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
@@ -1086,16 +1083,19 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
             && params.seed.plugin.id === INTERNAL_TASK_SOURCE_V1.pluginId
-            && params.seed.contribution?.id === 'tasks/delete-v1'
-            && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
-        const reviewedDelete = confirmedTaskDelete
+            && params.seed.contribution?.id === 'tasks/delete-v1';
+        // Bind the child to every reviewed operand, including the whole graph preview when supplied.
+        const reviewedDelete = confirmedTaskDelete && isJsonObject(confirmedOperands) && confirmedOperands.v === 1
             ? InternalTaskDeleteInputSchema.safeParse(Object.fromEntries(
                 Object.entries(confirmedOperands).filter(([key]) => key !== 'v'),
             )) : null;
         // A person's live approval admits the approved Action's own host effects; another
         // contributed Action keeps its own review.
-        const confirmedHostEffect = confirmedTaskDelete
-            ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
+        const scopedArtifactId = params.seed.scopedArtifactId;
+        const scopedHostEffect = scopedArtifactId !== undefined && confirmedParent !== undefined
+            && actionId === ARTIFACT_UPDATE_ACTION_ID_V1 && readRecord(parsedPluginInput.data).artifactId === scopedArtifactId;
+        const confirmedHostEffect = scopedArtifactId !== undefined ? scopedHostEffect
+            : confirmedTaskDelete ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
         // The host stamps only its own signed, mounted Action after admitting the exact input.
         // For trigger enrollment that press also covers the future steps disclosed on the form.
@@ -1119,9 +1119,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent ?? mountedTriggerParent : undefined;
         // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
-        // person, their Team or the profile saved for the step; only their live approval of the parent does.
-        const savedAsk = !confirmedHostEffect && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
-            && await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope);
+        // person, their Team or the profile saved for the step. The same applies to a saved Artifact Allow.
+        const savedAsk = (!confirmedHostEffect || scopedHostEffect) && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
+            && (await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope)
+                // The maintenance switch follows the choice saved for changing a Domain.
+                || spec.id === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && await hasSavedAsk(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
+                    parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope));
         const reviewedParent = savedAsk ? undefined : candidateReviewedParent;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
@@ -1146,9 +1149,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
         const approvedBy = triggerPerson ? { accountId: triggerPerson }
             : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;
-        // Keep a signed mounted invocation alive through its child Ask so the plugin
-        // can consume the result and settle any work it staged before asking.
-        const effectExecutor = savedAsk && source?.mountedHostedUiEffect && executionSurface === 'plugin'
+        // Ordinary schedule creation can have staged data owned by the mounted handler.
+        // The native executor applies the saved policy and returns the result to that handler.
+        const retainsMountedSchedule = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && originalPersonAwaitsLiveResult(spec, executionContext, parsedPluginInput.data);
+        const effectExecutor = (savedAsk || retainsMountedSchedule)
+            && source?.mountedHostedUiEffect && executionSurface === 'plugin'
             && Boolean(executionContext.externalActionExecutionAuthorization) && !signedRetainedInput
             ? bindRetainedInvocation(true) : invocationExecutor;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({

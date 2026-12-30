@@ -12,12 +12,16 @@ import {
   TriageConfiguredSourceConnectedAccountInstanceV1Schema,
   TriageGetResultV1Schema,
   TriageListInstancesResultV1Schema,
+  TriageTaskWriteResultV1Schema,
   TriageReadConfiguredSourceInstancesResultV1Schema,
   TriageSourceAdministrationActionResultV1Schema,
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1,
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
 } from '@happier-dev/triage-protocol/v1';
+import { TriageListEntriesResultV1Schema } from '../../../plugins/triage/src/actions/listEntriesProtocol';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from '../../../plugins/triage/src/actions/reobserveEntryProtocol';
+import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../../plugins/triage/src/actions/tasksProtocol';
 import {
   GITLAB_CONNECTED_ACCOUNT_ID,
   GITLAB_CONNECTED_ACCOUNT_PURPOSE,
@@ -65,13 +69,16 @@ const labels = ['bug'];
 let writeNumber = 0;
 let denial: 'read' | 'write' | undefined;
 let missingReviewers = false;
+let issueState: 'opened' | 'closed' = 'opened';
+let issueClosedAt: string | null = null;
+const closedAt = '2026-08-12T10:00:00.000Z';
 
 function row(kind: 'issue' | 'merge-request') {
-  return { iid: Number(iid), project_id: 3, state: 'opened', title: `${kind} same IID`,
+  return { iid: Number(iid), project_id: 3, state: kind === 'issue' ? issueState : 'opened', title: `${kind} same IID`,
     updated_at: revision, created_at: revision, references: { full: `${project}${kind === 'issue' ? '#' : '!'}${iid}` },
     web_url: `${base}/${project}/-/${kind === 'issue' ? 'issues' : 'merge_requests'}/${iid}`,
     author: { id: 11, username: 'alice', name: 'Alice' },
-    ...(kind === 'issue' ? { assignees: assignees.map(username => ({ username })), labels: [...labels] }
+    ...(kind === 'issue' ? { closed_at: issueClosedAt, assignees: assignees.map(username => ({ username })), labels: [...labels] }
       : { draft: false, sha: head, ...(missingReviewers ? {} : { reviewers: reviewers.map(username => ({ username })) }) }),
   };
 }
@@ -99,6 +106,12 @@ beforeAll(async () => {
       if (request.method === 'GET' && path === `${prefix}/api/v4/user`) {
         return { statusCode: 200, body: { id: 11, username: 'alice', name: 'Alice' } };
       }
+      if (request.method === 'GET' && (path === `${prefix}/api/v4/issues` || path === `${prefix}/api/v4/projects/3/issues`)) {
+        return { statusCode: 200, body: [row('issue')] };
+      }
+      if (request.method === 'GET' && (path === `${prefix}/api/v4/merge_requests` || path === `${prefix}/api/v4/projects/3/merge_requests`)) {
+        return { statusCode: 200, body: [row('merge-request')] };
+      }
       if (request.method === 'GET' && (path === issuePath || path === mrPath)) {
         if (denial === 'read') return { statusCode: 403, body: { message: 'Constructed project read refusal' } };
         return { statusCode: 200, body: row(path === issuePath ? 'issue' : 'merge-request') };
@@ -121,7 +134,12 @@ beforeAll(async () => {
       }
       if (request.method === 'PUT' && path === issuePath) {
         if (denial === 'write') return { statusCode: 403, body: { message: 'Constructed project write refusal' } };
-        const body = JSON.parse(request.body) as { add_labels?: string; remove_labels?: string; labels?: string };
+        const body = JSON.parse(request.body) as { add_labels?: string; remove_labels?: string; labels?: string; state_event?: 'close' | 'reopen' };
+        if (body.state_event !== undefined) {
+          issueState = body.state_event === 'close' ? 'closed' : 'opened';
+          if (body.state_event === 'close') issueClosedAt = closedAt;
+          return { statusCode: 200, body: row('issue') };
+        }
         labels.push(`concurrent-${++writeNumber}`);
         const changed = body.add_labels !== undefined ? [...new Set([...labels, ...body.add_labels.split(',')])]
           : body.remove_labels !== undefined ? labels.filter(name => !body.remove_labels!.split(',').includes(name))
@@ -139,8 +157,10 @@ beforeAll(async () => {
   const dispatcher = new undici.ProxyAgent({ uri: gitlab.url, requestTls: { ca: await readFile(gitlab.caCertPath) } });
   providerFetch = (input, init) => {
     const address = new URL(input instanceof Request ? input.url : String(input));
-    const providerInit = { ...init, dispatcher } satisfies RequestInit & { dispatcher: typeof dispatcher };
-    return originalFetch(input, address.hostname === 'gitlab.example.test' ? providerInit : init);
+    if (address.hostname !== 'gitlab.example.test') return originalFetch(input, init);
+    // Node's own fetch only takes a dispatcher of the undici version it was built with.
+    // Only this third-party HTTP adapter has its own Response type.
+    return undici.fetch(address.href, { ...init, dispatcher } as import('undici').RequestInit) as unknown as Promise<Response>;
   };
   restoreProviderFetch = async () => {
     restoreGlobalFetch?.();
@@ -215,6 +235,8 @@ it('QB-66 preserves concurrent siblings across all six configured GitLab deltas 
   }));
   expect(connected).toMatchObject({ status: 'connected' });
   if (connected.status !== 'connected') throw new Error(`GitLab credential settled ${connected.status}`);
+  // The chooser consumes the active Account profile published after Connect.
+  await client!.waitForConnectedAccountProfile(connected.account);
   expect(await action('connectedServices.purposes.default.set', {
     purpose: { consumer: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
       purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE },
@@ -319,6 +341,45 @@ it('QB-66 preserves concurrent siblings across all six configured GitLab deltas 
       routingToken: project, observedHeadSha: head, operation: 'add', reviewerUsernames: ['unavailable-reviewer'] })))
     .toMatchObject({ kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'gitlab-member-list-unavailable' } });
   expect(gitlab!.entries().slice(beforeUnavailable).filter(request => request.method !== 'GET')).toEqual([]);
+
+  const task = await read('issue');
+  const taskAddress = { entryRef: { source, ...task.localRef }, sourceInstanceId: created.sourceInstanceId, lastKnownLocator: task.locator };
+  const openTask = async () => TriageReobserveEntryResultV1Schema.parse(await invoke(
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, { v: 1, ...taskAddress },
+  ));
+  expect(await openTask()).toMatchObject({ kind: 'observed', observation: { outcome: { kind: 'present', snapshot: {
+    state: { presentation: 'active' },
+  } } } });
+  const listTasks = async (completedSinceMs: number) => TriageListEntriesResultV1Schema.parse(await invoke(
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1,
+    { v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest', tasks: { completedSinceMs } },
+  ));
+  const taskRows = async (completedSinceMs = Date.parse(closedAt)) => (await listTasks(completedSinceMs)).window.rows
+    .filter(entry => entry.entryRef.source.pluginId === source.pluginId);
+  expect((await taskRows()).map(entry => entry.entryRef.kindId)).toEqual(['issue']);
+  const transition = async (transitionId: string) => TriageTaskWriteResultV1Schema.parse(await invoke(
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
+    { v: 1, ...taskAddress, transitionId },
+  ));
+  denial = 'write';
+  expect(await transition('completed')).toMatchObject({ kind: 'refused', details: { failure: { code: 'forbidden' } } });
+  denial = undefined;
+  expect(await openTask()).toMatchObject({ kind: 'observed', observation: { outcome: { snapshot: { state: { presentation: 'active' } } } } });
+  const completion = { state: { presentation: 'closed', completionReason: 'completed' }, completedAtMs: Date.parse(closedAt) };
+  expect(await transition('completed')).toMatchObject({ kind: 'applied', observation: { snapshot: completion } });
+  expect(await openTask()).toMatchObject({ kind: 'observed', observation: { outcome: { snapshot: completion } } });
+  expect((await taskRows())[0]?.observation.outcome).toMatchObject({ kind: 'present', snapshot: completion });
+  expect(await taskRows(Date.parse(closedAt) + 1)).toEqual([]);
+  expect(await transition('open')).toMatchObject({ kind: 'applied', observation: { snapshot: { state: { presentation: 'active' } } } });
+  const reopenedDetail = await openTask();
+  expect(reopenedDetail).toMatchObject({ kind: 'observed', observation: { outcome: { snapshot: { state: { presentation: 'active' } } } } });
+  if (reopenedDetail.kind !== 'observed' || reopenedDetail.observation.outcome.kind !== 'present') throw new Error('Reopened task is unavailable');
+  expect(reopenedDetail.observation.outcome.snapshot.completedAtMs).toBeUndefined();
+  const reopened = await taskRows();
+  expect(reopened).toHaveLength(1);
+  expect(reopened[0]?.observation.outcome).toMatchObject({ kind: 'present', snapshot: { state: { presentation: 'active' } } });
+  expect(issueState).toBe('opened');
+
   expect(gitlab!.entries().every(request => request.path.startsWith(`${prefix}/api/`))).toBe(true);
   expect(gitlab!.entries().every(request => request.authorizationFingerprint === tokenFingerprint)).toBe(true);
   expect(gitlab!.entries().some(request => /\/version(?:\?|$)/u.test(request.path))).toBe(false);

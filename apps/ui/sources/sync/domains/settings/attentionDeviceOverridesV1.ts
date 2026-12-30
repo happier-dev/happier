@@ -179,6 +179,10 @@ export const AttentionDeviceOverridesV1Schema = z.catch(z.looseObject({
 
 export type AttentionDeviceOverridesV1 = z.infer<typeof AttentionDeviceOverridesV1Schema>;
 
+export function readAttentionDeviceLocalNotificationsEnabled(overrides: AttentionDeviceOverridesV1): boolean {
+    return overrides.enabled !== false && overrides.localNotifications.enabled !== false;
+}
+
 export const DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1: AttentionDeviceOverridesV1 =
     DEFAULT_ATTENTION_OVERRIDES_FALLBACK;
 

@@ -9,7 +9,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { cancelVercelDeployment, deployVercelCommit, findVercelPreviewDeployment, observeVercelDeployment,
   vercelAccountIo as context, type VercelAccountIo } from './operations.js';
 import { changeVercelTraffic, observeVercelTraffic } from './traffic.js';
-import { observeVercelTeardown, teardownVercelProject } from './teardown.js';
+import { observeVercelTeardown, teardownVercelTarget } from './teardown.js';
 
 const common = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
@@ -25,13 +25,16 @@ type DeployInput = VercelRoleInput<DeploymentTargetDeployInputV1>;
 
 async function deploy(input: DeployInput, ctx: VercelAccountIo) {
   const io = context(ctx);
-  if (input.providerDeploymentId) return result(await observeVercelDeployment(input, io));
-  if (!input.preparedNative) throw new PluginError({ code: 'deployment_content_unavailable' });
+  if (!input.preparedNative) {
+    if (input.providerDeploymentId) return result(await observeVercelDeployment(input, io));
+    throw new PluginError({ code: 'deployment_content_unavailable' });
+  }
   // Repository access is the commit producer's decision: a link without it settles as needsGitAccess.
   return result(await deployVercelCommit({ providerIdentity: input.providerIdentity,
     providerEnvironment: input.providerEnvironment,
     ...(input.repositoryAccess ? { repositoryAccess: input.repositoryAccess } : {}),
-    ...input.preparedNative, sourceIntent: input.sourceIntent }, io));
+    ...input.preparedNative, environmentId: input.environmentId, sourceIntent: input.sourceIntent,
+    ...(input.providerDeploymentId === undefined ? {} : { providerDeploymentId: input.providerDeploymentId }) }, io));
 }
 export const lifecycleActions = {
   deploy: { ...common, title: { key: 'plugins.deployVercel.text.deployTheReviewedVercelCommit', fallback: 'Deploy the reviewed Vercel commit' }, dangerLevel: 'writesRemote', readOnly: false,
@@ -42,7 +45,7 @@ export const lifecycleActions = {
   observe: { ...common, title: { key: 'plugins.deployVercel.text.observeTheSelectedVercelDeployment', fallback: 'Observe the selected Vercel deployment' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs.observe.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => {
-      const selection = input as unknown as DeploymentTargetObserveInputV1;
+      const selection = input as unknown as VercelRoleInput<DeploymentTargetObserveInputV1>;
       if (selection.operation === 'teardown') return observeVercelTeardown(selection, context(ctx));
       return selection.operation === 'promote' || selection.operation === 'rollback'
         ? observeVercelTraffic(selection, selection.operation, context(ctx))
@@ -63,7 +66,7 @@ export const lifecycleActions = {
     run: async (input: JsonValue, ctx: VercelAccountIo) => result(await changeVercelTraffic(input as unknown as VercelRoleInput<DeploymentTargetRollbackInputV1>, 'rollback', context(ctx))) },
   teardown: { ...common, title: { key: 'plugins.deployVercel.text.deleteTheSelectedVercelProject', fallback: 'Delete the selected Vercel project' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
     confirmation: { title: { key: 'plugins.deployVercel.text.deleteThisVercelProjectAndItsDeploymentsQuestion', fallback: 'Delete this Vercel project and its deployments?' } }, inputSchema: vercelRoleSchema(inputs.teardown.jsonSchema),
-    run: (input: JsonValue, ctx: PluginAccountActionContext) => teardownVercelProject(input as unknown as DeploymentTargetTeardownInputV1, context(ctx)) },
+    run: (input: JsonValue, ctx: VercelAccountIo) => teardownVercelTarget(input as unknown as VercelRoleInput<DeploymentTargetTeardownInputV1>, context(ctx)) },
   cancel: { ...common, title: { key: 'plugins.deployVercel.text.cancelTheSelectedVercelDeployment', fallback: 'Cancel the selected Vercel deployment' }, dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: { key: 'plugins.deployVercel.text.cancelThisVercelDeploymentQuestion', fallback: 'Cancel this Vercel deployment?' } },
     inputSchema: vercelRoleSchema(inputs.cancel.jsonSchema),

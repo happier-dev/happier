@@ -105,31 +105,35 @@ export function formatRetentionDuration(ms: number, labels: ManagedDurationLabel
 
 export type ManagedRetentionLabels = Readonly<{
   untilDelete: string;
+  whenIdle?: (intent: 'delete' | 'stop' | 'suspend') => string;
   stopAfterUnused: (duration: string) => string; suspendAfterUnused: (duration: string) => string;
   deleteAfterUnused: (duration: string) => string;
   stopAt: (time: string) => string; suspendAt: (time: string) => string; deleteAt: (time: string) => string;
 }>;
-const retentionLabels: ManagedRetentionLabels = {
+const retentionLabels = {
   untilDelete: 'Until I delete it',
+  whenIdle: intent => `${intent === 'delete' ? 'Delete' : intent === 'suspend' ? 'Suspend' : 'Stop'} ·\u00a0After idle`,
   stopAfterUnused: duration => `Stop after ${duration} unused`,
   suspendAfterUnused: duration => `Suspend after ${duration} unused`,
   deleteAfterUnused: duration => `Delete after ${duration} unused`,
   stopAt: time => `Stop at ${time}`, suspendAt: time => `Suspend at ${time}`, deleteAt: time => `Delete at ${time}`,
-};
+} satisfies ManagedRetentionLabels;
 export function describeRetention(retention: RetentionV1, options: Readonly<{
   formatTime?: (at: number) => string; parking?: 'stop' | 'suspend';
   labels?: ManagedRetentionLabels; durationLabels?: ManagedDurationLabels;
 }> = {}): string {
   const labels = options.labels ?? retentionLabels;
   if (retention.kind === 'until-delete') return labels.untilDelete;
+  const intent = retention.effect === 'delete' ? 'delete' : options.parking ?? 'stop';
   if (retention.kind === 'unused') {
+    if (retention.afterMs === 0) return (labels.whenIdle ?? retentionLabels.whenIdle)(intent);
     const duration = formatRetentionDuration(retention.afterMs, options.durationLabels);
-    return retention.effect === 'delete' ? labels.deleteAfterUnused(duration)
-      : options.parking === 'suspend' ? labels.suspendAfterUnused(duration) : labels.stopAfterUnused(duration);
+    return intent === 'delete' ? labels.deleteAfterUnused(duration)
+      : intent === 'suspend' ? labels.suspendAfterUnused(duration) : labels.stopAfterUnused(duration);
   }
   const time = options.formatTime?.(retention.at) ?? new Date(retention.at).toLocaleString();
-  return retention.effect === 'delete' ? labels.deleteAt(time)
-    : options.parking === 'suspend' ? labels.suspendAt(time) : labels.stopAt(time);
+  return intent === 'delete' ? labels.deleteAt(time)
+    : intent === 'suspend' ? labels.suspendAt(time) : labels.stopAt(time);
 }
 
 type NativeSizeFact = NonNullable<ProviderNativeOptionFactsV1['size']>;
@@ -146,7 +150,7 @@ export function formatManagedSizeBytes(bytes: number): string {
   return `${managedSizeNumberFormatter.format(rounded)} GiB`;
 }
 
-export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>, cores: (count: number) => string = count => `${count} cores`): string[] {
+export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>, cores: (count: number) => string = count => `${count} vCPU`): string[] {
   return [size.cpuCores === undefined ? null : cores(size.cpuCores),
     size.memoryBytes === undefined ? null : formatManagedSizeBytes(size.memoryBytes),
     size.diskBytes === undefined ? null : formatManagedSizeBytes(size.diskBytes)]

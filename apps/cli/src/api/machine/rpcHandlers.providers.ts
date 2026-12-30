@@ -1,13 +1,15 @@
-import { DaemonProviderModelProjectionRpcRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
+import type { z } from 'zod/mini';
+import { DaemonProviderConnectionViewV1Schema, DaemonProviderModelProjectionRpcRequestV1Schema, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 import { DaemonProviderModelLoadResponseV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderProbeRequestV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema, DaemonProviderProfileMigrationConflictConfirmRequestV1Schema, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { isSocketRpcMachineReadServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema, type DaemonProviderProfileMigrationPrepareSourceRequestV1, type DaemonProviderProfileMigrationPrepareSourceResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { completeSavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema,
   type DaemonProviderUsageRefreshRequestV1, type DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import { readTeamCredentialShareProviderError, type TeamCredentialSourceReadSelector } from '@/providers/broker/teamCredentialShareAdmission';
 import type { ProviderCatalogRefreshResult } from '@/providers/probe/catalog';
 import type { RuntimeProviderServices } from '@/providers/probe/runtimeServices';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -33,7 +35,6 @@ import type { DaemonProviderConnectionMutationRequestV1, DaemonProviderConnectio
 export type MachineProviderRpcServices = Readonly<{
   batch?: RuntimeProviderServices['batch'];
   refreshUsage(input: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime): Promise<DaemonProviderUsageRefreshResponseV1>;
-  prepareProfileMigrationSource(input: DaemonProviderProfileMigrationPrepareSourceRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPrepareSourceResponseV1>;
   probe(
     input: Readonly<{ connectionId: string; machineId: string }>,
     waiterLifetime?: ProviderProbeWaiterLifetime,
@@ -46,9 +47,11 @@ export type MachineProviderRpcServices = Readonly<{
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
-  describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal): Promise<DaemonProviderConnectionsDescribeResponseV1>;
+  describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
+    onConnection?: (view: z.input<typeof DaemonProviderConnectionViewV1Schema>) => void): Promise<DaemonProviderConnectionsDescribeResponseV1>;
   mutateConnection(input: DaemonProviderConnectionMutationRequestV1): Promise<DaemonProviderConnectionMutationResponseV1>;
   projectModels: RuntimeProviderModelManagementServices['projectModels'];
+  allowsServerOriginSourceRead?: RuntimeProviderModelManagementServices['allowsServerOriginSourceRead'];
   resolveTeamCredentialRequestPolicySupport: RuntimeProviderModelManagementServices['resolveTeamCredentialRequestPolicySupport'];
   resolveTeamCredentialResourceTestCandidate(
     input: DaemonProviderTeamCredentialResourceTestCandidateRequestV1,
@@ -61,7 +64,7 @@ export type MachineProviderRpcServices = Readonly<{
   mutateModelSettings(input: DaemonProviderModelSettingsMutationRequestV1, signal?: AbortSignal): Promise<DaemonProviderModelSettingsMutationResponseV1>;
   resolveBindingStatus(input: DaemonProviderBindingStatusRequestV1,
     context?: Pick<RpcHandlerContext, 'signal' | 'reportOperationDiagnostics'>): Promise<DaemonProviderBindingStatusResponseV1>;
-  previewProfileMigration(input: DaemonProviderProfileMigrationPreviewRequestV1): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
+  previewProfileMigration(input: DaemonProviderProfileMigrationPreviewRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
   confirmProfileMigration(input: DaemonProviderProfileMigrationConfirmRequestV1): Promise<DaemonProviderProfileMigrationConfirmResponseV1>;
   confirmProfileMigrationConflict(input: DaemonProviderProfileMigrationConflictConfirmRequestV1): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }>;
@@ -85,17 +88,56 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
       ...(request.sourceProfileId ? { sourceProfileId: request.sourceProfileId } : {}),
     }),
   });
-  input.rpcHandlerManager.registerHandler(
-    RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE,
-    async (raw, context) => {
-      const request = DaemonProviderProfileMigrationPrepareSourceRequestV1Schema.parse(raw);
-      const result = !input.featureGate.isEnabled('providers') ? featureDisabled(request)
-        : request.machineId !== input.machineId
-          ? { status: 'error' as const, error: createProviderErrorV1('provider_not_enabled_on_machine', { machineId: request.machineId }) }
-          : await input.services.prepareProfileMigrationSource(request, context?.signal);
-      return DaemonProviderProfileMigrationPrepareSourceResponseV1Schema.parse(result);
-    },
-  );
+  const sourceReadRefused = () => ({ status: 'error' as const,
+    error: createProviderErrorV1('provider_authorization_changed', { machineId: input.machineId }) });
+  const readSourceRefusal = async (selector: TeamCredentialSourceReadSelector | null) => {
+    try {
+      return await input.services.allowsServerOriginSourceRead?.(selector) ? null : sourceReadRefused();
+    } catch (error) {
+      const failure = readTeamCredentialShareProviderError(error);
+      if (!failure) throw error;
+      return { status: 'error' as const, error: failure };
+    }
+  };
+  const describeSharedConnection = async (connectionId: DaemonProviderConnectionsDescribeRequestV1['connectionId'], signal: AbortSignal | undefined) => {
+    if (!connectionId) return sourceReadRefused();
+    const refusal = await readSourceRefusal({ kind: 'provider_connection', connectionId });
+    if (refusal) return refusal;
+    const result = await input.services.describeConnections({ machineId: input.machineId, connectionId }, signal);
+    if (result.status === 'error') return result;
+    const connection = result.connections.find(row => row.connectionId === connectionId);
+    const offer = connection?.teamCredentialSourceOffer;
+    // Keep the existing wire shape. Readiness consumes only the exact offer and Provider identity.
+    return {
+      status: 'success' as const,
+      connections: connection && offer ? [{
+        connectionId, contributionKey: connection.contributionKey, teamCredentialSourceOffer: offer,
+        displayName: offer.label, providerName: offer.label, icon: null,
+        role: 'named', displayNameMode: 'custom', sourceStatus: 'available', probeCapability: 'none',
+        manualModelPolicy: 'catalog-only', compatibility: [], grants: { accountEnabled: false, enabledMachineIds: [] },
+        credential: null, endpoints: [], scope: null, authorized: false, authorizationError: null, revision: 0,
+        runtime: { health: 'not_checked', modelCount: null, checkedAt: null },
+      }] : [],
+      available: [], availableTruncated: true, diagnostics: [], diagnosticsTruncated: true, discoveryCandidates: [],
+      discoveryCandidatesTruncated: true, localInstallationsStatus: 'incomplete',
+    };
+  };
+  const readProjectionRefusal = (request: DaemonProviderModelProjectionRequestV1) => {
+    if (!request.sourceCatalog || (!request.providerConnection && !request.connectedAccountTarget)) return sourceReadRefused();
+    const currentConnectionId = request.currentSelection?.providerConnectionId;
+    if (currentConnectionId && currentConnectionId !== request.providerConnection?.connectionId) return sourceReadRefused();
+    // These selections are admitted by the material or pool owner during projection.
+    if (request.nativeSource || request.directCatalog || request.connectedPoolShare) return null;
+    if (request.providerConnection) return readSourceRefusal({
+      kind: 'provider_connection', connectionId: request.providerConnection.connectionId,
+    });
+    const target = request.connectedAccountTarget;
+    if (target?.kind === 'group') return readSourceRefusal({ kind: 'connected_pool', pool: target });
+    return readSourceRefusal(target?.kind === 'account' ? {
+      kind: 'connected_account', account: target.account,
+      ...(request.connectedAccountSourcePurpose ? { providerPurpose: request.connectedAccountSourcePurpose } : {}),
+    } : null);
+  };
   input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
     async (raw, context) => {
@@ -107,13 +149,18 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
               ...(request.connectionId ? { connectionId: request.connectionId } : {}),
               machineId: request.machineId,
             }) }
-          : await input.services.describeConnections(request, context?.signal);
+          : isSocketRpcMachineReadServerOriginAuthorizationContext(context?.authorization)
+            ? await describeSharedConnection(request.connectionId, context?.signal)
+            : await input.services.describeConnections(request, context?.signal,
+                context?.sendProviderReadUpdate && !request.connectionId && !request.authoringPreview
+                  ? view => { void context.sendProviderReadUpdate!(view).catch(() => {}); }
+                  : undefined);
       return DaemonProviderConnectionsDescribeResponseV1Schema.parse(result);
     },
   );
   input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
-    async (raw) => {
+    async (raw, context) => {
       const request = DaemonProviderProfileMigrationPreviewRequestV1Schema.parse(raw);
       const result = !input.featureGate.isEnabled('providers')
         ? featureDisabled(request)
@@ -125,7 +172,7 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
                 sourceProfileId: request.sourceProfileId,
               }),
             }
-          : await input.services.previewProfileMigration(request);
+          : await input.services.previewProfileMigration(request, context?.signal);
       return DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(result);
     },
   );
@@ -263,23 +310,29 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
     RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
     async (raw, context) => {
       const request = DaemonProviderModelProjectionRpcRequestV1Schema.parse(raw);
+      const serverOrigin = isSocketRpcMachineReadServerOriginAuthorizationContext(context?.authorization);
       if ('connectionId' in request) {
         const result = !input.featureGate.isEnabled('providers') ? featureDisabled(request)
           // A connection is the installed Account's own; a guest projects models only through its own sources.
-          : !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.callerInputAuthorization,
+          : serverOrigin || !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.callerInputAuthorization,
               context?.localActionContext?.externalActionExecutionAuthorization)
             ? { status: 'error' as const, error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) }
           : await input.services.models({ machineId: request.machineId, connectionId: request.connectionId }, context?.signal, { forceRefresh: true });
         return DaemonProviderModelsResponseV1Schema.parse(result);
       }
-      const result = !input.featureGate.isEnabled('providers')
-        ? featureDisabled(request)
-        : request.machineId !== input.machineId
-          ? { status: 'error' as const, error: createProviderErrorV1('provider_not_enabled_on_machine', {
-              machineId: request.machineId,
-            }) }
-          : await input.services.projectModels(request, context?.signal, context);
-      return DaemonProviderModelProjectionResponseV1Schema.parse(result);
+      if (!input.featureGate.isEnabled('providers')) {
+        return DaemonProviderModelProjectionResponseV1Schema.parse(featureDisabled(request));
+      }
+      if (request.machineId !== input.machineId) {
+        return DaemonProviderModelProjectionResponseV1Schema.parse({
+          status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine', { machineId: request.machineId }),
+        });
+      }
+      if (serverOrigin) {
+        const refusal = await readProjectionRefusal(request);
+        if (refusal) return DaemonProviderModelProjectionResponseV1Schema.parse(refusal);
+      }
+      return input.services.projectModels(request, context?.signal, context);
     },
   );
   input.rpcHandlerManager.registerHandler(

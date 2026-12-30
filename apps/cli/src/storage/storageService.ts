@@ -1,15 +1,16 @@
 import { type HappierStorageSummaryV1, type HappierStorageCategoryIdV1, type MachineStorageCategoryListResultV1,
-    type StorageSizeV1, type StorageItemV1, type StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
+    type StorageSizeV1, type StorageItemV1, type StorageItemCheckV1, type StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { createStorageCategoryCatalog, publicStorageItem, type StorageCategoryCatalogDeps, type StorageCategoryItem } from './categoryCatalog';
 import { measureNativeDisk, type NativeDiskMeasurement } from './measure/nativeDiskMeasure';
 import type { ActivityLog } from '@/daemon/guard/activityLog';
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
-import { createStorageOperations, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
+import { createStorageOperations, isListedStorageItem, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
 import type { StorageProtectionFacts } from './protection/protectedPaths';
 import { compareStorageSuggestions, readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { MachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
@@ -30,12 +31,17 @@ import { runWithScmCommandOperation } from '@/scm/commandOperation';
 import { isDeepStrictEqual } from 'node:util';
 import { storagePolicyUnavailableError } from './storagePolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { MachineStorageDockerPruneInputV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { createStorageDockerPruneForHost } from './dockerPrune';
 import type { createStorageDockerForHost } from './dockerStorage';
 import { storagePermissionReadIssue } from './categories/filesystem';
 import { readStoragePathCapacity, storageVolumeForPath, type StorageFilesystemCapacityReader } from './pathCapacity';
+import { localHistoryCleanupNeedsReview, type LocalHistoryCleanupPreviewInputV1,
+    type LocalHistoryCleanupSetInputV1, type LocalHistoryStatusInputV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { createLocalHistoryService } from './agentSessions/localHistoryService';
+import { readAgentCleanupDays } from './agentSessions/management';
 
 export type StorageEnvironmentProtectionFacts = Pick<StorageProtectionFacts,
     'platform' | 'systemPaths' | 'personalFolders' | 'knownFolders' | 'env' | 'browserProfileRoots' | 'cloudSyncedFolders'>;
@@ -78,7 +84,7 @@ export type StorageServiceDeps = Readonly<{
     canRunStorageOwnerOperation?: () => boolean | Promise<boolean>;
     readLowPower?: () => boolean | Promise<boolean>;
     readIndexedStorageItem?: (ref: StorageItemRefV1) => Promise<TrustedDiskNode | null>;
-    maintenance?: Omit<StorageMaintenanceDeps, 'readPolicy' | 'subscribePolicy' | 'getTrashStore' | 'runScheduledScan'>;
+    maintenance?: Omit<StorageMaintenanceDeps, 'readPolicy' | 'subscribePolicy' | 'getTrashStore' | 'runScheduledScan' | 'runAgentSessionCleanup'>;
     formerAccess?: FormerAccessSources;
     attributionFor?: (accountId: string) => MachineGuardActivityEntryV1['attribution'];
     /** Existing OS/browser owners supply facts; this service performs no environment discovery. */
@@ -133,7 +139,7 @@ export function createStorageService(deps: StorageServiceDeps) {
     // Same event-invalidated observation as sizes; only its presentation window
     // crosses summary RPC/watch. Keep all rows for fresh actor filtering/backfill.
     let suggestions: readonly StorageItemV1[] = [];
-    type Operation = { controller: AbortController; readers: number; lowPower: boolean; done: Promise<HappierStorageSummaryV1> };
+    type Operation = { controller: AbortController; lowPower: boolean; done: Promise<HappierStorageSummaryV1> };
     let pending: Operation | null = null;
     let measurementError: string | undefined;
     const abortError = () => Object.assign(new Error('Storage request cancelled'), { name: 'AbortError' });
@@ -328,7 +334,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         });
         const summaryItems = nextItems.filter(item => isStorageItemVisible(item));
         const categories = catalog.categoryIds.map(categoryId => {
-            const members = summaryItems.filter(item => item.categoryId === categoryId);
+            const members = nextItems.filter(item => item.categoryId === categoryId && isListedStorageItem(item));
             const eligible = members.filter(canGo);
             // Hard links across two collectable items are reclaimable only as their union.
             const eligibleMeasurement = unionById.get(`category:${categoryId}`);
@@ -345,7 +351,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             }));
             // Compare only when the catalog is measured, never on scan progress arrivals.
             const unchanged = previous && isDeepStrictEqual({ ...previous, revision: undefined }, { ...facts, revision: undefined })
-                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item))), detailItems(members))
+                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId && isListedStorageItem(item))), detailItems(members))
                 && (categoryId !== 'trash' || isDeepStrictEqual(sizedTrashEntries, trashEntries));
             return { ...facts, revision: unchanged ? previous.revision : measuredRevision };
         });
@@ -425,7 +431,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(controller.signal);
             return measure(controller.signal, measuredRevision, lowPower);
         };
-        const operation: Operation = { controller, readers: 0, lowPower,
+        const operation: Operation = { controller, lowPower,
             done: (retiring ? retiring.then(start, start) : start()).catch(error => {
                 if (pending === operation) {
                     if (controller.signal.aborted) dirty = true;
@@ -445,34 +451,13 @@ export function createStorageService(deps: StorageServiceDeps) {
         pending = operation;
         return operation;
     }
-    function retain(operation: Operation) {
-        operation.readers += 1;
-        return (): Promise<void> | undefined => {
-            operation.readers -= 1;
-            if (operation.readers > 0 || pending !== operation) return;
-            operation.controller.abort();
-            return operation.done.then(() => {}, () => {});
-        };
-    }
+    /** A reader's cancellation ends its own wait. The admitted sizing finishes for the next reader. */
     async function join(operation: Operation, signal?: AbortSignal): Promise<HappierStorageSummaryV1> {
         assertActive(signal);
-        const release = retain(operation);
         return await new Promise<HappierStorageSummaryV1>((resolve, reject) => {
-            let settled = false;
-            const finish = (complete: (retired: Promise<void> | undefined) => void) => {
-                if (settled) return;
-                settled = true;
-                signal?.removeEventListener('abort', onAbort);
-                complete(release());
-            };
-            const onAbort = () => finish(retired => {
-                // The last reader's cancellation settles after the owned processes close.
-                if (retired) void retired.then(() => reject(abortError()));
-                else reject(abortError());
-            });
+            const onAbort = () => reject(abortError());
             signal?.addEventListener('abort', onAbort, { once: true });
-            operation.done.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
-            if (signal?.aborted) onAbort();
+            operation.done.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort));
         });
     }
     async function waitForWatchMeasurement(storageOpen: boolean, opening: boolean, signal?: AbortSignal): Promise<boolean> {
@@ -572,6 +557,20 @@ export function createStorageService(deps: StorageServiceDeps) {
             if (scanOwner && !disposed) void scanOwner.then(owner => owner.runner.resumeScheduled(), () => {});
         }),
         getTrashStore: operations.maintenanceTrash,
+        async runAgentSessionCleanup(periods, beforeEffect) {
+            const accountId = deps.custodianAccountId ?? deps.maintenance!.actorAccountId;
+            const actor: StorageOperationActor = { accountId, kind: 'person', custodianAccountId: accountId,
+                assertCurrent: beforeEffect, assertCurrentAuthority: beforeEffect };
+            const history = await getLocalHistory?.();
+            if (!history) return 0;
+            const sources = await history.discoverCleanupSources(periods);
+            const batch = await history.prepareCleanup(periods, sources);
+            if (batch.annotationsIncomplete) return 0;
+            const items = await operations.reviewAgentCleanup(batch.rows, actor);
+            if (!items.length) return 0;
+            const result = await operations.applyAgentCleanup(items, actor, batch.find);
+            return result.outcomes.filter(outcome => outcome.status === 'moved').length;
+        },
         runScheduledScan: async () => {
             const key = currentScheduledPolicyKey();
             if (key === undefined) return false;
@@ -590,14 +589,74 @@ export function createStorageService(deps: StorageServiceDeps) {
         assertActive();
         return localHistory ??= deps.localHistory!();
     });
+    async function requireCleanupHistory() {
+        const history = await getLocalHistory?.();
+        if (!history) throw Object.assign(new Error('Local History is unavailable'), { code: 'local_history_unavailable' });
+        return history;
+    }
+    function reviewedAgentBatch(items: readonly StorageItemCheckV1[]): string {
+        return createHash('sha256').update(JSON.stringify(items.map(item => item.expect).sort())).digest('hex');
+    }
+    async function prepareAgentCleanup(request: LocalHistoryCleanupPreviewInputV1, options: { actor: StorageOperationActor; signal?: AbortSignal }) {
+        const history = await requireCleanupHistory();
+        const sources = await history.cleanupSources(request.agentId, options.signal);
+        const periods = { [normalizeBundledAgentRoutingId(request.agentId)]: { olderThanDays: request.olderThanDays } };
+        const batch = await history.prepareCleanup(periods, sources, options.signal);
+        const items = batch.annotationsIncomplete ? [] : await operations.reviewAgentCleanup(batch.rows, options.actor);
+        return { ...batch, items };
+    }
     return {
         ...operations,
         localHistory: getLocalHistory,
-        async retainAgentSessionsView(signal?: AbortSignal) {
+        async localHistoryStatus(request: LocalHistoryStatusInputV1, signal?: AbortSignal) {
+            return (await requireCleanupHistory()).status(request, signal, readPolicy()?.agentSessionCleanup);
+        },
+        async localHistoryCleanupPreview(request: LocalHistoryCleanupPreviewInputV1, options: { actor: StorageOperationActor; signal?: AbortSignal }) {
+            const batch = await prepareAgentCleanup(request, options);
+            return { count: batch.items.length, bytes: batch.items.reduce((sum, item) => sum + item.size.allocatedBytes, 0),
+                ...(batch.annotationsIncomplete ? { annotationsIncomplete: true } : { reviewedBatch: reviewedAgentBatch(batch.items) }) };
+        },
+        async localHistoryCleanupSet(request: LocalHistoryCleanupSetInputV1, options: { actor: StorageOperationActor; signal?: AbortSignal }) {
+            const { olderThanDays, expectedCurrentDays } = request;
+            const agentId = normalizeBundledAgentRoutingId(request.agentId);
+            const snapshot = deps.resourcesPolicy.read();
+            if (snapshot.status !== 'ready') throw storagePolicyUnavailableError();
+            const current = readAgentCleanupDays(snapshot.policy.storage.agentSessionCleanup, agentId);
+            const needsReview = localHistoryCleanupNeedsReview(olderThanDays, current);
+            if ((needsReview || expectedCurrentDays !== undefined) && current !== expectedCurrentDays) {
+                throw Object.assign(new Error('Local History cleanup period changed'), { code: 'local_history_policy_changed' });
+            }
+            const batch = olderThanDays !== null && needsReview ? await prepareAgentCleanup({ ...request, olderThanDays }, options) : null;
+            if (olderThanDays !== null && !needsReview) {
+                await (await requireCleanupHistory()).cleanupSources(agentId, options.signal);
+            }
+            if (batch?.annotationsIncomplete) {
+                throw Object.assign(new Error('Local History links could not be checked'), { code: 'local_history_annotations_incomplete' });
+            }
+            if (batch && request.reviewedBatch !== reviewedAgentBatch(batch.items)) {
+                throw Object.assign(new Error('The local Agent Session cleanup batch changed'), { code: 'local_history_batch_changed' });
+            }
+            await options.actor.assertCurrentAuthority();
+            const result = await deps.resourcesPolicy.set({ expectedRevision: snapshot.revision, patch: {} }, {
+                agentSessionCleanup: { agentId, olderThanDays },
+            });
+            if (result.status === 'conflict') {
+                throw Object.assign(new Error('Local History cleanup period changed'), { code: 'local_history_policy_changed' });
+            }
+            if (!('policy' in result)) throw storagePolicyUnavailableError();
+            try {
+                const applied = batch ? await operations.applyAgentCleanup(batch.items, options.actor, batch.find) : null;
+                return { olderThanDays, applied };
+            } catch (error) {
+                return { olderThanDays, applied: null,
+                    applicationFailure: { errorCode: readActionErrorCodeV1(error) ?? 'local_history_cleanup_failed' } };
+            }
+        },
+        async retainAgentSessionsView(opening: boolean, signal?: AbortSignal) {
             assertActive(signal);
             const history = await getLocalHistory?.();
             assertActive(signal);
-            return history?.inventory.retainView();
+            return history?.inventory.retainView(opening);
         },
         async suggestionsList(request: Parameters<typeof operations.suggestionsList>[0], options: Parameters<typeof operations.suggestionsList>[1]) {
             const result = await operations.suggestionsList(request, options);
@@ -711,7 +770,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(options.signal);
             requirePolicy();
             const current = { revision, sizedAt: cached?.sizedAt ?? 0, incomplete: cached?.incomplete };
-            const visible = items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item, options.actor ?? options));
+            const visible = items.filter(item => item.categoryId === categoryId && isListedStorageItem(item, options.actor ?? options));
             const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();
             for (const item of visible) {
                 if (!item.categoryGroup) continue;

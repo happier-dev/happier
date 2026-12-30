@@ -242,6 +242,11 @@ struct ActivityRemoteAlert {
         guard requiredRequestTurnId(turnId) != nil else { return false }
         allowed.insert("turnId")
       }
+      if let requestCreatedAt = event["requestCreatedAt"] {
+        guard type == "user_action_request", let timestamp = exactInteger(requestCreatedAt),
+              timestamp >= 0 && timestamp <= 9_007_199_254_740_991 else { return false }
+        allowed.insert("requestCreatedAt")
+      }
       return exactKeys(event, allowed: allowed)
     }
     if version == 2 && type == "source_unavailable", let raw = event["stalledOccurrence"] {

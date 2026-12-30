@@ -1,10 +1,12 @@
 import {
+    TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1,
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
     TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
     TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import {
     DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 as hostedAnalytics,
@@ -14,6 +16,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { isPluginActionApprovalRequestCreated } from '../actions/approvalRequestCreated.js';
 import type { ActionsService, PluginActionInputById } from '../actions/service.js';
 import { ActionFailureCauseV1Schema, PluginError } from '../errors.js';
+import type { PluginContributionRef } from '../identity.js';
 import type { PluginUiHostApi } from '../ui/hostApi.js';
 
 /** Use the environment's recorder, or a saved view's explicitly pinned recorder. */
@@ -26,21 +29,36 @@ export function resolveProductAnalyticsPlacement(source: {
 }
 
 export const productAnalyticsCollectorActions = {
+    botTraffic: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1)!,
     breakdown: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)!,
     overview: parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)!,
     referralChannels: parseQualifiedPluginActionId(TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1)!,
     trend: parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!,
     webVitals: parseQualifiedPluginActionId(TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1)!,
+    versionComparison: parseQualifiedPluginActionId(TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)!,
     funnel: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
 };
 
 type DaemonHost = Pick<ActionsService, 'execute'>;
 type UiHost = Pick<PluginUiHostApi, 'executeAction'>;
-type Query = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
+type AccountQuery = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
+type Query = AccountQuery | Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' | 'versionComparison' }>;
 type EnvironmentAddress = Pick<PluginActionInputById[typeof getEnvironment], 'serverId' | 'environmentId'>;
+type CollectorRouting = Readonly<{
+    localMachineId?: string;
+    accountAction: PluginContributionRef;
+}>;
 
 /** Resolve once per read, and send each query through the same requester's ordinary Action port. */
-export function deploymentProductAnalyticsReader(host: DaemonHost | UiHost, address: EnvironmentAddress, signal: AbortSignal) {
+export function deploymentProductAnalyticsReader(
+    host: DaemonHost, address: EnvironmentAddress, signal: AbortSignal, collectorRouting: CollectorRouting,
+): (query: AccountQuery) => Promise<unknown>;
+export function deploymentProductAnalyticsReader(
+    host: DaemonHost | UiHost, address: EnvironmentAddress, signal: AbortSignal,
+): (query: Query) => Promise<unknown>;
+export function deploymentProductAnalyticsReader(
+    host: DaemonHost | UiHost, address: EnvironmentAddress, signal: AbortSignal, collectorRouting?: CollectorRouting,
+) {
     const resolvePlacement = async () => {
         const detail = 'execute' in host
             ? await host.execute(getEnvironment, address, { signal })
@@ -53,7 +71,11 @@ export function deploymentProductAnalyticsReader(host: DaemonHost | UiHost, addr
     let placement: ReturnType<typeof resolvePlacement> | undefined;
     return async (query: Query): Promise<unknown> => {
         const source = await (placement ??= resolvePlacement());
-        if (source.kind === 'disabled') throw new PluginError({ code: 'events_disabled' });
+        if (source.kind === 'disabled') {
+            if (query.operation === 'botTraffic')
+                return { source: 'traces', requestTracesEnabled: false, rows: [], hasMore: false };
+            throw new PluginError({ code: 'events_disabled' });
+        }
         if (source.kind === 'hosted') {
             const result = 'execute' in host
                 ? await host.execute(hostedAnalytics, query, { signal })
@@ -62,8 +84,12 @@ export function deploymentProductAnalyticsReader(host: DaemonHost | UiHost, addr
             return result.result;
         }
         const action = productAnalyticsCollectorActions[query.operation];
-        // A daemon invokes in its own registry. Telemetry's read admission checks the collector assignment.
-        // A mounted surface can use the existing exact-Machine Action route.
+        // An Account Action can name the exact collector when the daemon keeping history is elsewhere.
+        if ('execute' in host && collectorRouting && source.machineId !== collectorRouting.localMachineId) {
+            const result = await host.execute(collectorRouting.accountAction, { machineId: source.machineId, query }, { signal });
+            if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+            return result;
+        }
         const result = 'execute' in host
             ? await host.execute(action, query.input, { signal, machineAvailability: 'current' })
             : await host.executeAction(action, query.input, {
@@ -73,3 +99,4 @@ export function deploymentProductAnalyticsReader(host: DaemonHost | UiHost, addr
         return result;
     };
 }
+export { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 };

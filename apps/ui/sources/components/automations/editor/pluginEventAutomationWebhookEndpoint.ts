@@ -1,13 +1,15 @@
-import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, readTelegramAdmittedChatV1, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import {
     type PluginWebhookEndpointUiActionExecutor,
 } from '@/sync/api/plugins/webhooks/endpointActions';
+import { HappyError } from '@/utils/errors/errors';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { resolvePluginEventAutomationObserverMaterialization } from './pluginEventAutomationObservationBinding';
@@ -45,7 +47,8 @@ export type PluginEventAutomationWebhookEndpointResult =
         /** An endpoint whose deliveries are named by the installation that sends them rather than by the source. */
         connected?: NonNullable<PluginEventAutomationSetupResultV1['webhookEndpoint']>;
     }>
-    | Readonly<{ kind: 'unavailable' }>;
+    /** `failureCause`: why the Home or its Action refused, when it said so. */
+    | Readonly<{ kind: 'unavailable'; failureCause?: ActionFailureCauseV1; reason?: 'telegram_webhook_chat_unavailable' }>;
 
 /**
  * Folds a reread of the same endpoint into the value the composer is already
@@ -136,7 +139,18 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
             expectedSourceInstanceId: params.existingEndpoint.sourceInstanceId,
             accountLifetime: params.accountLifetime, signal: params.signal, executeAction: params.executeAction,
         });
-        return existing.kind === 'available' ? { kind: 'available', endpoint: existing.binding.endpoint } : existing;
+        if (existing.kind !== 'available') return existing;
+        const policy = existing.binding.webhookRoutingPolicy;
+        if (policy?.kind === 'telegramSenderPairingV1' || policy?.kind === 'telegramSenderAllowListV1') {
+            const admittedChat = readTelegramAdmittedChatV1(policy);
+            const config = params.sourceConfig;
+            if (!admittedChat || admittedChat.messageThreadId !== null
+                || !config || typeof config !== 'object' || !('chatId' in config)
+                || config.chatId !== admittedChat.chatId) {
+                return { kind: 'unavailable', reason: 'telegram_webhook_chat_unavailable' };
+            }
+        }
+        return { kind: 'available', endpoint: existing.binding.endpoint };
     }
     const webhookContribution = params.eligibleEvent.event.automation.source.webhookContributionRef;
     const materializationRef = resolvePluginEventAutomationObserverMaterialization(params.eligibleEvent, params.origin.origin);
@@ -178,8 +192,9 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
         result = PluginWebhookEndpointEnsureResultV1Schema.parse(
             await execute('plugin.webhook.endpoint.ensure', input.data),
         );
-    } catch {
-        return { kind: 'unavailable' };
+    } catch (error) {
+        const failureCause = error instanceof HappyError ? error.failureCause : undefined;
+        return failureCause ? { kind: 'unavailable', failureCause } : { kind: 'unavailable' };
     }
     if (aborted() || !params.accountLifetime.isCurrent()) {
         return { kind: 'unavailable' };
@@ -211,6 +226,8 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
     expectedSourceInstanceId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    /** A saved edit can recover a route whose recorded target is unavailable. */
+    allowUnavailableTarget?: boolean;
     executeAction?: PluginWebhookEndpointUiActionExecutor;
 }>): Promise<PluginEventAutomationWebhookEndpointBindingResult> {
     const aborted = (): boolean => params.signal?.aborted === true;
@@ -236,7 +253,7 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
         aborted()
         || !params.accountLifetime.isCurrent()
         || result.revokedAt !== undefined
-        || result.readiness === 'targetUnavailable'
+        || (result.readiness === 'targetUnavailable' && !params.allowUnavailableTarget)
         || result.readiness === 'routeUnavailable'
         || result.contribution.pluginId !== params.expectedPluginId
         || result.targetMaterialization?.pluginId !== params.expectedPluginId
@@ -258,6 +275,7 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
             }),
             targetMaterialization: result.targetMaterialization,
             sourceInstanceId: result.sourceInstanceId,
+            ...(result.routingPolicy ? { webhookRoutingPolicy: result.routingPolicy } : {}),
         }),
     };
 }

@@ -70,7 +70,8 @@ async function copyConfinedLinuxEntry(sourcePath: string, destinationPath: strin
     if (!hasSameObjectIdentity(admitted, after) || admitted.mtimeMs !== after.mtimeMs) {
       throw conflictError('conflict_changed', 'Reviewed workspace source directory changed during capture');
     }
-    await chmod(destinationPath, admitted.mode & 0o777);
+    // The owner keeps access, as when it is installed: this private copy is moved and removed again.
+    await chmod(destinationPath, (admitted.mode & 0o777) | 0o700);
   } finally {
     await directory.close();
   }

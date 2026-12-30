@@ -1,3 +1,4 @@
+import type { ReviewLaunchFailure } from '@happier-dev/protocol/reviews/reviewLaunchFailure';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewFinding} from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewFindingOverlayEntry, ReviewFindingsOverlay} from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
@@ -5,6 +6,7 @@ import type { ScmDiffSummaryWalkthrough } from '@happier-dev/protocol/scm/diffSu
 import type { ReviewOverlayFinding } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 
 import { formatReviewFindingLocation, REVIEW_SEVERITY_RANK } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
+import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 
 /**
  * Where a review's findings sit in a walkthrough (Walkthrough lab WT5-R1, R3, R6). A pure presentation of
@@ -74,6 +76,7 @@ export function buildWalkthroughReviewOverlay(params: Readonly<{
     /** The reviewer's name for each review Run ("Codex"); several Runs may share a backend. */
     reviewerLabelByRunId: Readonly<Record<string, string>>;
     readStateByRunId?: Readonly<Record<string, 'ready' | 'loading' | 'unavailable'>>;
+    launchFailures?: readonly ReviewLaunchFailure[];
     roundState?: ReviewArtifactV1['rounds'][number]['state'];
     roundReadState?: 'loading' | 'unavailable';
 }>): WalkthroughReviewOverlay {
@@ -147,7 +150,9 @@ export function buildWalkthroughReviewOverlay(params: Readonly<{
     const readStates = Object.values(params.readStateByRunId ?? {});
     const roundState = params.roundState;
     const reviewing = roundState === undefined ? running.length > 0 : roundState === 'running';
-    const incomplete = roundState === undefined ? failed.length > 0 : roundState !== 'completed';
+    const refusedEngines = params.launchFailures?.map(failure => failure.engineId) ?? [];
+    const refusedLabels = refusedEngines.map(engineId => resolveExecutionRunBackendLabel({ kind: 'backend', backendId: engineId }) ?? engineId);
+    const incomplete = refusedEngines.length > 0 || (roundState === undefined ? failed.length > 0 : roundState !== 'completed');
     const state = params.roundReadState === 'unavailable' || readStates.includes('unavailable') ? 'unavailable'
         : params.roundReadState === 'loading' || readStates.includes('loading') ? 'loading'
         : reviewing ? 'running' : incomplete || params.overlay.status === 'incomplete' ? 'partial' : 'complete';
@@ -163,14 +168,14 @@ export function buildWalkthroughReviewOverlay(params: Readonly<{
             total: params.overlay.entries.length,
             inStory,
             elsewhere: params.overlay.entries.length - inStory,
-            totalEngines: reviews.length,
+            totalEngines: reviews.length + refusedEngines.length,
             finishedEngines: finished.length,
             runningEngines: running.length,
-            failedEngineLabels: failed.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)),
-            failedEngineIds: [...new Set(failed.map((review) => review.runRef.backendId).filter(Boolean))],
+            failedEngineLabels: [...failed.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)), ...refusedLabels],
+            failedEngineIds: [...new Set([...failed.map((review) => review.runRef.backendId).filter(Boolean), ...refusedEngines])],
             finishedEngineLabels: finished.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)),
             runningEngineLabels: running.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)),
-            engineLabels: reviews.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)),
+            engineLabels: [...reviews.map((review) => labelOf(review.runRef.runId, review.runRef.backendId)), ...refusedLabels],
         },
     };
 }

@@ -1,4 +1,6 @@
+import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -15,7 +17,7 @@ import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admit
 import type { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import type { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import type { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
@@ -31,9 +33,11 @@ type SocialPublishJob = Readonly<{
     workerId: string;
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
+    reportScheduledPublication?(published: boolean): void;
 }>;
 type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
-type SocialOccurrenceOutcome = { kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string };
+type SocialOccurrenceOutcome = ({ kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string })
+    & { retainedSocialPublication?: true };
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
 function growthFailure(error: unknown, signal: AbortSignal) {
@@ -52,6 +56,7 @@ function socialOccurrenceOutcome(result: SocialPublishResult, recovering: boolea
         kind: (recovering && result.error !== 'verified_unsent')
             || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
             || result.error === 'social_partial' || result.error === 'cloud_effect_outcome_unknown'
+            || result.error === 'broker_operation_outcome_uncertain'
             ? 'outcome_uncertain' : 'failed',
         errorCode: result.error,
     };
@@ -144,6 +149,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }) || signal.aborted) return;
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
+            if (claim.jobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
+                const { executeHostedDeploymentVersionClose } = await import('@/app/deployments/deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal });
+                return;
+            }
             if (claim.jobKind === 'workflow_template') {
                 const { executeCloudGrowthLearning } = await import('@/app/growth/verifiedCloudGrowthJobs');
                 const identity = { runId: claim.runId, workerId, attempt: claim.attempt };
@@ -168,23 +178,31 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const result = await run(signal, async attemptSignal => {
                     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, attemptSignal);
                     if (!reservation.ok) return reservation;
+                    if (reservation.reservedPages === null) return { ok: false as const, error: 'invalid_input' };
                     crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
                         const { baseUrl, maxPages, noSitemapPageLimit, indexNowKey } = claim.seoTarget;
+                        const deployment = claim.deployment;
+                        let commitSha: string | null = null;
+                        if (deployment) {
+                            const { readPlainDeploymentReceiptCommitInTx } = await import('@/app/deployments/deploymentStoredContent');
+                            commitSha = await inReadSnapshot(tx =>
+                                readPlainDeploymentReceiptCommitInTx(tx, attempt.accountId, deployment.deploymentId), { signal: attemptSignal });
+                        }
                         const startedAt = Date.now();
                         const input = { kind: 'seo_crawl' as const, baseUrl, maxPages, noSitemapPageLimit };
-                        const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
-                            const progress = crawlProgress.current;
-                            if (progress) progress.usedPages = Math.max(progress.usedPages, total);
-                        });
+                        const value = await selectVerifiedCloudGrowthJob('seo_crawl')
+                            .execute(input, reservation.reservedPages, attemptSignal, total => {
+                                const progress = crawlProgress.current;
+                                if (progress) progress.usedPages = Math.max(progress.usedPages, total);
+                            }, reservation.reserveMorePages);
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
-                        const deployment = claim.deployment;
                         const crawl = createCrawlRecord(claim.runId, {
                             servingUrl: baseUrl, trigger: deployment ? 'deploy' : claim.schedule ? 'schedule' : 'manual',
                             environmentId: deployment?.environmentId ?? null, deploymentId: deployment?.deploymentId ?? null,
                             receiptRevision: deployment?.receiptRevision ?? null, deploymentObservedAt: deployment?.observedAt ?? null,
-                            commitSha: null, startedAt, finishedAt: Date.now(),
+                            commitSha, startedAt, finishedAt: Date.now(),
                         }, value);
                         return { ok: true as const, value, crawl, rows: cloudCrawlRows(crawl), indexNowKey };
                     } catch (error) {
@@ -296,6 +314,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         select: {
                             id: true,
                             accountId: true,
+                            viewArtifactId: true,
                             revision: true,
                             invalidatedAt: true,
                             sourceKind: true,
@@ -316,6 +335,52 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: delivery.code } });
                     return;
                 }
+                if (delivery.kind === 'broker') {
+                    const { runBrokerHostedDataViewDelivery } = await import('@/app/dataViews/runBrokerHostedDataViewDelivery');
+                    const result = await runBrokerHostedDataViewDelivery(claim, delivery, env, signal);
+                    if (signal.aborted) return;
+                    if (result.cleanupCode) {
+                        warn({ module: 'growth-worker', runId: claim.runId, code: result.cleanupCode },
+                            'Data View cleanup failed');
+                    }
+                    let outcome = result.outcome;
+                    const noticeKind = result.privateAlertDecision;
+                    if ((noticeKind === 'deliver' || (noticeKind === 'deliverRecovery' && result.privateAlertChannelDelivered === undefined))
+                        && outcome.alertObservation) {
+                        const { publishHomeDataViewCrossing } = await import('./homeMonitorNotices');
+                        const notice = await publishHomeDataViewCrossing({
+                            accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
+                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
+                            periodEnd: outcome.alertObservation.lastObservedPeriodTo, kind: noticeKind,
+                            plainName: delivery.plainName, facts: result.privateAlertFacts, metricCurve: result.privateAlertMetricCurve,
+                        });
+                        const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
+                        if (notice === 'inbox_retry') {
+                            // The expired lease replays the retained Broker decision for this same occurrence.
+                            warn({ module: 'growth-worker', runId: claim.runId, code: inboxErrorCode },
+                                'Data View Inbox notice will be retried');
+                            return;
+                        }
+                        if (notice === 'inbox_refused' && !result.privateAlertChannelDelivered) {
+                            outcome = { kind: 'failed', errorCode: inboxErrorCode };
+                        } else {
+                            outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
+                            if (outcome.kind === 'succeeded') {
+                                outcome = { ...outcome, deliveryOutcome: 'delivered',
+                                    errorCode: notice === 'inbox_refused' ? inboxErrorCode : outcome.errorCode
+                                        ?? (notice === 'phone_failed' ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
+                            }
+                        }
+                    }
+                    if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome, projection: result.projection, reading: result.reading });
+                    return;
+                }
+                if (view.sourceKind === 'broker_delivery') {
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: { kind: 'failed', errorCode: 'data_view_rearm_required' } });
+                    return;
+                }
                 if (delivery.kind === 'ready' && delivery.retry) {
                     let outcome;
                     if (delivery.intent === 'alert') {
@@ -334,6 +399,15 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         runId: claim.runId, workerId, attempt: claim.attempt, outcome,
                     });
                     return;
+                }
+                if (delivery.kind === 'ready' && delivery.recoverCustody && claim.attempt > 1) {
+                    const { recoverUnpreparedHostedDataViewDelivery } = await import('./hostedWorkerExecution');
+                    const outcome = await recoverUnpreparedHostedDataViewDelivery({ claim, workerId, signal, delivery });
+                    if (signal.aborted) return;
+                    if (outcome) {
+                        await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+                        return;
+                    }
                 }
                 const source = await db.dataView.findFirst({
                     where: { id: view.id, accountId: view.accountId, revision: claim.dataViewRevision, invalidatedAt: null },
@@ -371,7 +445,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 } else if (delivery.kind === 'ready') {
                     if (result.reportSnapshot) {
                         const { runArmedHostedDataViewDigest } = await import('./hostedWorkerExecution');
-                        outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: result.reportSnapshot, signal });
+                        outcome = await runArmedHostedDataViewDigest({
+                            claim, workerId, digest: delivery, report: result.reportSnapshot, signal, projection,
+                        });
                     } else {
                         outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }
@@ -385,10 +461,22 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 });
                 return;
             }
-            const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal });
-            if (signal.aborted || !result) return;
-            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result });
+            const publication: { broker?: boolean } = {};
+            const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal,
+                reportScheduledPublication: published => { publication.broker = published; },
+            });
+            const settled = !signal.aborted && result && await settleCloudAutomationRun({
+                runId: claim.runId, workerId, attempt: claim.attempt,
+                outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result,
+                socialPublicationUsage: publication.broker === true ? 'used'
+                    : publication.broker === false || 'retainedSocialPublication' in result ? 'unused' : undefined,
+            });
+            if (!settled && publication.broker !== undefined) {
+                const { reconcileStoppedCloudSocialPublication } = await import('@/app/automations/automationCloudGrowthUsage');
+                await reconcileStoppedCloudSocialPublication({
+                    runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
+                }, publication.broker);
+            }
         } finally {
             cancelHeartbeat?.();
             if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);
@@ -446,9 +534,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     }
 
     const worker = {
-        publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
-            run<SocialOccurrenceOutcome | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
-                if (!claim.recoveryOnly) {
+        publish: ({ claim, workerId, signal, occurrenceSignal, reportScheduledPublication }: SocialPublishJob) =>
+            run<SocialOccurrenceOutcome | { kind: 'retry'; dueAt: number } | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+                if (!claim.recoveryOnly || claim.replayingBroker) {
                     const { reserveCloudGrowthOccurrenceUsage } = await import('@/app/automations/automationCloudGrowthUsage');
                     const reservation = await reserveCloudGrowthOccurrenceUsage({
                         runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
@@ -457,56 +545,89 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 }
                 try {
                     const [
-                        { executeClaimedScheduledSocial },
+                        { executeClaimedScheduledSocial, executeBrokerScheduledSocialIfPinned },
+                        { createHostedGrowthStore },
                         { acquireHostedSocialCredential },
                         { issueGrowthMediaDeliveryGrant, acquireMediaBody },
                     ] = await Promise.all([
                         import('./hostedScheduledSocialExecution'),
+                        import('@/app/growth/growthStore'),
                         import('@/app/growth/hostedSocialCredential'),
                         getGrowthMediaDelivery(),
                     ]);
                     const postIds = [claim.scheduledPostId, ...(claim.additionalScheduledPostIds ?? [])];
-                    let outcome: SocialOccurrenceOutcome = { kind: 'succeeded' };
-                    let published = false;
-                    for (const scheduledPostId of postIds) {
-                        attemptSignal.throwIfAborted();
-                        const result = await executeClaimedScheduledSocial({
-                            claim: { ...claim, scheduledPostId }, env,
-                            signal: attemptSignal,
-                            occurrenceSignal,
-                            issueGrowthMediaDeliveryGrant,
-                            acquireMediaBody,
-                            async acquireGrant(row, purpose, acquisitionSignal) {
-                                const selectedPurpose = await growthPurpose(purpose);
-                                if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
-                                const credential = await acquireHostedSocialCredential({
-                                    requesterAccountId: claim.requesterAccountId,
-                                    expectedTeamId: row.teamId ?? null,
-                                    expectedAccountRef: row.account,
-                                    resourceId: row.cloudCredential.resourceId,
-                                    purpose: selectedPurpose,
-                                    jobId: claim.runId,
-                                    expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
-                                    signal: acquisitionSignal,
-                                });
-                                if (!credential.ok) throw new PluginError({ code: credential.error });
-                                return credential.value.grant;
-                            },
-                        }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
-                        if (result.ok && result.value.status === 'cancelled') continue;
-                        if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
-                            requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt,
-                            publication: result.value,
-                            ...(claim.additionalScheduledPostIds && scheduledPostId ? { postId: scheduledPostId } : {}),
-                        })) return;
-                        const settled = socialOccurrenceOutcome(result, claim.recoveryOnly === true);
-                        if (settled.kind === 'succeeded') published = true;
-                        if (outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && outcome.kind !== 'outcome_uncertain') {
-                            outcome = settled;
+                    const posts = await createHostedGrowthStore(claim.requesterAccountId)
+                        .readScheduledSocialPosts(postIds, { siteId: claim.siteId, teamId: claim.teamId });
+                    const retainReceipt = (postId: string, publication: unknown) => retainCloudSocialPublicationReceipt({
+                        requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt,
+                        publication, ...(claim.additionalScheduledPostIds ? { postId } : {}),
+                    });
+                    const brokerResults = await executeBrokerScheduledSocialIfPinned({
+                        claim, env, signal: attemptSignal, occurrenceSignal, issueGrowthMediaDeliveryGrant, acquireMediaBody,
+                        postIds, posts, retainReceipt, reportScheduledPublication, workerSignal: controller.signal,
+                    }).catch((error: unknown) => {
+                        if (!isPluginError(error) || error.code !== 'not_due') throw error;
+                        return 'not_due' as const;
+                    });
+                    if (brokerResults === 'not_due') {
+                        return { kind: 'retry', dueAt: Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS };
+                    }
+                    const group: { outcome: SocialOccurrenceOutcome; published: boolean } = {
+                        outcome: { kind: 'succeeded' }, published: false,
+                    };
+                    const addOutcome = (settled: SocialOccurrenceOutcome) => {
+                        if (settled.kind === 'succeeded') group.published = true;
+                        if (group.outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && group.outcome.kind !== 'outcome_uncertain') {
+                            group.outcome = settled;
+                        }
+                    };
+                    if (brokerResults) {
+                        for (const result of brokerResults) {
+                            if (result.status === 'failed') {
+                                addOutcome(socialOccurrenceOutcome({ ok: false, error: result.code }, claim.recoveryOnly === true));
+                            } else if (result.status === 'published') {
+                                addOutcome({ kind: 'succeeded' });
+                            } else {
+                                addOutcome({ kind: 'outcome_uncertain', errorCode: result.status === 'partial' ? 'social_partial' : 'social_outcome_unknown' });
+                            }
+                        }
+                    } else {
+                        for (const scheduledPostId of postIds) {
+                            attemptSignal.throwIfAborted();
+                            const result = await executeClaimedScheduledSocial({
+                                claim: { ...claim, scheduledPostId }, env,
+                                signal: attemptSignal,
+                                saved: posts.get(scheduledPostId),
+                                occurrenceSignal,
+                                issueGrowthMediaDeliveryGrant,
+                                acquireMediaBody,
+                                async acquireGrant(row, purpose, acquisitionSignal) {
+                                    const selectedPurpose = await growthPurpose(purpose);
+                                    if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
+                                    const credential = await acquireHostedSocialCredential({
+                                        requesterAccountId: claim.requesterAccountId,
+                                        expectedTeamId: row.teamId ?? null,
+                                        expectedAccountRef: row.account,
+                                        resourceId: row.cloudCredential.resourceId,
+                                        purpose: selectedPurpose,
+                                        jobId: claim.runId,
+                                        expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
+                                        signal: acquisitionSignal,
+                                    });
+                                    if (!credential.ok) throw new PluginError({ code: credential.error });
+                                    return credential.value.grant;
+                                },
+                            }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
+                            if (result.ok && result.value.status === 'cancelled') continue;
+                            if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
+                            addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true));
                         }
                     }
-                    return published && outcome.kind === 'failed'
-                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : outcome;
+                    if (brokerResults?.length && brokerResults.every(result => 'retained' in result && result.retained)) {
+                        return { ...group.outcome, retainedSocialPublication: true };
+                    }
+                    return group.published && group.outcome.kind === 'failed'
+                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : group.outcome;
                 } catch (error) {
                     return growthFailure(error, attemptSignal);
                 } finally {
@@ -554,29 +675,37 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     const target = claim.gscTarget;
     if (!target) return { ok: false, error: 'invalid_input' };
     const { siteId, requesterAccountId } = claim;
-    const { gscProperty, secret } = target;
+    const { gscProperty, secret, broker } = target;
+    const { hasPrivateDeploymentBrokerSubmission } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+    if (!broker && (!secret || secret.issuer === 'private_broker' || hasPrivateDeploymentBrokerSubmission(env))) {
+        return { ok: false, error: 'gsc_rearm_required' };
+    }
     const [{ createHostedGrowthStore }, { reserveCloudGrowthOccurrenceUsage }, { selectVerifiedCloudGrowthJob }] = await Promise.all([
         import('@/app/growth/growthStore'),
         import('@/app/automations/automationCloudGrowthUsage'),
         import('@/app/growth/verifiedCloudGrowthJobs'),
     ]);
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
-    const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty, secret });
-    if (!parsed.success) return { ok: false, error: 'invalid_input' };
     const store = createHostedGrowthStore(requesterAccountId);
     const placement = await store.readPlacement(siteId);
     if (placement?.placement.kind !== 'cloud') return { ok: false, error: 'placement_conflict' };
-    const grant = secret.issuer === 'private_broker' ? null : await readHomeGscCredential(claim, secret);
-    if (grant && !grant.ok) return grant;
+    let sync: (basis: HostedGscSyncBasis) => Promise<GscSyncResult>;
+    if (broker) {
+        sync = basis => runBrokerGscSync(claim, target, broker, env, signal, basis);
+    } else {
+        const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty, secret });
+        if (!parsed.success) return { ok: false, error: 'invalid_input' };
+        const grant = await readHomeGscCredential(claim, parsed.data.secret);
+        if (!grant.ok) return grant;
+        sync = basis => runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, basis);
+    }
     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, signal);
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
-        const { readHostedGscSyncBasis } = await import('@happier-dev/plugins-seo/hosted');
+        const { queryPageDimensions, readHostedGscSyncBasis } = await import('@happier-dev/plugins-seo/hosted');
         const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, gscProperty, Date.now(), signal);
-        const result = grant
-            ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, basis)
-            : await runBrokerGscSync(claim, target, env, signal, basis);
+        const result = await sync(basis);
         if (!result.ok) return result;
         const { value } = result;
         signal.throwIfAborted();
@@ -589,6 +718,8 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
                 ...value.queries.map(({ keys, ...metrics }) => ({ dimension: 'query' as const, key: keys[0]!, ...metrics })),
                 ...value.pages.map(({ keys, ...metrics }) => ({ dimension: 'page' as const, key: keys[0]!, ...metrics })),
             ],
+            queryPages: value.queryPages === undefined ? undefined
+                : queryPageDimensions(value.queryPages, value.windowStart, value.windowEnd),
             deployPages: value.deployPages?.map(({ windowStart, windowEnd, pages }) => ({
                 window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...metrics }) => ({ key: keys[0]!, ...metrics })),
             })),
@@ -601,7 +732,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
 
 type GscTarget = NonNullable<GscSyncClaim['gscTarget']>;
 
-async function readHomeGscCredential(claim: GscSyncClaim, { resourceId }: GscTarget['secret']) {
+async function readHomeGscCredential(claim: GscSyncClaim, { resourceId }: NonNullable<GscTarget['secret']>) {
     const [{ mintGrowthWorkerSecretUseInTx }, { readHostedWorkerMaterialInTx }] = await Promise.all([
         import('@/app/account/savedSecrets/admittedSecretUse'),
         import('@/app/account/savedSecrets/savedSecretResourceService'),
@@ -626,10 +757,11 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
     ]);
     let accessToken: string;
     if ('ref' in material) {
-        const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
+        const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }, { readHomeEffectiveEnv }] = await Promise.all([
             import('@happier-dev/plugins-seo/identity'),
             import('@/app/growth/gscOAuth'),
             import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount'),
+            import('@/app/features/catalog/serverFeatureGate'),
         ]);
         const ref = material.ref;
         if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
@@ -637,7 +769,7 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
             throw new PluginError({ code: 'cloud_credential_missing' });
         }
         const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
-        const client = readGscOAuthWebClient(env);
+        const client = readGscOAuthWebClient(await readHomeEffectiveEnv({ env }));
         const acquired = await acquireHostedQualifiedCredential({
             ownerAccountId: material.ownerAccountId, ref, jobId: runId,
             refreshOwnerId: `hosted-growth:${runId}`, signal,
@@ -670,24 +802,31 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
     return { ok: true, value: await entry.execute(job, accessToken, signal, basis) };
 }
 
-async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: NodeJS.ProcessEnv,
-    signal: AbortSignal, { latestFinalDate, deployDays, coveredDeployPageStarts }: HostedGscSyncBasis): Promise<GscSyncResult> {
-    const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest },
-        { PRIVATE_BROKER_GSC_RUN_PATH, PrivateGscScheduledRunSchema, PrivateGscSyncResultSchema }] = await Promise.all([
+async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, broker: NonNullable<GscTarget['broker']>,
+    env: NodeJS.ProcessEnv, signal: AbortSignal,
+    { latestFinalDate, deployDays, coveredDeployPageStarts }: HostedGscSyncBasis): Promise<GscSyncResult> {
+    const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest }, { hostedGscSyncSnapshotSchema },
+        { SEO_ACTION_IDS, seoActionId }, { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema }, { BrokerScheduledJobV1Schema }] = await Promise.all([
         import('@/app/serverIdentity/serverIdentity'),
         import('@/app/deployments/privateBroker/submitPrivateBrokerOperation'),
-        import('@/app/growth/privateGscScheduledContract'),
+        import('@happier-dev/plugins-seo/hosted'),
+        import('@happier-dev/plugins-seo/identity'),
+        import('@happier-dev/protocol/broker/brokerJobV1'),
+        import('@happier-dev/protocol/broker/brokerPermissionV1'),
     ]);
-    const input = PrivateGscScheduledRunSchema.safeParse({
-        homeId: await readCurrentServerIdentityId(env), accountId: claim.requesterAccountId,
-        resourceId: target.secret.resourceId, resourceRevision: target.secret.revision,
-        siteId: claim.siteId, automationId: claim.automationId, triggerId: claim.triggerId,
-        triggerRevision: claim.causeTriggerRevision, property: target.gscProperty, connectedAccountId: target.connectedAccountId,
-        scheduledFor: claim.causeScheduledFor, leaseExpiresAt: claim.leaseExpiresAt.getTime(), latestFinalDate,
-        ...(deployDays.length ? { deployDays, coveredDeployPageStarts } : {}),
+    const homeId = await readCurrentServerIdentityId(env);
+    if (!homeId) return { ok: false, error: 'broker_operation_unavailable' };
+    const input = BrokerScheduledJobV1Schema.parse({
+        occurrence: { v: 1, brokerId: broker.brokerId, homeId, kind: 'schedule', permission: broker.permission,
+            ownerAccountId: claim.requesterAccountId, actionId: seoActionId(SEO_ACTION_IDS.gscSync), scheduledFor: claim.causeScheduledFor },
+        input: { property: target.gscProperty, accountId: target.connectedAccountId },
+        runtime: {
+            ...(latestFinalDate ? { latestFinalDate } : {}),
+            ...(deployDays.length ? { deployDays, coveredDeployPageStarts } : {}),
+        },
     });
-    if (!input.success) return { ok: false, error: 'gsc_rearm_required' };
-    const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal);
-    return answer.ok ? { ok: true, value: answer.snapshot }
-        : { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
+    const answer = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, input, BrokerJobSuccessV1Schema, signal, env);
+    if (!answer.ok) return { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
+    const snapshot = hostedGscSyncSnapshotSchema.safeParse(answer.result);
+    return snapshot.success ? { ok: true, value: snapshot.data } : { ok: false, error: 'gsc_invalid_response' };
 }

@@ -34,11 +34,12 @@ export type ProjectReadinessHostPortsV1 = Readonly<{
     context: ActionExecutorContext) => Promise<DeploymentBackupRecordedHealthV1 | ActionExecuteFailure>;
 }>;
 
-function classifyServingReceiptDurableDataV1(detail: DeploymentEnvironmentDetailV1,
-  servingReceipt?: DeploymentReceiptDetailV1 | null): 'present' | 'absent' | 'unknown' {
+async function classifyServingReceiptDurableDataV1(detail: DeploymentEnvironmentDetailV1,
+  readServingReceipt: (deploymentId: string) => Promise<DeploymentReceiptDetailV1 | undefined>): Promise<'present' | 'absent' | 'unknown'> {
   const runtimeLink = selectDeploymentRuntimeTargetLinkV1(detail);
-  if (!runtimeLink || runtimeLink.targetKind !== 'ownServer' || !runtimeLink.activeDeploymentId
-    || !servingReceipt || servingReceipt.content.platform !== undefined
+  if (runtimeLink?.targetKind !== 'ownServer' || !runtimeLink.activeDeploymentId) return 'unknown';
+  const servingReceipt = await readServingReceipt(runtimeLink.activeDeploymentId);
+  if (!servingReceipt || servingReceipt.content.platform !== undefined
     || servingReceipt.deployment.id !== runtimeLink.activeDeploymentId
     || servingReceipt.deployment.environmentId !== detail.environment.id
     || servingReceipt.deployment.targetLinkId !== runtimeLink.id) return 'unknown';
@@ -56,10 +57,10 @@ function classifyServingReceiptDurableDataV1(detail: DeploymentEnvironmentDetail
 }
 
 /** The Environment reader already owns content/access admission; this binds its fact to the selected scope. */
-export function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEnvironmentScopeV1,
+export async function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEnvironmentScopeV1,
   controllerMachineId: string, detail: DeploymentEnvironmentDetailV1,
-  servingReceipt?: DeploymentReceiptDetailV1 | null,
-  hasManagedDataLink = false): ProjectReadinessEnvironmentV1 {
+  readServingReceipt: Parameters<typeof classifyServingReceiptDurableDataV1>[1],
+  hasManagedDataLink = false): Promise<ProjectReadinessEnvironmentV1> {
   if (detail.environment.serverId !== scope.serverId || detail.environment.projectSourceId !== scope.projectId
     || detail.environment.controllerMachineId !== controllerMachineId) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
@@ -68,16 +69,24 @@ export function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEn
     throw createActionExecuteFailureError({ ok: false, errorCode: 'stale_input', error: 'stale_input' });
   }
   const opened = requireOpenedDeploymentEnvironmentForHost(detail);
-  const backupTarget = opened.content.backup && !('notNeeded' in opened.content.backup)
+  const { backup, template } = opened.content;
+  const backupTarget = backup && !('notNeeded' in backup)
     ? deploymentBackupTargetOperands({ environment: opened.environment,
-      runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(opened) }, opened.content.backup) : null;
-  const hasManagedData = hasManagedDataLink || opened.targetLinks.some(item => isCurrentManagedDataLinkV1(item.targetLink));
-  const servingDurableData = classifyServingReceiptDurableDataV1(opened, servingReceipt);
-  const durableData: 'present' | 'absent' | 'unknown' = hasManagedData ? 'present'
-    : opened.content.template
-      ? opened.content.template.data?.length || servingDurableData === 'present' ? 'present' : 'absent'
-      : servingDurableData;
-  return { kind: 'available', durableData, backup: opened.content.backup,
+      runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(opened) }, backup) : null;
+  let durableData: ProjectReadinessEnvironmentV1['durableData'] = 'unknown';
+  if (!backup) {
+    const hasManagedData = hasManagedDataLink || opened.targetLinks.some(item => isCurrentManagedDataLinkV1(item.targetLink));
+    if (hasManagedData || template?.data?.length || template?.volumes?.some(volume => volume.persistent && volume.backup)) {
+      durableData = 'present';
+    } else if (template?.volumes) {
+      // The serving receipt reports storage presence, while the template declares which volumes need backup.
+      durableData = 'absent';
+    } else {
+      durableData = await classifyServingReceiptDurableDataV1(opened, readServingReceipt);
+      if (template && durableData === 'unknown') durableData = 'absent';
+    }
+  }
+  return { kind: 'available', durableData, backup,
     ...(backupTarget ? { backupTarget: { ...backupTarget, serverId: scope.serverId } } : {}), detail: opened };
 }
 
@@ -97,10 +106,12 @@ export function createProjectReadinessActionForHost(ports: ProjectReadinessHostP
         environmentId?: string): ProjectReadinessFactV1 => ({ ...outcome, kind,
         owner: PROJECT_READINESS_FACT_OWNERS_V1[kind], ...(environmentId ? { environmentId } : {}) });
       const readBackups = async (environment: ProjectReadinessEnvironmentV1, selection: ProjectReadinessEnvironmentSelectionV1) => {
-        if (environment.durableData === 'absent') return null;
-        if (environment.durableData === 'unknown') return unavailable('durable_data_projection_unavailable');
-        if (environment.backup && 'notNeeded' in environment.backup) return { status: 'ready', reason: 'notNeeded' } as const;
-        if (!environment.backup) return { status: 'actionNeeded', reason: 'backup_configuration_required' } as const;
+        if (!environment.backup) {
+          if (environment.durableData === 'absent') return null;
+          if (environment.durableData === 'unknown') return unavailable('durable_data_projection_unavailable');
+          return { status: 'actionNeeded', reason: 'backup_configuration_required' } as const;
+        }
+        if ('notNeeded' in environment.backup) return { status: 'ready', reason: 'notNeeded' } as const;
         const target = selection.backups ?? environment.backupTarget;
         if (!target || !ports.readRecordedBackups) return unavailable('backup_target_selection_unavailable');
         if (target.configRevision !== environment.backup.configRevision) return unavailable('backup_configuration_revision_mismatch');

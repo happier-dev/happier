@@ -33,6 +33,7 @@ describe('machine peer TCP tunnel relay runtime composition', () => {
       machineId: 'runner-machine',
       serverFeatures: features,
       nowMs: () => 100,
+      resolveRelayAuthorizationTrustRoots: () => features.capabilities.machines.peerMediation.grantSigningKeys,
       eventPort: {
         subscribe: () => unsubscribe,
         emit: vi.fn(),
@@ -60,6 +61,7 @@ describe('machine peer TCP tunnel relay runtime composition', () => {
       machineId: 'runner-machine',
       serverFeatures: features,
       nowMs: () => 100,
+      resolveRelayAuthorizationTrustRoots: () => features.capabilities.machines.peerMediation.grantSigningKeys,
       eventPort: { subscribe: vi.fn(), emit: vi.fn() },
       dependencies: { registerTerminator },
     })).toBeNull();

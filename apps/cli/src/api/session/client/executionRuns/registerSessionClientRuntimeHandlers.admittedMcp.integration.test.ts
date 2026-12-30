@@ -6,7 +6,7 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import { createEmptyBackendExecutionSurfaces, type NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createNativeSessionBoundary } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
@@ -17,7 +17,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAttachedManagedRunControlTransport, createAttachedManagedRunFixture } from '@/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.testkit';
 import axios from 'axios';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -37,7 +37,6 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     includeBundledDeclarations: true, onEnsureRequesterSettingsCurrent: ensureRequesterSettings });
   const requester = fixture.requester;
   if (!requester) throw new Error('Expected actual issued requester');
-  const sessionReads = vi.mocked(fetchSessionById);
   const home = vi.mocked(axios.get);
   const homeRead = home.getMockImplementation();
   const homePost = vi.mocked(axios.post);
@@ -100,8 +99,17 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
         : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
     }) } };
   });
+  const sessionReads: string[] = [];
+  let sessionAvailable = true;
+  const sessionDetail = V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
+    id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: fixture.fixture.machineId }), share: null,
+  }) });
   home.mockImplementation(async (url: string, config) => {
     const { pathname } = new URL(url);
+    if (pathname === `/v2/sessions/${sessionId}`) {
+      sessionReads.push(String(config?.headers?.Authorization ?? ''));
+      return sessionAvailable ? { status: 200, data: sessionDetail } : { status: 404, data: { error: 'session_not_found' } };
+    }
     if (pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
       expect(config?.headers?.Authorization).toBe(guestAuthorization);
       return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: journalCatalog } } };
@@ -222,15 +230,13 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
   try {
     if (!host?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
     const request = requestFor(runId, lifetime.signal);
-    sessionReads.mockClear();
+    sessionReads.length = 0;
     ensureRequesterSettings.mockClear();
     const binding = await host.composeRunToolBinding(request);
     expect.soft(readDemands, 'private daemon capability calls per attached Run').toHaveLength(1);
     expect.soft(ensureRequesterSettings, 'requester settings admissions per attached Run').toHaveBeenCalledOnce();
     // MCP and skills for one Run share the Session source its MCP preparation admitted.
-    expect(sessionReads.mock.calls.map(([read]) => read)).toEqual([
-      expect.objectContaining({ sessionId, token: requester.bootstrap.credentials.token }),
-    ]);
+    expect(sessionReads).toEqual([guestAuthorization]);
     const relay = binding.sessionMcpContext;
     try {
       expect(readDemands).toEqual([
@@ -391,7 +397,7 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     }
     expect(new Set([...projectReaders, ...promptReaders, ...skillReaders])).toEqual(new Set([guestAuthorization]));
     // The Home stops returning the Session to this requester; the next Run admission sees it.
-    sessionReads.mockResolvedValueOnce(null);
+    sessionAvailable = false;
     const unavailableLifetime = new AbortController();
     const unavailable = await host.composeRunToolBinding(requestFor('protected-withdrawn-run', unavailableLifetime.signal))
       .catch((error: unknown) => error);

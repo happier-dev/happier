@@ -1,11 +1,67 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { pictureStore } from './pictureStore.web';
+
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+vi.mock('@/activity/notifications/sounds/notificationSoundRecords', async () => import('@/activity/notifications/sounds/notificationSoundRecords.web'));
 vi.mock('@/components/atmosphere/pictureStore', async () => import('./pictureStore.web'));
 
 describe('device-local picture bytes', () => {
+    const a = { serverId: 'home-a', accountId: 'account-a' };
+    const b = { serverId: 'home-b', accountId: 'account-a' };
+
+    it('lists and removes personal pictures only for their Home and Account', async () => {
+        const pictures = pictureStore;
+        await pictures.put({ localId: 'personal-picture', kind: 'user', data: new Blob(['pixels']), accountScope: a });
+        expect.soft(await pictures.list('user', b)).toEqual([]);
+        expect.soft(await pictures.list('user')).toEqual([]);
+        await pictures.remove('personal-picture', b);
+        expect.soft(await pictures.get('personal-picture')).toBeDefined();
+        expect(await pictures.list('user', a)).toEqual([expect.objectContaining({ localId: 'personal-picture' })]);
+        await pictures.remove('personal-picture', a);
+        expect(await pictures.get('personal-picture')).toBeUndefined();
+    });
+
+    it('lists, renames and removes personal sounds only for their Home and Account', async () => {
+        const { notificationSoundRecords: sounds } = await import('@/activity/notifications/sounds/notificationSoundRecords.web');
+        const id = 'local/personal-sound';
+        const bytes = new Uint8Array([1, 2]).buffer;
+        await sounds.put({ id, label: 'My sound', durationSeconds: 1, kind: 'user', accountScope: a }, bytes);
+        expect.soft(await sounds.list(b)).toEqual([]);
+        expect.soft(await sounds.list()).toEqual([]);
+        expect.soft(await sounds.rename(id, 'Other name', b)).toBeUndefined();
+        await sounds.remove(id, b);
+        expect.soft(await sounds.get(id)).toMatchObject({ label: 'My sound', bytes });
+        expect(await sounds.list(a)).toEqual([expect.objectContaining({ id, label: 'My sound' })]);
+        expect(await sounds.rename(id, 'New name', a)).toMatchObject({ label: 'New name' });
+        await sounds.remove(id, a);
+        expect(await sounds.get(id)).toBeUndefined();
+    });
+
+    it('forgets both kinds of personal media through stored Account removal', async () => {
+        const pictures = pictureStore;
+        const { notificationSoundRecords: sounds } = await import('@/activity/notifications/sounds/notificationSoundRecords.web');
+        const { forgetStoredAccounts } = await import('@/sync/domains/state/forgetStoredAccounts');
+        for (const [id, scope] of [['forgotten', a], ['retained', b]] as const) {
+            await pictures.put({ localId: id, kind: 'user', data: new Blob(['pixels']), accountScope: scope });
+            await sounds.put({ id, label: id, durationSeconds: 1, kind: 'user', accountScope: scope }, new Uint8Array([1]).buffer);
+        }
+        await pictures.put({ localId: 'shared', kind: 'builtin', data: new Blob(['pixels']) });
+        await sounds.put({ id: 'shared', label: 'Shared', durationSeconds: 1, kind: 'plugin', src: 'https://sound.test/shared' }, new Uint8Array([1]).buffer);
+        await forgetStoredAccounts({ homeIds: [a.serverId], accountId: a.accountId });
+        expect.soft(await pictures.get('forgotten')).toBeUndefined();
+        expect.soft(await sounds.get('forgotten')).toBeUndefined();
+        expect(await pictures.get('retained')).toBeDefined();
+        expect(await sounds.get('retained')).toBeDefined();
+        expect(await pictures.get('shared')).toBeDefined();
+        expect(await sounds.get('shared')).toBeDefined();
+        await pictures.remove('retained', b);
+        await pictures.remove('shared');
+        await sounds.remove('retained', b);
+    });
+
     it('shares one physical exact-id read and record across concurrent display consumers', async () => {
-        await pictureStore.put({ localId: 'concurrent-display', kind: 'user', data: new Blob(['first']) });
+        await pictureStore.put({ localId: 'concurrent-display', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['first']) });
         const gets = vi.spyOn(IDBObjectStore.prototype, 'get');
         try {
             const records = await Promise.all(Array.from({ length: 24 }, () => pictureStore.get('concurrent-display')));
@@ -15,11 +71,11 @@ describe('device-local picture bytes', () => {
             const missing = await Promise.all(Array.from({ length: 24 }, () => pictureStore.get('concurrent-missing')));
             expect(missing.every(record => record === undefined)).toBe(true);
             expect(gets).toHaveBeenCalledTimes(1);
-            await pictureStore.put({ localId: 'concurrent-display', kind: 'user', data: new Blob(['replacement']) });
+            await pictureStore.put({ localId: 'concurrent-display', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['replacement']) });
             expect(await (await pictureStore.get('concurrent-display'))?.data.text()).toBe('replacement');
-            await pictureStore.remove('concurrent-display');
+            await pictureStore.remove('concurrent-display', pictureAccountScope);
             expect(await pictureStore.get('concurrent-display')).toBeUndefined();
-        } finally { gets.mockRestore(); await pictureStore.remove('concurrent-display'); }
+        } finally { gets.mockRestore(); await pictureStore.remove('concurrent-display', pictureAccountScope); }
     });
     it('shares full and thumbnail reads, preferring the full record as soon as it lands', async () => {
         const fullId = 'builtin:thumbnail-display';
@@ -52,17 +108,17 @@ describe('device-local picture bytes', () => {
     });
     it('selects user metadata without visiting stored built-in records', async () => {
         const data = new Blob(['pixels']);
-        await pictureStore.put({ localId: 'kind-user', kind: 'user', data });
+        await pictureStore.put({ localId: 'kind-user', kind: 'user', accountScope: pictureAccountScope, data });
         for (let index = 0; index < 20; index++) await pictureStore.put({ localId: `kind-builtin-${index}`, kind: 'builtin', data });
         const cursorVisits = vi.spyOn(IDBCursor.prototype, 'continue');
         try {
-            const users = await pictureStore.list('user');
+            const users = await pictureStore.list('user', pictureAccountScope);
             expect(users).toEqual(expect.arrayContaining([expect.objectContaining({ localId: 'kind-user' })]));
             expect(users.every(info => info.kind === 'user')).toBe(true);
             expect(cursorVisits).toHaveBeenCalledTimes(users.length);
         } finally {
             cursorVisits.mockRestore();
-            await pictureStore.remove('kind-user');
+            await pictureStore.remove('kind-user', pictureAccountScope);
             for (let index = 0; index < 20; index++) await pictureStore.remove(`kind-builtin-${index}`);
         }
     });
@@ -83,7 +139,7 @@ describe('device-local picture bytes', () => {
             expect(library).toHaveBeenCalledTimes(20);
             expect(users).toHaveBeenCalledTimes(0);
             expect(pictureStore.getRevision('user')).toBe(userRevision);
-            await pictureStore.put({ localId: 'selected-cost', kind: 'user', data: new Blob(['selected']) });
+            await pictureStore.put({ localId: 'selected-cost', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['selected']) });
             expect(users).toHaveBeenCalledTimes(1);
             await pictureStore.put({ localId: 'selected-cost', kind: 'builtin', data: new Blob(['replacement']) });
             expect(users).toHaveBeenCalledTimes(2);
@@ -99,7 +155,7 @@ describe('device-local picture bytes', () => {
             toBlob: (done: (blob: Blob) => void, mime: string) => done(new Blob(['reviewed pixels'], { type: mime })),
         }) });
         const source = new Blob(['device pixels'], { type: 'image/webp' });
-        await pictureStore.put({ localId: 'review-source', kind: 'user', data: source });
+        await pictureStore.put({ localId: 'review-source', kind: 'user', accountScope: pictureAccountScope, data: source });
         try {
             const revision = pictureStore.getRevision();
             const prepared = await pictureStore.prepare(source, { format: 'png' });
@@ -107,7 +163,7 @@ describe('device-local picture bytes', () => {
             expect(await prepared.text()).toBe('reviewed pixels');
             expect(await (await pictureStore.get('review-source'))?.data.text()).toBe('device pixels');
             expect(pictureStore.getRevision()).toBe(revision);
-        } finally { await pictureStore.remove('review-source'); }
+        } finally { await pictureStore.remove('review-source', pictureAccountScope); }
     });
     it('prepares a large PNG exactly once at the shared user ingress before persisting WebP', async () => {
         const canvases: Array<{ width: number; height: number }> = [];
@@ -125,22 +181,22 @@ describe('device-local picture bytes', () => {
             canvases.push(canvas); return canvas;
         } });
         const { storeUserAtmospherePicture } = await import('./atmosphereSettings');
-        const id = await storeUserAtmospherePicture(new Blob(['large PNG'], { type: 'image/png' }));
+        const id = await storeUserAtmospherePicture(new Blob(['large PNG'], { type: 'image/png' }), pictureAccountScope);
         try {
             const stored = await pictureStore.get(id);
             expect(stored?.data.type).toBe('image/webp');
             expect(JSON.parse(await stored!.data.text())).toEqual({ width: 2560, height: 1280 });
             expect(canvases).toHaveLength(1);
             expect(decode).toHaveBeenCalledTimes(1);
-        } finally { await pictureStore.remove(id); }
+        } finally { await pictureStore.remove(id, pictureAccountScope); }
     });
     it('round-trips user bytes durably and removes only the selected picture', async () => {
         const data = new Blob(['user photo'], { type: 'image/webp' });
-        await pictureStore.put({ localId: 'user-a', kind: 'user', data });
-        await pictureStore.put({ localId: 'user-b', kind: 'user', data });
+        await pictureStore.put({ localId: 'user-a', kind: 'user', accountScope: pictureAccountScope, data });
+        await pictureStore.put({ localId: 'user-b', kind: 'user', accountScope: pictureAccountScope, data });
         expect(await (await pictureStore.get('user-a'))?.data.text()).toBe('user photo');
-        expect(await pictureStore.list()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: 'user-a', size: data.size })]));
-        await pictureStore.remove('user-a');
+        expect(await pictureStore.list(undefined, pictureAccountScope)).toEqual(expect.arrayContaining([expect.objectContaining({ localId: 'user-a', size: data.size })]));
+        await pictureStore.remove('user-a', pictureAccountScope);
         expect(await pictureStore.get('user-a')).toBeUndefined();
         expect(await pictureStore.get('user-b')).toBeDefined();
     });

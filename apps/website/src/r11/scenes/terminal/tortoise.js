@@ -1,0 +1,42 @@
+// A tortoise whose shell is yours: there is a window in it, a warm light, and your terminal. The agents outside may knock, listen, climb
+// up or push. The tortoise pulls its head in, and nobody gets into your shell.
+import { reserveHTML } from '../../engines/reserve.js';
+import { STILL, clamp, ease, hash, press, run, isDark } from '../scene.js';
+import { box, disc, line, logos, oval, robot, words } from '../software-factory/parts.js';
+import { CURSOR } from './parts.js';
+
+const TRY = [
+  { id: 'claude', name: 'Find it', say: '<b>Is there a shell in here?</b> Agents can’t even discover it.' },
+  { id: 'codex', name: 'Read it', say: '<b>What does it say?</b> What your shell prints is for you.' },
+  { id: 'antigravity', name: 'Type into it', say: '<b>Just one command?</b> Only you can type here.' },
+  { id: 'opencode', name: 'Close it', say: '<b>All done here?</b> Only you close your shell.' },
+];
+const LINES = ['<i b>~</i> <i g>$</i> psql bakery', 'bakery=# select * from', 'bakery-#   my_secret_recipes;', ' rye       | 48 h, cold', ' croissant | more butter', `bakery=# ${CURSOR}`];
+export const html = `<div class="to"><canvas aria-hidden="true"></canvas><pre class="tx to__t">${LINES.join('\n')}</pre><div class="to__k" role="group" aria-label="What an agent may try">${TRY.map((a, i) => `<button type="button" aria-pressed="${!i}">${a.name}</button>`).join('')}</div><p class="tm-say ed-reserve"><span aria-live="polite">${TRY[0].say}</span>${reserveHTML(TRY.map((a) => a.say))}</p></div>`;
+
+export function mount(host) {
+  const el = host.querySelector('.to'), canvas = el.querySelector('canvas'), pane = el.querySelector('pre'), keys = [...el.querySelectorAll('.to__k button')], text = el.querySelector('.tm-say > span');
+  let W, H, k, P, faces, at = 0, since = 0, stay = 0, head = 1, floor;
+  const go = (i, mine) => { at = i; since = STILL ? 0.9 : 0; stay = mine ? 5 : 0; press(keys, i); text.innerHTML = TRY[i].say; scene.redraw(); };
+  keys.forEach((b, i) => { b.onclick = () => go(i, true); });
+  const scene = {
+    el, canvas, still: 1, threshold: 0.25,
+    async layout(w, h, phone, dpr) { W = w; H = h; k = phone ? 0.66 : clamp(W / 1700, 0.84, 1); faces = await logos(50 * dpr, []); const a = canvas.getBoundingClientRect(), r = pane.getBoundingClientRect(); P = { x: r.left - a.left + r.width / 2, y: r.top - a.top + r.height / 2, w: r.width, h: r.height }; floor = H - 66 * k; },
+    frame(c, t, dt) {
+      since += dt; if (!STILL && since > 3.3 + stay) go((at + 1) % 4, false); const hit = clamp((since - 0.55) / 0.12), bump = since > 0.55 && since < 1.05 ? Math.sin((since - 0.55) * 50) * (1.05 - since) * 9 * k : 0, shy = since > 0.5 && since < 1.7 ? 1 : 0; head += ((shy ? 0.12 : 1) - head) * (STILL ? 1 : Math.min(1, dt * 9));
+      // Evening, hills, a meadow; in the dark theme the stars are out.
+      const night = isDark(); if (night) for (let i = 0; i < 60; i++) disc(c, hash(i, 5) * W, hash(i, 6) * (floor - 150 * k), 0.7 + hash(i, 7), `rgba(235,238,255,${(0.25 + 0.4 * hash(i, 8) * (0.6 + 0.4 * Math.sin(t * 1.3 + i))).toFixed(2)})`);
+      disc(c, W * (W < 820 ? 0.14 : 0.82), (W < 820 ? 60 : 74) * k, 34 * k, '#fff3cf'); const hill = (y0, amp, len, hue, ph) => { c.fillStyle = hue; c.beginPath(); c.moveTo(0, H); for (let x = 0; x <= W + 20; x += 20) c.lineTo(x, y0 + Math.sin(x / (len * k) + ph) * amp * k); c.lineTo(W + 20, H); c.fill(); }; hill(floor - 128 * k, 26, 320, night ? '#2a3260' : '#6f7fc0', 0.4); hill(floor - 64 * k, 18, 230, night ? '#1f3c46' : '#4f7f8d', 2); box(c, 0, floor - 14 * k, W, H, night ? '#1a3a2a' : '#326a49'); for (let i = 0; i < W / 46; i++) { const x = i * 46 + hash(i) * 30, y = floor + 18 * k + hash(i, 2) * 36 * k; line(c, [[x, y], [x - 3, y - 9 * k]], night ? '#2f5f44' : '#5b9d6e', 2.4); line(c, [[x, y], [x + 4, y - 11 * k]], night ? '#2f5f44' : '#5b9d6e', 2.4); if (i % 5 === 1) disc(c, x + 9, y - 6 * k, 3.6 * k, ['#ffd66e', '#f3a6b8', '#fff'][i % 3]); }
+      const rx = P.w / 2 + (W < 820 ? 62 : 116) * k, ry = P.h + 150 * k, x = P.x, base = floor - 24 * k, breath = Math.sin(t * 1.3) * 2 * k; c.save(); c.translate(bump, 0); oval(c, x, floor + 14 * k, rx * 1.12, 16 * k, 'rgba(10,40,30,.3)');
+      // Legs, tail, and the head that goes in and out.
+      const skin = '#a9bf6a', dark = '#7f9750'; for (const [lx, s] of [[-0.66, 0.9], [-0.42, 1], [0.44, 1], [0.7, 0.9]]) box(c, x + lx * rx - 34 * k * s, base - 26 * k, 68 * k * s, 62 * k, lx * lx > 0.3 ? dark : skin, 20 * k); line(c, [[x - rx * 0.96, base - 14 * k], [x - rx * 1.08, base + 6 * k]], dark, 16 * k); const hx = x + rx * (0.72 + 0.44 * head), hy = base - (50 + 52 * head) * k; c.strokeStyle = skin; c.lineCap = 'round'; c.lineWidth = 46 * k; c.beginPath(); c.moveTo(x + rx * 0.6, base - 40 * k); c.quadraticCurveTo(x + rx * (0.8 + 0.2 * head), base - 30 * k, hx, hy); c.stroke(); oval(c, hx + 12 * k, hy - 8 * k, 44 * k, 35 * k, skin); disc(c, hx + 24 * k, hy - 18 * k, 6 * k, '#22301a'); disc(c, hx + 26 * k, hy - 20 * k, 2 * k, '#fff'); if (Math.sin(t * 0.9) > 0.985 || head < 0.4) { box(c, hx + 16 * k, hy - 25 * k, 16 * k, 13 * k, skin); line(c, [[hx + 18 * k, hy - 17 * k], [hx + 30 * k, hy - 17 * k]], '#22301a', 2.4); } c.strokeStyle = '#5f7538'; c.lineWidth = 3; c.beginPath(); c.arc(hx + 32 * k, hy - 2 * k, 11 * k, 0.5, 2); c.stroke();
+      // The shell, its plates and the window with the light on.
+      const dome = (r1, r2, hue) => { c.fillStyle = hue; c.beginPath(); c.ellipse(x, base, r1, r2 + breath, 0, Math.PI, 0); c.closePath(); c.fill(); }; dome(rx, ry, '#8a5a34'); c.save(); c.beginPath(); c.ellipse(x, base, rx, ry + breath, 0, Math.PI, 0); c.clip(); c.strokeStyle = '#6f4527'; c.lineWidth = 9 * k; for (let i = -3; i <= 3; i++) { c.beginPath(); c.moveTo(x + i * rx * 0.2, base - ry); c.lineTo(x + i * rx * 0.36, base); c.stroke(); } for (const f of [0.34, 0.68]) { c.beginPath(); c.ellipse(x, base, rx * (1.02 - f * 0.02), (ry + breath) * f, 0, Math.PI, 0); c.stroke(); } c.restore(); box(c, x - rx * 1.03, base - 16 * k, rx * 2.06, 32 * k, '#a56d40', 16 * k); box(c, P.x - P.w / 2 - 15, P.y - P.h / 2 - 15, P.w + 30, P.h + 30, '#d9a05e', 26); box(c, P.x - P.w / 2 - 6, P.y - P.h / 2 - 6, P.w + 12, P.h + 12, '#ffdf9a', 18); c.restore(); pane.style.translate = `${bump.toFixed(1)}px 0`;
+      // Everybody outside. Whoever tries walks up, bounces off, and goes back to the others.
+      const step = 118 * k, spots = [-1, 1, -1, 1], gone = ease(clamp(since / 0.5)) * (1 - ease(clamp((since - 1.9) / 0.6))); for (let i = 0; i < Math.ceil(W / step); i++) { const s = i % 2 ? 1 : -1, q = Math.floor(i / 2), x0 = x + s * (rx * (s > 0 ? 1.36 : 1.12) + (70 * k + (q + 1) * step)); if (x0 < -80 || x0 > W + 80 || q === 0) continue; robot(c, ['cursor', 'grok', 'codex', 'claude', 'antigravity', 'opencode'][i % 6], x0, floor + 22 * k + (q % 2) * 12 * k, 96 * k, faces, { legs: true, lean: Math.sin(t * 1.5 + i) * 0.03 }); }
+      TRY.forEach((a, i) => { const s = spots[i], out = i < 2 ? 1 : 2, wait = x + s * (rx * (s > 0 ? 1.34 : 1.1) + (54 + (out - 1) * 104) * k), door = x + s * rx * 0.99, on = i === at, u = on ? gone : 0, back = on && since > 0.55 && since < 1.3 ? Math.sin(((since - 0.55) / 0.75) * Math.PI) * 54 * k : 0, rxx = wait + (door - wait) * u + s * back, y = floor + 26 * k - (on && since > 0.55 && since < 1.3 ? Math.sin(((since - 0.55) / 0.75) * Math.PI) * 26 * k : 0), reach = on && since < 0.6 ? [[rxx - s * 40 * k, y - 62 * k], [rxx - s * 46 * k, y - 44 * k]] : null; robot(c, a.id, rxx, y, 118 * k, faces, { legs: true, lean: on ? s * back * 0.006 : 0, arms: reach }); if (on && hit && since < 1.5) { c.globalAlpha = clamp((1.5 - since) * 3); for (let q = 0; q < 5; q++) { const an = -Math.PI / 2 + (q - 2) * 0.5, r = (24 + (since - 0.55) * 40) * k; line(c, [[door + Math.cos(an) * r, y - 80 * k + Math.sin(an) * r], [door + Math.cos(an) * r * 1.5, y - 80 * k + Math.sin(an) * r * 1.5]], '#ffd66e', 4 * k); } c.globalAlpha = 1; } });
+      if (since > 0.7 && since < 2.2) { const bx = x + rx * 0.86, by = base - ry * 0.8; c.globalAlpha = clamp((since - 0.7) * 6) * clamp((2.2 - since) * 5); box(c, bx - 34 * k, by - 24 * k, 68 * k, 44 * k, '#fffaf0', 13 * k); c.fillStyle = '#fffaf0'; c.beginPath(); c.moveTo(bx - 14 * k, by + 16 * k); c.lineTo(bx + 6 * k, by + 16 * k); c.lineTo(bx - 14 * k, by + 34 * k); c.fill(); words(c, 'No.', bx, by - 1 * k, 21 * k, '#2b2320', { weight: 700 }); c.globalAlpha = 1; }
+    },
+  };
+  return run(scene);
+}

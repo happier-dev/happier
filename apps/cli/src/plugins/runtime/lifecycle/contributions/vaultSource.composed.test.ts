@@ -51,9 +51,10 @@ describe('HashiCorp Vault secret source', () => {
     afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
     async function start(reply: (request: SecretServerRequest) => SecretServerReply, saved: Readonly<Record<string, SavedSetting>> = {}) {
         const server = await startSecretServer(reply);
-        const fixture = await createRemoteSecretSource(VAULT_PLUGIN, { address: `${server.address}/`, token: TOKEN, ...saved });
+        const settings: Record<string, SavedSetting> = { address: `${server.address}/`, token: TOKEN, ...saved };
+        const fixture = await createRemoteSecretSource(VAULT_PLUGIN, settings);
         cleanups.push(() => fixture.dispose(), server.stop);
-        return { server, host: fixture.host, contribution: fixture.contribution, account: server.address };
+        return { server, settings, host: fixture.host, contribution: fixture.contribution, account: server.address };
     }
 
     it('browses, links, reads live, stores and tests a connection over HTTP', async () => {
@@ -75,13 +76,19 @@ describe('HashiCorp Vault secret source', () => {
         expect(values).toEqual({ 'secret: app/db / password': 'private-one', 'secret: app/db / port': '5432',
             'secret: app/My key #é / value': 'private-two', 'team/kv: ci / token': 'private-three', 'old: legacy/api / key': 'private-four' });
 
+        server.requests.length = 0;
+        expect(await host.listFields(contribution, { account, vaultsOnly: true })).toEqual({
+            ok: true, vaults: listed.vaults, fields: [],
+        });
+        expect(server.requests.map(request => request.path)).toEqual(['/v1/sys/internal/ui/mounts']);
+
         // A changed value is read at the next use, not remembered.
         secrets['secret/app/db'] = { password: 'private-rotated' };
-        expect(await host.acquire({ contribution, account, reference: 'secret/app/db#password' })).toEqual({ ok: true, value: 'private-rotated' });
+        expect(await host.acquire({ contribution, account, reference: 'secret/app/db#password#' })).toEqual({ ok: true, value: 'private-rotated' });
 
         server.requests.length = 0;
         expect(await host.verify(contribution, { account })).toEqual({ ok: true, scope: 'account' });
-        expect(await host.verify(contribution, { account, reference: 'secret/app/db#password' })).toEqual({ ok: true, scope: 'vault' });
+        expect(await host.verify(contribution, { account, reference: 'secret/app/db#password#' })).toEqual({ ok: true, scope: 'vault' });
         expect(server.requests.map(request => request.path)).toEqual(['/v1/auth/token/lookup-self', '/v1/sys/internal/ui/mounts/secret/app/db']);
     });
 
@@ -96,28 +103,36 @@ describe('HashiCorp Vault secret source', () => {
             references.push(stored.reference);
             expect(await host.acquire({ contribution, account, reference: stored.reference })).toEqual({ ok: true, value });
         }
-        expect(references[1]).toBe(`${vaultId}/a-b#value`);
+        expect(references[1]).toMatch(vaultId === 'old' ? /^old\/a-b-[0-9a-f]{8}#value#$/ : /^secret\/a-b#value#$/);
         expect(secrets[`${vaultId}/Deploy key`]).toEqual({ value: 'private-existing' });
+    });
+
+    it.each(['secret', 'old'])('keeps two secrets of one title saved at the same moment (%s)', async vaultId => {
+        const { host, contribution, account } = await start(kvServer({ secrets: {} }));
+        const values = ['private-first', 'private-second'];
+        const stored = await Promise.all(values.map(value => host.store(contribution, { account, vaultId, title: 'Deploy key', value })));
+        expect(await Promise.all(stored.map(result => result.ok
+            ? host.acquire({ contribution, account, reference: result.reference }) : result))).toEqual(values.map(value => ({ ok: true, value })));
     });
 
     it('sends the token only to the server in the person\'s own settings', async () => {
         const other = await start(() => ({ status: 200, body: { data: {} } }));
         const { server, host, contribution } = await start(kvServer({ secrets: {} }));
         const refused = { ok: false, code: 'source_unavailable', repair: 'configure' };
-        expect(await host.acquire({ contribution, account: other.account, reference: 'secret/app/db#password' })).toEqual(refused);
+        expect(await host.acquire({ contribution, account: other.account, reference: 'secret/app/db#password#' })).toEqual(refused);
         expect(await host.listFields(contribution, { account: other.account })).toEqual(refused);
         expect(await host.store(contribution, { account: other.account, vaultId: 'secret', title: 'x', value: 'private-new' })).toEqual(refused);
         expect(await host.verify(contribution, { account: other.account })).toEqual(refused);
         expect([...server.requests, ...other.server.requests]).toEqual([]);
 
         const redirecting = await start(() => ({ status: 307, headers: { location: `${other.account}/v1/secret` } }));
-        expect(await redirecting.host.acquire({ contribution, account: redirecting.account, reference: 'secret/app/db#password' }))
+        expect(await redirecting.host.acquire({ contribution, account: redirecting.account, reference: 'secret/app/db#password#' }))
             .toEqual({ ok: false, code: 'source_unavailable', repair: 'configure' });
         expect(other.server.requests).toEqual([]);
     });
 
-    it.each(['secret/../auth/token/lookup-self#id', 'secret/%2e%2e/auth/token/lookup-self#id', 'secret/app/db', 'secret#password',
-        'secret/%zz#password', '#password'])('refuses the malformed reference %s', async reference => {
+    it.each(['secret/../auth/token/lookup-self#id#', 'secret/%2e%2e/auth/token/lookup-self#id#', 'secret/app/db', 'secret#password#',
+        'secret/%zz#password#', '#password#', 'secret/app/db#password##'])('refuses the malformed reference %s', async reference => {
         const { server, host, contribution, account } = await start(kvServer({ secrets: { 'secret/app/db': { password: 'private-one' } } }));
         expect(await host.acquire({ contribution, account, reference })).toEqual({ ok: false, code: 'not_found', repair: 'configure' });
         expect(server.requests.some(request => request.path.includes('lookup-self'))).toBe(false);
@@ -127,7 +142,15 @@ describe('HashiCorp Vault secret source', () => {
         const { host, contribution, account } = await start(kvServer({ unlistable: 'secret/private/',
             secrets: { 'secret/open': { value: 'private-one' }, 'secret/private/x': { value: 'private-two' } } }));
         expect(await host.listFields(contribution, { account, vaultId: 'secret' }))
-            .toMatchObject({ ok: true, fields: [{ reference: 'secret/open#value' }] });
+            .toMatchObject({ ok: true, fields: [{ reference: 'secret/open#value#' }] });
+    });
+
+    it('offers only the fields that can be linked and read', async () => {
+        const { host, contribution, account } = await start(kvServer({
+            secrets: { 'secret/app/db': { password: 'private-one', '': 'private-unnamed', unset: null, empty: '', off: false } } }));
+        const listed = await host.listFields(contribution, { account, vaultId: 'secret' });
+        if (!listed.ok) throw new Error(listed.code);
+        expect(listed.fields.map(field => field.field.title)).toEqual(['password', 'empty', 'off']);
     });
 
     it('says that access is missing instead of showing an empty vault', async () => {
@@ -138,7 +161,7 @@ describe('HashiCorp Vault secret source', () => {
     });
 
     it('says what to do for each failure without repeating the server\'s words or the token', async () => {
-        const reference = 'secret/app/db#password';
+        const reference = 'secret/app/db#password#';
         const attempt = async (saved: Record<string, SavedSetting>, reply = kvServer({ secrets: {} })) => {
             const { host, contribution, account } = await start(reply, saved);
             return host.acquire({ contribution, account, reference });
@@ -176,5 +199,37 @@ describe('HashiCorp Vault secret source', () => {
         const { server, host, contribution, account } = await start(kvServer({ secrets: {} }), { namespace: 'admin' });
         await host.verify(contribution, { account });
         expect(server.requests[0]!.headers['x-vault-namespace']).toBe('admin');
+    });
+
+    it('keeps a link in the namespace it was made in after the setting changes', async () => {
+        // The same path exists in each namespace, with a value of its own.
+        const names = ['', 'admin', 'admin/team#1'];
+        const servers = new Map(names.map(name => [name, kvServer({ secrets: { 'secret/app/db': { password: `made-up-${name}` } } })]));
+        const reply = (request: SecretServerRequest) => servers.get(String(request.headers['x-vault-namespace'] ?? '').replace(/\/$/, ''))!(request);
+        const { server, settings, host, contribution, account } = await start(reply);
+        const change = { ok: false, code: 'not_found', repair: 'configure' };
+
+        const links: string[][] = [];
+        for (const name of names) {
+            // Vault takes a namespace with and without the closing slash.
+            settings.namespace = name && `${name}/`;
+            const listed = await host.listFields(contribution, { account, vaultId: 'secret' });
+            const stored = await host.store(contribution, { account, vaultId: 'secret', title: 'New', value: `made-up-new-${name}` });
+            if (!listed.ok || !stored.ok) throw new Error('The stand-in refused.');
+            links.push([listed.fields[0]!.reference, stored.reference]);
+        }
+        for (const [present, name] of names.entries()) {
+            settings.namespace = name;
+            for (const [made, [linked, stored]] of links.entries()) {
+                server.requests.length = 0;
+                const same = made === present;
+                expect(await host.acquire({ contribution, account, reference: linked! })).toEqual(same ? { ok: true, value: `made-up-${name}` } : change);
+                expect(await host.acquire({ contribution, account, reference: stored! })).toEqual(same ? { ok: true, value: `made-up-new-${name}` } : change);
+                expect(await host.verify(contribution, { account, reference: linked! })).toEqual(same ? { ok: true, scope: 'vault' } : change);
+                if (!same) expect(server.requests).toEqual([]);
+            }
+            // A link from before says nothing about its namespace, so nothing is read for it.
+            expect(await host.acquire({ contribution, account, reference: 'secret/app/db#password' })).toEqual(change);
+        }
     });
 });

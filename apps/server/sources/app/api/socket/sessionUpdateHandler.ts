@@ -87,16 +87,22 @@ import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunMaterializeNextRequestV2Schema, SessionPendingExecutionRunMaterializeNextResponseV2Schema, SessionPendingExecutionRunAcceptedRequestV2Schema, SessionPendingExecutionRunAcceptedResponseV2Schema, SessionPendingExecutionRunBlockRequestV2Schema, SessionPendingExecutionRunBlockResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
+import { UsageSessionWriteTimingV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { PendingClaimCustodySchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, PendingTogetherClaimSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import {
+    SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    PendingNativeAnswerReadRequestV1Schema, PendingNativeAnswerSettleRequestV1Schema,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { readPendingNativeAnswerForPublisherInTx, settlePendingNativeAnswerForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, AccountVoiceFollowObservePendingRequestV1Schema, AccountVoiceFollowObservePendingResponseV1Schema, AccountVoiceFollowAcknowledgeRequestV1Schema, AccountVoiceFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/accountVoiceFollowTransportV1';
@@ -106,13 +112,11 @@ import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
 import { TranscriptStreamSegmentDeltaEphemeralMessageSchema, TranscriptStreamSegmentEphemeralMessageSchema } from "@happier-dev/protocol/updates";
 import type { SessionEndAckResponse } from "@happier-dev/protocol/updates";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { canTargetSessionFromSocket } from "./sessionScopedBinding";
 
 type RestrictedSessionSocketAdmission = Extract<RestrictedSocketAdmission, Readonly<{ kind: "restricted-session" }>>;
 import { admitCurrentSessionPublication } from './currentSessionPublicationAdmission';
-import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
+import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema, SessionMessageReplyMutationResultV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema, SessionMessageReplySourceTurnReleaseResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { isSessionInputSourceCurrentInTx, mutateSessionMessageReplyInTx, releaseSessionMessageReplySourceTurnInTx } from '@/app/session/messages/sessionMessageReply';
@@ -759,7 +763,8 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice-follow admission, active target and source observations share one snapshot.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
+                    const publisher = await readExactCurrentPublisherSessionInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true });
+                    if (!publisher) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -767,8 +772,6 @@ export function sessionUpdateHandler(
                     if (!supportsMachineSessionFollowContextV1(machine?.operationProtocolCapabilities)) {
                         return { unsupported: true as const };
                     }
-                    const session = await tx.session.findUnique({ where: { id: request.data.voiceSessionId }, select: { publisherGeneration: true } });
-                    if (!session) return null;
                     const observations = await observePendingAccountVoiceFollowInTx(tx, {
                         accountId: userId,
                         voiceSessionId: request.data.voiceSessionId,
@@ -783,7 +786,7 @@ export function sessionUpdateHandler(
                     });
                     if (observations === null) return null;
                     return {
-                        publisherGeneration: session.publisherGeneration,
+                        publisherGeneration: publisher.session.publisherGeneration,
                         executionRunOccurrenceId: currentRun.occurrenceId,
                         observations,
                     };
@@ -834,7 +837,8 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice frontier acceptance participates in the target/edge replacement family.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
+                    const publisher = await readExactCurrentPublisherSessionInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true });
+                    if (!publisher) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -842,8 +846,7 @@ export function sessionUpdateHandler(
                     if (!supportsMachineSessionFollowContextV1(machine?.operationProtocolCapabilities)) {
                         return { ok: false as const, rejection: "unsupported" as const };
                     }
-                    const session = await tx.session.findUnique({ where: { id: request.data.voiceSessionId }, select: { publisherGeneration: true } });
-                    if (!session || session.publisherGeneration !== BigInt(request.data.expectedPublisherGeneration)) {
+                    if (publisher.session.publisherGeneration !== BigInt(request.data.expectedPublisherGeneration)) {
                         return { ok: false as const, rejection: 'stale_publisher_generation' as const };
                     }
                     return await acknowledgeAccountVoiceFollowInTx(tx, {
@@ -910,7 +913,7 @@ export function sessionUpdateHandler(
                 });
             }));
             if (registrationActiveAt !== null) {
-                publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
+                await publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
             }
         }
         if (result.status === "applied" && result.becameIdle === true) {
@@ -929,12 +932,6 @@ export function sessionUpdateHandler(
                     recipientCursors: [...result.recipientCursors],
                 });
             }
-        }
-        if ("badgeAttentionChanged" in result && result.badgeAttentionChanged) {
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: true,
-                sessionId: sid,
-            });
         }
         return { didWrite };
     };
@@ -998,13 +995,13 @@ export function sessionUpdateHandler(
                     runtimeComposition: composeSessionActivityRuntimeComposition(publisherAuthority),
                 });
                 if (written.ok && observation.v === 2 && observation.approvalRequestArtifactId) {
-                    const bound = await bindSessionTranscriptApprovalVisualPublication({
+                    // A missing visual link cannot invalidate the committed observation.
+                    await bindSessionTranscriptApprovalVisualPublication({
                         accountId: userId, artifactId: observation.approvalRequestArtifactId,
                         sessionId: observation.sessionId, localId: observation.localId,
                         messageId: written.message.id, content: typeof observation.content === 'string'
                             ? { t: 'encrypted', c: observation.content } : observation.content,
                     });
-                    if (!bound) return { ok: false, error: 'invalid-params' } as const;
                 }
                 if (!written.ok || !observation.followFacts || observation.sidechainId) return { ...written, followRoutes: null };
                 // The terminal original's follow facts for this publisher's own Account, under the same
@@ -1056,10 +1053,6 @@ export function sessionUpdateHandler(
                     ...(runtimeComposition ? { runtimeComposition } : {}),
                 });
             }
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: observation.sessionId,
-            });
         } } };
     };
 
@@ -1149,7 +1142,7 @@ export function sessionUpdateHandler(
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
                 expectedVersion,
                 metadataCiphertext: metadata,
-                usageTimingV1: data.usageTimingV1,
+                usageTimingV1: UsageSessionWriteTimingV1Schema.parse(data.usageTimingV1),
                 ...(typeof lastViewedSessionSeqHint === "number"
                     ? { readCursorHintV1: { lastViewedSessionSeq: lastViewedSessionSeqHint } }
                     : {}),
@@ -1209,10 +1202,6 @@ export function sessionUpdateHandler(
                 source: { kind: "legacy_v0", sessionOwnerId: userId,
                     metadata: { value: result.metadata, version: result.version } },
                 skipSenderConnection: connection,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: sid,
             });
             callback?.({
                 result: "success",
@@ -1362,7 +1351,7 @@ export function sessionUpdateHandler(
                     sessionId: sid,
                     expectedVersion,
                     agentStateCiphertext: agentState,
-                usageTimingV1: data.usageTimingV1,
+                usageTimingV1: UsageSessionWriteTimingV1Schema.parse(data.usageTimingV1),
                     ...(typeof pendingPermissionRequestCount === "number" ? { pendingPermissionRequestCount } : {}),
                     ...(typeof pendingUserActionRequestCount === "number" ? { pendingUserActionRequestCount } : {}),
                     ...(pendingRequestNewestCreatedAt !== undefined ? { pendingRequestNewestCreatedAt } : {}),
@@ -1426,6 +1415,7 @@ export function sessionUpdateHandler(
                 || typeof result.pendingUserActionRequestCount === "number"
                 || result.pendingRequestObservedAt !== undefined
                 || result.newAgentRequests !== undefined
+                || result.remainingNativeRequestCountsV1 !== undefined
             )
                 ? {
                     ...(typeof result.pendingPermissionRequestCount === "number"
@@ -1446,7 +1436,9 @@ export function sessionUpdateHandler(
                                 result.pendingRequestObservedAt,
                         }
                         : {}),
+                    remainingNativeRequestCountsV1: result.remainingNativeRequestCountsV1,
                     newAgentRequests: result.newAgentRequests,
+                    newAgentRequestCreatedAtById: result.newAgentRequestCreatedAtById,
                 }
                 : undefined;
             await publishSessionCurrentViewUpdates({
@@ -1456,10 +1448,6 @@ export function sessionUpdateHandler(
                     agentState: { value: result.agentState, version: result.version },
                     runtimeProjection: rawRealtimeProjection },
                 skipSenderConnection: connection,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: sid,
             });
             callback?.({
                 result: "success",
@@ -2028,7 +2016,7 @@ export function sessionUpdateHandler(
                         actorUserId: userId,
                         sessionId: sid,
                         content,
-                        usageTimingV1: data.usageTimingV1,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema.parse(data.usageTimingV1),
                         localId,
                         messageRole: admission?.principalKind === "api-token-session-viewer" ? "user" : parsedMessageRole?.data,
                         sidechainId,
@@ -2111,16 +2099,40 @@ export function sessionUpdateHandler(
                         ...(runtimeComposition ? { runtimeComposition } : {}),
                     });
                 }
-                scheduleTrackedSessionBadgeRefresh({
-                    badgeAttentionChanged: result.badgeAttentionChanged,
-                    sessionId: sid,
-                });
             } catch (error) {
                 log({ module: 'websocket', level: 'error' }, `Error in message handler: ${error}`);
                 socketMessageAckCounter.inc({ result: 'error', error: 'internal' });
                 respond({ ok: false, error: 'internal' });
             }
         });
+    });
+
+    registerPublisherEvent(SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, async (data, acknowledge) => {
+        const request = PendingNativeAnswerReadRequestV1Schema.safeParse(data);
+        if (!request.success) { acknowledge?.({ ok: false, error: 'invalid_request' }); return; }
+        if (!trustedSessionPublisher) { acknowledge?.({ ok: false, error: 'forbidden' }); return; }
+        try {
+            const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
+                socket, isolationLevel: 'ReadCommitted',
+                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, {
+                    authority, waitingLocalIds: request.data.waitingLocalIds,
+                }),
+            });
+            acknowledge?.(result ?? { ok: false, error: 'forbidden' });
+        } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }
+    });
+
+    registerPublisherEvent(SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1, async (data, acknowledge) => {
+        const request = PendingNativeAnswerSettleRequestV1Schema.safeParse(data);
+        if (!request.success) { acknowledge?.({ ok: false, error: 'invalid_request' }); return; }
+        if (!trustedSessionPublisher) { acknowledge?.({ ok: false, error: 'forbidden' }); return; }
+        try {
+            const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
+                socket, isolationLevel: 'ReadCommitted',
+                operation: (authority, tx) => settlePendingNativeAnswerForPublisherInTx(tx, { authority, ...request.data }),
+            });
+            acknowledge?.(result ?? { ok: false, error: 'forbidden' });
+        } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }
     });
 
     registerPublisherEvent(
@@ -2244,7 +2256,7 @@ export function sessionUpdateHandler(
                     operation: (publisherAuthority) => blockPendingDelivery({
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
                         actorUserId: userId, sessionId, localId, reason, runtimeIssueV1: parsed.data.runtimeIssueV1,
-                        targetExecutionRunId: recipient.runId, publisherAuthority,
+                        claimUpdatedAt: parsed.data.claimUpdatedAt, targetExecutionRunId: recipient.runId, publisherAuthority,
                     }),
                 });
                 if (!result) { respond({ ok: false, error: "forbidden" }); return; }
@@ -2269,7 +2281,7 @@ export function sessionUpdateHandler(
                 const respond = (response: unknown) => {
                     const result = AcceptedPendingSettlementResponseV1Schema.parse(response);
                     if (!executionRunTarget) { callback?.(result); return; }
-                    if (!parsed.success || !("recipient" in parsed.data)) {
+                    if (!parsed.success || parsed.data.v !== 2) {
                         callback?.({ v: 2, result });
                         return;
                     }
@@ -2303,7 +2315,7 @@ export function sessionUpdateHandler(
                             usageTimingV1: parsed.data.usageTimingV1,
                             ...('acceptedTurn' in parsed.data && parsed.data.acceptedTurn !== undefined ? { acceptedTurn: parsed.data.acceptedTurn } : {}),
                             ...('localCommandFailure' in parsed.data ? { localCommandFailure: parsed.data.localCommandFailure } : {}),
-                            ...("recipient" in parsed.data ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
+                            ...(parsed.data.v === 2 ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
                         }),
                     });
                     if (result === null) {
@@ -2312,7 +2324,7 @@ export function sessionUpdateHandler(
                     }
                     try {
                         await publishAcceptedPendingSettlement({ actorUserId: userId, sessionId, result,
-                            ...("recipient" in parsed.data ? { executionRunId: parsed.data.recipient.runId } : {}) });
+                            ...(parsed.data.v === 2 ? { executionRunId: parsed.data.recipient.runId } : {}) });
                     } catch (error) {
                         log(
                             { module: "accepted-pending-settlement", level: "warn", sessionId, localId },
@@ -2363,7 +2375,7 @@ export function sessionUpdateHandler(
                 }));
             };
             const refuseClaim = (refusalCause: PendingMaterializationRefusalCause) => {
-                log({ module: 'websocket', event: 'pending-materialization-refused', socketId: socket.id,
+                log({ module: 'websocket', level: 'warn', event: 'pending-materialization-refused', socketId: socket.id,
                     sessionId: trustedSessionPublisher?.binding.sessionId, refusalCause }, 'Pending materialization refused');
                 respond({ ok: false, error: 'forbidden' });
             };
@@ -2374,13 +2386,14 @@ export function sessionUpdateHandler(
                     const raw = data && typeof data === "object" ? data as Record<string, unknown> : {};
                     // Proof-bearing V5 uses the shared closed parent and child;
                     // incumbent no-proof revisions retain their existing ingress.
-                    const retainedContext = raw.retainedContext === undefined ? undefined
+                    const retainedRequest = raw.retainedContext === undefined ? undefined
                         : RetainedContextPendingMaterializeRequestV5Schema.safeParse(raw);
-                    if (retainedContext && (!retainedContext.success || executionRunTarget)) {
+                    if (retainedRequest && (!retainedRequest.success || executionRunTarget)) {
                         respond({ ok: false, error: 'invalid-params' });
                         return;
                     }
-                    const sid = targetRequest?.success ? targetRequest.data.sessionId : typeof raw.sid === 'string' ? raw.sid : null;
+                    const retained = retainedRequest?.success ? retainedRequest.data : undefined;
+                    const sid = retained?.sid ?? (targetRequest?.success ? targetRequest.data.sessionId : typeof raw.sid === 'string' ? raw.sid : null);
                     if (!sid) {
                         respond({ ok: false, error: 'invalid-params' });
                         return;
@@ -2391,7 +2404,7 @@ export function sessionUpdateHandler(
                         return;
                     }
 
-                    const deliveryState = executionRunTarget ? "provider" : resolvePendingMaterializeDeliveryStateOptIn(data);
+                    const deliveryState = retained?.deliveryState ?? (executionRunTarget ? "provider" : resolvePendingMaterializeDeliveryStateOptIn(data));
                     if (Object.prototype.hasOwnProperty.call(raw, "deliveryState") && !deliveryState) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
@@ -2400,21 +2413,22 @@ export function sessionUpdateHandler(
                         refuseClaim('provider_delivery_required');
                         return;
                     }
-                    const deliveryTiming = resolvePendingMaterializeDeliveryTiming(data);
+                    const deliveryTiming = retained?.deliveryTiming ?? resolvePendingMaterializeDeliveryTiming(data);
                     if (!deliveryTiming) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
-                    const foregroundState = resolvePendingMaterializeForegroundState(data);
+                    const foregroundState = retained?.foregroundState ?? resolvePendingMaterializeForegroundState(data);
                     if (!foregroundState) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
-                    const expectedRuntimeActivityRevision = readExpectedRuntimeActivityRevision(data);
+                    const expectedRuntimeActivityRevision = retained ? retained.expectedRuntimeActivityRevision : readExpectedRuntimeActivityRevision(data);
                     // The claiming host's held main-route custody: their statuses ride on this reply
                     // instead of a separate Pending list read before the claim.
-                    const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retainedContext ? {} : raw);
-                    if (!claimCustody.success) {
+                    const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retained ? {} : raw);
+                    const together = PendingTogetherClaimSchema.safeParse(retained ? {} : targetRequest?.success ? targetRequest.data : raw);
+                    if (!claimCustody.success || !together.success) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
@@ -2428,11 +2442,13 @@ export function sessionUpdateHandler(
                             deliveryTiming,
                             foregroundState,
                             ...claimCustody.data,
-                            ...(retainedContext?.success ? { retainedContext: retainedContext.data.retainedContext } : {}),
-                            ...(expectedRuntimeActivityRevision !== null ? { expectedRuntimeActivityRevision } : {}),
+                            ...together.data,
+                            ...(retained ? { retainedContext: retained.retainedContext } : {}),
+                            ...(expectedRuntimeActivityRevision != null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
                             expectedSidechainId: targetRequest?.success ? targetRequest.data.sidechainId : null,
+                            waitingSendNowLocalIds: targetRequest?.success ? targetRequest.data.waitingSendNowLocalIds : undefined,
                             tx,
                         });
                     const publisher = trustedSessionPublisher;
@@ -2490,6 +2506,7 @@ export function sessionUpdateHandler(
                         didWrite: result.didWriteMessage,
                         ...(executionRunTarget ? { authorAccountId: result.authorAccountId ?? null } : {}),
                         message: serializePendingMaterializedMessage(result.message, { nativeAdmission: true }),
+                        ...(result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
                         ...toPendingSocketState(result),
                         ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
                         ...custody,

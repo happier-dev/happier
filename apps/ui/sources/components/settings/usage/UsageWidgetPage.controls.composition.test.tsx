@@ -45,6 +45,8 @@ import { CurrentUiContextCommandsProvider, useCurrentUiContextCommandBridge } fr
 import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { executeCurrentUiContextAction, registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -58,7 +60,8 @@ import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
 import { useUsageHistory, type UsageHistoryModel } from './useUsageHistory';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { useUsageWorkDisclosures } from './widgets/UsageWorkParts';
-import { UsageModelPricesEditor, UsageModelPricesLine } from './widgets/UsageModelPrices';
+import { UsageModelPricesEditor, UsageModelPricesLine, useUsageModelPricesAction } from './widgets/UsageModelPrices';
+import { UsageWidgetPageAuthorityContext } from './widgets/usageWidgetPageContext';
 import { UsageSourcesMachines } from './widgets/UsageSourcesWidget';
 import { UsageNightShiftWidget } from './widgets/UsageNightShiftWidget';
 import { UsageBodyInsufficient, UsageCoverageLine } from './widgets/usageBodyKit';
@@ -108,10 +111,10 @@ function PublicationContent(props: Readonly<{ selected: string }>) {
     useRenderCommitCounter(publicationContentCounter);
     return <Text testID="selected-layout">{props.selected}</Text>;
 }
-function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true;
+function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayout?: string; visitMetric?: true; authority?: ServerAccountScopeLifetime;
     inventoryRetry?: Parameters<typeof usePublishUsageWidgetPageContext>[0]['retryLayouts'];
     history?: UsageHistoryModel }>) {
-    const authority = captureActiveServerAccountScopeLifetime();
+    const authority = props.authority ?? captureActiveServerAccountScopeLifetime();
     const page = useUsageWidgetPageContext({ authority, ...(props.visitMetric ? { initialFilters: { metric: 'tokens', costMode: 'auto', focus: null } } : {}) });
     const [selected, setSelected] = React.useState(props.initialLayout ?? 'overview');
     const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: NO_COST_BASES,
@@ -161,8 +164,9 @@ function ControlsPage(props: Readonly<{
 }
 async function mount(children: React.ReactNode, retireOnSelection = false, withModalProvider = false,
     wrapPage?: (content: React.ReactNode) => React.ReactNode, route?: Parameters<typeof serveActionHomes>[0]['route'],
-    credentialsOverride?: Parameters<typeof serveActionHomes>[0]['homes'][number]['credentials']) {
-    home = await serveActionHomes({ homes: [{
+    credentialsOverride?: Parameters<typeof serveActionHomes>[0]['homes'][number]['credentials'],
+    homes?: Parameters<typeof serveActionHomes>[0]['homes']) {
+    home = await serveActionHomes({ homes: homes ?? [{
         key: 'a', serverUrl: 'https://usage-body-controls.test', accountId: 'account-a', credentials: credentialsOverride,
     }], route: async request => await route?.(request) ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined) });
     const server = home.homes.a!;
@@ -489,6 +493,70 @@ it.each(['page', 'sheet'] as const)('exposes model price disclosure and its edit
             { surface: 'agent', serverId: home!.homes.a!.id })).toMatchObject({ ok: true });
     });
     expect(screen.findByTestId(`${rowId}.input`)).not.toBeNull();
+});
+
+it.each(['line', 'menu'] as const)('opens Model prices from the %s and saves only to the viewed Home', async entry => {
+    const modelId = 'viewed-model';
+    const settings = (rate: number) => ({
+        usageModelPriceOverridesV1: { [modelId]: { kind: 'rates', inputUsdPerMillion: rate, outputUsdPerMillion: rate } },
+    });
+    const query = normalizeUsageQuery({});
+    const tokens = { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 };
+    const { slice } = bodyProps({ queries: [query], accounting: [{ query, status: 'available', value: { v: 1,
+        totals: { eventCount: 1, tokens, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, contributions: [{
+            id: 'viewed-price', sessionId: 'viewed-session', turnId: null, observedAtMs: 1, agentId: null, modelId,
+            machineId: null, projectKey: null, workspaceId: null, source: null, tokens,
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        }] } }] });
+    function MenuEntry({ serverId }: { serverId: string }) {
+        const action = useUsageModelPricesAction(slice, serverId, 'viewed');
+        return <Text testID="viewed-prices-menu" onPress={action?.onPress}>{action?.title}</Text>;
+    }
+    function ViewedHome() {
+        const serverId = home!.homes.b!.id;
+        const { binding } = useServerCredentialAccountScopeBinding(serverId);
+        if (!binding) return null;
+        return <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <CurrentUiContextCommandsProvider authority={binding}>
+                <Publication authority={binding} />
+                <UsageWidgetPageAuthorityContext.Provider value={binding}>
+                    {entry === 'line' ? <UsageModelPricesLine slice={slice} serverId={serverId} testID="viewed.prices" />
+                        : <MenuEntry serverId={serverId} />}
+                </UsageWidgetPageAuthorityContext.Provider>
+            </CurrentUiContextCommandsProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+    }
+    const { screen } = await mount(<ViewedHome />, false, true, content => content, undefined, undefined, [
+        { key: 'b', serverUrl: 'https://viewed-usage-controls.test', accountId: 'account-b', settings: settings(9) },
+        { key: 'a', serverUrl: 'https://usage-body-controls.test', accountId: 'account-a', settings: settings(3) },
+    ]);
+    const focused = captureActiveServerAccountScopeLifetime();
+    expect(focused?.scope).toEqual({ serverId: home!.homes.a!.id, accountId: 'account-a' });
+    const viewed = { serverId: home!.homes.b!.id, accountId: 'account-b' };
+    const row = `viewed.prices.editor.model.${modelId}`;
+    await flushHookEffects();
+    await screen.pressByTestIdAsync(entry === 'line' ? 'viewed.prices.open' : 'viewed-prices-menu');
+    expect(screen.findByTestId(`${row}.set`)).not.toBeNull();
+    expect(reader!.readCurrentUiContext(undefined, focused!.scope)).toBeNull();
+    expect(reader!.readCurrentUiContext(undefined, viewed)?.commands.some(command => command.title.startsWith(modelId))).toBe(true);
+    await screen.pressByTestIdAsync(`${row}.set`);
+    await vi.waitFor(() => expect(screen.findByTestId(`${row}.input`)?.props.value).toBe('9'));
+    await act(async () => { screen.findByTestId(`${row}.input`)!.props.onChangeText('12'); });
+    expect(screen.findByTestId(`${row}.input`)?.props.value).toBe('12');
+    await screen.pressByTestIdAsync(`${row}.save`);
+    async function readPrice(key: 'a' | 'b') {
+        const serverUrl = home!.homes[key]!.serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        const response = await home!.fetch(new URL('/v2/account/settings', serverUrl), {
+            headers: { Authorization: `Bearer ${credentials!.token}` },
+        });
+        expect(response.status).toBe(200);
+        const { content } = await response.json();
+        return content.v.usageModelPriceOverridesV1[modelId].inputUsdPerMillion;
+    }
+    await vi.waitFor(async () => expect(await readPrice('b')).toBe(12));
+    expect(await readPrice('a')).toBe(3);
+    expect(captureActiveServerAccountScopeLifetime()).toBe(focused);
 });
 
 it('changes the night-hour draft through the same mounted option as its visible picker', async () => {

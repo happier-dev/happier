@@ -35,11 +35,13 @@ const cases = [
     const storedContent = mode === 'plain'
       ? { t: 'plain', v: { v: 1, name: shared.displayName, kind: shared.kind, value: secret } }
       : { t: 'encrypted', c: Buffer.alloc(40, 7).toString('base64') };
-    const create = { ...shared, encryptionMode: mode, storedContent };
+    const { displayName, ...operands } = shared;
+    const label = mode === 'plain' ? { displayName } : {};
+    const create = { ...operands, ...label, encryptionMode: mode, storedContent };
     return [
       { actionId: 'secrets.shared.create' as const, mode, input: create },
       { actionId: 'secrets.shared.update' as const, mode, input: { resourceId: shared.resourceId,
-        expectedRevision: 3, displayName: shared.displayName, kind: shared.kind, toMode: mode,
+        expectedRevision: 3, ...label, kind: shared.kind, toMode: mode,
         storedContent: storedContent.t === 'plain'
           ? { t: 'plain', v: { ...storedContent.v,
             hostedWorkerConsents: [{ service: 'always_on', purpose: 'channel_status_notice' }] } }
@@ -148,6 +150,8 @@ describe('confidential Action review declarations', () => {
           value: path === 'teamGrants' && mode === 'grant-team' ? 'recipient-team' : '[]' }));
       }
     }
+    if (mode === 'e2ee') expect(visiblePaths).not.toContain('displayName');
+    if (mode === 'plain') expect(visiblePaths).toContain('displayName');
     expect(visiblePaths).not.toContain('clientSecret');
     expect(visiblePaths).not.toContain('storedContent');
     expect(visiblePaths).not.toContain('keyEnvelopes');

@@ -115,16 +115,19 @@ describe('Channels V1 provider barrel', () => {
             'compareCanonicalConversationResolutionCandidatesV1',
             'createConversationAttachmentIdV1',
             'createConversationNotificationDeliveryV1',
+            'deliverConversationTextChunksV1',
             'encodeConversationAttachmentBytesV1',
             'findCurrentConversationProviderConnectionV1',
             'formatConversationPullRequestUrlV1',
             'getConversationAttachmentIdRepresentationsV1',
             'hasCanonicalConversationResolutionCandidateOrderV1',
             'hasCurrentConversationProviderConnectionV1',
+            'normalizeConversationStartedThreadResultV1',
             'parseConversationProviderAutomationEventObservationV1',
             'readConversationAttachmentIdV1',
             'readConversationNotificationConnectionV1',
             'rethrowConversationProviderLifecycleFailureV1',
+            'searchConversationNotificationDestinationsV1',
         ]);
         expect(Object.keys(provider).some((key) => key.endsWith('ProtocolSchema'))).toBe(false);
     });

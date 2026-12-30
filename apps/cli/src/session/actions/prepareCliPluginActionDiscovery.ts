@@ -1,7 +1,8 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { ActionCliFixedServerTarget } from '@/cli/actions/actionServerTarget';
 import axios from '@/api/client/credentialAxios';
 import { hasStoredSessionCredentialProvenance, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/readAccountPluginExecutionSelection';
@@ -16,15 +17,14 @@ export async function prepareCliPluginActionDiscovery(params: Readonly<{
     requestId: string;
     credentials: StoredCredentials;
     readCredentials(): Promise<StoredCredentials | null>;
-    serverApiUrl?: string;
+    fixedServer: ActionCliFixedServerTarget | null;
     signal?: AbortSignal;
 }>): Promise<ActionExecuteFailure | undefined> {
     const scope = readCliPluginActionDiscovery(params.requestId);
     if (!scope || !hasStoredSessionCredentialProvenance(params.credentials) || params.signal?.aborted) return;
     const credentials = params.credentials;
-    const serverHttpBaseUrl = params.serverApiUrl
-        ? normalizeServerHttpBaseUrl(params.serverApiUrl) : resolveServerHttpBaseUrl();
-    return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+    return await runWithServerHttpBaseUrl(params.fixedServer ?? resolveServerHttpBaseUrl(), async () => {
+        const serverHttpBaseUrl = resolveServerHttpBaseUrl();
         await ensureCliActionPolicySettings(credentials, serverHttpBaseUrl);
         const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
         const isCurrent = async () => !params.signal?.aborted

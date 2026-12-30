@@ -16,6 +16,7 @@ import { ManagedMachineAcquisitionDraftSchema, ManagedMachineSelectionDraftSchem
  */
 export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'intro'
+    | 'botTemplate'
     | 'openedSetup'
     | 'instructionsDraft'
     | 'isolationOverride'
@@ -36,15 +37,19 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'actionDefault'
     | 'postCreateAction'
     | 'creationReview'
+    | 'taskComposer'
     | 'spaceMembership'
     | 'managedMachineSelection'
     | 'managedMachineAcquisition'
     | 'targetServerId'
->>;
+> & { pendingAutomationId?: string }>;
 
 /** Device-local New Session choices that must not enter the synchronized document. */
 export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessionDraftLocalState {
+    const automation = draft.automationDraft;
     return {
+        ...(automation?.enabled && automation.creationMode === 'composer' && automation.pendingAutomationId
+            ? { pendingAutomationId: automation.pendingAutomationId } : {}),
         ...(draft.intro === undefined ? {} : { intro: draft.intro }),
         ...(draft.openedSetup === undefined ? {} : { openedSetup: draft.openedSetup }),
         ...(draft.isolationOverride === undefined ? {} : { isolationOverride: draft.isolationOverride }),
@@ -82,6 +87,7 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
         }),
         ...(draft.postCreateAction === undefined ? {} : { postCreateAction: draft.postCreateAction }),
         ...(draft.creationReview === undefined ? {} : { creationReview: draft.creationReview }),
+        ...(draft.taskComposer === true ? { taskComposer: true } : {}),
         ...(draft.authoringOrigin === undefined ? {} : {
             authoringOrigin: PluginUiNewSessionSeedOriginV1Schema.parse(draft.authoringOrigin),
         }),

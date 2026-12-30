@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
@@ -655,14 +654,15 @@ exec /bin/bash "$CUSTODY_SOURCE" run "$CUSTODY_RECORD" js-cancel-events /bin/bas
   });
   assert.equal(result.exitCode, 0, result.err);
   assert.equal(result.out, '', 'cancellation diagnostics must not enter payload stdout');
-  const lines = result.err.split('\n').filter(line => line.includes('[hstack-exec] custody_signal '));
-  assert.ok(lines.length > 0, 'successful cancellation must expose its real signal events');
-  for (const line of lines) {
-    const event = JSON.parse(line.slice(line.indexOf('[hstack-exec] custody_signal ') + '[hstack-exec] custody_signal '.length));
+  const eventPrefix = '[hstack-exec] custody_signal ';
+  const events = result.err.split('\n').filter(line => line.includes(eventPrefix))
+    .map(line => JSON.parse(line.slice(line.indexOf(eventPrefix) + eventPrefix.length)));
+  assert.ok(events.some(event => event.signal === 'TERM' && event.syscall_result === 0), result.err);
+  for (const event of events) {
     assert.equal(event.execution_id, 'js-cancel-events');
     assert.equal(event.initiating_execution_id, 'js-cancel-events');
-    assert.equal(event.signal, 'TERM');
-    assert.equal(event.syscall_result, 0);
+    // The producer can also report escalation and unsuccessful attempts on retiring targets.
+    assert.ok(['TERM', 'KILL'].includes(event.signal));
   }
 });
 

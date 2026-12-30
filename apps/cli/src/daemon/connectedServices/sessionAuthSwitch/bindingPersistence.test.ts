@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
   projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema, type ConnectedServiceBindingsV2,
@@ -10,7 +11,7 @@ import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityVie
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { reloadConfiguration } from '@/configuration';
 import { createCodexForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
-import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { admitDaemonConnectedServices, prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -41,8 +42,11 @@ function fixture(recovery?: Record<string, unknown>, connectedServices: Connecte
       capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) }) };
 }
 function readPatch(index: number) {
-  const patch = SessionMetadataTuplePatchV1Schema.parse(http.patch.mock.calls[index]?.[0]?.patch);
-  if (patch.mode !== 'owner') throw new Error('Expected owner metadata mutation');
+  const request = http.patch.mock.calls[index]?.[0]?.patch;
+  const patch = request?.mode === 'owner_team_credential_binding'
+    ? SessionTeamCredentialBindingMetadataPatchV1Schema.parse(request)
+    : SessionMetadataTuplePatchV1Schema.parse(request);
+  if (patch.mode !== 'owner' && patch.mode !== 'owner_team_credential_binding') throw new Error('Expected owner metadata mutation');
   const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: patch.ownerMetadata });
   if (!opened.ok) throw new Error('Expected plain Account owner metadata');
   return { patch, metadata: projectSessionOwnerCompatibilityViewV1({
@@ -55,6 +59,21 @@ beforeEach(() => {
   http.patch.mockResolvedValue({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
 });
 describe('applied account metadata persistence', () => {
+  it('clears the Team credential slot when restoring a personal account', async () => {
+    const initial = fixture();
+    http.read.mockResolvedValue(initial);
+    const slot = { kind: 'connected_service_purpose' as const, purpose: {
+      consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'inference',
+    } };
+    const previous = [{ v: 1 as const, slot, resourceId: null }];
+    await persistSessionConnectedServiceBindings({ token: credentials.token, credentials, sessionId: initial.id,
+      normalizedBindings: bindings, teamCredentialBindings: previous });
+
+    expect(SessionTeamCredentialBindingMetadataPatchV1Schema.parse(http.patch.mock.calls[0]?.[0]?.patch)).toMatchObject({
+      mode: 'owner_team_credential_binding', teamCredentialBindings: previous,
+    });
+  });
+
   it('publishes actual identity through the owner tuple once and clears it on an explicit selection write', async () => {
     const initial = fixture();
     http.read.mockResolvedValue(initial);
@@ -82,7 +101,11 @@ describe('applied account metadata persistence', () => {
     })).resolves.toEqual({ endedUsageLimitWait: null });
     expect(http.patch).not.toHaveBeenCalled();
   });
-  it('ends the wait for the old account when the Session moves to another one, and only then', async () => {
+  it.each([false, true])('ends the old account wait only on account replacement (with credential slot: %s)', async (withSlot) => {
+    const teamCredentialBindings = withSlot ? [{ v: 1 as const, resourceId: null, slot: {
+      kind: 'connected_service_purpose' as const,
+      purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'inference' },
+    } }] : undefined;
     const waiting = { v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
       armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
       selectedAuth: { kind: 'group', serviceId, groupId: 'pool', profileId: 'fallback' } };
@@ -94,7 +117,7 @@ describe('applied account metadata persistence', () => {
       const initial = fixture(recovery);
       http.read.mockResolvedValue(initial);
       const { endedUsageLimitWait: ended } = await persistSessionConnectedServiceBindings({ token: credentials.token, credentials,
-        sessionId: initial.id, normalizedBindings, ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}) });
+        sessionId: initial.id, normalizedBindings, teamCredentialBindings, ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}) });
       const { patch, metadata } = readPatch(0);
       return { recovery: metadata.sessionUsageLimitRecoveryV1, wait: patch.usageLimitWaitV1, ended };
     };
@@ -119,7 +142,7 @@ describe('applied account metadata persistence', () => {
 // Another person's computer can't write the owner record of an encrypted Session, so the folder key it made for the
 // account stays there. The Session arrives with its account named, no such key, and no conversation id: it starts from a recap.
 describe('a Session that comes to its owner\'s computer from another person\'s', () => {
-  it('opens its named account here, and keeps the key for its next start', async () => {
+  it.each(['normal', 'planned'] as const)('opens its named account here and keeps the key after a %s start', async mode => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-moved-session-account-')));
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'CODEX_HOME']);
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
@@ -132,24 +155,46 @@ describe('a Session that comes to its owner\'s computer from another person\'s',
       const { registry } = runtime;
       const moved = fixture(undefined, account.connectedServices);
       http.read.mockResolvedValue(moved);
-      const start = async (identity?: ConnectedServiceMaterializationIdentityV1) => {
+      const options = { directory: root, connectedServices: account.connectedServices };
+      const repairMissingMaterializationIdentity = vi.fn(
+        (repair: Pick<Parameters<typeof repairMissingConnectedServiceMaterializationIdentityForSpawn>[0],
+          'sessionId' | 'agentId' | 'connectedServices'>) => repairMissingConnectedServiceMaterializationIdentityForSpawn({
+          token: account.credentials.token, credentials: account.credentials, ...repair,
+        }),
+      );
+      const admissionInput = {
+        credentials: account.credentials, api: account.api, options, catalogAgentId: 'codex' as const,
+        pluginRuntimeRegistry: registry, connectedServiceRefreshCoordinator: null, repairMissingMaterializationIdentity,
+      };
+      const start = async (
+        identity?: ConnectedServiceMaterializationIdentityV1,
+        transitionAccountAdmission?: Parameters<typeof prepareDaemonConnectedServices>[0]['transitionAccountAdmission'],
+      ) => {
         const prepared = await prepareDaemonConnectedServices({
-          credentials: account.credentials, api: account.api, activeServerDir: join(root, 'server'),
-          connectedServicesMaterializationBaseDir: join(root, 'materials'), connectedServiceRefreshCoordinator: null,
+          ...admissionInput,
+          options: { ...options, ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}) },
+          activeServerDir: join(root, 'server'), connectedServicesMaterializationBaseDir: join(root, 'materials'),
           connectedAccountsOwner: account.owner, activatePurposeBindings: account.owner.activatePurposeBindings,
-          accountSettingsSnapshot: null, processEnv: process.env, pluginRuntimeRegistry: registry,
-          options: { directory: root, connectedServices: account.connectedServices,
-            ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}) },
-          normalizedExistingSessionId: moved.id, requestedSessionId: '', effectiveResume: '', catalogAgentId: 'codex',
-          repairMissingMaterializationIdentity: repair => repairMissingConnectedServiceMaterializationIdentityForSpawn({
-            token: account.credentials.token, credentials: account.credentials, ...repair }),
+          accountSettingsSnapshot: null, processEnv: process.env,
+          normalizedExistingSessionId: moved.id, requestedSessionId: '', effectiveResume: '',
+          transitionAccountAdmission,
         });
         if (!prepared.ok) throw new Error(JSON.stringify(prepared.result));
         await prepared.auth?.materializationPurposeLease?.dispose();
         return prepared;
       };
 
-      const first = await start();
+      const admitBeforeSignal = async () => {
+        const input = { ...admissionInput, existingSessionId: moved.id, ownMachine: true };
+        const admitted = await admitDaemonConnectedServices(input);
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.result));
+        expect(http.patch).not.toHaveBeenCalled();
+        if (!admitted.restartAdmission) throw new Error('Expected the named OAuth account to be admitted');
+        return admitted.restartAdmission;
+      };
+      const admitted = mode === 'planned' ? await admitBeforeSignal() : undefined;
+      const first = await start(undefined, admitted);
+      if (admitted) expect(first.materializationKey).toBe(admitted.materializationId);
       const stored = readPatch(0).metadata;
       expect(stored.connectedServices).toEqual(account.connectedServices);
       expect(first.materializationKey).toBe(stored.connectedServiceMaterializationIdentityV1?.id);
@@ -158,6 +203,7 @@ describe('a Session that comes to its owner\'s computer from another person\'s',
       const next = await start(stored.connectedServiceMaterializationIdentityV1);
       expect(next.auth?.env.CODEX_HOME).toBe(first.auth?.env.CODEX_HOME);
       expect(http.patch).toHaveBeenCalledTimes(1);
+      expect(repairMissingMaterializationIdentity).toHaveBeenCalledOnce();
     } finally {
       await runtime?.dispose();
       env.restore();

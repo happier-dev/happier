@@ -30,7 +30,7 @@ even when the Session runs elsewhere.
 
 ## Connect IMAP and SMTP
 
-Create the **Email account** Connected Account (`email-imap-smtp`) first.
+Create the **Email** Connected Account (`email-imap-smtp`) first.
 Choose `password` for a host that supports password authentication; enter the
 password or app password in that Account, not a route or prompt. Completing the
 Account checks both IMAP and SMTP login before saving the credentials.
@@ -51,6 +51,8 @@ connection, select the email account and its machine, and enter the same
 mailbox address. Under **How senders are checked**, choose the strategy
 described below, then select **Check mailbox**.
 Mailbox passwords and application secrets remain in Connected Accounts.
+If you choose Resend for inbound mail, leave **Resend receiving address**
+blank to use the mailbox address.
 
 Only the configured inbox is polled. IMAP IDLE wakes the receiver for new mail;
 the saved checkpoint combines UIDVALIDITY and the last UID. Under the approved,
@@ -67,14 +69,20 @@ result. Saving the Sent copy is best effort: a failed lookup or append is
 logged without changing an accepted delivery or sending the message again.
 Failed Sent copies are not retained for later retry.
 
+In 0.3 development source, when a send to multiple recipients is interrupted
+before Happier records its outcome, a Sent copy leaves the outcome unknown.
+The copy can list recipients whose mail was refused.
+
 If a received message can't be read because of a temporary problem on the
 machine, such as the mail parser failing to load during an update, the poll
 fails as a retryable error and keeps the previous checkpoint. The same message
-is read again on the next retry, and no Agent turn starts from it. Mail that is
-malformed, or that the parser rejects for exceeding its content limits, is
-refused for good. Replies and attachment reads follow the same rule: a
-temporary failure is retried, and no reply is sent until the original message
-can be read.
+is read again on the next retry, and no Agent turn starts from it. In current
+development source, malformed mail and mail that exceeds parser content or
+Channels identifier limits are treated as unsupported. Both IMAP and
+contributed transports continue processing the batch and advance the checkpoint. An
+unreadable mailbox copy received through Resend also settles as unsupported.
+Replies and attachment reads retry temporary failures. A reply is sent only
+after the original message can be read.
 
 Keep the existing connection when updating Happier or the Email plugin. In the
 current development source it follows the admitted Email provider on the same
@@ -134,6 +142,9 @@ policy before proceeding. See [Microsoft's SMTP AUTH guidance](https://learn.mic
    submission uses STARTTLS; do not select port 465 for it. See
    [Microsoft's client submission settings](https://learn.microsoft.com/en-us/exchange/mail-flow-best-practices/how-to-set-up-a-multifunction-device-or-application-to-send-email-using-microsoft-365-or-office-365).
 
+If Microsoft refuses the saved credentials, reconnect the mailbox's Connected
+Account. Temporary token service failures and throttling can be retried.
+
 ## Verify the sender before routing
 
 An address in a router group is necessary but insufficient: the email core must
@@ -153,6 +164,10 @@ untrusted content, even when their forwarder is trusted.
   to it. This implementation uses exact domain alignment. It never searches lower
   headers after a mismatch or trusts headers inside forwarded/attached mail.
 
+Setup saves only the value for the selected sender-check strategy.
+Saving the same effective setup again keeps the existing connection and its
+revision, even if the form omits an inactive sender-check value or a blank
+Resend receiving address.
 Configure these values from your receiving server's actual headers, not a domain
 guess or wildcard. That server must protect the markers from sender forgery.
 Missing, malformed or failing evidence refuses admission. For an address in the
@@ -176,11 +191,14 @@ There are three content options on the connection:
 
 | Option | Effect |
 | --- | --- |
-| `quotedHistory` | `stripKnown` (default) strips quoted history for an already linked thread; `always` strips quoted history; `never` keeps it. A new thread with `stripKnown` keeps its pasted discussion. |
+| `quotedHistory` | `stripKnown` (default) strips quoted history for an already linked thread or an email reply to a linked mailbox; `always` strips quoted history; `never` keeps it. A new conversation with `stripKnown` keeps its pasted discussion. |
 | `stripSignatures` | Defaults to `true`; removes detected signatures and images used only in them. Real attachments remain. |
 | `bodyFormat` | `markdown` (default) preserves links, lists and tables; `text` supplies plain text. |
 
-Forwards retain their discussion and carry forwarded provenance. Raw HTML does
+Forwards retain their discussion and carry forwarded provenance. A reply
+quoting an earlier forward follows the quoted-history setting, including when
+Outlook marks the start of the quoted history in HTML and omits the reply header.
+Raw HTML does
 not become Agent input: hidden content, scripts, styles and tracking pixels are
 removed during shaping. A forwarded `.eml` contributes its discussion inline
 and exposes its files; calendar invites are attachments.
@@ -232,7 +250,9 @@ Each consuming operation fetches and parses the message once for all its files;
 temporary transfer files are released when their consumers finish or cancel.
 On the same machine, Happier materializes files in the Session's attachment folder.
 PDF text layers and `text/*` are also inlined with untrusted/forwarded provenance,
-so an exclusive MCP-only recipe can read their text without a file tool.
+so an exclusive MCP-only recipe can read their text without a file tool. A file
+with an unsupported text encoding or an invalid or password-protected PDF still
+arrives as a file on the same machine, and the message still arrives across machines.
 
 Across machines, the Session names each file that isn't available there and quotes the
 text of text files and PDFs. The file outcome is

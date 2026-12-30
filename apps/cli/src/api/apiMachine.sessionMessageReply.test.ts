@@ -6,7 +6,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionMessageReplyMachineMutationV1Schema, SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
-  MachineUpdateOperationProtocolCapabilitiesRequestV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+  MachineUpdateOperationProtocolCapabilitiesRequestV1Schema, supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bindApiSessionSocketMock, bindApiSessionSocketSequenceMock, createApiSessionSocketStub, createSessionCreationTargetPreparationRpcResult } from '@/testkit/backends/apiSessionSocketHarness';
@@ -209,13 +209,21 @@ it('announces message replies for a Restricted Machine, which has no reply list 
   } finally { await client.shutdown(); }
 });
 
-it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the first fresh Workflow input after %s without a target update', async scenario => {
+it.each(['refused_advertisement', 'late_feature_snapshot', 'restricted_machine_first_publication'] as const)('admits the first fresh Workflow input after %s without a target update', async scenario => {
   vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
   const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
   os.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
     publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
-  os.credentials = credentials;
+  const restricted = scenario === 'restricted_machine_first_publication';
+  const machineToken = restricted ? `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installed-sign-in',
+    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    restrictedMachine: { v: 1, homeId: 'home', machineId: 'target-machine', installationId: os.identity.installationId },
+  })).toString('base64url')}.fixture` : credentials.token;
+  os.credentials = { ...credentials, token: machineToken };
+  const firstInputSnapshot = Promise.withResolvers<void>();
+  const firstInputAck = Promise.withResolvers<{ v: 1; result: 'success'; revision: number }>();
+  let firstInputPublished = false;
   const sessionId = 'c' + '9'.repeat(24);
   let published: ReturnType<typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse>['capabilities'] = {};
   let refuseAdvertisement = scenario === 'refused_advertisement';
@@ -239,11 +247,18 @@ it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the
         return { v: 1, result: 'error', code: 'internal_error' };
       }
       published = request.capabilities;
+      if (restricted && !firstInputPublished && published.sessionInputAdmission) {
+        firstInputPublished = true;
+        firstInputSnapshot.resolve();
+        return firstInputAck.promise;
+      }
       return { v: 1, result: 'success', revision: 2 };
     }
     if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) {
       const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
-      if (!published.sessionMessageReply) return { v: 1, result: { status: 'rejected', code: 'session_input_target_update_required' } };
+      if (!supportsMachineOperationProtocolCapabilityV1(published, 'sessionMessageReply')) {
+        return { v: 1, result: { status: 'rejected', code: 'session_input_target_update_required' } };
+      }
       admitted.push(request);
       localId = request.localId;
       return { v: 1, result: { status: 'accepted', localId } };
@@ -311,7 +326,7 @@ it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the
   };
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
   vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary);
-  const client = new ApiMachineClient(credentials.token, { id: 'target-machine', encryptionKey: new Uint8Array(32),
+  const client = new ApiMachineClient(machineToken, { id: 'target-machine', encryptionKey: new Uint8Array(32),
     encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
       resolveServerFeaturesSnapshot: async () => {
         if (holdFeatures) await new Promise<void>(resolve => { releaseFeatures = resolve; });
@@ -333,7 +348,8 @@ it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the
     }
     // The existing publication scheduler must recover without a new Session,
     // reconnect, input hint or caller retry to manufacture another opportunity.
-    await vi.waitFor(() => expect(published.sessionMessageReply).toEqual({ protocolVersions: [1] }), { timeout: 5_000 });
+    if (restricted) await firstInputSnapshot.promise;
+    else await vi.waitFor(() => expect(published.sessionMessageReply).toEqual({ protocolVersions: [1] }), { timeout: 5_000 });
     // A publication started before reply readiness must not overwrite the
     // acknowledged target while its Home feature read was in flight.
     releaseFeatures();
@@ -358,7 +374,11 @@ it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the
     expect(birth).toBeDefined();
     expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'target-machine', reply: { mode: 'wait',
       workflow: { purpose: 'invocation', runId: stepInput.runId, invocationRecordId: stepInput.invocation.logicalInvocationRecordId } } })]);
-  } finally { releaseFeatures(); await client.shutdown(); }
+  } finally {
+    firstInputAck.resolve({ v: 1, result: 'success', revision: 2 });
+    releaseFeatures();
+    await client.shutdown();
+  }
 });
 
 it.each([
@@ -607,6 +627,9 @@ it('rejoins a lost return receipt after daemon restart and observes hints withou
     if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (url.endsWith(`/v2/sessions/${requestSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: requestSessionId, encryptionMode: 'plain', active: false,
+    }) } };
     if (url.includes(`/v2/sessions/${sourceSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
       id: sourceSessionId, encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'source-machine', path: '/repo' }),
     }) } };

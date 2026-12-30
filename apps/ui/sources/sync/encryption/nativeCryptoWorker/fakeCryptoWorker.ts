@@ -55,7 +55,7 @@ export function createFakeCryptoWorker(): NativeCryptoWorker {
 
             const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
             const recipientSecretKeyOrSeed = encodedLegacyKey === undefined ? null : cryptoWorkerBase64ToBytes(encodedLegacyKey);
-            const selfWrappingKey = request.material.selfWrappingKeyBase64 === undefined
+            const sharedSelfWrappingKey = request.material.selfWrappingKeyBase64 === undefined
                 ? null : cryptoWorkerBase64ToBytes(request.material.selfWrappingKeyBase64);
             return {
                 status: 'ok',
@@ -63,12 +63,18 @@ export function createFakeCryptoWorker(): NativeCryptoWorker {
                 items: request.items.map((item) => {
                     const envelope = cryptoWorkerBase64ToBytes(item.envelopeBase64);
                     if (!envelope) return null;
-                    const opened = openEncryptedDataKeyEnvelopeV1({
-                        envelope,
-                        recipientSecretKeyOrSeed: recipientSecretKeyOrSeed ?? undefined,
-                        selfWrappingKey: selfWrappingKey ?? undefined,
-                    });
-                    return opened ? encodeBase64(opened, 'base64') : null;
+                    const itemWrappingKey = item.selfWrappingKeyBase64 === undefined
+                        ? undefined : cryptoWorkerBase64ToBytes(item.selfWrappingKeyBase64);
+                    try {
+                        const opened = openEncryptedDataKeyEnvelopeV1({
+                            envelope,
+                            recipientSecretKeyOrSeed: recipientSecretKeyOrSeed ?? undefined,
+                            selfWrappingKey: (itemWrappingKey === undefined ? sharedSelfWrappingKey : itemWrappingKey) ?? undefined,
+                        });
+                        return opened ? encodeBase64(opened, 'base64') : null;
+                    } finally {
+                        itemWrappingKey?.fill(0);
+                    }
                 }),
             };
         },

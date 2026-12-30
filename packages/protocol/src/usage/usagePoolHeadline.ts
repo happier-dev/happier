@@ -1,5 +1,5 @@
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4, readQualifiedConnectedAccountGroupQuotaRefusalsV4, type QualifiedConnectedAccountGroupMemberV4 } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
-import { projectQuotaRefusedUntil, resolveComparableConnectedServiceQuotaAmount } from '../connect/connectedServiceComparableQuota.js';
+import { projectQuotaRefusals, type QuotaRefusal, resolveComparableConnectedServiceQuotaAmount } from '../connect/connectedServiceComparableQuota.js';
 import { resolveConnectedServiceQuotaMeterLimitIdentity } from '../connect/connectedServiceQuotaLimitSelection.js';
 import { ProviderAccountUsageWindowGroups, readProviderAccountUsageMeterWindow } from '../connect/deriveProviderAccountUsagePace.js';
 import { readFreshConnectedServiceQuotaObservationUntilMs } from '../connect/quotaObservationTime.js';
@@ -48,14 +48,14 @@ export function projectUsageQuotaRefusals(
   reads: readonly ConnectedServiceQuotaGetResultV1[],
   nowMs: number,
 ): ConnectedServiceQuotaGetResultV1[] {
-  const untilByAccount = new Map<string, number>();
-  for (const { group, quotaRefusals } of pools ?? []) for (const { accountId, untilMs } of quotaRefusals ?? []) {
+  const refusalsByAccount = new Map<string, QuotaRefusal[]>();
+  for (const { group, quotaRefusals } of pools ?? []) for (const { accountId, ...refusal } of quotaRefusals ?? []) {
     const key = accountKey(group.service, accountId);
-    untilByAccount.set(key, Math.max(untilMs, untilByAccount.get(key) ?? 0));
+    refusalsByAccount.set(key, [...refusalsByAccount.get(key) ?? [], refusal]);
   }
   return reads.map(read => {
     const current = read.current
-      && projectQuotaRefusedUntil(read.current, untilByAccount.get(accountKey(read.source.ref.service, read.source.ref.accountId)), nowMs);
+      && projectQuotaRefusals(read.current, refusalsByAccount.get(accountKey(read.source.ref.service, read.source.ref.accountId)) ?? [], nowMs);
     if (!current || current === read.current) return read;
     // The pace was measured on the reading before the refusal.
     const refused = new Set(current.meters.filter((meter, index) => meter !== read.current?.meters[index]).map(({ meterId }) => meterId));

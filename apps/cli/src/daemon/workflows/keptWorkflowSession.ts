@@ -1,7 +1,6 @@
-import { openRetainedArmedWorkflowV1, type KeptWorkflowSessionV1, type RetainedArmedWorkflowHolderV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { KeptWorkflowSessionV1, RetainedArmedWorkflowHolderV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { readOrCreateInstallationXWingSeed } from '../identity/store';
 import { keepsNoScopedSession, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 
 type SessionPlace = Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'machineId' | 'installationId'>;
@@ -18,18 +17,10 @@ async function readNamedSession(session: KeptWorkflowSessionV1, place: SessionPl
     && machineId === place.machineId && installationId === place.installationId ? kept : 'workflow_conversation_unavailable';
 }
 
-/** Why this computer can't run what a person's device leaves here: it doesn't open, or the Session it names isn't theirs and here. Null when it can. */
-export async function readKeptWorkflowRefusal(input: Readonly<{
-  sealedStart: string;
-  holder: RetainedArmedWorkflowHolderV1;
-  installation: Parameters<typeof readOrCreateInstallationXWingSeed>[0];
-}>): Promise<SessionRefusal | null> {
-  const { sealedStart, holder } = input;
-  const material = await openRetainedArmedWorkflowV1({ sealedStart, holder,
-    installationXWingSeed: await readOrCreateInstallationXWingSeed(input.installation) });
-  if (!material) return 'target_unavailable';
-  const session = material.session && await readNamedSession(material.session, holder);
-  return typeof session === 'string' ? session : null;
+/** Why a Session named by a kept Workflow cannot run on this computer. Null when it can. */
+export async function readKeptWorkflowSessionRefusal(session: KeptWorkflowSessionV1, holder: SessionPlace): Promise<SessionRefusal | null> {
+  const kept = await readNamedSession(session, holder);
+  return typeof kept === 'string' ? kept : null;
 }
 
 /** The key of that Session for one due Run, opened as the Session's own start here opens it, or why it can't be. */

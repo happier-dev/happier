@@ -6,7 +6,8 @@ import {
     useReportSessionInfoSectionSummary,
     useSessionInfoSectionSummarySessionId,
 } from '@/components/sessions/info/sessionInfoSectionSummaries';
-import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 
@@ -38,6 +39,7 @@ import {
     setWorkspaceSyncStatusError,
 } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import type { WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
@@ -46,6 +48,9 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { openWorkspaceSyncRelationshipDetails } from './openWorkspaceSyncRelationshipDetails';
 import { presentWorkspaceSyncStatusLine, WorkspaceSyncStatusLine } from './WorkspaceSyncStatusLine';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+
+const sameReachability = (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) =>
+    left.length === right.length && left.every((machine, index) => machine.reachability === right[index]?.reachability);
 
 export type WorkspaceSyncRelationshipListProps = Readonly<{
     /** The section heading; "Workspace sync" unless the host names this list by what it answers (Project availability). */
@@ -88,6 +93,14 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         return ref.rootPath?.trim() || null;
     }, [localDaemonMachineId]);
 
+    // The managing computer answers for the link, so with both offline it is the one to name.
+    const endpoints = [props.summary.alpha, props.summary.beta].sort((left, right) =>
+        Number(right.workspaceRef?.machineId === scope.controllerMachineId) - Number(left.workspaceRef?.machineId === scope.controllerMachineId));
+    const presence = useMachinePresenceSummaries(scope.serverId,
+        endpoints.map(({ workspaceRef }) => workspaceRef?.machineId ?? ''), undefined, sameReachability);
+    const offlineEndpoint = endpoints.find((_, index) => presence[index]?.reachability === 'unreachable');
+    const offlineMachineName = offlineEndpoint?.machineName ?? offlineEndpoint?.name;
+
     const runAction = React.useCallback(async (action: 'sync' | 'disable' | 'enable' | 'terminate') => {
         setPendingAction(action);
         setMenuOpen(false);
@@ -117,14 +130,16 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             setWorkspaceSyncStatusError(scope, caught);
             const failure = presentWorkspaceSyncFailure(caught);
             alertActionFailure({
-                reason: failure?.message ?? t('errors.operationFailed'),
+                reason: failure?.machineUnreachable && offlineMachineName
+                    ? t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName })
+                    : failure?.message ?? t('errors.operationFailed'),
                 code: failure?.code ?? null,
                 context: Object.fromEntries(failure?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
             });
         } finally {
             setPendingAction(null);
         }
-    }, [actionExecution.execute, actionExecution.isCurrent, actionInput, scope]);
+    }, [actionExecution.execute, actionExecution.isCurrent, actionInput, offlineMachineName, scope]);
 
     // Both folders can live on one machine; the machine alone would then name each action identically.
     const sameMachine = (props.summary.alpha.machineName ?? props.summary.alpha.name) === (props.summary.beta.machineName ?? props.summary.beta.name);
@@ -236,6 +251,7 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         status,
         readError: getWorkspaceSyncStatusSnapshot(scope).error,
         pending: pendingAction !== null,
+        offlineMachineName,
         lastCheckedLabel,
     });
     // Plan 02 §5.2: the machines lead; the folders and the mode are the secondary line, the state its own line.
@@ -306,14 +322,16 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
 export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRelationshipList(
     props: WorkspaceSyncRelationshipListProps,
 ) {
-    const summaries = useNamedWorkspaceSyncSummaries(props.workspaceRefId, props.serverId);
+    const { summaries, census, foreignHome, pending, retry } = useNamedWorkspaceSyncSummaries(props.workspaceRefId, props.serverId);
     const localMachineId = useLocalDaemonControl().status?.machineId ?? null;
     // Hosted by Session Info, the list tells it whether this folder is known to sync nowhere yet, from the
     // Account rows it already reads; no folder means no answer.
     const infoSessionId = useSessionInfoSectionSummarySessionId();
-    const rowsScope = useProjectAccountRows((current) => current?.scope ?? null);
-    const rowsStatus = useProjectAccountRows((current) => current?.status ?? null);
-    const rowsCoverage = useProjectAccountRows((current) => current?.coverage ?? null);
+    const rowsScope = census?.scope;
+    const rowsStatus = census?.status;
+    const rowsCoverage = census?.coverage;
+    const unconfirmed = summaries.length === 0 && foreignHome !== null && !isProjectAccountRowsCensusComplete(census);
+    const loading = pending || rowsStatus === 'loading' || rowsStatus === 'idle';
     useReportSessionInfoSectionSummary('anotherMachine', infoSessionId && rowsScope && rowsStatus && props.workspaceRefId ? {
         scope: rowsScope,
         sessionId: infoSessionId,
@@ -325,9 +343,18 @@ export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRe
     return (
         <ItemGroup
             title={props.title ?? t('workspaceSync.title')}
-            description={t(summaries.length === 0 ? 'workspaceSync.emptyDescription' : 'workspaceSync.footer')}
+            description={unconfirmed ? undefined : t(summaries.length === 0 ? 'workspaceSync.emptyDescription' : 'workspaceSync.footer')}
         >
-            {summaries.length === 0 ? (
+            {unconfirmed ? (
+                <SurfaceStateCard
+                    kind={loading ? 'loading' : 'unavailable'}
+                    layout="inline"
+                    size="line"
+                    title={t(loading ? 'projects.identity.rowsLoadingTitle' : 'projects.identity.rowsUnavailableTitle')}
+                    accessibilitySemantics="status"
+                    action={!loading && retry ? { label: t('common.retry'), onPress: retry } : undefined}
+                />
+            ) : summaries.length === 0 ? (
                 // The action is the empty state; a host that cannot offer it keeps one quiet line.
                 props.onAddMachine ? null : <Item testID="workspace-sync-none" title={t('workspaceSync.none')} mode="info" />
             ) : summaries.map((summary) => (

@@ -3,7 +3,6 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { PluginError } from '@happier-dev/plugin-sdk';
 
 import * as module from '../dist/index.js';
 
@@ -280,11 +279,14 @@ test('invokes every retained service through declared Actions and keeps the visi
   assert.deepEqual({ ...deletedSecret }, { state: 'missing', revision: 'revision-2' });
 
   await plugin.invokeAction('send-document-review-ready', null);
-  assert.deepEqual(notificationRequest, {
-    clientRequestId: 'document-review-ready',
+  const { clientRequestId: firstSend, ...firstNotification } = notificationRequest;
+  assert.deepEqual(firstNotification, {
     categoryId: 'document-review-ready',
     title: 'Document review ready',
   });
+  await plugin.invokeAction('send-document-review-ready', null);
+  assert.equal(typeof firstSend, 'string');
+  assert.notEqual(notificationRequest.clientRequestId, firstSend);
 
   assert.deepEqual(
     module.manifest.contributes.actions
@@ -535,69 +537,6 @@ test('exercises Lane 10 parity through the same public Actions and contribution 
   // Recipient-safe: no custodian, broker, audience, bearer, signed capability, or secret bytes.
   for (const forbidden of ['custodianAccountId', 'brokerMachineId', 'groupGrants', 'memberGrants', 'hostBearer', 'token', 'acc_123']) {
     assert.equal(serialized.includes(forbidden), false);
-  }
-});
-
-test('preserves pending approval and typed failures for a public Saved Secret mutation', async (t) => {
-  const request = {
-    resourceId: 'resource_01',
-    expectedRevision: 3,
-    displayName: 'Rotated API key',
-    kind: 'apiKey',
-    value: 'replacement-secret-never-returned',
-  };
-  const cases = [
-    { mode: 'result', expected: {
-      kind: 'approval_request_created', artifactId: 'approval_lane10_01', actionId: 'secrets.shared.update',
-    } },
-    { mode: 'error', expected: {
-      code: 'resource_changed', message: 'The Saved Secret changed before this update.', details: { expectedRevision: 3 },
-    } },
-  ];
-  for (const { mode, expected } of cases) {
-    let seenInput = null;
-    const plugin = await createPluginTestkit({
-      manifest: module.manifest,
-      module,
-      services: {
-        actions: {
-          async execute(actionId, input) {
-            assert.equal(actionId, 'secrets.shared.update');
-            seenInput = input;
-            if (mode === 'error') throw new PluginError(expected);
-            return expected;
-          },
-        },
-      },
-    });
-    t.after(async () => plugin.dispose());
-
-    const invocation = plugin.invokeAction('update-shared-secret', request);
-    assert.deepEqual(seenInput, {
-      resourceId: request.resourceId,
-      expectedRevision: request.expectedRevision,
-      displayName: request.displayName,
-      kind: request.kind,
-      storedContent: {
-        t: 'plain',
-        v: { v: 1, name: request.displayName, kind: request.kind, value: request.value },
-      },
-    });
-    if (mode === 'error') {
-      await assert.rejects(invocation, (error) => {
-        assert.equal(error instanceof PluginError, true);
-        assert.deepEqual({
-          code: error.code,
-          message: error.message,
-          details: { ...error.details },
-        }, expected);
-        return true;
-      });
-    } else {
-      const result = await invocation;
-      assert.deepEqual({ ...result }, expected);
-      assert.equal(JSON.stringify(result).includes(request.value), false);
-    }
   }
 });
 

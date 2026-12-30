@@ -49,13 +49,16 @@ you to use the repair command instead. When you are ready:
 happier doctor repair
 ```
 
-This walks the same findings and offers to fix each one, asking before it acts.
+This walks the same findings and asks before applying repairs.
 Add `--yes` to accept every repair it can make without prompting, which is what
 you want in a script or over SSH:
 
 ```bash
 happier doctor repair --yes
 ```
+
+`--yes` leaves repairs that need an answer pending and names them in the output.
+If any part of the automatic startup plan needs confirmation, the whole plan stays pending.
 
 Add `--report-only` to see the plan without applying it. That is exactly what
 `happier status` runs underneath, so the two are interchangeable when you just

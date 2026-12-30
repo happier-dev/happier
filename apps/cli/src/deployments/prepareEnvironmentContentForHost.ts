@@ -1,5 +1,6 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readDeploymentSavedServiceCopiesV1, storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -25,13 +26,15 @@ import { admitPreviewEnvironmentForHost, prepareProposedPreviewForkEligibilityFo
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { assertIrohServiceNetworkMode } from './targets/ownServer/privateServicePublication';
+import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal } from './deploymentFailure';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
+import { isAdmittedTelemetryFunnelUpdate, isAdmittedDeploymentServiceCopiesUpdate } from './deploymentDefinitionAdmission';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSecretRecipientProof } from './secrets/proveSecretRecipient';
@@ -68,7 +71,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
     return async (request: DeploymentEnvironmentContentPreparation): Promise<DeploymentEnvironmentContentPreparationResult> => {
         try {
-            const { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput } = await import('@/workspaces/projectSetup/nativeComposeSource');
+            const { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput, parseNativeComposeSource } = await import('@/workspaces/projectSetup/nativeComposeSource');
             request.context.signal?.throwIfAborted();
             const open = (id: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
                 signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false, ...(expectedOwner ? { expectedOwner } : {}),
@@ -127,7 +130,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     readTemplate: async environmentId => {
                         const template = await readDeploymentEnvironmentForHost({ environmentId, context: request.context,
                             ...(expectedOwner ? { expectedOwner } : {}) }, {
-                            open: id => open(id, expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
+                            open: (id, _context, selectedOwner) => open(id, selectedOwner ?? expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
                             readMetadata: () => readMetadata(environmentId),
                         });
                         confirmedInTemplate = template.content.confirmedSecretRecipients;
@@ -156,11 +159,24 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     && request.input.contentBodyVersion === loaded.environment.contentBodyVersion;
                 const previous = currentReference ? candidate
                     : readDeploymentEnvironmentContentForHost(loaded.environment, currentArtifactId === request.input.contentArtifactId
-                        ? artifact : currentArtifactId === null ? null : await open(currentArtifactId), request.context);
+                        ? artifact : currentArtifactId === null ? null : await open(currentArtifactId,
+                            expectedDeploymentContentOwner(request.context, loaded.environment.owner)), request.context);
                 if (!previous.ok) return projectDeploymentFailure(previous.error, previous);
                 currentContent = previous.content;
                 previousDefinition = previous.content.definition;
                 let desiredTemplate = previous.content.template;
+                let pendingCopyRestores = previous.content.pendingCopyRestores;
+                const completed = request.input.patch?.completedCopyRestore;
+                if (completed && pendingCopyRestores) {
+                    if (!currentReference) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    const remaining = pendingCopyRestores.filter(pick =>
+                        pick.service !== completed.service || pick.source.snapshotId !== completed.snapshotId);
+                    if (remaining.length !== pendingCopyRestores.length) {
+                        pendingCopyRestores = remaining.length ? remaining : undefined;
+                        candidate = { ...candidate, content: { ...candidate.content, pendingCopyRestores } };
+                        preparedContent = { input: request.input, environment: loaded.environment };
+                    }
+                }
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
@@ -224,19 +240,41 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let resolvedDefinitionInput = definitionInput?.from === 'repository' || definitionInput?.from === 'folder'
                     ? undefined : definitionInput;
                 if (serviceEditInput !== undefined) {
-                    if (!currentReference || definitionInput !== undefined || previousDefinition.kind !== 'stored') {
+                    if (!currentReference || definitionInput !== undefined) {
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     }
-                    const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
-                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
-                    resolvedDefinitionInput = {
-                        from: 'compose',
-                        document: merged.document,
-                        profiles: previousDefinition.profiles,
-                        services: previousDefinition.services,
-                        ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
-                        ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
-                    };
+                    if (previousDefinition.kind !== 'stored' && serviceEditInput.change.kind === 'copiesPerComputer') {
+                        if (previousDefinition.kind === 'repository' && !previousDefinition.compose && !previousDefinition.railpack) {
+                            return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                        }
+                        const { service, change: { copies } } = serviceEditInput;
+                        const counts = await readDeploymentSavedServiceCopiesV1(previousDefinition);
+                        const existing = counts.find(entry => entry.service === service);
+                        if (!isDeepStrictEqual(existing?.copies, copies)) {
+                            const copiesPerComputer = existing
+                                ? counts.map(entry => entry === existing ? { service, copies } : entry)
+                                : [...counts, { service, copies }];
+                            const definition = previousDefinition.kind === 'folder' ? { ...previousDefinition, copiesPerComputer }
+                                : previousDefinition.compose ? { ...previousDefinition, compose: { ...previousDefinition.compose, copiesPerComputer } }
+                                : { ...previousDefinition, railpack: { ...previousDefinition.railpack, copiesPerComputer } };
+                            candidate = { ...candidate, content: { ...candidate.content, definition } };
+                            preparedContent = { input: request.input, environment: loaded.environment };
+                        }
+                    } else {
+                        if (previousDefinition.kind !== 'stored') {
+                            return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                        }
+                        const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
+                        if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error, details: { reason: merged.reason } };
+                        resolvedDefinitionInput = {
+                            from: 'compose',
+                            document: merged.document,
+                            profiles: previousDefinition.profiles,
+                            services: previousDefinition.services,
+                            ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
+                            ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
+                        };
+                    }
                 }
                 if (resolvedDefinitionInput !== undefined) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
@@ -261,6 +299,17 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         preparedContent = { input: request.input, environment: loaded.environment };
                     }
                 }
+                if (candidate.content.definition.kind === 'stored' && ownServerPatch?.serviceExports) {
+                    const authoredIroh = ownServerPatch.serviceExports.filter(exported => exported.transport?.kind === 'iroh'
+                        && !previous.content.ownServer?.serviceExports?.some(existing => isDeepStrictEqual(existing, exported)));
+                    if (authoredIroh.length) {
+                        // Literal host networking is known at Save. Docker still
+                        // owns the effective ports and interpolated configuration.
+                        const source = await parseNativeComposeSource(candidate.content.definition.document);
+                        const { risks } = projectNativeComposeReview(source, '.', value => value);
+                        for (const exported of authoredIroh) assertIrohServiceNetworkMode(exported, risks);
+                    }
+                }
                 const retainedDeployments = request.input.patch?.retainPreviousDeployments;
                 if (retainedDeployments !== undefined && candidate.content.retainPreviousDeployments !== retainedDeployments) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
@@ -274,7 +323,10 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     candidate = { ...candidate, content: { ...candidate.content, previewTemplate: desiredPreviewTemplate } };
                     preparedContent = { input: request.input, environment: loaded.environment };
                 }
-                if (desiredPreviewTemplate?.enabled && desiredPreviewTemplate.forkPreviews === 'approveEachCommit') {
+                const changesForkPlacement = (request.input.patch?.protection ?? loaded.environment.protection) !== loaded.environment.protection
+                    || (request.input.patch?.buildMachineId ?? loaded.environment.buildMachineId) !== loaded.environment.buildMachineId;
+                if ((previewTemplate !== undefined || changesForkPlacement)
+                    && desiredPreviewTemplate?.enabled && desiredPreviewTemplate.forkPreviews === 'approveEachCommit') {
                     const forkEligibility = readAdmittedPreviewForkEligibilityForHost(request.context, loaded.environment)
                         ?? await prepareProposedPreviewForkEligibilityForHost(request.input, loaded,
                             desiredPreviewTemplate.runtimeTargetLinkId,
@@ -283,7 +335,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 }
                 // This check owns opened content in both Account modes. An E2EE
                 // server cannot inspect this private leaf on the client's behalf.
-                if (!isDeepStrictEqual(desiredTemplate, candidate.content.template)
+                if (!isDeepStrictEqual(pendingCopyRestores, candidate.content.pendingCopyRestores)
+                    || !isDeepStrictEqual(desiredTemplate, candidate.content.template)
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
@@ -347,14 +400,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 const content = candidate.content;
                 const telemetryFunnelRoot = request.actionId === 'deployments.environments.update'
                     && isAdmittedTelemetryFunnelUpdate(request.context, request.input);
-                if (binding && !telemetryFunnelRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
+                const serviceCopiesRoot = request.actionId === 'deployments.environments.update'
+                    && isAdmittedDeploymentServiceCopiesUpdate(request.context, request.input);
+                if (binding && !telemetryFunnelRoot && !serviceCopiesRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
                     || !isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     || native.environmentId !== prepared.input.environmentId)) return { ok: false,
                     errorCode: 'action_forbidden', error: 'action_forbidden (deployment.environment.ingress_admission_missing)',
                     details: { requiredFact: 'admittedEnvironmentIngress' } };
                 const candidateArtifactId = binding && isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: native.environmentId })
-                    : binding && telemetryFunnelRoot
+                    : binding && serviceCopiesRoot
+                        ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: prepared.input.environmentId })
+                        : binding && telemetryFunnelRoot
                         ? createDeploymentEnvironmentContentArtifactIdV1({
                             ...binding, actionId: 'deployments.environments.update', environmentId: prepared.input.environmentId,
                         })

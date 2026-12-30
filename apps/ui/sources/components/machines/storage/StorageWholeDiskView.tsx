@@ -34,7 +34,7 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
+import { formatEditableDiskThreshold, parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -46,6 +46,7 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { Typography } from '@/constants/Typography';
@@ -53,6 +54,7 @@ import { Modal } from '@/modal';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { StorageScanStartNotice } from '@/components/machines/storage/StorageScanStartNotice';
 import { StorageReadNotice } from './StorageReadNotice';
+import { StoragePageMore } from './StoragePageMore';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
 import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
@@ -90,10 +92,12 @@ import { StorageSaySection } from '@/components/storage/StorageSayLine';
 import { StorageSizeBar } from '@/components/storage/StorageSizeBar';
 import { StorageHint } from './StoragePageHead';
 import { StoragePileDock } from './StoragePileDock';
+import { StoragePolicyNotice } from './StoragePolicyNotice';
 import { storagePathContains } from './storagePileModel';
 import { parseCustomStorageDays } from './storageTidyChoices';
 import { StorageVolumeRow } from './StorageVolumes';
 import {
+  describeStorageFailure,
   selectStorageHeadlineVolume,
   storageVolumeName,
   type StorageSummary,
@@ -195,7 +199,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
   const customSize = React.useCallback(() => {
     fireAndForget((async () => {
       const raw = await Modal.prompt(t('machineStorage.disk.largerThan'), t('machineStorage.disk.customSize.body'), {
-        defaultValue: largeMin === null ? '' : formatMachineBytes(largeMin, 'storage'), confirmText: t('common.save'),
+        defaultValue: largeMin === null ? '' : formatEditableDiskThreshold({ freeBytes: largeMin }), confirmText: t('common.save'),
       });
       if (raw === null) return;
       const value = parseCustomDiskThreshold(/^\s*\d+(?:[.,]\d+)?\s*$/u.test(raw) ? `${raw} B` : raw, null);
@@ -530,7 +534,8 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
         <PermissionBanner
           scan={scan}
           machineName={props.machineName}
-          onRecheck={scanState.retry}
+          {...(enabled && !props.offline && !starting && scan.status === 'complete'
+            ? { onRecheck: () => startScan(scan.target) } : {})}
         />
       ) : null}
       {scan.apfsLocalSnapshotCount !== undefined ? (
@@ -632,7 +637,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
             root={root}
             // A folder scan's first page may still be on its way: the path already names the folder it reads.
             targetPath={'folderPath' in scan.target ? scan.target.folderPath : null}
-            homeDir={facts.homeDir}
+            nodeId={props.params.nodeId}
             reading={reading}
             compact={layout.compact}
             onOpen={open}
@@ -678,6 +683,19 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
           onOpen={open}
           machineName={props.machineName}
         />
+        {scanState.loadMore ? <StoragePageMore onPress={scanState.loadMore} /> : null}
+        {scanState.continuation?.status === 'loading' ? (
+          <SurfaceStateCard kind="loading" size="line" title={t('machineStorage.page.loading')} />
+        ) : null}
+        {scanState.continuation?.status === 'policy_unavailable' ? (
+          <StoragePolicyNotice onRetry={scanState.retryContinuation ?? undefined} />
+        ) : null}
+        {scanState.continuation?.status === 'not_reported' || scanState.continuation?.status === 'error' ? (
+          <SurfaceStateCard kind={scanState.continuation.status === 'error' ? 'error' : 'unavailable'} size="line"
+            title={scanState.continuation.status === 'error' ? t('machineStorage.page.error') : t('machineStorage.states.notReported', { machine: props.machineName })}
+            {...describeStorageFailure(scanState.continuation.failure)}
+            {...(scanState.retryContinuation ? { action: { label: t('machineStorage.tryAgain'), onPress: scanState.retryContinuation, testID: 'machine-storage-disk-continuation-retry' } } : {})} />
+        ) : null}
       </ItemGroup>
       {props.offline ? null : (
         <ScanFolderShortcuts
@@ -858,7 +876,7 @@ function PermissionBanner(
   props: Readonly<{
     scan: DiskScanStateV1;
     machineName: string;
-    onRecheck: () => void;
+    onRecheck?: () => void;
   }>,
 ) {
   const count =
@@ -880,11 +898,11 @@ function PermissionBanner(
               })
             : t('machineStorage.disk.privateBody')
         }
-        action={{
+        {...(props.onRecheck ? { action: {
           label: t('machineStorage.disk.recheck'),
           onPress: props.onRecheck,
           testID: 'machine-storage-disk-recheck',
-        }}
+        } } : {})}
       />
     </ItemGroup>
   );
@@ -895,9 +913,9 @@ function DiskPath(
     capacityKey: MachineStorageKey;
     volume: StorageVolume | null;
     root: DiskNodeV1 | null;
-    /** The folder a folder scan reads, named in the path until its page names the open level. */
+    /** The indexed navigation starts at the folder target, or the mount for a volume scan. */
     targetPath: string | null;
-    homeDir: string | undefined;
+    nodeId: string | undefined;
     /** The level is still being read: its size and count so far are not a result, so no figures yet. */
     reading: boolean;
     /** A phone folds the ancestors into one "…" that goes up a level. */
@@ -909,23 +927,27 @@ function DiskPath(
   const mount = props.volume?.volume.mountPath ?? '/';
   const name = props.volume ? storageVolumeName(props.volume) : mount;
   const crumbs = React.useMemo(() => {
-    const items: StorageDiskCrumb[] = [
-      { key: '', label: name, nodeId: undefined },
-    ];
-    const levelPath = props.root?.nodeId ?? props.targetPath;
-    if (levelPath) {
-      const rest = levelPath.startsWith(mount)
-        ? levelPath.slice(mount.length)
-        : levelPath;
-      const separator = levelPath.includes('\\') ? '\\' : '/';
-      let acc = mount.replace(/[\\/]+$/u, '');
-      for (const part of rest.split(/[\\/]/u).filter(Boolean)) {
-        acc = `${acc}${separator}${part}`;
-        items.push({ key: acc, label: part, nodeId: acc });
+    const start = (props.targetPath ?? mount).replace(/[\\/]+$/u, '');
+    const volumeRoot = start === mount.replace(/[\\/]+$/u, '');
+    const rootLabel = volumeRoot ? name : start.split(/[\\/]/u).at(-1) || name;
+    const items: StorageDiskCrumb[] = [{ key: '', label: rootLabel, nodeId: undefined }];
+    const levelPath = props.root?.nodeId ?? props.nodeId;
+    if (props.nodeId && levelPath) {
+      const rest = levelPath.slice(start.length);
+      if (levelPath.startsWith(start) && /^[\\/]/u.test(rest)) {
+        for (const part of rest.matchAll(/[^\\/]+/gu)) {
+          const label = part[0];
+          const nodeId = levelPath.slice(0, start.length + part.index + label.length);
+          items.push({ key: nodeId, label, nodeId });
+        }
+      } else {
+        // The daemon may resolve the chosen path to a different physical path.
+        // The scan root is still addressable without a node ID.
+        items.push({ key: levelPath, label: props.root ? storageDiskNodeName(props.root) : levelPath, nodeId: levelPath });
       }
     }
     return foldStorageDiskCrumbs(items, props.compact);
-  }, [mount, name, props.compact, props.root, props.targetPath]);
+  }, [mount, name, props.compact, props.nodeId, props.root, props.targetPath]);
   const last = crumbs.length - 1;
   const volume = useMachineStorageVolume(props.capacityKey, props.root || props.targetPath ? null : props.volume);
   const meta = props.root
@@ -1345,10 +1367,11 @@ function DiskList(
     return collect.rowProps(input, collectRows);
   }, [collect, collectRows]);
   const describe = React.useCallback(
-    (row: StorageDiskRow): string => {
+    (row: StorageDiskRow) => {
+      const path = props.files !== 'folders' && row.node.parentId
+        ? formatPathRelativeToHome(row.node.parentId, props.homeDir)
+        : null;
       const parts: string[] = [];
-      if (props.files !== 'folders' && row.node.parentId)
-        parts.push(formatPathRelativeToHome(row.node.parentId, props.homeDir));
       switch (row.mark) {
         case 'protected': {
           // The machine's own tier and reason ("Keep · contains the main checkout"), else the plain mark.
@@ -1391,9 +1414,9 @@ function DiskList(
             when: formatRelativeTime(row.node.changedAt),
           }),
         );
-      return parts.join(' · ');
+      return { path, detail: parts.join(' · ') };
     },
-    [props.compact, props.files, props.homeDir],
+    [language, props.compact, props.files, props.homeDir],
   );
   const since = (row: StorageDiskRow) => {
     const delta = row.node.deltaSincePrevious;
@@ -1492,14 +1515,19 @@ function DiskList(
           />
         ),
       title: (row) => storageDiskNodeName(row.node),
-      // The evidence reads quiet after the name in the table (no middle column to truncate it) and as the
-      // second line of the phone's list (lab `rs` M / Mp).
-      titleSuffix: (row) => describe(row),
-      byline: (row) => (
-        <Text style={styles.where} numberOfLines={1}>
-          {describe(row)}
-        </Text>
-      ),
+      titleSuffix: (row) => {
+        const { path, detail } = describe(row);
+        return path ? `${path} · ${detail}` : detail;
+      },
+      byline: (row) => {
+        const { path, detail } = describe(row);
+        return (
+          <View style={styles.listDetails}>
+            {path ? <MiddleEllipsisText value={path} style={styles.where} /> : null}
+            {detail ? <Text style={styles.where}>{detail}</Text> : null}
+          </View>
+        );
+      },
       fields,
       // Phone (lab `rs` Mp): the list has no size column, so the row says its size at the right.
       ...(props.compact
@@ -1512,14 +1540,16 @@ function DiskList(
               ) : null,
           }
         : {}),
-      accessibilityLabel: (row) =>
-        t('machineStorage.disk.rowLabel', {
+      accessibilityLabel: (row) => {
+        const { path, detail } = describe(row);
+        return t('machineStorage.disk.rowLabel', {
           name: storageDiskNodeName(row.node),
           size: row.mark !== 'mount' && hasSize(row)
             ? sizeText(row)
             : formatMachineBytes(row.node.size.allocatedBytes, 'storage'),
-          detail: describe(row),
-        }),
+          detail: path ? `${path} · ${detail}` : detail,
+        });
+      },
       testID: (row) => `machine-storage-disk-row-${row.key}`,
       columnTitles: { title: t('machineStorage.disk.columns.name') },
     }),
@@ -1727,6 +1757,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),
     color: theme.colors.text.tertiary,
+  },
+  listDetails: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   where: {
     ...Typography.default(),

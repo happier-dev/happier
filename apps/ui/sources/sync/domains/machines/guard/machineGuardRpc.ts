@@ -11,9 +11,14 @@ import type { MachineGuardActionId } from '@happier-dev/protocol/machines/guard/
 import { MachineGuardKeepRunningResultV1Schema } from '@happier-dev/protocol/actions/specs/machineGuard';
 import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { startOfLocalDayMs, startOfNextLocalDayMs } from '@/utils/time/localDay';
 
 import type { MachineDaemonReadKey } from '../useMachineDaemonReadTarget';
 import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
@@ -59,7 +64,8 @@ async function execute(input: MachineGuardReadInput, actionId: MachineGuardActio
         machineId: input.machineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...extra,
     }, { surface: 'ui', ...(input.serverId ? { serverId: input.serverId } : {}),
         ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-    if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode, failureCause: outcome.failureCause });
+    // The front door already received an Action failure. Carry its owner details through the read projection.
+    if (!outcome.ok) throw Object.assign(createRpcCallError(outcome), outcome);
     return outcome.result;
 }
 
@@ -85,18 +91,50 @@ export function watchMachineGuardWarningsViaMachineRpc(input: MachineGuardReadIn
     raw => MachineGuardWarningsWatchResultV1Schema.safeParse(raw));
 }
 
-export function fetchMachineGuardActivityViaAction(input: MachineGuardReadInput & MachineGuardActivityQuery): Promise<MachineGuardResult<MachineGuardActivityListV1>> {
-    return result(input, () => execute(input, 'machines.guard.activity.list', { range: input.range, filter: input.filter }),
+type ActivityRead = MachineGuardReadInput & MachineGuardActivityQuery;
+type ActivityWatch = ActivityRead & Readonly<{ since?: number }>;
+
+function supportsViewerDay(input: ActivityRead): boolean {
+    if (input.range !== 'today') return false;
+    const machine = resolveServerScopedMachine(storage.getState(), input.serverId, input.machineId);
+    return supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'guardActivityViewerDay');
+}
+
+export function fetchMachineGuardActivityViaAction(input: ActivityRead): Promise<MachineGuardResult<MachineGuardActivityListV1>> {
+    const viewerDay = supportsViewerDay(input) ? { dayStartMs: startOfLocalDayMs(Date.now()) } : {};
+    return result(input, () => execute(input, 'machines.guard.activity.list', { range: input.range, filter: input.filter, ...viewerDay }),
         raw => MachineGuardActivityListV1Schema.safeParse(raw));
 }
 
-export function watchMachineGuardActivityViaMachineRpc(input: MachineGuardReadInput & MachineGuardActivityQuery & Readonly<{ since?: number }>): Promise<MachineGuardResult<MachineGuardActivityWatchResultV1>> {
+function requestActivityWatch(input: ActivityWatch, dayStartMs?: number): Promise<MachineGuardResult<MachineGuardActivityWatchResultV1>> {
     const payload = MachineGuardActivityWatchInputV1Schema.parse({ machineId: input.machineId, range: input.range, filter: input.filter,
+        ...(dayStartMs === undefined ? {} : { dayStartMs }),
         ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.since === undefined ? {} : { since: input.since }) });
     return result(input, () => machineRpcWithServerScope({ machineId: input.machineId, serverId: input.serverId,
         ...(input.expectedAccountId ? { accountId: input.expectedAccountId } : {}), method: RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH,
         payload, ...(input.signal ? { signal: input.signal } : {}) }),
     raw => MachineGuardActivityWatchResultV1Schema.safeParse(raw));
+}
+
+export async function watchMachineGuardActivityViaMachineRpc(input: ActivityWatch): Promise<MachineGuardResult<MachineGuardActivityWatchResultV1>> {
+    if (!supportsViewerDay(input) || input.signal?.aborted) return requestActivityWatch(input);
+    const now = Date.now();
+    const nextDay = startOfNextLocalDayMs(now);
+    const dayEnded = new AbortController();
+    const releaseWake = sessionListRuntimeClock.subscribeWake(dayEnded, () => dayEnded.abort());
+    sessionListRuntimeClock.requestWake(dayEnded, nextDay);
+    const signal = input.signal ? AbortSignal.any([input.signal, dayEnded.signal]) : dayEnded.signal;
+    let answer: MachineGuardResult<MachineGuardActivityWatchResultV1>;
+    try {
+        answer = await requestActivityWatch({ ...input, signal }, startOfLocalDayMs(now));
+    } finally {
+        releaseWake();
+    }
+    if (Date.now() < nextDay || input.signal?.aborted) return answer;
+    // Midnight changes the window without changing the journal revision. Reopen
+    // the same watch without its cursor so the daemon sends the new baseline.
+    const { since: _since, ...fresh } = input;
+    return requestActivityWatch(fresh, startOfLocalDayMs(Date.now()));
 }
 
 /** Undo runs the captured original Action on the machine; its own result (or approval) comes back as is. */

@@ -15,7 +15,6 @@ import {
 import {
   ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES,
   inspectAccountSettingJsonStructuralBounds,
-  inspectAccountSettingValueBounds,
 } from './catalog/accountSettingBounds.js';
 
 export const AccountSettingsMutationInvalidResultSchema = lazyZodSchema(() => z.strictObject({
@@ -241,12 +240,6 @@ export function applyAccountSettingMutationV1(
       }
       value = retained;
     }
-    const boundIssue = inspectAccountSettingValueBounds(
-      value,
-      definition.maximumSerializedValueBytes,
-      definition.structuralBoundsOwner,
-    );
-    if (boundIssue) return invalid(boundIssue.reason);
     const parsedValue = definition.parseMutationValue(value);
     if (!parsedValue.success) {
       return invalid(parsedValue.reason);

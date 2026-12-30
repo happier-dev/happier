@@ -4,8 +4,6 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 
 import { maybeCaptureSentryMonitorCheckIn } from '@/app/monitoring/sentryMonitors';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
-import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { finishPendingHostedAnalyticsEnvironmentErasures } from '@/app/deployments/hostedAnalyticsService';
@@ -58,7 +56,6 @@ export function startRetentionWorker(params: Readonly<{
                     await finishPendingHostedAnalyticsEnvironmentErasures(env);
                     // Vault expiry follows its paid lapse window independently of the Home's retention policy.
                     await eraseExpiredBackupVaults(env);
-                    if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;
                     const result = await runRetentionSweep({ policy, env, scheduled: true, forwardManagedPluginWebhook: params.forwardManagedPluginWebhook });
                     logRetentionSweepCompleted({
                         reason,

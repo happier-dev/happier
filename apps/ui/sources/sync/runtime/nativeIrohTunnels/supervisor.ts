@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/iroh-native';
 import type { DoctorSnapshotHomeTransportDiagnostics } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
-import { createLoopbackTunnelSupervisor } from '@/sync/runtime/nativeLoopbackTunnels/supervisor';
+import { createLoopbackTunnelSupervisor, LoopbackTunnelPostAcquisitionError } from '@/sync/runtime/nativeLoopbackTunnels/supervisor';
 import type {
     LoopbackTunnelAdapter,
     LoopbackTunnelNativeEvent,
@@ -96,6 +96,7 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
      */
     const nativeAdaptersRetainingCustody = new Set<IrohNativeAdapter>();
     const adapter: LoopbackTunnelAdapter<IrohHomeTunnelRequest, IrohNativeHomeTunnelLease> = {
+        retainsListenerWhileDegraded: true,
         async startLoopbackTunnel(request) {
             const nativeAdapter = createBoundNativeAdapter(params.native);
             // Carries homeServerIdentityId, endpointId, relay URLs, direct
@@ -144,10 +145,10 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
 
     const supervisor = createLoopbackTunnelSupervisor<IrohHomeTunnelRequest, IrohHomeTunnelLease, never, IrohNativeHomeTunnelLease>({
         adapter,
-        probe: params.probe ?? ((url, request) => probeIrohHomeTunnelOrigin(
+        probe: params.probe ?? ((url, request, signal) => probeIrohHomeTunnelOrigin(
             url,
             request,
-            request.probeReadinessOnce ? { probeReadinessOnce: true } : undefined,
+            { signal, probeReadinessOnce: request.probeReadinessOnce },
         )),
         probeTimeoutMs: params.probeTimeoutMs,
         buildKey: buildIrohHomeTunnelKey,
@@ -211,6 +212,7 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
     }
 
     supervisor.subscribe((event) => {
+        if (event.type === 'stopping') return;
         const current = diagnosticsByLeaseId.get(event.lease.leaseId)?.diagnostics;
         if (!current) return;
         publishDiagnostics(
@@ -221,7 +223,7 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
 
     return {
         ...supervisor,
-        async ensureTunnel(request) {
+        async ensureTunnel(request, signal) {
             const atMs = Date.now();
             const leaseId = `iroh-home:${buildIrohHomeTunnelKey(request)}`;
             let observation = diagnosticsByLeaseId.get(leaseId);
@@ -244,7 +246,7 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
                 publisher.publish(initial);
             }
             try {
-                const lease = await supervisor.ensureTunnel(request);
+                const lease = await supervisor.ensureTunnel(request, signal);
                 publishDiagnostics(
                     leaseId,
                     projectIrohHomeTransportDiagnosticsReady(observation.diagnostics, {
@@ -254,6 +256,12 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
                 );
                 return lease;
             } catch (error) {
+                if (error instanceof LoopbackTunnelPostAcquisitionError && error.transient
+                    && supervisor.listTunnels().leases.some((lease) => lease.leaseId === leaseId
+                        && (lease.status === 'ready' || lease.status === 'degraded'))) {
+                    // This listener still owns its diagnostic stream, including the next ready event.
+                    throw error;
+                }
                 const currentObservation = diagnosticsByLeaseId.get(leaseId) ?? observation;
                 const failure = projectIrohHomeTransportDiagnosticsFailure(currentObservation.diagnostics, {
                     ...readDiagnosticError(error),

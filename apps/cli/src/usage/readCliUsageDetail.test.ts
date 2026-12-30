@@ -31,7 +31,9 @@ import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot 
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { executeUsageAction } from '@happier-dev/protocol/actions/executor/usageActions';
-import { USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import { composeUsageRecap } from '@happier-dev/protocol/usage/composeUsageRecap';
 import { UsageRecapPrivateComposeInputSchema, UsageRecapComposeResultSchema,
@@ -44,9 +46,12 @@ import { db } from '../../../server/sources/storage/db';
 import { withAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
 import { registerAccountUsageRoutes } from '../../../server/sources/app/api/routes/account/registerAccountUsageRoutes';
+import { settleUsageCount } from '../../../server/sources/app/usage/counted/usageCount';
 import { auth } from '../../../server/sources/app/auth/auth';
 import { registerAccountEncryptionRoutes } from '../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
+import { registerSessionSystemRecordRoutes } from '../../../server/sources/app/api/routes/session/registerSessionSystemRecordRoutes';
+import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '../../../server/sources/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { writeLegacySessionTupleInTx } from '../../../server/sources/app/session/metadata/writeLegacySessionTuple';
 import { inTx } from '../../../server/sources/storage/inTx';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -77,6 +82,45 @@ function twoSessionAccounting(sessionIds: string[]) {
 }
 
 describe('CLI Usage Session evidence demand', () => {
+    it.each(['current', 'missing', 'stale'] as const)('uses %s compact facts for standalone transcript coverage', async fact => {
+        const session = createSessionRecordFixture({ id: 'converted-session', seq: 4, encryptionMode: 'plain', share: null,
+            metadata: JSON.stringify({ path: '/repo', agent: 'codex' }) });
+        const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: session.id,
+            includeWorkEvidence: false, includeSessionEvidence: true, includeTranscriptEvidence: true, includeCoach: false });
+        const turns = SessionTurnsProjectionV1Schema.parse({ v: 1, sessionId: session.id, updatedAt: 180, turns: [{
+            turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: 120, terminalAt: 180, updatedAt: 180,
+        }] });
+        const opened = { id: session.id, seq: fact === 'stale' ? session.seq - 1 : session.seq,
+            metadataVersion: session.metadataVersion, agentStateVersion: session.agentStateVersion,
+            metadata: { machineId: 'machine' }, agentState: null, sessionTurns: turns };
+        const work = usageWorkEvidence.createUsageSessionWorkFactsV1(opened,
+            usageWorkEvidence.projectSessionUsageWorkEvidence(opened, [], { messagesComplete: true }));
+        const compact = { session: {
+            id: session.id, seq: session.seq, active: false, createdAt: 110, updatedAt: 180,
+            metadataVersion: session.metadataVersion, agentStateVersion: session.agentStateVersion, metadataLayoutVersion: 1,
+            encryptionMode: 'plain', dataEncryptionKey: null, viewerRole: 'owner',
+            access: { v: 1, level: 'owner', sources: [], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+        }, records: [{ kind: 'work', content: fact === 'missing' ? null : { t: 'plain', v: work } }] };
+        const reads: UsageSessionEvidenceResponse['requests'][] = [];
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
+            const request = UsageSessionEvidenceRequestSchema.parse(raw);
+            reads.push(request.requests.map(plan => ({ query: plan.query, sessionIds: plan.sessionIds ?? [] })));
+            return batchResponse({ results: [request.readWorkFacts
+                ? { sessionId: session.id, workFacts: compact }
+                : { sessionId: session.id, detail: { status: 200, body: { session } }, turns: { status: 200, body: turns },
+                    messages: { status: 200, body: { messages: [], hasMore: true } } }] }, 200, request);
+        });
+        const result = await readCliUsageDetail({ queries: [query], accounting: [], credentials: { token: 'token', encryption: null },
+            serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'plain',
+            allowPrivateRead: true, nowMs: 200, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+        expect(result.howYouWorkProgress.get(getUsageQueryKey(query))?.sources).toContainEqual({
+            source: 'how_you_work:transcripts', status: fact === 'current' ? 'available' : 'partial',
+        });
+        expect(post.mock.calls.map(([, request]) => UsageSessionEvidenceRequestSchema.parse(request).readWorkFacts === true))
+            .toEqual(fact === 'current' ? [true] : [true, false]);
+        if (fact !== 'current') expect(reads[1]?.map(row => row.sessionIds)).toEqual([[session.id]]);
+    });
+
     it.each(['eof', 'disconnect'] as const)('keeps already read Sessions after an evidence %s', async ending => {
         const ids = ['read-session', 'unread-session'];
         const [id] = ids;
@@ -682,8 +726,66 @@ describe('CLI Usage Session evidence demand', () => {
         beforeAll(async () => {
             database = await createLightSqliteHarness({ tempDirPrefix: 'cli-usage-evidence-', initEncrypt: true, initAuth: true,
                 env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+            expect(await initializeSessionSystemRecordsProtocolV1Activation(db)).toBe(true);
         }, 120_000);
-        afterAll(async () => { await database?.close(); });
+        afterAll(async () => {
+            resetSessionSystemRecordsProtocolV1ActivationForTests();
+            await database?.close();
+        });
+
+        it('runs a standalone Usage action against missing, current and stale saved facts for the same actor', async () => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const session = await db.session.create({ data: { tag: 'plain-converted', accountId: owner.id, encryptionMode: 'plain',
+                metadata: JSON.stringify({ path: '/repo', agent: 'codex' }), active: false, seq: 4,
+                createdAt: new Date(110), updatedAt: new Date(180) } });
+            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+            const origin = 'http://actual-usage-facts-home.test';
+            const queries = [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: session.id,
+                includeAccounting: true, includeComparison: false, includeQuota: false, includeWorkEvidence: false,
+                includeSessionEvidence: true, includeTranscriptEvidence: true, includeCoach: false })];
+            const requests: (boolean | undefined)[] = [];
+            await withAuthenticatedTestApp(app => {
+                registerAccountEncryptionRoutes(app);
+                registerAccountSettingsRoutes(app);
+                registerAccountUsageRoutes(app);
+                registerSessionSystemRecordRoutes(app);
+                app.addHook('preHandler', async request => {
+                    if (request.url === USAGE_SESSION_EVIDENCE_PATH) {
+                        requests.push(UsageSessionEvidenceRequestSchema.parse(request.body).readWorkFacts);
+                    }
+                });
+            }, async app => {
+                const close = installAxiosFastifyAdapter({ app, origin });
+                const read = async () => {
+                    requests.length = 0;
+                    const ports = createAccountServerActionDeps({ token, serverId: 'converted-home', serverHttpBaseUrl: origin,
+                        resolveServerFeaturesSnapshot: () => undefined }).usageActions;
+                    const result = await executeUsageAction(USAGE_QUERY_ACTION_ID_V1, { queries }, ports,
+                        { surface: 'cli', serverId: 'converted-home' });
+                    expect(result.ok, JSON.stringify(result)).toBe(true);
+                    return [...requests];
+                };
+                try {
+                    const missing = await read();
+                    const opened = { id: session.id, seq: session.seq, active: false, metadataVersion: session.metadataVersion,
+                        agentStateVersion: session.agentStateVersion, metadata: { machineId: 'usage-machine' }, agentState: null };
+                    expect(await persistUsageHistoryFacts({ session: opened,
+                        detail: usageWorkEvidence.projectSessionUsageWorkEvidence(opened, [], { messagesComplete: true }), kinds: ['work'],
+                        seal: async payload => ({ t: 'plain', v: payload }),
+                        write: async payload => {
+                            const response = await app.inject({ method: 'PUT', url: `/v2/sessions/${session.id}/system-records`,
+                                headers: { Authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders,
+                                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE }, payload });
+                            expect(response.statusCode, response.body).toBe(200);
+                        },
+                    })).toBe(true);
+                    const current = await read();
+                    await db.session.update({ where: { id: session.id }, data: { seq: { increment: 1 } } });
+                    const stale = await read();
+                    expect({ missing, current, stale }).toEqual({ missing: [true, undefined], current: [true], stale: [true, undefined] });
+                } finally { close(); }
+            }, { authentication: 'real' });
+        });
 
         it('composes Night and Rhythm from Plain Home Accounting and Session evidence on first read and reopen', async () => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -717,7 +819,8 @@ describe('CLI Usage Session evidence demand', () => {
                     if (request.url === USAGE_SESSION_EVIDENCE_PATH) request.headers.accept = 'application/json';
                 });
                 app.addHook('onSend', async (request, reply, payload) => {
-                    if (request.url === USAGE_SESSION_EVIDENCE_PATH && reply.statusCode === 200 && typeof payload === 'string') {
+                    if (request.url === USAGE_SESSION_EVIDENCE_PATH && reply.statusCode === 200 && typeof payload === 'string'
+                        && !UsageSessionEvidenceRequestSchema.parse(request.body).readWorkFacts) {
                         delivered.push(UsageSessionEvidenceResponseSchema.parse(JSON.parse(payload)));
                     }
                     return payload;
@@ -771,6 +874,7 @@ describe('CLI Usage Session evidence demand', () => {
                         cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' } } });
                 const first = await writeUsage('first', 130);
                 expect(first.statusCode, first.body).toBe(200);
+                await settleUsageCount(owner.id);
                 const close = installAxiosFastifyAdapter({ app, origin });
                 try {
                     const ports = createAccountServerActionDeps({ token, serverId: 'recap-home',
@@ -807,6 +911,7 @@ describe('CLI Usage Session evidence demand', () => {
                         .toMatchObject({ kind: 'composed', facts, coverage: { pending: true } });
                     const second = await writeUsage('second', 150);
                     expect(second.statusCode, second.body).toBe(200);
+                    await settleUsageCount(owner.id);
                     expect((await compose(['parallel', 'night', 'rhythm'])).result).toMatchObject({ kind: 'composed', unavailableFields: [], facts: {
                         ...facts, night: { observedBusyMs: 60, recordedActivityCount: 2 },
                         rhythm: { calendarDays: [{ date: '1970-01-01', eventCount: 2 }],
@@ -849,6 +954,7 @@ describe('CLI Usage Session evidence demand', () => {
                                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
                         expect(ingest.statusCode, ingest.body).toBe(200);
                     }
+                    await settleUsageCount(account.id);
                     const deliveredAccounting = await readUsageAccountingSnapshots({
                         reads: resolveUsagePageAccountingReads([activity, work], 200), nowMs: 200,
                         post: async (path, body, accept) => {

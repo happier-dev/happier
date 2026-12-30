@@ -72,7 +72,8 @@ export function useInboxItemResolved(
             const home = resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId);
             if (home && !areServerProfileIdentifiersEquivalent(home, scope.serverId)) return false;
             const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, typeof artifact.body === 'string' ? artifact.body : null);
-            return parsed !== null && parsed.request.status !== 'open';
+            // A step that failed after the yes isn't done: the Inbox tells it in Updates.
+            return parsed !== null && parsed.request.status !== 'open' && parsed.request.status !== 'failed';
         }
         case 'notice': {
             const entry = model.accountNotices.find(entry => entry.artifact.id === focus.id);
@@ -96,6 +97,9 @@ export function useInboxItemResolved(
             return false;
         case 'automation_run':
             // Automation rows are Updates at their canonical Inbox projection.
+            return false;
+        case 'cause':
+            // It leaves the Inbox by itself once nobody is held up; nobody answers it.
             return false;
         case 'managed_machine':
             // Withdrawing a deadline is not a recorded answer to the selected Machine.

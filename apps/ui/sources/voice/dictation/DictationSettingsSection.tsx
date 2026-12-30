@@ -57,18 +57,20 @@ import {
 } from './voiceDictationReadiness';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
+import type { VoiceSettingsRetryFact } from '@/voice/settings/voiceSettingsRecovery';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
 import { presentVoicePipeline, resolveVoiceReadinessTone, resolveVoiceReadinessWord } from '@/voice/settings/pipeline/presentVoicePipeline';
 import { buildVoiceDictationPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { asIconName } from '@/components/ui/icons/asIconName';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
-import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { getSherpaSttPackOptions, readNativeSherpaSttPackRefusal } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
-import { useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
+import { formatHappierVoiceDuration, useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
@@ -78,8 +80,10 @@ const selectPlanIncludesVoice = (entry: AccountPlanEntry) => (entry.data?.limits
 type DictationReadinessCheck = Readonly<{
   providerId: string;
   nativeModelPackId: string | null;
+  nativeRecognitionLanguage: string | null;
   status: 'checking' | 'checked';
   nativeLocalNeuralModel: VoiceReadinessFact | null;
+  nativeModelInstalled?: boolean | null;
   rawCredentialAuthorization: 'ready' | 'approval_required' | 'unknown' | null;
   rawAuthorizationKey: string;
 }>;
@@ -151,11 +155,32 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
       })),
     },
   });
+  const observesInlineModel = dictation.sttBinding === 'explicit' && nativeModelSelection.packId !== null;
+  const onNativeModelInstalledChange = useEventCallback((packId: string, installed: boolean | null) => {
+    if (!observesInlineModel || packId !== nativeModelSelection.packId) return;
+    setReadinessCheck({
+      providerId: nativeModelSelection.providerId,
+      nativeModelPackId: packId,
+      nativeRecognitionLanguage: nativeModelSelection.language,
+      status: 'checked',
+      nativeLocalNeuralModel: null,
+      nativeModelInstalled: installed,
+      rawCredentialAuthorization: null,
+      rawAuthorizationKey,
+    });
+  });
   const isCurrentReadinessCheck = readinessCheck !== null
     && readinessCheck.providerId === nativeModelSelection.providerId
     && readinessCheck.nativeModelPackId === nativeModelSelection.packId
-    && readinessCheck.rawAuthorizationKey === rawAuthorizationKey;
+    && (readinessCheck.nativeModelInstalled !== undefined
+      || (readinessCheck.nativeRecognitionLanguage === nativeModelSelection.language
+        && readinessCheck.rawAuthorizationKey === rawAuthorizationKey));
   const isCheckingReadiness = readinessCheck?.status === 'checking';
+  const inlineModelReadiness: VoiceReadinessFact | undefined =
+    readinessCheck?.nativeModelInstalled === undefined || !nativeModelSelection.packId ? undefined
+      : readNativeSherpaSttPackRefusal(nativeModelSelection.packId, nativeModelSelection.language) ? 'incompatible'
+      : readinessCheck.nativeModelInstalled === null ? 'unknown'
+      : readinessCheck.nativeModelInstalled ? 'ready' : 'missing';
   const checkedReadiness = isCurrentReadinessCheck && readinessCheck?.status === 'checked'
     ? resolveVoiceDictationReadiness({
         connectedPurposes,
@@ -165,7 +190,7 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
         executionMachineId: props.executionMachineId,
         executionMachineSelectionKind: props.executionMachineSelectionKind,
         localAvailability: props.localAvailability,
-        nativeLocalNeuralModel: readinessCheck.nativeLocalNeuralModel ?? undefined,
+        nativeLocalNeuralModel: inlineModelReadiness ?? readinessCheck.nativeLocalNeuralModel ?? undefined,
         resolveSavedSecret: savedSecretCatalog.resolveReference,
         ...(selectedRawSpeechContribution && readinessCheck.rawCredentialAuthorization
           ? {
@@ -200,16 +225,17 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     : { providerId: selectedStt.provider, title: providerSpec?.title ?? selectedStt.provider,
         localNeuralExecution: selectedStt.localNeural?.execution ?? null };
   const setDictation = (next: typeof dictation): void => {
-    setReadinessCheck((current) => current?.status === 'checking' ? current : null);
+    setReadinessCheck((current) => current?.status === 'checking' || current?.nativeModelInstalled !== undefined ? current : null);
     props.setVoice({ ...props.voice, dictation: next });
   };
   const checkSetup = React.useCallback(() => {
     if (nativeModelCheckInFlight.current || isCheckingReadiness) return;
-    const { providerId, packId } = nativeModelSelection;
+    const { providerId, packId, language } = nativeModelSelection;
     if (!packId && !selectedRawSpeechContribution) {
       setReadinessCheck({
         providerId,
         nativeModelPackId: null,
+        nativeRecognitionLanguage: language,
         status: 'checked',
         nativeLocalNeuralModel: null,
         rawCredentialAuthorization: selectedRawSpeechTargets === null ? 'unknown' : null,
@@ -224,17 +250,19 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     setReadinessCheck({
       providerId,
       nativeModelPackId: packId,
+      nativeRecognitionLanguage: language,
       status: 'checking',
       nativeLocalNeuralModel: null,
       rawCredentialAuthorization: null,
       rawAuthorizationKey,
     });
-    void inspectVoiceDictationSettingsReadiness({ packId, rawTarget: selectedRawSpeechTarget }).then(({ nativeLocalNeuralModel, rawCredentialAuthorization }) => {
+    void inspectVoiceDictationSettingsReadiness({ packId, language, rawTarget: selectedRawSpeechTarget }).then(({ nativeLocalNeuralModel, rawCredentialAuthorization }) => {
       nativeModelCheckInFlight.current = false;
       setReadinessCheck((current) => (
         current?.status === 'checking'
         && current.providerId === providerId
         && current.nativeModelPackId === packId
+        && current.nativeRecognitionLanguage === language
           ? {
               ...current,
               status: 'checked',
@@ -326,8 +354,13 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     engineOptions: engineChoices, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt, pipelineStt,
     dictation, setDictation, setReadinessCheck, localAdapter, openMenu, setOpenMenu,
     isCheckingReadiness, checkSetup, checkedReadiness, recoveryActionHandler, handleRecoveryAction,
-    readinessCheckKey: JSON.stringify([nativeModelSelection.providerId, nativeModelSelection.packId, rawAuthorizationKey]),
-    isCurrentReadinessCheck,
+    retryReadinessCheck: (fact: VoiceSettingsRetryFact) => {
+      if (!nativeModelSelection.packId || fact.code !== 'model_unknown') return false;
+      checkSetup();
+      return true;
+    },
+    readinessCheckKey: JSON.stringify([nativeModelSelection.providerId, nativeModelSelection.packId, nativeModelSelection.language, rawAuthorizationKey]),
+    isCurrentReadinessCheck, observesInlineModel, onNativeModelInstalledChange,
     readiness,
   };
 }
@@ -339,8 +372,8 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   const {
     engineOptions, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt, pipelineStt,
     dictation, setDictation, openMenu, setOpenMenu,
-    isCheckingReadiness, checkSetup, recoveryActionHandler, handleRecoveryAction, readiness,
-    readinessCheckKey, isCurrentReadinessCheck,
+    isCheckingReadiness, checkSetup, recoveryActionHandler, handleRecoveryAction, readiness, retryReadinessCheck,
+    readinessCheckKey, isCurrentReadinessCheck, observesInlineModel, onNativeModelInstalledChange,
   } = useVoiceDictationReadinessModel(props);
   // Always-on card readiness (lab D): the model's passive check runs when this page opens and whenever
   // the engine, model pack or credential it checks changes. The hub reads the same model and never
@@ -348,32 +381,32 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   const checkSetupRef = React.useRef(checkSetup);
   checkSetupRef.current = checkSetup;
   React.useEffect(() => {
-    if (!isCurrentReadinessCheck && !isCheckingReadiness) checkSetupRef.current();
-  }, [readinessCheckKey, isCurrentReadinessCheck, isCheckingReadiness]);
+    if (!observesInlineModel && !isCurrentReadinessCheck && !isCheckingReadiness) checkSetupRef.current();
+  }, [readinessCheckKey, isCurrentReadinessCheck, isCheckingReadiness, observesInlineModel]);
   const executionMachine = useVoiceExecutionMachinePresentation();
   const dictationPipeline = React.useMemo(() => buildVoiceDictationPipeline({
     sttProviderId: pipelineStt.providerId,
     sttTitle: pipelineStt.title,
     localNeuralExecution: pipelineStt.localNeuralExecution,
     readiness,
-    machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
-  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
+    machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel, reachableMachineId: executionMachine.machineId },
+  }), [executionMachine.machineId, executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
   // Read minutes while this page is presented. A confirmed zero can offer more minutes on the chosen row.
   const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
   const hostedPresented = useLayoutPresentationActive() && hostedOffered;
   const minutes = useHappierVoiceMinutes(hostedPresented);
-  const usesPlanName = minutes !== null && minutes.sessionLimitMinutes === undefined
-    && (minutes.leftMinutes === 0 || minutes.monthlyLeftMinutes > 0);
+  const usesPlanName = minutes !== null && minutes.sessionLimitSeconds === undefined
+    && (minutes.remainingSeconds === 0 || (minutes.month?.remainingSeconds ?? 0) > 0);
   const planName = useHappierVoicePlanName(hostedPresented && usesPlanName);
   const planIncludesVoice = useAccountPlanValue(selectPlanIncludesVoice);
-  const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitMinutes !== undefined || minutes.leftMinutes > 0;
+  const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitSeconds !== undefined || minutes.remainingSeconds > 0;
   let hostedSubtitle = t('settingsVoice.pages.minutes.managed');
-  if (minutes?.sessionLimitMinutes !== undefined) {
-    hostedSubtitle = t('settingsVoice.pages.minutes.perConversation', { minutes: minutes.sessionLimitMinutes });
-  } else if (minutes && minutes.leftMinutes > 0) {
-    hostedSubtitle = planName && planIncludesVoice && minutes.monthlyLeftMinutes > 0
+  if (minutes?.sessionLimitSeconds !== undefined) {
+    hostedSubtitle = t('settingsVoice.pages.minutes.perConversation', { duration: formatHappierVoiceDuration(minutes.sessionLimitSeconds) });
+  } else if (minutes && minutes.remainingSeconds > 0) {
+    hostedSubtitle = planName && planIncludesVoice && (minutes.month?.remainingSeconds ?? 0) > 0
       ? t('settingsVoice.pages.minutes.includedWith', { plan: planName })
-      : t('settingsVoice.pages.minutes.minLeft', { minutes: minutes.leftMinutes });
+      : t('settingsVoice.pages.minutes.minLeft', { duration: formatHappierVoiceDuration(minutes.remainingSeconds) });
   } else if (minutes && planName !== null) {
     hostedSubtitle = t('settingsVoice.pages.minutes.noMinutesManaged', { plan: planName });
   }
@@ -390,6 +423,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       <View style={{ gap: theme.space.s16, minWidth: 0 }}>
       <Settings
         hideLanguage
+        onInstalledChange={observesInlineModel ? onNativeModelInstalledChange : undefined}
         cfgStt={selectedStt}
         setStt={(stt) => setDictation({ ...dictation, stt })}
         voice={props.voice}
@@ -446,6 +480,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
               title={t('settingsVoice.intents.dictation.title')}
               purpose={t('settingsVoice.pages.dictation.pipelinePurpose')}
               pipeline={dictationPipeline}
+              retryCheck={retryReadinessCheck}
               // The model's handler also returns focus to the engine list.
               onRecoveryAction={recoveryActionHandler ? () => handleRecoveryAction() : undefined}
             />
@@ -492,7 +527,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       </SettingAnchor>
       </SettingAnchor>
 
-      <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
+      {pipelineStt.providerId !== 'hosted' ? <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
         <SettingAnchor setting={VOICE_DICTATION_SETTINGS.settings.language}>
           <DropdownMenu
             open={openMenu === 'language'}
@@ -552,7 +587,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
             }}
           />
         </SettingAnchor>
-      </ItemGroup>
+      </ItemGroup> : null}
 
       <ItemGroup title={t('settingsVoice.pages.dictation.relatedTitle')}>
         <Item

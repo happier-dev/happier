@@ -3,10 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Dirent, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { posix, win32 } from 'node:path';
 
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ManagedWorkspaceAddressV2Schema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import type { DirectoryTopologyWatchTarget, StartDirectoryTopologyWatcherOptions } from '@/integrations/watcher/startDirectoryTopologyWatcher';
 import type { StartFileWatcherOptions } from '@/integrations/watcher/startFileWatcher';
@@ -15,11 +17,16 @@ import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionS
 import type { GuardedFileReplaceInput, GuardedFileReplaceResult, GuardedFileAbsenceResult } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 
+/** Target-backed sources may address paths in a different vocabulary from the local disk. */
+export function workspacePathApi(rootPath: string): typeof posix {
+  return isWindowsAbsoluteWorkspacePathV1(rootPath) ? win32 : posix;
+}
+
 /** Facts a consumer reads from an entry; node `Stats` satisfies it for the local disk. */
 export type WorkspaceEntryStats = Pick<Stats, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'size' | 'mtimeMs' | 'ctimeMs' | 'mtime' | 'dev' | 'ino' | 'mode'>;
 export type WorkspaceDirent = Pick<Dirent, 'name' | 'isFile' | 'isDirectory' | 'isSymbolicLink'> & Readonly<{
   /** null means stat was unavailable; undefined means this source did not supply it. */
-  stats?: Pick<WorkspaceEntryStats, 'size' | 'mtime'> | null;
+  stats?: Pick<WorkspaceEntryStats, 'size' | 'mtime'> & Partial<Pick<WorkspaceEntryStats, 'mode'>> | null;
 }>;
 /** Positional reads over one opened file; node `FileHandle` satisfies it. */
 export type WorkspaceReadHandle = Pick<FileHandle, 'read' | 'close'> & Readonly<{ stat(): Promise<WorkspaceEntryStats> }>;
@@ -112,7 +119,7 @@ export interface WorkspaceSource {
   }>;
   stat(path: string): Promise<WorkspaceEntryStats>;
   lstat(path: string): Promise<WorkspaceEntryStats>;
-  readdir(path: string): Promise<WorkspaceDirent[]>;
+  readdir(path: string, options?: Readonly<{ fileStatConcurrency?: number }>): Promise<WorkspaceDirent[]>;
   realpath(path: string): Promise<string>;
   readlink(path: string): Promise<string>;
   readFile(path: string): Promise<Buffer>;
@@ -120,7 +127,7 @@ export interface WorkspaceSource {
   open(path: string, options?: Readonly<{ noFollow?: boolean }>): Promise<WorkspaceReadHandle>;
   /** SHA-256 of a regular file, computed in place without following the final symlink. */
   hashFile?(path: string): Promise<string>;
-  writeFile(path: string, bytes: Uint8Array): Promise<void>;
+  writeFile(path: string, bytes: Uint8Array, options?: Readonly<{ mode?: number }>): Promise<void>;
   mkdir(path: string, options?: Readonly<{ recursive?: boolean; mode?: number }>): Promise<void>;
   /** Empty directory only: concurrent contents are preserved. */
   rmdir(path: string): Promise<void>;

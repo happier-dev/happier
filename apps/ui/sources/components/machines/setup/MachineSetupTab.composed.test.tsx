@@ -19,6 +19,8 @@ import {
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineSetupAppChildV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachinePresetItemV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { openManagedMachinePresetRecipientProjectionV1, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -847,7 +849,8 @@ describe('Machine setup preparation', () => {
     const prepared = await prepareMachineSetupPresetApplyInput(params);
     expect(plans).toEqual([{ homeId: 'srv_build', machineId: 'devbox' },
       { homeId: 'srv_build', machineId: 'devbox', selectedMachineId: 'workflow-host', targets: [
-        { homeId: 'srv_build', machineId: 'devbox', sources, mode: 'effects', appChildren },
+        { homeId: 'srv_build', machineId: 'devbox', sources, mode: 'effects', appChildren,
+          preset: { id: selected.id, revision: selected.revision } },
       ] }]);
     expect(prepared).toEqual({ sourcePresentations: [{ homeId: 'srv_build', machineId: 'devbox', scripts: [],
       sources: sources.map(source => source.kind === 'accountPresetOpaque' ? { kind: 'unavailable', source } : { kind: 'opened', source }) }], ok: true, review: { machineId: 'workflow-host', machines: [{ machineId: 'workflow-host', online: true }] },
@@ -886,7 +889,8 @@ describe('Machine setup preparation', () => {
     const sources = [{ kind: 'accountPresetOpaque', presetId: selected.id, presetRevision: selected.revision,
       contentEncryptionMode: 'plain' }, ...current.sources];
     expect(plans).toEqual([{ homeId: 'srv_build', machineId: 'devbox' },
-      { homeId: 'srv_build', machineId: 'devbox', mode: 'effects', sources }]);
+      { homeId: 'srv_build', machineId: 'devbox', mode: 'effects', sources,
+        preset: { id: selected.id, revision: selected.revision } }]);
     // The Plan's own review facts reach the presenter unchanged; no review is invented.
     expect(prepared).toEqual({ sourcePresentations: [{ homeId: 'srv_build', machineId: 'devbox', scripts: [],
       sources: sources.map(source => source.kind === 'accountPresetOpaque' ? { kind: 'unavailable', source } : { kind: 'opened', source }) }], ok: true, facts: [{ homeId: 'srv_build', machineId: 'devbox', support: [], review }],
@@ -920,6 +924,41 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
 }
 
 describe('Machine → Setup tab (P-M1)', () => {
+  it('discards a cancelled proposal and prepares the next one independently', async () => {
+    const home = await harness.addHome({ name: 'Build', serverUrl: 'https://cancel-setup.example',
+      serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 7, exclusions: [], support: [], recipePlans: [],
+      sources: [{ kind: 'direct', setup: { scripts: [{ body: 'echo setup', affects: 'none' }] } }] });
+    const first = Promise.withResolvers<void>();
+    let effectReads = 0;
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      if (MachineSetupPlanInputV1Schema.parse(envelope.input).mode === 'effects' && ++effectReads === 1) {
+        await first.promise;
+      }
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true, result: plan } } };
+    } });
+    const [{ renderHook }, { useMachineSetup }] = await Promise.all([
+      import('@/dev/testkit/hooks/renderHook'), import('./useMachineSetup'),
+    ]);
+    const hook = await renderHook(() => useMachineSetup({ serverId, machineId: 'devbox', active: true, online: true, canCheck: true }));
+    onTestFinished(async () => { first.resolve(); await hook.unmount(); });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().plan?.desiredRevision).toBe(7));
+    let cancelled!: Promise<void>;
+    await act(async () => { cancelled = hook.getCurrent().prepare({ kind: 'reapply' }); });
+    await waitForHomeGovernance(() => expect(effectReads).toBe(1));
+    expect(hook.getCurrent().review?.prepared).toBeNull();
+    await act(async () => { hook.getCurrent().cancelReview(); });
+    await act(async () => { first.resolve(); await cancelled; });
+    expect(hook.getCurrent().review).toBeNull();
+    expect(hook.getCurrent().plan?.desiredRevision).toBe(7);
+    await act(async () => { await hook.getCurrent().prepare({ kind: 'reapply' }); });
+    expect(hook.getCurrent().review?.prepared).toMatchObject({ ok: true });
+  });
+
   it.each(['running', 'succeeded', 'absent', 'different request', 'refused'] as const)(
     'reconciles an unacknowledged Apply against the exact admitted operation (%s)', async retained => {
       const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -1021,11 +1060,19 @@ describe('Machine → Setup tab (P-M1)', () => {
     },
   );
 
-  it.each(['succeeded', 'failed'] as const)('follows native child rows from the combined Apply receipt while the root retains settlement (%s)', async outcome => {
+  it.each([
+    { outcome: 'succeeded', nativeOutcome: 'succeeded' },
+    { outcome: 'failed', nativeOutcome: 'succeeded' },
+    { outcome: 'failed', nativeOutcome: 'failed' },
+  ] as const)('follows native child rows while the root settles ($outcome after $nativeOutcome)', async ({ outcome, nativeOutcome }) => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://combined-setup.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
     await publishManagedDevbox(serverId);
+    const focused = await harness.addHome({ name: 'Focused', serverUrl: 'https://focused-setup.example',
+      accountId: 'other-owner', currentAccount: true });
+    harness.answer(focused, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'other-owner' }) } });
+    harness.answer(focused, '/v1/actions/machines.setup.plan', { status: 404, body: {} });
     const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
     harness.answer(home, '/v1/machines/devbox', { body: { machine: {
       ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
@@ -1078,7 +1125,7 @@ describe('Machine → Setup tab (P-M1)', () => {
             snapshot.emit({ type: 'machine.setup.progress', stepId: 'script:0', data: { planIndex: 0, status: 'started' } });
             snapshot.update({ domainRef: { kind: 'machineSetup', serverId: 'srv_build', machineId: 'devbox', terminalId: 'native-output' } });
             await new Promise<void>(resolve => { finishNative = resolve; });
-            if (outcome === 'failed') {
+            if (nativeOutcome === 'failed') {
               snapshot.emit({ type: 'machine.setup.result', stepId: 'script:0', data: { status: 'failed', stepId: 'script:0', reason: 'Native step failed' } });
               return { ok: false, errorCode: 'native_step_failed', error: 'Native step failed' };
             }
@@ -1172,9 +1219,17 @@ describe('Machine → Setup tab (P-M1)', () => {
       expect(screen.getTextContent()).toContain(t('inbox.actionOperations.observation.unavailable'));
       expect(screen.findByTestId('machine-setup-progress')).toBeNull();
     }
-    await act(async () => { finishNative!(); });
-    await waitForHomeGovernance(() => expect(hook.getCurrent().progressOperation?.snapshot.state).toBe(outcome));
-    if (outcome === 'failed') {
+    const childClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000);
+    try {
+      await act(async () => { finishNative!(); await nativeEffect; });
+    } finally {
+      childClock.mockRestore();
+    }
+    await waitForHomeGovernance(() => expect(hook.getCurrent().progressOperation?.snapshot.state).toBe(nativeOutcome));
+    const successTitle = t('machinePresets.setup.tab.presetIsOn', { preset: 'Build box', revision: 2, machine: 'devbox' });
+    const hasSuccessTitle = () => screen.tree.findAll(node => node.props?.title === successTitle).length > 0;
+    expect(hasSuccessTitle()).toBe(false);
+    if (nativeOutcome === 'failed') {
       await waitForHomeGovernance(() => expect(runLine(t('machinePresets.setup.tab.stoppedAtStepOf', { current: 1, total: 2, machine: 'devbox' })))
         .toBe(true));
       // The failed step opens its output; why it stopped is said once, at the head.
@@ -1198,6 +1253,9 @@ describe('Machine → Setup tab (P-M1)', () => {
     refusePlans = outcome === 'succeeded';
     await act(async () => { finishRoot(); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().operation?.snapshot.state).toBe(outcome));
+    const rootSettledAt = hook.getCurrent().operation!.snapshot.settledAt!;
+    expect(rootSettledAt).not.toBe(hook.getCurrent().progressOperation!.snapshot.settledAt);
+    expect(hasSuccessTitle()).toBe(outcome === 'succeeded');
     expect(hook.getCurrent().checkedAfterOperationId).toBeNull();
     holdPlan = null;
     await act(async () => { releasePlan(); await checking; });
@@ -1206,27 +1264,33 @@ describe('Machine → Setup tab (P-M1)', () => {
     if (outcome === 'succeeded') {
       await waitForHomeGovernance(() => expect(hook.getCurrent().failure?.during).toBe('check'));
       expect(hook.getCurrent().checkedAfterOperationId).toBeNull();
+      const planRequests = () => harness.requests.filter(request => request.path === '/v1/actions/machines.setup.plan');
+      const plansBeforeRetry = planRequests().length;
+      await screen.pressByTestIdAsync('machine-setup-check-again');
+      await waitForHomeGovernance(() => expect(planRequests()).toHaveLength(plansBeforeRetry + 1));
+      await waitForHomeGovernance(() => expect(screen.tree.findAll(node =>
+        node.props?.testID === 'machine-setup-error' && node.props.diagnosticCode === 'target_unavailable').length).toBeGreaterThan(0));
       const [{ formatHappierAsOfTime }, { getPreferredLanguage }] = await Promise.all([
         import('@happier-dev/plugin-ui/presentation'), import('@/text'),
       ]);
       expect(runLine(t('machinePresets.setup.tab.finishedAt', {
-        time: formatHappierAsOfTime(hook.getCurrent().progressOperation!.snapshot.settledAt!, Date.now(), getPreferredLanguage()),
+        time: formatHappierAsOfTime(rootSettledAt, Date.now(), getPreferredLanguage()),
       }))).toBe(true);
       refusePlans = false;
       await act(async () => { await hook.getCurrent().check(); });
-      await screen.pressByTestIdAsync('machine-setup-check-again');
+      await screen.pressByTestIdAsync('machine-setup-error-action');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-error')).toBeNull());
     }
     await waitForHomeGovernance(() => expect(hook.getCurrent().checkedAfterOperationId).toBe(rootId));
     if (outcome === 'succeeded') {
       const [{ formatHappierAsOfTime }, { getPreferredLanguage }] = await Promise.all([
         import('@happier-dev/plugin-ui/presentation'), import('@/text'),
       ]);
-      const settledAt = hook.getCurrent().progressOperation!.snapshot.settledAt!;
       await waitForHomeGovernance(() => expect(runLine(t('machinePresets.setup.tab.finishedAndChecked', {
-        time: formatHappierAsOfTime(settledAt, Date.now(), getPreferredLanguage()),
+        time: formatHappierAsOfTime(rootSettledAt, Date.now(), getPreferredLanguage()),
       }))).toBe(true));
     }
-    if (outcome === 'failed') {
+    if (nativeOutcome === 'failed') {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-stopped.action')).not.toBeNull());
       // The Machine refuses the next review: the page says so instead of only showing the run that ended.
       refusePlans = true;
@@ -1296,7 +1360,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.apply')).toBe(false);
     expect(hook.getCurrent().approvalId).toBeNull();
   });
-  it('uses a bundled Store preset through the existing enrolled-machine picker and review without applying during selection', async () => {
+  it('uses a bundled Store preset through the existing enrolled-machine picker and review and drops a stale removal when replanning fails', async () => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
@@ -1304,9 +1368,31 @@ describe('Machine → Setup tab (P-M1)', () => {
     harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
     harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
     const setup = { scripts: [{ body: 'echo bundled' }] };
-    const plans: unknown[] = [];
+    const plans: MachineSetupPlanInputV1[] = [];
+    const presetRef = { pluginId: 'example.setup', localId: 'secure', revision: '2' };
+    const item = { kind: 'softwareRecipe' as const, selection: {
+      ref: { pluginId: 'example.setup', recipeId: 'owned', revision: '1' }, inputs: {},
+    } };
+    const { machineSetupItemKeyV1, machineSetupSourceOriginKeyV1 } = await import('@happier-dev/protocol/machines/setup/machineSetupSourcesV1');
+    const { PluginProjectedMachineRecipeEntryV1Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const itemKey = machineSetupItemKeyV1(item);
+    const previous = { kind: 'bundledPreset' as const, ref: { ...presetRef, revision: '1' }, setup: { items: [item] } };
+    const recipe = PluginProjectedMachineRecipeEntryV1Schema.parse({
+      id: 'example.setup/owned', pluginId: 'example.setup', pluginVersion: '1',
+      definition: { id: 'owned', revision: '1', title: 'Owned package', software: true,
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        steps: [{ id: 'install', kind: 'command', executable: 'install-owned', args: [],
+          check: { executable: 'test', args: ['-e', 'owned'], unsatisfiedExitCodes: [1] } }],
+        removeSteps: [{ id: 'remove', kind: 'command', executable: 'remove-owned', args: [],
+          check: { executable: 'test', args: ['!', '-e', 'owned'], unsatisfiedExitCodes: [1] } }],
+      },
+    });
+    let refuseReplan = false;
     const current = await getMachineSetupDesiredV1({
-      read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
+      read: async () => ({ status: 'ready', metadataVersion: 1, metadata: { setup: {
+        version: 1, revision: 1, sources: [previous, { kind: 'direct', setup: {} }], exclusions: [],
+        sourceFacts: { [machineSetupSourceOriginKeyV1(previous)]: { firstPresence: { [itemKey]: 'absent' } } },
+      } } }),
       compareAndSwap: async () => { throw new Error('Planning cannot publish setup'); },
     });
     // The HTTP response comes from the receiving planner, including exact removal-review operands.
@@ -1314,8 +1400,14 @@ describe('Machine → Setup tab (P-M1)', () => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
       const request = MachineSetupPlanInputV1Schema.parse(envelope.input);
       plans.push(request);
-      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
-        result: await prepareMachineSetupPlanV1({ input: request, current }) } } };
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: refuseReplan
+        ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+        : { ok: true, result: await prepareMachineSetupPlanV1({ input: request, current,
+          readRecipes: async () => [recipe], runNative: async command => {
+            if (command.executable !== 'test') throw new Error('Review must not run a native effect');
+            return { code: command.args.includes('!') ? 1 : 0, stdout: '', stderr: '' };
+          },
+        }) } } };
     } });
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
@@ -1350,12 +1442,69 @@ describe('Machine → Setup tab (P-M1)', () => {
       reviewFound: screen.findByTestId('store.software.review.target.devbox') !== null,
     }).toMatchObject({ error: null, plans: expect.arrayContaining([expect.objectContaining({ mode: 'effects' })]), reviewFound: true }));
     expect(plans.at(-1)).toMatchObject({ machineId: 'devbox', mode: 'effects', sources: [
-      { kind: 'bundledPreset', ref: { pluginId: 'example.setup', localId: 'secure', revision: '2' }, setup }, { kind: 'direct' },
+      { kind: 'bundledPreset', ref: presetRef, setup }, { kind: 'direct' },
     ] });
+    const removalSwitch = () => screen.findByTestId(`store.software.review.remove.devbox.${itemKey}.switch`);
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(false));
+    await act(async () => { removalSwitch()!.props.onValueChange(true); });
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(true));
+    expect(screen.findByTestId('store.software.review.install')).not.toBeNull();
+
+    refuseReplan = true;
+    await act(async () => { removalSwitch()!.props.onValueChange(false); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review.error')).not.toBeNull());
+    expect(screen.findByTestId('store.software.review.install')).toBeNull();
+
+    refuseReplan = false;
+    await screen.pressByTestIdAsync('store.software.review.retry');
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(false));
+    expect(plans.at(-1)).toMatchObject({ mode: 'effects', removeItemKeys: [] });
+    expect(screen.findByTestId('store.software.review.install')).not.toBeNull();
     expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.apply')).toBe(false);
     await screen.pressByTestIdAsync('store.software.review.cancel');
     await screen.unmount();
   });
+  it('reopens a stopped standalone removal and still offers Remove on its recipe', async () => {
+    const home = await harness.addHome({ name: 'Build', serverUrl: 'https://stopped-removal.example',
+      serverIdentityId: 'srv_stopped_removal', accountId: 'owner', currentAccount: true });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    const { DOCKER_ENGINE_RECIPE_REF_V1: ref } = await import('@happier-dev/protocol/machines/setup/machineRecipeReferenceV1');
+    const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 1, exclusions: [],
+      sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } }],
+      support: [{ sourceIndex: 0, itemIndex: 0, status: 'unsupported', reason: 'private_scope_unenforceable' }],
+    });
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true, result: plan } } };
+    } });
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const stopped = ActionOperationSnapshotV1Schema.parse({
+      version: 1, revision: 3, operationId: 'stopped-removal', actionId: MACHINE_SETUP_REMOVE_ACTION_ID_V1,
+      title: 'Remove recipe', cancellation: 'unsupported', scope: { accountId: 'owner', machineId: 'devbox' },
+      createdAt: 1, startedAt: 2, settledAt: 3, state: 'failed',
+      error: { errorCode: 'native_step_failed', error: 'Native step failed' },
+      domainRef: { kind: 'machineSetup', serverId, machineId: 'devbox', steps: [
+        { planIndex: 0, stepId: 'remove-recipe', label: { key: 'remove', fallback: 'Remove recipe' }, state: 'failed' },
+      ] },
+    });
+    nativeRpc.operations = async request => request.method === ACTION_OPERATION_RPC_METHODS_V2.list
+      ? { items: [projectActionOperationListSnapshotV1(stopped)], nextCursor: null }
+      : { kind: 'found', operation: stopped };
+    actionOperationStore.mergeSnapshots({ serverId, snapshots: [stopped] });
+    onTestFinished(() => actionOperationStore.reset());
+    const { MachineSetupTab } = await import('./MachineSetupTab');
+    const screen = await renderScreen(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online
+      params={{ id: 'setup' }} setParams={vi.fn()} />);
+    onTestFinished(() => screen.unmount());
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('machine-setup-stopped')).not.toBeNull();
+      expect(screen.findByTestId('machine-setup-recipe-remove:0.0')).not.toBeNull();
+    });
+    expect(screen.findByTestId('machine-setup-stopped.action')).toBeNull();
+  });
+
   it.each(['unverifiable', 'unavailable', 'unsupported'] as const)('names %s recipes and offers the owner’s recovery action', async (status) => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
@@ -1960,6 +2109,62 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.unmount();
   });
 
+  it.each([
+    ['a person who only uses it', 'use', true],
+    ['a person who only uses it, while it is offline', 'use', false],
+    ['its owner while it is offline', undefined, false],
+  ] as const)('lists the attached presets without controls for %s', async (_who, role, online) => {
+    const home = await harness.addHome({
+      name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,
+    });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    const saved = preset('build', 'Build tools');
+    const items = [{ kind: 'setupRecipe' as const, selection: { ref: { pluginId: bundledSetupPluginId, recipeId: 'journal', revision: '1' }, inputs: {} } }];
+    const machine = await publishManagedDevbox(serverId, role, undefined, { version: 1, revision: 1, exclusions: [], sources: [
+      { kind: 'bundledPreset', ref: { pluginId: bundledSetupPluginId, localId: 'private-box', revision: '1' }, setup: { items } },
+      { kind: 'accountPreset', presetId: saved.id, presetRevision: 2, contentEncryptionMode: 'plain', setup: { items } },
+      { kind: 'accountPreset', presetId: 'not-mine', presetRevision: 5, contentEncryptionMode: 'plain', setup: {} },
+      { kind: 'direct', setup: { items } },
+    ] });
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner', machine }) } });
+    harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [presetWire(saved)] } });
+    const [{ MachineSetupTab }, { MachineSetupSummarySection }, { Item }, { t }, { AppShellPluginUiProjectionValueProvider },
+      { EMPTY_PLUGIN_UI_PROJECTION }] = await Promise.all([
+      import('./MachineSetupTab'), import('./MachineSetupSummarySection'), import('@/components/ui/lists/Item'), import('@/text'),
+      import('@/components/appShell/plugins/AppShellPluginUiProjection'), import('@/sync/domains/plugins/ui/projection')]);
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, machineSetupPresetsById: {
+      [`${bundledSetupPluginId}/private-box`]: { id: `${bundledSetupPluginId}/private-box`, pluginId: bundledSetupPluginId, pluginVersion: '1',
+        occurrenceId: 'example', definition: { id: 'private-box', revision: '1', title: 'Private box', description: 'Private', setup: { items } } },
+    } };
+    const withPlugins = (page: React.ReactElement) => <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection,
+      pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, machineId: null, serverId,
+      platform: 'web', accountLifetime: null, clientExecutableActivation: { status: 'ready' },
+      reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}>{page}</AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(withPlugins(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online={online}
+      params={{ id: 'setup' }} setParams={vi.fn()} />));
+    onTestFinished(() => screen.unmount());
+    const rowsUnder = (rendered: typeof screen, prefix: string) => rendered.findAllByType(Item)
+      .filter(row => row.props.testID?.startsWith(prefix)).map(row => [row.props.title, row.props.subtitle ?? null]);
+    const expected = [['Private box', t('machinePresets.setup.itemCount', { count: 1 })],
+      ['Build tools', t('machinePresets.setup.itemCount', { count: 1 })],
+      [t('machinePresets.setup.tab.presetUnreadable'), null]];
+    await waitForHomeGovernance(() => expect(rowsUnder(screen, 'machine-setup-source:')).toEqual(expected));
+    for (const row of screen.findAllByType(Item).filter(row => row.props.testID?.startsWith('machine-setup-source:'))) {
+      expect(row.props.rightElement).toBeUndefined();
+      expect(row.props.onPress).toBeUndefined();
+    }
+    for (const absent of ['machine-setup-attach-preset', 'machine-setup-error', 'machine-setup-preset-none', 'machine-setup-recipes-none']) {
+      expect(screen.findByTestId(absent), absent).toBeNull();
+    }
+    // Agents & tools leads to this page, so it names the same presets instead of saying nothing is set up.
+    const summary = await renderScreen(withPlugins(<MachineSetupSummarySection serverId={serverId} machineId="devbox" machineName="devbox"
+      online={online} onOpenSetup={vi.fn()} />));
+    onTestFinished(() => summary.unmount());
+    await waitForHomeGovernance(() => expect(rowsUnder(summary, 'machine-tools-setup.preset:')).toEqual(expected));
+    expect(summary.findByTestId('machine-tools-setup.none')).toBeNull();
+    expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.plan')).toBe(false);
+  });
+
   it('settles the Setup read when the Home lacks a portable identity', async () => {
     const home = await harness.addHome({
       name: 'Build', serverUrl: 'https://setup-unidentified.example', accountId: 'owner', currentAccount: true,
@@ -2187,7 +2392,8 @@ describe('Machine → Setup tab (P-M1)', () => {
     // Unticking drops one item from the copy; the Machine's own setup is not edited.
     await modal.pressByTestIdAsync(agentId);
     const save = () => (setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> }).footer.props.primary;
-    const readsBeforeSave = harness.requestsFor('/v1/machines/read-batch').length;
+    const pairingStatusReadPath = `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1`;
+    const readsBeforeSave = harness.requestsFor(pairingStatusReadPath).length;
     await act(async () => save().onPress());
     await waitForHomeGovernance(() => expect(created).toBeDefined());
     expect(created!.setup.items).toEqual([journal, docker, keep]);
@@ -2195,7 +2401,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     expect(created).not.toHaveProperty('launch');
     expect(created).not.toHaveProperty('controller');
     expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1);
-    expect(harness.requestsFor('/v1/machines/read-batch').slice(readsBeforeSave).map(request => request.input)).toEqual([{ machineIds: ['devbox'] }]);
+    expect(harness.requestsFor(pairingStatusReadPath).slice(readsBeforeSave).map(request => request.input)).toEqual([{ machineIds: ['devbox'] }]);
     expect(setupActions()).toEqual(planned);
     expect(harness.requestsFor('/v1/actions/machines.setup.apply')).toHaveLength(0);
     await waitForHomeGovernance(() => expect(routerHandle.current?.spies.push.mock.calls.at(-1)?.[0])

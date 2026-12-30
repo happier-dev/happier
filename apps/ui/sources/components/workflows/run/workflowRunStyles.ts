@@ -4,7 +4,8 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 import { Typography } from '@/constants/Typography';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TOOLBAR_BUTTON_MD_HEIGHT_PX } from '@/components/ui/buttons/ToolbarButton';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { GROUPED_SURFACE_RADIUS_PX } from '@/components/ui/lists/pageListMetrics';
+import { HAPPIER_PAGE_METRICS, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_MARK_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX } from '../editor/workflowEditorStyles';
 
 /**
@@ -227,6 +228,7 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
     },
+    recoveryCard: { borderRadius: GROUPED_SURFACE_RADIUS_PX },
     provenance: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
@@ -237,6 +239,11 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: theme.space.s6,
+    },
+    /** The number a step reports leads its detail. */
+    readingValue: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.primary,
     },
     decidedWord: {
         ...Typography.variant('body', 'semiBold'),
@@ -263,6 +270,10 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
     /** A line that continues the outcome sentence starts under its words, not under its state mark (lab run-R1). */
     outcomeDetail: {
         paddingLeft: ICON_SIZE.md + theme.space.s8,
+    },
+    /** A state line among those details: its mark, not its own inset, starts under the outcome's words. */
+    outcomeStateLine: {
+        marginLeft: ICON_SIZE.md + theme.space.s8 - HAPPIER_STATE_LINE_METRICS.paddingHorizontalPx,
     },
     actions: {
         flexDirection: 'row',

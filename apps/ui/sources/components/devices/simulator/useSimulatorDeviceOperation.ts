@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SimulatorDeviceOperationResultV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
+import { SimulatorDeviceOperationResultV1Schema, type SimulatorDeviceOperationResultV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { Modal } from '@/modal';
@@ -19,8 +19,13 @@ export function presentSimulatorActionFailure(error: unknown, alert = Modal.aler
     }
     const fallback = resolveReasonCopy({ reasonCode: failure.errorCode, kind: 'simulatorPreview' }).body;
     const presentation = presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true });
-    alertActionFailure({ title, reason: presentation.reason, code: failure.errorCode, requestId: failure.requestId,
-        context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])) }, alert);
+    const operation = SimulatorDeviceOperationResultV1Schema.safeParse(failure.details ?? error);
+    const diagnosis = operation.success && !operation.data.ok ? operation.data : undefined;
+    const context = Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value]));
+    if (diagnosis?.step) context.step = diagnosis.step;
+    if (diagnosis?.exitCode !== undefined) context.exitCode = String(diagnosis.exitCode);
+    alertActionFailure({ title, reason: diagnosis?.nativeErrorText ?? presentation.reason,
+        code: failure.errorCode, requestId: failure.requestId, context }, alert);
 }
 
 /**

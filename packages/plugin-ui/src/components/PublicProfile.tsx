@@ -26,7 +26,7 @@ export type HappierPublicProfileProps = PublishedProps | Extract<PresentationPro
 
 function profileCells(items: PublicProfileInputView['layout']['items']) {
   return new Map(resolveWidgetGroupCells('corePage', items.flatMap(item =>
-    item.kind === 'widget' ? [item] : [{ id: item.id, size: undefined }, ...item.children])).map(cell => [cell.id, cell]));
+    item.kind === 'widget' ? [item] : [{ id: item.id, size: item.width === 'full' ? 'full' as const : undefined }, ...item.children])).map(cell => [cell.id, cell]));
 }
 
 function usePublicProfileProjection(view: PublicProfileInputView, usage: HappierPublicProfileUsageHost | undefined): PublicProfileProjection {

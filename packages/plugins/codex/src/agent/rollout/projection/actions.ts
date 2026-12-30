@@ -1,3 +1,4 @@
+import { stripCodexCitationMarkers } from '../../assistantText.js';
 import {
     canonicalizeCodexRolloutToolName,
     normalizeCodexRolloutToolInput,
@@ -8,6 +9,7 @@ import {
     type CodexRolloutToolSource,
 } from './mcpToolSource.js';
 import { readProviderUserMessageContent } from '../../runtime/appServer/wire/fields.js';
+import { isCodexHarnessUserRecord } from './harnessRecord.js';
 import type { CodexProjectedRolloutEvent } from './messages.js';
 
 export type CodexRolloutAction =
@@ -232,22 +234,6 @@ function readCodexRolloutUserMedia(content: unknown): ReturnType<typeof readProv
     return readProviderUserMessageContent({ item: { content: parts } });
 }
 
-function shouldFilterHarnessBlob(text: string): boolean {
-    const t = text.trim();
-    if (!t) return true;
-    // Known harness/system blobs embedded as user content.
-    const patterns = [
-        '# AGENTS.md instructions',
-        '<environment_context>',
-        '<turn_aborted>',
-        '<INSTRUCTIONS>',
-        '<subagent_notification>',
-        'You are GPT-',
-        'Codex CLI is an open source project',
-    ];
-    return patterns.some((p) => t.includes(p));
-}
-
 function safeJsonParse(value: string): unknown | null {
     try {
         return JSON.parse(value) as unknown;
@@ -262,7 +248,7 @@ function readToolResultIsError(output: unknown): boolean | undefined {
 }
 
 function parseSubagentNotification(text: string): Extract<CodexRolloutAction, { type: 'subagent-complete' }> | null {
-    const match = text.match(/<subagent_notification>\s*([\s\S]*?)\s*<\/subagent_notification>/);
+    const match = text.trim().match(/^<subagent_notification>\s*([\s\S]*?)\s*<\/subagent_notification>$/);
     if (!match?.[1]) return null;
     const parsed = safeJsonParse(match[1]);
     const record = asRecord(parsed);
@@ -422,10 +408,10 @@ export function projectCodexRolloutRecord(
         // assistant turn. Pre-frontier rollouts record both; the semantic
         // tracker drops the duplicate so either era publishes the turn once.
         if (payloadType === 'agent_message') {
-            const message = readCodexMessageContentText(payload.message ?? payload.content);
-            return message
-                ? { disposition: 'known', actions: [{ type: 'assistant-text', text: message }] }
-                : { disposition: 'unsupported', actions: [] };
+            const nativeText = readCodexMessageContentText(payload.message ?? payload.content);
+            if (!nativeText) return { disposition: 'unsupported', actions: [] };
+            const text = stripCodexCitationMarkers(nativeText);
+            return { disposition: 'known', actions: text ? [{ type: 'assistant-text', text }] : [] };
         }
 
         if (CODEX_KNOWN_NON_TRANSCRIPT_EVENT_MSG_TYPES.has(payloadType)) {
@@ -469,19 +455,19 @@ export function projectCodexRolloutRecord(
 
     if (payloadType === 'message') {
         const role = typeof payload.role === 'string' ? String(payload.role) : '';
-        const content = readCodexMessageContentText(payload.content);
         if (role === 'user') {
-            if (content) {
-                const notification = parseSubagentNotification(content);
-                if (notification) return { disposition: 'known', actions: [notification] };
-                if (shouldFilterHarnessBlob(content)) return { disposition: 'known', actions: [] };
-            }
             const media = readCodexRolloutUserMedia(payload.content);
             if (media) return { disposition: 'known', actions: [{ type: 'user-text', ...media }] };
-            return content
-                ? { disposition: 'known', actions: [{ type: 'user-text', text: content }] }
-                : { disposition: 'unsupported', actions: [] };
+
+            const content = readCodexMessageContentText(payload.content);
+            if (!content) return { disposition: 'unsupported', actions: [] };
+            if (isCodexHarnessUserRecord(content)) {
+                const notification = parseSubagentNotification(content);
+                return { disposition: 'known', actions: notification ? [notification] : [] };
+            }
+            return { disposition: 'known', actions: [{ type: 'user-text', text: content }] };
         }
+        const content = readCodexMessageContentText(payload.content);
         if (!content) return { disposition: 'unsupported', actions: [] };
 
         if (role === 'developer' || role === 'system') {
@@ -492,7 +478,8 @@ export function projectCodexRolloutRecord(
         }
 
         if (role !== 'assistant') return { disposition: 'unsupported', actions: [] };
-        return { disposition: 'known', actions: [{ type: 'assistant-text', text: content }] };
+        const text = stripCodexCitationMarkers(content);
+        return { disposition: 'known', actions: text ? [{ type: 'assistant-text', text }] : [] };
     }
 
     if (payloadType === 'function_call') {

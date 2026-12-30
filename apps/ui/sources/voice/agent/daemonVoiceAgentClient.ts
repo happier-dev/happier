@@ -5,7 +5,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunActionResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunUserTranscriptCommitResponseSchema, type ExecutionRunTurnStreamReadResponse } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunPreparedInstructionsForSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunUserTranscriptDirective} from '@happier-dev/protocol/execution/runs/streaming';
@@ -15,8 +15,6 @@ import type { VoiceAgentClient, VoiceAgentStartParams, VoiceAgentStartResult, Vo
 import { streamVoiceAgentTurn } from './streamVoiceAgentTurn';
 import { ExternalActionRequesterInvocationBaseV1Schema } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { noteVoiceMachineCallFailure, resolveVoiceSessionMachineId } from '@/voice/runtime/machine/voiceMachineCall';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { defaultExecutionRunRetention } from '@happier-dev/protocol/actions/specs/executionRunCli';
@@ -69,11 +67,6 @@ export class VoiceAgentStartOutcomeUnknownError extends Error {
 export class DaemonVoiceAgentClient implements VoiceAgentClient {
   constructor(private readonly scope: ServerAccountScope, private readonly lifetimeSignal?: AbortSignal) {}
 
-  private noteFailure(error: unknown, sessionId: string): unknown {
-    return noteVoiceMachineCallFailure(error, { account: captureActiveServerAccountScopeLifetime(),
-      machineId: resolveVoiceSessionMachineId({ serverId: this.scope.serverId, sessionId }) });
-  }
-
   private async sessionRpc<R, A>(params: Readonly<{
     sessionId: string;
     method: string;
@@ -90,8 +83,6 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     const lifetime = mergeAbortSignals([params.signal, this.lifetimeSignal]);
     try {
       return await sessionRpcWithServerAccountScope<R, A>({ ...params, scope: this.scope, signal: lifetime.signal });
-    } catch (error) {
-      throw this.noteFailure(error, params.sessionId);
     } finally {
       lifetime.dispose();
     }
@@ -173,7 +164,8 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         const error = Object.assign(createRpcCallError(res),
           failure.success ? { details: failure.data, providerError: failure.data.providerError } : {},
           uxDiagnostic ? { uxDiagnostic } : {});
-        if (failure.success && failure.data.executionRunStart.runCreation === 'outcomeUnknown') {
+        if (failure.success && failure.data.executionRunStart.runCreation === 'outcomeUnknown'
+          && res.failureCause?.phase !== VOICE_RUNTIME_START_REFUSAL_PHASE) {
           throw new VoiceAgentStartOutcomeUnknownError(error);
         }
         throw error;
@@ -197,7 +189,6 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     try {
       return await ensureOrStart();
     } catch (error) {
-      this.noteFailure(error, params.sessionId);
       if (isSocketIoAckTimeoutError(error)) {
         throw new VoiceAgentStartOutcomeUnknownError(error);
       }
@@ -232,6 +223,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     return await streamVoiceAgentTurn({
       sessionId: params.sessionId,
       handle,
+      preserveLegacyEffectIdentity: false,
       userText: params.userText,
       picture: params.picture,
       displayUserText: typeof params.displayUserText === 'string' ? params.displayUserText : params.userText,
@@ -285,6 +277,8 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     userTranscript?: ExecutionRunUserTranscriptDirective;
     signal?: AbortSignal;
   }>): Promise<{ streamId: string }> {
+    const images = params.images?.map(({ annotation, ...image }) => image);
+    const imageAnnotations = params.images?.map(({ annotation }) => annotation ?? null);
     const res: any = await this.sessionRpc({
       sessionId: params.sessionId,
       method: params.userTranscript
@@ -295,11 +289,14 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
       payload: {
         runId: params.voiceAgentId,
         message: params.userText,
-        ...(params.images?.length ? { images: params.images } : {}),
+        ...(images?.length ? { images } : {}),
+        ...(imageAnnotations?.some(Boolean) ? { imageAnnotations } : {}),
         ...(params.speechSegmentTargetChars !== undefined
           ? { speechSegmentTargetChars: params.speechSegmentTargetChars }
           : {}),
+        // Without shown words the daemon shows the message itself.
         ...(typeof params.displayUserText === 'string' && params.displayUserText.trim().length > 0
+          && params.displayUserText !== params.userText
           ? { displayMessage: params.displayUserText }
           : {}),
         ...(params.resume === true ? { resume: true } : {}),

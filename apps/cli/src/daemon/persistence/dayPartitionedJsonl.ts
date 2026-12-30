@@ -1,31 +1,13 @@
 import { join } from 'node:path';
 
-import { createProtectedLocalStateFileExclusive, ensureProtectedLocalStateDirectory,
-  listProtectedLocalStateDirectory, openProtectedLocalStateFileWithStats, readProtectedLocalStateFile, removeProtectedLocalStateFile } from '@/utils/fs/protectedLocalState';
+import { ensureProtectedLocalStateDirectory, listProtectedLocalStateDirectory, removeProtectedLocalStateFile } from '@/utils/fs/protectedLocalState';
+import { appendProtectedJsonl, readProtectedJsonl } from './protectedJsonl';
 
 export type DayPartitionedJsonl<T> = Readonly<{
   append: (record: T) => Promise<void>;
   read: (sinceMs: number) => Promise<readonly T[]>;
   pruneOlderThan: (days: number) => Promise<void>;
 }>;
-
-function isErrno(error: unknown, code: string): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
-}
-
-async function openPartition(path: string, durability: 'cache' | undefined) {
-  try {
-    return await openProtectedLocalStateFileWithStats(path, 'a+');
-  } catch (error) {
-    if (!isErrno(error, 'ENOENT')) throw error;
-  }
-  try {
-    await createProtectedLocalStateFileExclusive(path, '', { durability });
-  } catch (error) {
-    if (!isErrno(error, 'EEXIST')) throw error;
-  }
-  return openProtectedLocalStateFileWithStats(path, 'a+');
-}
 
 export async function createDayPartitionedJsonl<T>(input: Readonly<{
   directory: string;
@@ -53,17 +35,7 @@ export async function createDayPartitionedJsonl<T>(input: Readonly<{
   return {
     append: (record) => serialize(async () => {
       const path = join(input.directory, `${input.prefix}-${day(input.timestamp(record))}.jsonl`);
-      const { handle, stats: { size } } = await openPartition(path, input.durability);
-      try {
-        // Separate an interrupted final row from the next complete append.
-        const tail = Buffer.alloc(1);
-        if (size > 0) await handle.read(tail, 0, 1, size - 1);
-        const separator = size > 0 && tail[0] !== 10 ? '\n' : '';
-        await handle.writeFile(`${separator}${JSON.stringify(record)}\n`, 'utf8');
-        if (input.durability !== 'cache') await handle.sync();
-      } finally {
-        await handle.close();
-      }
+      await appendProtectedJsonl(path, [record], input.durability);
     }),
     read: (sinceMs) => serialize(async () => {
       const matchingNames = (await partitionNames()).filter((name) => {
@@ -71,17 +43,12 @@ export async function createDayPartitionedJsonl<T>(input: Readonly<{
         return !(Number.isFinite(sinceMs) && Date.parse(`${partitionDay}T00:00:00Z`) + 86_400_000 <= sinceMs);
       });
       const outcomes = await Promise.allSettled(
-        matchingNames.map((name) => readProtectedLocalStateFile(join(input.directory, name))),
+        matchingNames.map((name) => readProtectedJsonl(join(input.directory, name))),
       );
       const records: T[] = [];
       for (const outcome of outcomes) {
         if (outcome.status === 'rejected') throw outcome.reason;
-        // Newline is the commit marker: a final unterminated row may be torn.
-        const lines = outcome.value.split('\n');
-        lines.pop();
-        for (const line of lines) {
-          let value: unknown;
-          try { value = JSON.parse(line); } catch { continue; }
+        for (const value of outcome.value ?? []) {
           const record = input.parse(value);
           if (record !== null && input.timestamp(record) >= sinceMs) records.push(record);
         }

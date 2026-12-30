@@ -10,7 +10,7 @@ import {
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { RAILWAY_PROJECT_KEY } from '@happier-dev/railway-api';
+import { RAILWAY_PROJECT_KEY, RAILWAY_WORKSPACE_KEY, railwayWorkflowStatuses } from '@happier-dev/railway-api';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { connectionReference, inspect, previewDatabaseVolume, provision, removeDatabase, workflow } from './vendor.js';
 import { ACCOUNT_PURPOSE, engines, exactSelectionSchema, nativeSelectorSchema, pluginId, railway, railwayServiceUrl, readFailure, selectedService, type Engine, type Scope } from './provider.js';
@@ -198,10 +198,11 @@ async function options(engine: Engine, input: OptionsInput, context: PluginAccou
       const workspaceId = required(input.workspaceId, 'workspaceId');
       // Machine Railway selects the exact granted project during OAuth setup.
       const material = await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-        { kind: 'environment', keys: [RAILWAY_PROJECT_KEY] }, { signal: context.signal });
+        { kind: 'environment', keys: [RAILWAY_PROJECT_KEY, RAILWAY_WORKSPACE_KEY] }, { signal: context.signal });
       if (material.kind !== 'environment') throw new PluginError({ code: 'credential_unavailable' });
       const projectId = material.env[RAILWAY_PROJECT_KEY];
       if (!projectId) return project.readProjectsPage(after, workspaceId);
+      if (material.env[RAILWAY_WORKSPACE_KEY] !== workspaceId) return { choices: [], nextCursor: null };
       const binding = await context.services.connectedAccounts.getBinding(ACCOUNT_PURPOSE, { signal: context.signal });
       if (!binding) throw new PluginError({ code: 'credential_unavailable' });
       return { choices: [{ id: projectId, name: binding.target.displayName }], nextCursor: null };
@@ -220,5 +221,5 @@ async function options(engine: Engine, input: OptionsInput, context: PluginAccou
 export const workflowAction: AccountAction = action<{ workflowId: string }>(
   { key: 'bundledPlugins.deploymentRailway.text.readRailwayDatabaseCreationProgress', fallback: 'Read Railway database creation progress' },
   'Read the status of an already submitted Railway database creation operation.',
-  { workflowId: text }, closed({ status: status('Running', 'Complete', 'Error', 'NotFound') }),
+  { workflowId: text }, closed({ status: status(...railwayWorkflowStatuses) }),
   (input, context) => workflow(input.workflowId, context));

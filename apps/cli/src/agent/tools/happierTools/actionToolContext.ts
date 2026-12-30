@@ -8,6 +8,7 @@ import {
   type WorkspaceRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
+  readWorkspacePathSpellingV1,
   resolveSessionProjectKeyV1,
   workspaceAddressFromRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -50,9 +51,7 @@ export function resolveSessionDefaultWorkspaceAddress(params: Readonly<{
   const machineId = [params.machineId, metadata?.machineId]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
     ?.trim() ?? '';
-  const rootPath = [params.rootPath, metadata?.path]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    ?.trim() ?? '';
+  const rootPath = readWorkspacePathSpellingV1(params.rootPath) ?? readWorkspacePathSpellingV1(metadata?.path);
 
   if (serverId && params.workspaceRefs && params.workspaceRefs.length > 0) {
     const mergedMetadata = {
@@ -218,11 +217,17 @@ function projectSchemaWithOptionalFields(inputSchema: unknown, optionalFields: R
     return inputSchema;
   }
   const schema = inputSchema as Readonly<Record<string, unknown>>;
-  if (schema.type !== 'object' || !Array.isArray(schema.required)) return inputSchema;
+  let projected = schema;
+  if (Array.isArray(schema.anyOf)) {
+    const arms: readonly unknown[] = schema.anyOf;
+    const anyOf = arms.map((arm) => projectSchemaWithOptionalFields(arm, optionalFields));
+    if (anyOf.some((arm, index) => arm !== arms[index])) projected = { ...projected, anyOf };
+  }
+  if (schema.type !== 'object' || !Array.isArray(schema.required)) return projected;
   const required = schema.required.filter((field) => (
     typeof field !== 'string' || !optionalFields.has(field)
   ));
-  return required.length === schema.required.length ? inputSchema : { ...schema, required };
+  return required.length === schema.required.length ? projected : { ...projected, required };
 }
 
 export function projectSessionBoundActionToolInputSchema(params: Readonly<{

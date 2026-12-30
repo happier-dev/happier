@@ -69,7 +69,7 @@ export function renderSetupFrame(frame: string): React.ReactNode | null {
         case 'H2b': return <HomeFrame stage="after" />;
         case 'CB1': return <CallbackFrame view={{ kind: 'paste', answer: `${CALLBACK_CODE}#${CALLBACK_STATE}` }} />;
         case 'CB2': return <CallbackFrame view={{ kind: 'paste', answer: `${CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1}?code=${CALLBACK_CODE}&state=${CALLBACK_STATE}&iss=https%3A%2F%2Fvercel.com` }} />;
-        case 'CB3': return <CallbackFrame view={{ kind: 'unfinished', answer: `${CALLBACK_CODE}#${CALLBACK_STATE}`,
+        case 'CB3': return <CallbackFrame view={{ kind: 'unfinished',
             response: { status: 'rejected', attemptId: CALLBACK_ATTEMPT, code: 'attempt_expired' } }} />;
         default: return null;
     }

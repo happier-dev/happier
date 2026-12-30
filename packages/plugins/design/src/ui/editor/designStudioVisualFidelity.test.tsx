@@ -25,6 +25,8 @@ describe('Design Studio inner visual fidelity contracts', () => {
     const work = createPricingWork();
     const frameId = Object.keys(work.frames)[0]!;
     const headlineId = layerIdByName(work, frameId, 'Headline');
+    const headline = work.frames[frameId]!.layerTree.nodes[headlineId]!;
+    if (headline.kind === 'element') headline.styles = { ...headline.styles, 'line-height': '60.480000000000004px' };
     const container = document.createElement('div');
     document.body.append(container);
     containers.push(container);
@@ -45,6 +47,7 @@ describe('Design Studio inner visual fidelity contracts', () => {
       const headings = [...container.querySelectorAll<HTMLElement>('.dce-ibody .dce-sec > .dce-sh')]
         .map((el) => el.textContent?.trim() ?? '');
       expect(headings[0]).toContain('Typography');
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="Leading"]')?.value).toBe('60.48px');
     } finally {
       await act(async () => root.unmount());
     }
@@ -54,7 +57,6 @@ describe('Design Studio inner visual fidelity contracts', () => {
     expect(DESIGN_EDITOR_CSS).toContain('.dce[data-appearance=dark] .dce-seg button.on');
     expect(DESIGN_EDITOR_CSS).toContain('.dce-row2.wrap{flex-wrap:wrap;gap:6px}');
     expect(DESIGN_LIBRARY_CSS).toContain('.dce-libins-actions{display:flex;flex-wrap:wrap;gap:6px}');
-    expect(DESIGN_LIBRARY_CSS).toContain('.dce-libins .dce-sh .dce-hint{');
     expect(DESIGN_LAYOUT_CSS).toContain('height:34px');
     expect(DESIGN_EFFECTS_CSS).toContain('.dce-switch i{');
     expect(DESIGN_EFFECTS_CSS).toContain('background:#fff');

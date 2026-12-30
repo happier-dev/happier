@@ -3,8 +3,10 @@ import type { TeamGroupNameProjectionV1, TeamGroupV1 } from '@happier-dev/protoc
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useScopedOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
 import { TEAM_GROUP_LABEL_READ_POLICY, teamGroupNameBinding } from '@/sync/ops/teams/teamGroupLabels';
+import { readTeamGroup, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
 
 export type TeamGroupNameProjectionInput = Readonly<{
     id: string;
@@ -23,6 +25,40 @@ export type GroupLabelGrant = Readonly<{
     principal: PrincipalRefV1;
     groupName?: TeamGroupNameProjectionV1;
 }>;
+
+const NO_GROUP_NAMES: readonly TeamGroupNameProjectionInput[] = Object.freeze([]);
+const readNoGroupNames = () => NO_GROUP_NAMES;
+const subscribeToNoGroups = () => () => {};
+
+/** Reuse labels for admitted Group ids from the existing list or detail, without demanding either. */
+export function useRetainedTeamGroupDisplayNames(
+    scope: ServerAccountScope | null,
+    teamId: string | null,
+    groupIds: readonly string[],
+): ReadonlyMap<string, string | null> {
+    const serverId = scope?.serverId;
+    const accountId = scope?.accountId;
+    const { subscribe, read } = React.useMemo(() => {
+        if (!serverId || !accountId || !teamId || groupIds.length === 0) {
+            return { subscribe: subscribeToNoGroups, read: readNoGroupNames };
+        }
+        const scope = { serverId, accountId };
+        const address = { serverId, teamId };
+        let rows = NO_GROUP_NAMES;
+        return {
+            subscribe: (listener: () => void) => subscribeTeamsSnapshots(listener, { scopes: [scope], slices: ['groups'] }),
+            read: () => {
+                rows = retainKeyedRows(rows, groupIds.flatMap(id => {
+                    const group = readTeamGroup(scope, address, id);
+                    return group ? [{ id, name: group.name }] : [];
+                }), row => row.id);
+                return rows;
+            },
+        };
+    }, [serverId, accountId, teamId, groupIds]);
+    const groups = React.useSyncExternalStore(subscribe, read, readNoGroupNames);
+    return useTeamGroupNameProjectionDisplayNames({ scope, groups });
+}
 
 /**
  * Opens the recipient-safe names for one already-loaded Group collection.

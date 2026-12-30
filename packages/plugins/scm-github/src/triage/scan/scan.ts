@@ -151,18 +151,14 @@ function resolvePartialEvidence(
     ...readGithubScanWalkHealth(frontier),
     ...health.reasons,
   ]);
-  for (const reason of PARTIAL_REASON_PRIORITY) {
-    if (!reasons.has(reason)) continue;
-    return Object.freeze(
-      health.omittedItemCount > 0
-        ? { kind: 'partial', reason, omittedItemCount: health.omittedItemCount }
-        : { kind: 'partial', reason },
-    );
-  }
-  if (health.checksFailure !== null) {
-    return Object.freeze({ kind: 'partial', reason: health.checksFailure.code });
-  }
-  return null;
+  const reason = PARTIAL_REASON_PRIORITY.find(candidate => reasons.has(candidate)) ?? health.checksFailure?.code;
+  if (reason === undefined) return null;
+  return Object.freeze({
+    kind: 'partial',
+    reason,
+    ...(health.omittedItemCount > 0 ? { omittedItemCount: health.omittedItemCount } : {}),
+    ...(health.checksFailure === null ? {} : { failure: health.checksFailure }),
+  });
 }
 
 /** `x-ratelimit-remaining: 0` means the next request would be rejected; settle now. */
@@ -464,14 +460,6 @@ export async function runGithubTriageScan(
       }
 
       lane.pagesConsumed += 1;
-      if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
-        // GitHub's search cannot return anything past its 1,000-result ceiling, so a lane
-        // still offering `rel="next"` here is structurally truncated, not continuable.
-        finishGithubScanLane(lane, buildLaneQuery);
-        frontier.walkHealth.add('result-ceiling');
-        continue;
-      }
-
       const next = readValidatedGithubNextPage(response.headers, url, {
         laneQuery: lane.laneQuery,
         perPage,
@@ -484,6 +472,10 @@ export async function runGithubTriageScan(
           class: 'unsupportedContract',
           code: 'github_search_link_invalid',
         }));
+      } else if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
+        // A valid continuation beyond GitHub's Search ceiling proves truncation.
+        finishGithubScanLane(lane, buildLaneQuery);
+        frontier.walkHealth.add('result-ceiling');
       } else {
         lane.frontier = Object.freeze({ kind: 'next', nextUrl: next.next.url });
       }

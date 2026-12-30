@@ -26,6 +26,8 @@ vi.mock('@happier-dev/cli-common/happierRuntime', async (importOriginal) => {
     };
 });
 
+import { runSupportCli } from '../cli/runSupportCli.js';
+import type { SupportMaintenanceContext } from '../runtime/collectSupportMaintenanceContext.js';
 import { runUninstallSupportCommand } from './uninstallSupportCommand.js';
 
 describe('runUninstallSupportCommand', () => {
@@ -41,6 +43,7 @@ describe('runUninstallSupportCommand', () => {
                     preferredCliCommand: 'hdev',
                     currentReleaseChannel: 'publicdev',
                     installations: {
+                        pathInstallations: [],
                         activeInvocation: {
                             path: '/Users/tester/.happier/bin/hdev',
                             realPath: '/Users/tester/.happier/cli-dev/current/happier',
@@ -98,13 +101,15 @@ describe('runUninstallSupportCommand', () => {
     });
 
     it('executes direct managed uninstall without delegating through an installed CLI', async () => {
-        const result = await runUninstallSupportCommand(
-            { json: true, yes: true, dryRun: false, keepService: false },
+        const result = await runSupportCli(
+            ['uninstall', '--json', '--yes'],
             {
+                stdout: { write: () => {} },
                 collectMaintenanceContext: async () => ({
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        pathInstallations: [],
                         activeInvocation: {
                             path: '/Users/tester/.happier/bin/happier',
                             realPath: '/Users/tester/.happier/cli/current/happier',
@@ -148,7 +153,8 @@ describe('runUninstallSupportCommand', () => {
         );
 
         expect(applyCliUninstallPlanMock).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(result.output)).toEqual({
+        expect(result.exitCode).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
             ok: true,
             executed: true,
             removedPaths: ['/Users/tester/.happier/cli', '/Users/tester/.happier/bin/happier'],
@@ -197,7 +203,7 @@ describe('runUninstallSupportCommand', () => {
                 path: '/opt/homebrew/lib/node_modules/@happier-dev/cli',
             },
             actions: [
-                { command: '/opt/homebrew/bin/npm uninstall -g @happier-dev/cli', reason: 'npm-global-installation' },
+                { command: '/opt/homebrew/bin/npm uninstall -g --prefix /opt/homebrew @happier-dev/cli', reason: 'npm-global-installation' },
             ],
         });
     });
@@ -238,74 +244,95 @@ describe('runUninstallSupportCommand', () => {
             executed: true,
             removedPaths: ['/opt/homebrew/lib/node_modules/@happier-dev/cli'],
             actions: [
-                { command: '/opt/homebrew/bin/npm uninstall -g @happier-dev/cli', reason: 'npm-global-installation' },
+                { command: '/opt/homebrew/bin/npm uninstall -g --prefix /opt/homebrew @happier-dev/cli', reason: 'npm-global-installation' },
             ],
         });
         expect(applyCliUninstallPlanMock).toHaveBeenCalledTimes(1);
     });
 
-    it('does not apply uninstall plans that would need root privileges for system-scoped services', async () => {
-        const getuidSpy = typeof process.getuid === 'function'
-            ? vi.spyOn(process, 'getuid').mockReturnValue(501)
-            : null;
-        try {
-            const result = await runUninstallSupportCommand(
-                { json: true, yes: true, dryRun: false, keepService: false },
-                {
-                    collectMaintenanceContext: async () => ({
-                        preferredCliCommand: 'happier',
-                        currentReleaseChannel: 'stable',
-                        installations: {
-                            activeInvocation: {
-                                path: '/Users/tester/.happier/bin/happier',
-                                realPath: '/Users/tester/.happier/cli/current/happier',
-                                invokerName: 'happier',
-                                ring: 'stable',
-                                version: '0.2.0',
-                                installationId: 'managed:stable:/Users/tester/.happier/cli/current',
-                            },
-                            installations: [{
-                                id: 'managed:stable:/Users/tester/.happier/cli/current',
-                                source: 'firstPartyManaged',
-                                components: ['happier-cli'],
-                                ring: 'stable',
-                                version: '0.2.0',
-                                path: '/Users/tester/.happier/cli/current',
-                                realPath: '/Users/tester/.happier/cli/current',
-                                shimName: 'happier',
-                                onPath: true,
-                                managedRoot: '/Users/tester/.happier/cli',
-                            }],
-                        },
-                        services: [{
-                            id: 'systemd-system:happier-daemon.stable.cloud',
-                            serviceType: 'daemon',
-                            platform: 'linux',
-                            backend: 'systemd-system',
-                            label: 'happier-daemon.stable.cloud',
-                            verification: 'verified',
-                            targetMode: 'default-following',
-                            ring: 'stable',
-                            instanceId: 'cloud',
-                            scope: 'system',
-                            definitionPath: '/etc/systemd/system/happier-daemon.stable.cloud.service',
-                            executablePath: '/Users/tester/.happier/cli/current/happier',
-                            installed: true,
-                            running: true,
-                        }],
-                        warnings: [],
-                    }),
-                },
-            );
+    const refusalContext = {
+        preferredCliCommand: 'happier',
+        currentReleaseChannel: 'stable',
+        warnings: [],
+    } satisfies SupportMaintenanceContext;
 
-            expect(JSON.parse(result.output)).toEqual({
-                ok: false,
-                error: 'root_privileges_required',
-                manualCommands: ['sudo npx @happier-dev/support uninstall --yes'],
-            });
-            expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
-        } finally {
-            getuidSpy?.mockRestore();
-        }
-    });
+    const refusals: { error: string; context: SupportMaintenanceContext }[] = [
+        {
+            error: 'unsupported_install_source',
+            context: {
+                ...refusalContext,
+                installations: {
+                    pathInstallations: [],
+                    activeInvocation: {
+                        path: '/fixture/happier',
+                        realPath: null,
+                        invokerName: 'happier',
+                        ring: null,
+                        version: null,
+                        installationId: 'pathBinary:/fixture/happier',
+                    },
+                    installations: [],
+                },
+            },
+        },
+        { error: 'active_installation_not_found', context: refusalContext },
+        {
+            error: 'root_privileges_required',
+            context: {
+                ...refusalContext,
+                selectedInstallation: {
+                    id: 'managed:stable:/fixture/cli/current',
+                    source: 'firstPartyManaged',
+                    components: ['happier-cli'],
+                    ring: 'stable',
+                    version: '0.2.0',
+                    path: '/fixture/cli/current',
+                    realPath: '/fixture/cli/current',
+                    shimName: 'happier',
+                    onPath: true,
+                    managedRoot: '/fixture/cli',
+                },
+                services: [{
+                    id: 'systemd-system:happier-daemon.stable.cloud',
+                    serviceType: 'daemon',
+                    platform: 'linux',
+                    backend: 'systemd-system',
+                    label: 'happier-daemon.stable.cloud',
+                    verification: 'verified',
+                    targetMode: 'default-following',
+                    ring: 'stable',
+                    instanceId: 'cloud',
+                    scope: 'system',
+                    definitionPath: '/etc/systemd/system/happier-daemon.stable.cloud.service',
+                    executablePath: '/fixture/cli/current/happier',
+                    installed: true,
+                    running: true,
+                }],
+            },
+        },
+    ];
+    it.each(refusals.filter(({ error }) => typeof process.getuid === 'function' || error !== 'root_privileges_required'))(
+        'exits nonzero on uninstall refusal $error',
+        async ({ error, context }) => {
+            const getuid = typeof process.getuid === 'function' ? vi.spyOn(process, 'getuid').mockReturnValue(501) : null;
+            try {
+                const result = await runSupportCli(['uninstall', '--json', '--yes'], {
+                    collectMaintenanceContext: () => context,
+                    stdout: { write: () => {} },
+                });
+
+                expect(JSON.parse(result.stdout)).toMatchObject({
+                    ok: false,
+                    error,
+                    ...(error === 'root_privileges_required'
+                        ? { manualCommands: ['sudo npx @happier-dev/support uninstall --yes'] }
+                        : {}),
+                });
+                expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
+                expect(result.exitCode).not.toBe(0);
+            } finally {
+                getuid?.mockRestore();
+            }
+        },
+    );
 });

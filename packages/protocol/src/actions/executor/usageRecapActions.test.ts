@@ -13,6 +13,7 @@ import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '../../account/publicProfile.js
 import { PublicProfileReadResultV1Schema } from '../../account/publicProfilePublication.js';
 import { UsageRecapDeliveryResultSchema, UsageRecapExportResultSchema } from '../../usage/usageRecap.js';
 import { USAGE_PRIVATE_RECAP_ACTION_IDS } from '../../usage/usageActionIdsV1.js';
+import { projectUsageRecordedActivity } from '../../usage/usageActivityProjectionFacts.js';
 import { projectUsageAnalyticsSummary } from '../../usage/usageSummary.js';
 import { normalizeActionsSettingsV1 } from '../actionSettings.js';
 import { UNKNOWN_ACTION_FAILURE_CAUSE_V1 } from '../actionExecutionResult.js';
@@ -69,6 +70,43 @@ describe('usage recap Action composition', () => {
         accounting: [{ query: demanded, value: response, status: 'available' }] }, bundledUsageModelPriceCatalog);
     } }, {});
     expect(result).toMatchObject({ ok: true, result: { kind: 'composed', facts: { tokens: { total: 12 } } } });
+  });
+  it.each([
+    { selectedFields: ['activeDays'], resolution: 'calendar', facts: { activeDays: 2 } },
+    { selectedFields: ['streak'], resolution: 'calendar', facts: { streak: { longestDays: 2 } } },
+    { selectedFields: ['activeDays', 'streak', 'night'], resolution: 'both',
+      facts: { activeDays: 2, streak: { longestDays: 2 }, night: expect.objectContaining({ observedBusyMs: 300 }) } },
+    { selectedFields: ['tokens'], resolution: undefined, facts: { tokens: response.totals.tokens } },
+  ])('composes Happier-only $selectedFields with Rhythm off', async ({ selectedFields, resolution, facts }) => {
+    const startMs = Date.UTC(2026, 0, 5);
+    const nextDayMs = Date.UTC(2026, 0, 6);
+    const endMs = Date.UTC(2026, 0, 8);
+    const observed = [startMs, nextDayMs].map(observedAtMs => ({ observedAtMs, eventCount: 1 }));
+    let requestedResolution: ReturnType<typeof usageQueryToAnalyticsRequest>['activityResolution'];
+    const result = await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, {
+      query: { period: { startMs, endMs }, timeZoneOffsetMinutes: 0, includeActivity: true },
+      sourceSelection: 'happier_only', selectedFields,
+    }, { query: async ({ queries }) => {
+      const demanded = queries[0]!;
+      const accountingRequest = usageQueryToAnalyticsRequest(demanded);
+      requestedResolution = accountingRequest.activityResolution;
+      expect(accountingRequest.filters?.execution).toBe('happier');
+      // The accounting transport returns only the requested activity projections of admitted events.
+      const accounting = UsageAnalyticsQueryResponseSchema.parse({ ...response,
+        totals: { ...response.totals, eventCount: observed.length },
+        activity: accountingRequest.includeActivity
+          ? projectUsageRecordedActivity(observed, accountingRequest.activityResolution, 0) : undefined,
+      });
+      return resolveUsagePageAggregation({ queries,
+        accounting: [{ query: demanded, value: accounting, status: 'available', asOfMs: endMs }],
+        howYouWork: demanded.includeSessionEvidence ? [{ query: demanded, nightHours: { startHour: 22, endHour: 6 }, detail: { status: 'partial',
+          permissions: [], acceptedInputs: [], facts: [{ workId: 'work', machineId: 'machine', agentId: 'codex',
+            evidenceId: 'evidence', kind: 'busy', startMs: startMs + 200, endMs: startMs + 500 }] } }] : undefined,
+      }, bundledUsageModelPriceCatalog);
+    } }, {});
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'composed' } });
+    expect(result).toHaveProperty('result.facts', facts);
+    expect(requestedResolution).toBe(resolution);
   });
   it('settles private recap preview, export and delivery while unrelated quota is pending', async () => {
     const ports: NonNullable<ActionExecutorDeps['usageActions']> = {

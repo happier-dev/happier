@@ -7,7 +7,7 @@ import {
     type ActionOperationListV2Request,
     type ActionOperationListV1Response,
 } from '@happier-dev/protocol/actions/operations/v1';
-import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
@@ -106,6 +106,23 @@ export async function listRequesterActionOperations(params: Readonly<{
         { serverId, expectedAccountId: accountId, signal, surface: 'ui', authority: 'present_user' });
     if (!result.ok) throw createActionExecuteFailureError(result);
     return ActionOperationListV1ResponseSchema.parse(result.result);
+}
+
+/** Join the same controller operation under the requester's Account authority. */
+export async function getRequesterActionOperation(params: Readonly<{
+    serverId: string;
+    accountId: string;
+    machineId: string;
+    operationId: string;
+    sinceRevision?: number;
+    signal: AbortSignal;
+}>): Promise<ActionOperationGetV1Response> {
+    const { serverId, accountId, machineId, operationId, sinceRevision, signal } = params;
+    const result = await createLazyDefaultActionExecutor().execute(ACTION_OPERATION_GET_ACTION_ID_V1,
+        { serverId, machineId, operationId, waitForTerminal: true, ...(sinceRevision === undefined ? {} : { sinceRevision }) },
+        { serverId, expectedAccountId: accountId, signal, surface: 'ui', authority: 'present_user' });
+    if (!result.ok) throw createActionExecuteFailureError(result);
+    return ActionOperationGetV1ResponseSchema.parse(result.result);
 }
 
 /** Connection/reconnection reconciliation; live notifications inspect the same owner with get. */

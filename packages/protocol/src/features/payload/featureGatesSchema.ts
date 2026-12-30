@@ -60,7 +60,8 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
   attachments: z._default(z.optional(z
     .object({
       uploads: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
-    })), { uploads: DEFAULT_GATE_DISABLED }),
+      homeSessionPictures: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    })), { uploads: DEFAULT_GATE_DISABLED, homeSessionPictures: DEFAULT_GATE_DISABLED }),
   pets: z._default(z.optional(z
     .object({
       companion: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
@@ -70,10 +71,11 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     .object({
       enabled: z.boolean(),
     })), { enabled: false }),
-  workflows: z.catch(z._default(z.optional(z.extend(FeatureGateSchema, {
-    // Absent on a Home that does not publish it: read as disabled.
+  workflows: z.catch(z._default(z.optional(z.object({
+    // Keep an absent bit distinguishable from a Home's explicit disablement.
+    enabled: z.optional(z.boolean()),
     hostedEscrow: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
-  })), { enabled: false, hostedEscrow: DEFAULT_GATE_DISABLED }), { enabled: false, hostedEscrow: DEFAULT_GATE_DISABLED }),
+  })), { hostedEscrow: DEFAULT_GATE_DISABLED }), { hostedEscrow: DEFAULT_GATE_DISABLED }),
   deployments: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   bots: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   connectedServices: z._default(z.optional(z
@@ -103,12 +105,14 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
   sharing: z._default(z.optional(z
     .object({
       session: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      sessionMinimumView: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       public: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       contentKeys: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       pendingQueueV2: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       pendingDeliveryState: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
     })), {
       session: DEFAULT_GATE_DISABLED,
+      sessionMinimumView: DEFAULT_GATE_DISABLED,
       public: DEFAULT_GATE_DISABLED,
       contentKeys: DEFAULT_GATE_DISABLED,
       pendingQueueV2: DEFAULT_GATE_DISABLED,
@@ -173,6 +177,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
         })), { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } }),
       restrictedChoice: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       accessClassRead: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+      sessionHelperAccountLoans: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       pools: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       peerMediation: z._default(z.optional(z
         .object({
@@ -201,6 +206,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       transfer: { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } },
       restrictedChoice: DEFAULT_GATE_DISABLED,
       accessClassRead: DEFAULT_GATE_DISABLED,
+      sessionHelperAccountLoans: DEFAULT_GATE_DISABLED,
       pools: DEFAULT_GATE_DISABLED,
       peerMediation: { enabled: false, observability: DEFAULT_GATE_DISABLED },
       tunnel: { enabled: false, directPeer: DEFAULT_GATE_DISABLED, serverRouted: DEFAULT_GATE_DISABLED },

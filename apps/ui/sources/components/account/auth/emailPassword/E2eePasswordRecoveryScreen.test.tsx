@@ -45,7 +45,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const HOME_A_URL = 'https://home-a.example.test';
 const HOME_B_URL = 'https://home-b.example.test';
-const HOME_C_URL = 'http://192.0.2.10:3005';
+const HOME_C_URL = 'http://192.168.2.10:3005';
 const HOME_D_URL = 'https://home-d.tail1234.ts.net';
 const HOME_URLS = { a: HOME_A_URL, b: HOME_B_URL, c: HOME_C_URL, d: HOME_D_URL };
 type HomeKey = keyof typeof HOME_URLS;
@@ -188,6 +188,45 @@ it('replaces the E2EE password through one existing-Account key proof before per
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
     expect(homes.requestsFor(CHANGE)).toHaveLength(1); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
 });
+it('reads the committed credential revision after losing the replacement response', async () => {
+    await mount();
+    await proveKey();
+    homes.answer(homeAProfileId, CHANGE, { select: input => {
+        const { expectedCredentialRevision } = AccountPasswordChangeRequestV1Schema.parse(input);
+        homes.answer(homeAProfileId, SECURITY, { body: AccountSecurityGetResponseV1Schema.parse({
+            v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
+            password: { status: 'enrolled', revision: expectedCredentialRevision + 1 },
+        }) });
+        return { dispatchThenFail: true };
+    } });
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(screen!.findByTestId('e2ee-password-recovery-error')).not.toBeNull());
+    expect(homes.requestsFor(SECURITY)).toHaveLength(2);
+    expect(homes.requestsFor(PREPARE)).toHaveLength(1);
+    expect(router.replace).not.toHaveBeenCalled();
+
+    homes.answer(homeAProfileId, CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
+    await primary();
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
+    expect(homes.requestsFor(CHANGE).map(request =>
+        AccountPasswordChangeRequestV1Schema.parse(request.input).expectedCredentialRevision)).toEqual([7, 8]);
+});
+
+it('returns to key proof when the Home cannot reconcile the reset', async () => {
+    await mount();
+    await proveKey();
+    homes.answer(homeAProfileId, CHANGE, { select: () => {
+        homes.answer(homeAProfileId, SECURITY, { dispatchThenFail: true });
+        return { dispatchThenFail: true };
+    } });
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(screen!.findByTestId('restore-manual-secret-input')).not.toBeNull());
+    expect(screen!.getTextContent()).toContain(t('settingsAccount.nativePassword.recoveryUnconfirmed'));
+    expect(screen!.findByTestId('e2ee-password-recovery-password')).toBeNull();
+    expect(homes.requestsFor(SECURITY)).toHaveLength(2);
+    expect(homes.requestsFor(CHANGE)).toHaveLength(1);
+});
+
 it('replaces a password using the current tagged backup and original Account locator', async () => {
     const rotated = await createRotatedRecoveryAccountFixture({ homeId: 'srv_home_a', accountId: 'account-1',
         previousSecret: new Uint8Array(32).fill(10), currentSecret: secret });
@@ -227,6 +266,31 @@ it('activates the exact recovered Home before showing its content, with another 
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: resolveServerProfileScopeIdForIdentifier(homeBProfileId) })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
+});
+it('retries local sign-in after the replacement committed and credential storage failed', async () => {
+    await mount('b');
+    await proveKey();
+    let failedSave = false;
+    local.setItemMock.mockImplementation((name, value) => {
+        if (!failedSave && name.startsWith('auth_credentials__srv_')) {
+            failedSave = true;
+            throw new Error('Device credential storage unavailable');
+        }
+        local.store.set(name, value);
+    });
+    await replacePassword();
+    await waitForHomeGovernance(() => {
+        expect(failedSave).toBe(true);
+        expect(screen!.findByTestId('e2ee-password-recovery-error')).not.toBeNull();
+    });
+    expect(screen!.findByTestId('e2ee-password-recovery-password')).toBeNull();
+    expect(screen!.findByTestId('e2ee-password-recovery-confirm')).toBeNull();
+    await primary(t('common.retry'));
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
+    expect(homes.requestsFor(PREPARE)).toHaveLength(1);
+    expect(homes.requestsFor(CHANGE)).toHaveLength(1);
+    expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
+    expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: homeBProfileId })).toMatchObject({ token, secret: key });
 });
 it('stays on recovery with a retry when the recovered Home cannot be activated', async () => {
     blockFocus = true; await recoverOnHomeB();

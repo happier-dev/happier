@@ -21,13 +21,16 @@ export class MachineRegistrationReplacementError extends Error {
 
 export async function applyVerifiedMachineRegistrationReplacement(
     params: ApplyVerifiedMachineRegistrationReplacementParams,
-): Promise<MachineRegistrationReplacementResult | null> {
+): Promise<Readonly<{
+    result: MachineRegistrationReplacementResult;
+    retiredLivePredecessor: boolean;
+}> | null> {
     const replacesMachineId = typeof params.replacesMachineId === "string" && params.replacesMachineId.trim()
         ? params.replacesMachineId.trim()
         : null;
     if (!replacesMachineId) return null;
     try {
-        const status = await applyMachineReplacement({
+        const { status, retiredLivePredecessor } = await applyMachineReplacement({
             tx: params.tx,
             accountId: params.accountId,
             oldMachineId: replacesMachineId,
@@ -37,11 +40,14 @@ export async function applyVerifiedMachineRegistrationReplacement(
             actorUserId: null,
             signInId: params.signInId,
         });
-        return { status, replacesMachineId };
+        return { result: { status, replacesMachineId }, retiredLivePredecessor };
     } catch (error) {
         if (error instanceof MachineReplacementWriteConflictError) {
             if (error.reason !== 'old_machine_replacement_conflict') {
-                return MachineRegistrationReplacementResultSchema.parse({ status: 'skipped', replacesMachineId, reason: error.reason });
+                return {
+                    result: MachineRegistrationReplacementResultSchema.parse({ status: 'skipped', replacesMachineId, reason: error.reason }),
+                    retiredLivePredecessor: false,
+                };
             }
             throw new MachineRegistrationReplacementError(error.statusCode, error.reason);
         }

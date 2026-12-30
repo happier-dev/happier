@@ -8,7 +8,9 @@ import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvi
 import { admitTeamMemberInTx } from "../memberships/membershipService";
 import { publishTeamChangedInTx } from "../teamChanges";
 import {
+    canAdmitTeamMemberByInvitation,
     consumeTeamInvitationForAcceptanceInTx,
+    readTeamInvitationAdmissionReferenceInTx,
     readTeamInvitationByIdInTx,
     readTeamInvitationByTokenHashInTx,
     type TeamInvitationRecord,
@@ -89,12 +91,8 @@ export async function acceptTeamInvitationAdmissionReferenceInTx(
         accountId: string;
     }>,
 ): Promise<TeamInvitationAcceptResultV1> {
-    const invitation = await readTeamInvitationByIdInTx(tx, input.invitationId);
+    const invitation = await readTeamInvitationAdmissionReferenceInTx(tx, input);
     if (invitation === null) return { outcome: "not_found" };
-    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)
-        || !Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))) {
-        return { outcome: "not_found" };
-    }
     return await acceptResolvedTeamInvitationInTx(tx, invitation, input);
 }
 
@@ -142,7 +140,7 @@ async function acceptResolvedTeamInvitationInTx(
     // Policy changes are authoritative at acceptance time: an old bearer cannot
     // become a bypass around current provisioned/JIT evidence, and refusal happens
     // before consume so it remains usable if the Team deliberately switches back.
-    if (team.admissionMode !== "invite_only") return { outcome: "not_found" };
+    if (!canAdmitTeamMemberByInvitation(team.admissionMode)) return { outcome: "not_found" };
 
     const invitationMailbox = invitation.recipientEmailNormalized === null
         ? null
@@ -186,7 +184,7 @@ async function acceptResolvedTeamInvitationInTx(
         role: invitation.role,
         historyAccess: invitation.role === "guest" ? "from_membership" : invitation.historyAccess,
         seatRequestContext: { invitationId: invitation.id },
-        seatApprovedEarlier: invitation.seatApproved,
+        ...(invitation.seatApproved && { invitationSeatApproval: { purchaseShown: invitation.seatPurchaseShown } }),
     });
     if (!admitted.ok) {
         if (admitted.error === "team_member_limit_reached") {

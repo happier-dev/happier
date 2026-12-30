@@ -1,14 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import {
   AccountEncryptionCurrentnessResponseSchema,
+  accountSettingsParse,
   deriveBoxPublicKeyFromSeed,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import {
-  createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture,
+  createCompactSessionListQueryResponseFixture, createCompactSessionListRowFixture, createSessionNotificationContextFixture,
+  createSessionReadBatchResponseFixture, createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput, captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
@@ -24,13 +32,24 @@ describe('happier session list (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let queryRequests: unknown[] = [];
+  let includeActivityFixtures = false;
+  let includePluginFixture = false;
+  let pluginEnabled = true;
+  let intentReads = 0;
+  const pluginId = 'acme.resume';
+  const pluginSessionId = 'sess_plugin_resume';
 
   const normalSessionId = 'sess_integration_list_123';
   const systemSessionId = 'sess_integration_system_456';
   const archivedSessionId = 'sess_integration_archived_999';
+  const inactiveSessionId = 'sess_integration_inactive_789';
 
   beforeEach(async () => {
     queryRequests = [];
+    includeActivityFixtures = false;
+    includePluginFixture = false;
+    pluginEnabled = true;
+    intentReads = 0;
     process.env.HAPPIER_ACCOUNT_SETTINGS_MODE = 'never';
 
     happyHomeDir = await createTempDir('happier-cli-session-list-');
@@ -96,12 +115,22 @@ describe('happier session list (integration)', () => {
     const normalSession = createSessionRecordFixture({
       id: normalSessionId, seq: 1, createdAt: 1, updatedAt: 2, metadata: normalMetadata, metadataVersion: 0, dataEncryptionKey,
     });
+    const pluginSession = createSessionRecordFixture({
+      id: pluginSessionId, seq: 4, createdAt: 1, updatedAt: 2, dataEncryptionKey,
+      metadata: encodeBase64Session(encryptWithDataKey({
+        path: '/tmp/happier-session-plugin',
+        runtimeDescriptorV1: { v: 1, agentId: 'acme.resume/resume', agent: {} },
+        nativeResumeIdentityV1: { v: 1, vendorResumeId: 'fixture-native-resume' },
+      }, dek), 'base64'),
+    });
     const systemSession = createSessionRecordFixture({
       id: systemSessionId, seq: 2, createdAt: 3, updatedAt: 4, activeAt: 3, metadata: systemMetadata, metadataVersion: 0, dataEncryptionKey,
     });
     const archivedSession = createSessionRecordFixture({
       id: archivedSessionId, seq: 3, createdAt: 10, updatedAt: 11, archivedAt: 12, metadata: archivedMetadata, metadataVersion: 0, dataEncryptionKey,
     });
+    const activeSession = { ...createSessionNotificationContextFixture(normalSessionId), ...normalSession, active: true, activeAt: 2 };
+    const inactiveSession = { ...createSessionNotificationContextFixture(inactiveSessionId), ...normalSession, id: inactiveSessionId };
 
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
@@ -114,25 +143,58 @@ describe('happier session list (integration)', () => {
         })));
         return;
       }
+      if (req.method === 'GET' && url.pathname === `/v2/sessions/${pluginSessionId}` && includePluginFixture) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ session: pluginSession }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+        let body = '';
+        req.on('data', chunk => { body += chunk.toString(); });
+        req.on('end', () => {
+          intentReads += 1;
+          const ids = readRequestedIntentPluginIds(JSON.parse(body));
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({
+            availabilityCursor: 1, pluginIds: ids, failedPluginIds: [],
+            intentReads: ids.map(id => ({
+              pluginId: id,
+              response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false },
+                intent: id === pluginId ? {
+                  pluginId, desiredVersion: null, enabled: pluginEnabled, offlineUiHosting: 'disabled',
+                  writableCollections: [], revision: '1',
+                } : null,
+                release: null, uiArtifacts: [], packageAssets: [],
+              },
+            })),
+          }));
+        });
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/v2/sessions/query') {
         let body = '';
         req.on('data', (chunk) => { body += chunk.toString(); });
         req.on('end', () => {
-          queryRequests.push(JSON.parse(body));
+          const query = JSON.parse(body);
+          queryRequests.push(query);
+          const rows = !includeActivityFixtures ? []
+            : query.includeInactive === false ? [activeSession] : [activeSession, inactiveSession];
           res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({
-            sessions: [],
+          res.end(JSON.stringify(createCompactSessionListQueryResponseFixture({
+            sessions: rows,
             nextCursor: null,
             hasNext: false,
             attentionNextCursor: 'cursor_v1_attention-next',
             attentionHasNext: true,
-          }));
+          })));
         });
         return;
       }
       // The list carries facts only; the records follow for the rows it names.
       if (req.method === 'GET' && (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/archived')) {
-        const rows = url.pathname === '/v2/sessions' ? [normalSession, systemSession] : [archivedSession];
+        const rows = url.pathname === '/v2/sessions/archived' ? [archivedSession]
+          : includeActivityFixtures ? [activeSession, inactiveSession] : [normalSession, systemSession, ...(includePluginFixture ? [pluginSession] : [])];
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ sessions: rows.map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false }));
         return;
@@ -143,7 +205,10 @@ describe('happier session list (integration)', () => {
         req.on('end', () => {
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify(createSessionReadBatchResponseFixture({
-            request: JSON.parse(body), sessions: [normalSession, systemSession, archivedSession],
+            request: JSON.parse(body), sessions: [
+              includeActivityFixtures ? activeSession : normalSession, inactiveSession, systemSession, archivedSession,
+              ...(includePluginFixture ? [pluginSession] : []),
+            ],
           })));
         });
         return;
@@ -215,6 +280,194 @@ describe('happier session list (integration)', () => {
       expect(parsed.data?.sessions?.[0]?.host).toBe('host1');
       expect(parsed.data?.sessions?.[0]?.encryption?.type).toBe('dataKey');
       expect(parsed.data?.sessions?.some((s: any) => s.id === systemSessionId)).toBe(false);
+    } finally {
+      output.restore();
+    }
+  });
+
+  const readListCredentials = async () => ({
+    token: 'token_test',
+    encryption: {
+      type: 'dataKey' as const,
+      publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
+      machineKey: new Uint8Array(32).fill(8),
+    },
+  });
+
+  it('lists the same resumable plugin session as the resume picker', async () => {
+    includePluginFixture = true;
+    const pluginRoot = join(happyHomeDir, 'resume-plugin');
+    const manifestDir = join(pluginRoot, '.happier-plugin');
+    await mkdir(manifestDir, { recursive: true });
+    await writeFile(join(pluginRoot, 'daemon.js'), 'export {};', 'utf8');
+    await writeFile(join(manifestDir, 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+      schemaVersion: 2,
+      id: pluginId,
+      version: '1.0.0',
+      displayName: 'Acme Resume',
+      engines: { happier: '^0.3.0' },
+      entrypoints: { daemon: './daemon.js' },
+      activation: { events: [{ kind: 'startup' }] },
+      hostAccess: { required: [], optional: [] },
+      contributes: {
+        agents: [{
+          id: 'resume', title: 'Acme Resume', primary: 'sessions', runtime: { kind: 'custom' },
+          capabilities: {
+            surfaces: ['terminal'],
+            sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+          },
+        }],
+      },
+    })), 'utf8');
+    await seedCurrentLocalPathPluginFixture({
+      happyHomeDir, pluginRoot, pluginId, manifestVersion: '1.0.0',
+    });
+
+    const { handleSessionCommand } = await import('./index');
+    const { buildResumeSelectionModel } = await import('../resumeInteractiveSelection');
+    const { fetchSessionsPage } = await import('@/session/transport/http/sessionsHttp');
+    const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+    const readSignedInCredentials = async () => ({ ...await readListCredentials(), credentialProvenance: 'stored_session' as const });
+    const readRegistry = () => resolveMergedContributionRegistry({
+      happyHomeDir, accountStorageDependencies: { readCredentials: readSignedInCredentials },
+    });
+    const contributionRegistry = await readRegistry();
+    const registryIntentReads = intentReads;
+    expect(registryIntentReads).toBeGreaterThan(0);
+    const picker = await buildResumeSelectionModel({
+      credentials: await readListCredentials(),
+      accountEncryptionMode: 'e2ee',
+      accountSettings: accountSettingsParse({}),
+      contributionRegistry,
+      fetchSessionsPageFn: fetchSessionsPage,
+    });
+    expect(picker.rows).toContainEqual(expect.objectContaining({ sessionId: pluginSessionId, disabled: false }));
+
+    for (const flags of [[], ['--resumable']]) {
+      const output = captureConsoleJsonOutput();
+      try {
+        const beforeList = intentReads;
+        await handleSessionCommand(['list', '--json', ...flags], { readCredentialsFn: readSignedInCredentials });
+        expect(intentReads - beforeList).toBe(registryIntentReads);
+        const parsed = output.json();
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+        expect.soft(parsed.data.sessions).toContainEqual(expect.objectContaining({
+          id: pluginSessionId,
+          vendorResumeEligible: true,
+        }));
+      } finally {
+        output.restore();
+      }
+    }
+    for (const flags of [[], ['--resumable']]) {
+      const output = captureConsoleLogAndMuteStdout();
+      try {
+        const beforeList = intentReads;
+        await handleSessionCommand(['list', '--plain', ...flags], { readCredentialsFn: readSignedInCredentials });
+        expect(output.logs.join('\n')).toContain(pluginSessionId);
+        expect(intentReads - beforeList).toBe(flags.length === 0 ? 0 : registryIntentReads);
+      } finally {
+        output.restore();
+      }
+    }
+
+    const { listSessions } = await import('@/session/services/listSessions');
+    const withoutInstalledPlugins = join(happyHomeDir, 'empty-registry');
+    const beforeReuse = intentReads;
+    const result = await listSessions({
+      credentials: await readSignedInCredentials(),
+      includeSystem: false,
+      resumableOnly: true,
+      contributionRegistry,
+      happyHomeDir: withoutInstalledPlugins,
+    });
+    expect(result.sessions).toContainEqual(expect.objectContaining({ id: pluginSessionId, vendorResumeEligible: true }));
+    expect(intentReads).toBe(beforeReuse);
+
+    const { createRestrictedCurrentSessionListActionDependency } = await import('@/session/actions/sessionListActionDependency');
+    const listAdmittedSession = createRestrictedCurrentSessionListActionDependency({
+      credentials: await readListCredentials(),
+      serverId: 'fixture-home',
+      serverHttpBaseUrl: process.env.HAPPIER_SERVER_URL!,
+      sessionId: pluginSessionId,
+      material: { mode: 'e2ee', dataEncryptionKey: new Uint8Array(32).fill(3) },
+      contributionRegistry,
+    });
+    await expect(listAdmittedSession({
+      context: {
+        surface: 'agent', authority: 'account_automation',
+        defaultSessionId: pluginSessionId, sessionListAccess: 'current_session',
+      },
+      resumableOnly: true,
+    })).resolves.toMatchObject({
+      sessions: [{ id: pluginSessionId, vendorResumeEligible: true }],
+    });
+    expect(intentReads).toBe(beforeReuse);
+
+    pluginEnabled = false;
+    const disabledPicker = await buildResumeSelectionModel({
+      credentials: await readListCredentials(),
+      accountEncryptionMode: 'e2ee',
+      accountSettings: accountSettingsParse({}),
+      contributionRegistry: await readRegistry(),
+      fetchSessionsPageFn: fetchSessionsPage,
+    });
+    expect(disabledPicker.rows.find(row => row.sessionId === pluginSessionId)?.disabled ?? true).toBe(true);
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['list', '--json', '--resumable'], { readCredentialsFn: readSignedInCredentials });
+      expect(output.json()).toMatchObject({ ok: true, data: { sessions: expect.any(Array) } });
+      expect(output.json().data.sessions).not.toContainEqual(expect.objectContaining({ id: pluginSessionId }));
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    { options: [], includeInactive: undefined },
+    { options: ['--no-include-inactive'], includeInactive: false },
+    { options: ['--include-inactive'], includeInactive: true },
+  ])('lists active and quiet Sessions with includeInactive=$includeInactive', async ({ options, includeInactive }) => {
+    includeActivityFixtures = true;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['list', ...options, '--json'], { readCredentialsFn: readListCredentials });
+      const actual = output.json();
+      expect(actual, JSON.stringify(actual)).toMatchObject({ ok: true, data: { sessions: expect.any(Array) } });
+      expect(actual.data.sessions.map((session: { id: string }) => session.id).sort()).toEqual(
+        (includeInactive === false ? [normalSessionId] : [normalSessionId, inactiveSessionId]).sort(),
+      );
+      expect(queryRequests).toEqual(includeInactive === undefined ? [] : [expect.objectContaining({ includeInactive })]);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    { options: ['--limit', '5'], hasRow: true },
+    { options: ['--input-json', '{"limit":5}'], hasRow: true },
+    { options: ['--input-json', '{"limit":5,"includeRows":true}'], hasRow: true },
+    { options: ['--input-json', '{"limit":5,"includeRows":false}'], hasRow: false },
+  ])('honors row selection in human Session list output for $options', async ({ options, hasRow }) => {
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await handleSessionCommand(['list', ...options], { readCredentialsFn: readListCredentials });
+      expect(output.logs.join('\n').includes('My Title')).toBe(hasRow);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('retains the machine Session list envelope for JSON input', async () => {
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['list', '--json', '--input-json', '{"limit":5}'], { readCredentialsFn: readListCredentials });
+      const actual = output.json();
+      expect(actual).toMatchObject({ ok: true, data: { sessions: [expect.objectContaining({ id: normalSessionId, title: 'My Title' })] } });
+      expect(actual.data).not.toHaveProperty('rows');
     } finally {
       output.restore();
     }

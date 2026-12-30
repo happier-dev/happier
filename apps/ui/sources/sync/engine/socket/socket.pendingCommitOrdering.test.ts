@@ -1,3 +1,9 @@
+import { classifyInboxSessionCandidate } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { createSessionAccessFixture, createSessionViewerFixture } from '@/dev/testkit';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
@@ -136,14 +142,12 @@ function buildBaseParams(overrides: Partial<Omit<HandleUpdateContainerParams, 'u
         markSessionTranscriptDeferred: vi.fn(),
         markSessionTranscriptStale: vi.fn(),
         assumeUsers: vi.fn(async () => {}),
-        applyTodoSocketUpdates: vi.fn(async () => {}),
         invalidateMachines: vi.fn(),
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(),
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
-        invalidateTodos: vi.fn(),
         log: { log: vi.fn() },
         ...overrides,
     };
@@ -207,6 +211,60 @@ describe('socket pending -> committed ordering', () => {
         });
         return framesWithoutTheUtterance;
     }
+
+    it.each(['plain', 'e2ee'] as const)('uses the Home’s %s remaining count in a cold App, both live and on read', async encryptionMode => {
+        unregisterConsumer?.();
+        unregisterConsumer = null;
+        const viewer = createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null }, attention: {
+            needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'status_only',
+        } });
+        const session = { ...buildSession(SESSION_ID), serverId: home.id, encryptionMode, viewer, access: createSessionAccessFixture(), pendingPermissionRequestCount: 2 };
+        const row = buildSessionListRenderableFromSession(session);
+        const currentRow = () => storage.getState().sessionListRowsByServerId[home.id]![SESSION_ID]!;
+        function expectNeedsYou(session: typeof row, expected: boolean) {
+            const candidate = buildSessionActivityAttention({ session, requestMachineReachability: 'unreachable' });
+            expect.soft(candidate.hasAttention).toBe(expected);
+            expect.soft(candidate.workStatus.bucket === 'needs_you').toBe(expected);
+            expect.soft(classifyInboxSessionCandidate(candidate).view === 'needs_you').toBe(expected);
+        }
+        const remaining = () => currentRow().viewer?.remainingNativeRequestCountsV1?.permission;
+        storage.setState({ sessionListRowsByServerId: { [home.id]: { [SESSION_ID]: row } } });
+        expect(storage.getState().sessions[SESSION_ID]).toBeUndefined();
+        expect(storage.getState().sessionPending[SESSION_ID]).toBeUndefined();
+        expectNeedsYou(currentRow(), true);
+
+        async function deliver(permission: number, version: number) {
+            const updateData = {
+                id: 'answer-kept-' + version, seq: version, createdAt: 2_100 + version,
+                body: { t: 'pending-changed' as const, sid: SESSION_ID, pendingCount: 0, pendingVersion: version,
+                    remainingNativeRequestCountsV1: { permission, userAction: 0, sharedActionConfirmation: 0, agentStateVersion: 1, pendingVersion: version } },
+            };
+            await handleUpdateContainer({ ...buildBaseParams({ sourceServerId: home.id }), updateData });
+        }
+        await deliver(1, 2);
+        expectNeedsYou(currentRow(), true);
+        expect(remaining()).toBe(1);
+        await deliver(0, 3);
+        expectNeedsYou(currentRow(), false);
+        expect(remaining()).toBe(0);
+        await deliver(1, 2);
+        expectNeedsYou(currentRow(), false);
+        // An AgentState write with no retained candidate need not send the newer field.
+        await handleUpdateContainer({ ...buildBaseParams({ sourceServerId: home.id }), updateData: {
+            id: 'new-unanswered-question', seq: 4, createdAt: 2_104,
+            body: { t: 'update-session', id: SESSION_ID, agentState: { version: 2, value: null },
+                pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 },
+        } });
+        expectNeedsYou(currentRow(), true);
+        expect(remaining()).toBe(1);
+        // An out-of-order count for the old AgentState cannot quiet the new question.
+        await deliver(0, 4);
+        expectNeedsYou(currentRow(), true);
+        expect(storage.getState().sessionPending[SESSION_ID]).toBeUndefined();
+
+        const newViewer = resolveSessionViewerProjectionUpdate({ ...viewer, remainingNativeRequestCountsV1: { permission: 0, userAction: 0, sharedActionConfirmation: 0, agentStateVersion: 1, pendingVersion: 3 } }, undefined);
+        expectNeedsYou({ ...row, viewer: newViewer }, false);
+    });
 
     it('does not retire the pending row before the committed twin it is the receipt for', async () => {
         const framesWithoutTheUtterance = armSession({ enabled: false, windowMs: 0 });
@@ -485,6 +543,64 @@ describe('socket pending-changed receipt scope', () => {
         unregisterConsumer = null;
         storage.setState(initialStorageState, true);
         projectManager.clear();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('does not withdraw a %s kept answer when the ordinary queue is empty', async mode => {
+        const { activatePendingQueueScope, createPendingQueueEncryption, getSessionEncryptionOrThrow } = await import('../pending/pendingQueueV2.testHelpers');
+        const { fetchAndApplyPendingMessagesV2 } = await import('../pending/pendingQueueV2');
+        const { listWaitingSessionAnswerIds } = await import('../pending/readWaitingSessionAnswer');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { socketRpcCodec } = await import('@happier-dev/sync-client');
+        const scope = { serverId: 'native-answer.home.test', accountId: 'reader' };
+        await activatePendingQueueScope(scope);
+        storage.getState().applySessions([{ ...buildSession(SESSION_ID), serverId: scope.serverId, encryptionMode: mode }]);
+        const encryption = mode === 'e2ee' ? await createPendingQueueEncryption({ sessionId: SESSION_ID }) : null;
+        const localId = 'c'.repeat(32);
+        const first = { id: 'first', turnId: 'turn', createdAt: 1 };
+        const second = { id: 'second', turnId: 'turn', createdAt: 2 };
+        const answer = { id: second.id, turnId: second.turnId, requestCreatedAt: second.createdAt, approved: true, answers: { Build: ['Sideload'] } };
+        const content = encryption ? { t: 'encrypted', c: await socketRpcCodec.encodeParams(
+            { mode: 'e2ee', cipher: getSessionEncryptionOrThrow({ encryption, sessionId: SESSION_ID }) }, answer,
+            { method: `${SESSION_ID}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, callId: localId },
+        ) } : { t: 'plain', v: answer };
+        const read = () => fetchAndApplyPendingMessagesV2({
+            sessionId: SESSION_ID, outboxScope: scope, encryption,
+            request: async () => Response.json({ pendingVersion: 4, pending: [{
+                localId, position: 0, createdAt: 2, updatedAt: 2, messageRole: 'user', authorAccountId: scope.accountId,
+                requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued', content,
+            }] }),
+        });
+        const answered = () => listWaitingSessionAnswerIds(storage.getState().sessionPending[SESSION_ID]?.messages, [first, second], scope);
+
+        // A prior read can complete before the socket notification. The Home's count excludes native answers.
+        await read();
+        expect(answered()).toEqual([second.id]);
+        await handleUpdateContainer({ ...buildBaseParams(), updateData: buildEmptyQueueUpdate(2) });
+        expect(answered()).toEqual([second.id]);
+        await read();
+        expect(answered()).toEqual([second.id]);
+    });
+
+    it('keeps a retained Team refusal when a later message clears the main queue', async () => {
+        storage.getState().applySessions([buildSession(SESSION_ID)]);
+        storage.getState().upsertPendingMessage(SESSION_ID, {
+            ...durableServerPendingRow(),
+            id: 'refused-input',
+            localId: 'refused-input',
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'team_access_removed',
+        });
+        storage.getState().upsertPendingMessage(SESSION_ID, durableServerPendingRow());
+        const params = buildBaseParams();
+
+        await handleUpdateContainer({
+            ...params,
+            updateData: buildCommittedTwinUpdate({ id: 'later-input', seq: 2, localId: LOCAL_ID }),
+        });
+        await handleUpdateContainer({ ...params, updateData: buildEmptyQueueUpdate(3) });
+
+        expect(storage.getState().sessionPending[SESSION_ID]?.messages)
+            .toMatchObject([{ localId: 'refused-input', pendingDeliveryBlockedReason: 'team_access_removed' }]);
     });
 
     it('keeps an exact Run-target row when a Run-scoped body reports the main queue empty', async () => {

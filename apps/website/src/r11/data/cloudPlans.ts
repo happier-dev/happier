@@ -57,7 +57,6 @@ const fallbackCatalog = {
   team: null,
   teamLimits: null,
   analytics: { free: freeAnalytics, plus: plusAnalytics, pro: proAnalytics, teamFree: teamFreeAnalytics, team: null },
-  hostedVoiceAvailable: false,
   publishedAddOns: { extraManagedServer: true, extraServerMonitors: true, voicePack: false },
 };
 
@@ -83,13 +82,16 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  // A Voice pack is sold only while the production Home runs Happier Voice.
+  const hostedVoiceAvailable = record(raw.voiceFeatures)
+    && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
   const extraManagedServer = publishedMonthlyPrices([liveAddOns?.extraManagedServer])[0];
   const voicePack = liveAddOns?.voicePack;
   const catalogVoicePack = BASE_CATALOG.addOns.voicePack;
   const publishedAddOns = {
     extraManagedServer: extraManagedServer !== undefined,
-    extraServerMonitors: record(liveAddOns?.extraServerMonitors),
-    voicePack: record(voicePack)
+    extraServerMonitors: publishedMonthlyPrices([liveAddOns?.extraServerMonitors]).length > 0,
+    voicePack: hostedVoiceAvailable && record(voicePack)
       && voicePack.minutes === catalogVoicePack.minutes
       && voicePack.amountMinor === catalogVoicePack.amountMinor
       && voicePack.currency === catalogVoicePack.currency,
@@ -117,13 +119,9 @@ export function catalogWithPublicLimits(raw: unknown) {
         hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
       }
     : null;
-  const hostedVoiceAvailable = record(raw.voiceFeatures)
-    && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
-  const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
     publishedAddOns,
-    hostedVoiceAvailable,
     addOns: {
       ...BASE_CATALOG.addOns,
       extraManagedServer: { ...BASE_CATALOG.addOns.extraManagedServer, amountMinor: extraManagedServer?.amountMinor ?? BASE_CATALOG.addOns.extraManagedServer.amountMinor },
@@ -154,10 +152,10 @@ export function catalogWithPublicLimits(raw: unknown) {
     } : null,
     teamLimits: teamOffer?.limits ?? null,
     analytics: {
-      free: { ...freeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? freeAnalytics.eventsPerMonth },
-      plus: { ...plusAnalytics, eventsPerMonth: events('plus', plusAnalytics.eventsPerMonth) },
-      pro: { ...proAnalytics, eventsPerMonth: events('pro', proAnalytics.eventsPerMonth) },
-      teamFree: { ...teamFreeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? teamFreeAnalytics.eventsPerMonth },
+      free: { ...freeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
+      plus: { ...plusAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('plus')?.limits.hostedAnalyticsEventsPerMonth) },
+      pro: { ...proAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('pro')?.limits.hostedAnalyticsEventsPerMonth) },
+      teamFree: { ...teamFreeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
       team: teamOffer ? { ...teamAnalyticsDefaults, eventsPerMonthPooled: teamAnalytics } : null,
     },
   };
@@ -237,8 +235,7 @@ const teams = CATALOG.config.teams;
 const team = CATALOG.team;
 const teamLimits = CATALOG.teamLimits;
 
-/** Voice is offered only while the production Home runs it. */
-const includesVoice = (minutes: number | null) => CATALOG.hostedVoiceAvailable && (minutes ?? 0) > 0;
+const includesVoice = (minutes: number | null | undefined) => (minutes ?? 0) > 0;
 
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
@@ -335,7 +332,8 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
     servers: {
       label: copy.managedServers,
       sub: copy.managedOnProvider,
-      value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }), sub: substitute(copy.extraServerPrice, { price: extraServer }) } : selfHost),
+      value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }),
+        ...(PUBLISHED_ADD_ONS.extraManagedServer && { sub: substitute(copy.extraServerPrice, { price: extraServer }) }) } : selfHost),
     },
     cloudComputers: {
       label: copy.cloudComputers,

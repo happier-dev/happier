@@ -121,5 +121,5 @@ export function createExpoFileSystemFileMock(cacheUri = 'file:///cache') {
             };
         }
     }
-    return { module: { Directory, File, Paths: { cache: cacheUri } }, files, close, deleteFile, open, create, writeBytes, writes, copies };
+    return { module: { Directory, File, Paths: { cache: cacheUri, document: 'file:///document' } }, files, close, deleteFile, open, create, writeBytes, writes, copies };
 }

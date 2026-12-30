@@ -41,6 +41,10 @@ const ATTENTION_DELIVERY_EVENT_IDS = ATTENTION_DELIVERY_EVENT_DEFINITIONS
 export const AttentionDeliveryEventIdSchema = lazyZodSchema(() => z.enum(ATTENTION_DELIVERY_EVENT_IDS));
 export type AttentionDeliveryEventId = z.infer<typeof AttentionDeliveryEventIdSchema>;
 
+export const MACHINE_NOTIFICATION_TOPIC_EVENT_IDS = [
+  'service_health', 'guard_stop_warning', 'guard_attention', 'machine_guard_activity', 'resource_limit',
+] as const satisfies readonly AttentionDeliveryEventId[];
+
 export const HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT = {
   ready: PUSH_NOTIFICATION_SOUND_IDS.soft,
   permission_request: PUSH_NOTIFICATION_SOUND_IDS.urgent,

@@ -1,12 +1,12 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionContributedActionEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionContributedActionEnvelopeV1, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2, type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,10 +14,11 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { openPluginAccountStoragePrivatePayloadV1, PluginAccountStorageMutationRequestV1Schema, sealPluginAccountStoragePrivatePayloadV1,
     type PluginAccountStorageEntryV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { changeRequestPluginKvV1, changeRequestPluginRowV1, readRequestPluginChangesV1, readRequestPluginKvV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
-import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
     PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingListRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -31,6 +32,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { databaseAccessRefusalMessageV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -67,6 +69,41 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let askedBy: unknown;
     let receivingInstallation: typeof installation;
 
+    function answerComputer(actionId: ExternalActionEncryptionBindingV2['actionId'], accountMode: 'plain' | 'e2ee', homeId = serverIdentityId) {
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!envelope.requestId) throw new Error('Expected the request identifier');
+            const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
+            const admittedMachineRole = contribution && formatQualifiedPluginActionId(contribution) === 'happier.machine.services/actions/http/request'
+                ? 'manage' : 'use';
+            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), serverIdentityId: homeId, machineId, installationId, admittedMachineRole,
+                accountEncryptionMode: accountMode, custodianAccountId: 'custodian',
+                ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
+                    contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
+                ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                installationRecipient: installationRecipientAnswerFixture(receivingInstallation, installationId) } };
+        } });
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization) throw new Error('Expected the signed request');
+            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
+            const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
+            if (context) expect(context.credentials).not.toHaveProperty('encryption');
+            const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
+            askedBy = context?.invocation?.authority;
+            const execution = onComputer(sent[0]);
+            if (accountMode === 'plain' && envelope.v === 1) return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
+            if (envelope.v !== 2) throw new Error('Expected the protected request');
+            const material = openExternalActionInvocationTransportKeyV1(recipient)!;
+            const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
+                randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
+        } });
+    }
+
     let captureStorageUnavailable = false;
     beforeEach(async () => {
         await homes.reset();
@@ -97,34 +134,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             saved = { revision: saved.revision + 1, values: openPluginAccountStoragePrivatePayloadV1({ material: sealing.material, ciphertext: content.c })!.values };
             return { body: { status: 'updated', revision: saved.revision } };
         } });
-        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) {
-        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
-            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), machineId, installationId, admittedMachineRole: 'use',
-                accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
-                ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
-                    contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
-                ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                installationRecipient: installationRecipientAnswerFixture(receivingInstallation, installationId) } };
-        } });
-        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
-            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the sealed request');
-            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
-            const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
-            expect(context?.credentials.encryption).toBeUndefined();
-            const material = openExternalActionInvocationTransportKeyV1(recipient)!;
-            const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
-            expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
-            const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
-            askedBy = context?.invocation?.authority;
-            const execution = onComputer(sent[0]);
-            return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
-                randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
-        } });
-        }
+        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) answerComputer(actionId, 'e2ee');
         account = await captureLazyActionAccountContext(serverId);
         installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate, accountLifetime: account.accountOnlyLifetime, publishProjection: true });
     });
@@ -143,6 +153,72 @@ describe("an encrypted person's saved Capture choice on another person's compute
         changeRequestPluginKvV1(sent!, choice, { version: (before?.version ?? 0) + 1, value: true });
         return { ok: true, result: { ok: true, enabled: true } };
     };
+
+    it.each(['e2ee', 'plain'] as const)("seals only the managing guest's selected HTTP headers in %s mode", async accountMode => {
+        if (accountMode === 'plain') {
+            account.dispose();
+            serverId = await homes.addHome({ name: 'Plain Home', serverUrl: 'https://plain-request.test', serverIdentityId, accountId,
+                currentAccount: true, accountEncryptionMode: 'plain' });
+            await homes.setActionPolicy(serverId, ACTION_INVOKE_ACTION_ID_V1, 'ui', 'allowed');
+            answerComputer(ACTION_INVOKE_ACTION_ID_V1, 'plain');
+            account = await captureLazyActionAccountContext(serverId);
+        }
+        const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
+        const actionId = 'happier.machine.services/actions/http/request';
+        const ref = (id: string) => `happier:shared-secret:v1:${id}`;
+        const materials = (id: string, revision: number) => `/v1/account/saved-secrets/resources/materials?resourceId=${id}&expectedRevision=${revision}`;
+        for (const [id, relationship] of [['own', 'owner'], ['shared', 'recipient'], ['stale', 'owner']] as const) {
+            const row = { resourceId: id, encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: id, kind: 'token', value: `${id}-value` } },
+                entry: { ref: ref(id), source: 'shared_resource', relationship, name: id, kind: 'token',
+                    encryptionMode: 'plain', revision: 3, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
+            homes.answer(serverId, materials(id, id === 'stale' ? 2 : 3), { body: { resources: [row] } });
+        }
+        const draft = { destination: 'https://receiver.example.test/webhook', method: 'POST',
+            headers: ['own', 'shared', 'stale'].map(id => ({
+                name: `X-${id}`, secret: { ref: ref(id), resourceRevision: id === 'stale' ? 2 : 3 },
+            })) };
+        const target = { kind: 'machine' as const, machineId };
+        const seen: unknown[] = [];
+        onComputer = sent => { seen.push(sent); return { ok: true, result: null }; };
+        const send = async (requestId: string, reviewed: typeof draft | null) => {
+            const input = { action: parseQualifiedPluginActionId(actionId)!, input: draft };
+            const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+                actionRequestId: requestId, runtimeAccountId: accountId, serverIdentityId, externalActionTarget: target };
+            const { presentUserConfirmation } = reviewed
+                ? bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, { ...input, input: reviewed }, context)
+                : { presentUserConfirmation: undefined };
+            return executeOriginalAccountActionTransport({ account, accountMode, binding: binding(requestId), input,
+                authority: 'present_user', invocation: ExternalActionRequesterInvocationV1Schema.parse({
+                    surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
+                    ...(presentUserConfirmation ? { presentUserConfirmation } : {}),
+                }),
+                machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey,
+                    custodian: { accountId: 'custodian' } } });
+        };
+        expect(await send('before-confirming', null)).toMatchObject({ ok: true });
+        expect(await send('different-destination', { ...draft, destination: 'https://other.example.test/webhook' })).toMatchObject({ ok: true });
+        expect(seen).toEqual([undefined, undefined]);
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(0);
+        expect(await send('after-confirming', draft)).toMatchObject({ ok: true });
+        expect(seen[2]).toEqual({ pluginId: 'happier.machine.services', kv: [], secrets: [
+            { ref: ref('own'), value: 'own-value' }, { ref: ref('shared'), refused: 'belongs_to_somebody_else' },
+            { ref: ref('stale'), refused: 'unavailable' },
+        ] });
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(1);
+        expect(JSON.stringify(homes.requestsFor(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`))).not.toContain('own-value');
+
+        const failureCause = { phase: 'execution_authorization', errorClass: 'Error',
+            errorCode: 'machine_manage_required', httpStatus: null } as const;
+        const denied = projectExternalActionHttpError('credential_scope_denied', undefined, undefined,
+            undefined, undefined, undefined, failureCause);
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+            { status: denied.statusCode, body: denied.payload });
+        expect(await send('without-manage', draft)).toMatchObject({ ok: false, effectAttempted: false, failureCause });
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(1);
+        expect(seen).toHaveLength(3);
+    });
 
     it('saves the choice they made there and brings it along the next time', async () => {
         onComputer = turnOn;
@@ -243,7 +319,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         const names = vi.fn((_input: object): object => ({}));
         const tasks = definePlugin({ id: 'acme.tasks', version: '1.0.0', displayName: 'Tasks',
             hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep tasks.', scope: { enabled: true } }], optional: [] },
-            accountCollections: { tasks: { id: 'tasks', schemaVersion: 1, schema: object({ id: { ...text, maxLength: 64 }, title: { ...text, maxLength: 64 } }, ['id', 'title']), rowIdField: 'id',
+            accountCollections: { tasks: { id: 'tasks', schemaVersion: 1, schema: object({ id: { ...text, maxLength: 64 }, title: { ...text, maxLength: 350_000 } }, ['id', 'title']), rowIdField: 'id',
                 serverReadable: ['id'], identityFields: [], indexes: [] } },
             actions: {
                 run: { ...there, title: 'Run' },
@@ -326,6 +402,97 @@ describe("an encrypted person's saved Capture choice on another person's compute
             onComputer = sent => { changeRequestPluginRowV1(sent!, kept, { revision: 1, value: task('kept', 'Added again') }); return { ok: true, result: null }; };
             expect(await run()).toMatchObject({ ok: true });
             expect(rows.get('kept')?.value.title).toBe('Added again');
+        });
+
+        it('answers the approved Agent from their Collection and carries the writer contract', async () => {
+            const { readRequestPluginData } = await import('./requestPluginData');
+            const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+            const { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } = await import('@happier-dev/protocol/plugins/data/collectionQueryWireV1');
+            const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' } as const;
+            const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
+            const writerContractRef = { pluginId, collectionId, schemaVersion, contractDigest };
+            names.mockClear();
+            names.mockReturnValue({ queries: [collectionId] });
+            const { revision, value } = rows.get('kept')!;
+            const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is Task => input !== null,
+                value, encryptionMode: 'e2ee', ...sealing });
+            if (encoded.status === 'failed') throw new Error(encoded.reason);
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: body => {
+                expect(body).toMatchObject({ pluginId, collectionId, includeWriterContractRef: true });
+                return { body: { rows: [{ rowId: 'kept', revision, content: encoded.content, projection: encoded.projection }],
+                    changeCursor: 3, writerContractRef } };
+            } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe}`, { select: raw => {
+                const body = PluginCollectionSharingListRequestV1Schema.parse(raw);
+                if (body.query && (body.limit !== undefined || body.cursor !== undefined)) {
+                    return { status: 400, body: { error: 'collection_query_invalid' } };
+                }
+                return { body: { resources: [], nextCursor: null, changeCursor: 3 } };
+            } });
+            let answer: ((value: unknown) => Promise<unknown>) | undefined;
+            const request = { computer: { machineId, installationId }, approvedAsk: true,
+                caller: { surface: 'agent', authority: 'account_automation',
+                    actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } as const,
+                readSavedSecrets: async () => { throw new Error('No login is required'); },
+                admitCollectionQuery(handle: NonNullable<typeof answer>) { answer = handle; },
+            };
+            await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime },
+                { kind: 'actions', contribution: { pluginId, localId: 'list' }, input: null }, request);
+            expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId },
+                agentCaller: true, authority: 'account_automation' }]]);
+            expect(answer).toBeTypeOf('function');
+            await expect(answer!({ kind: 'query', pluginId, collectionId, query: { ...query, includeWriterContractRef: true } }))
+                .resolves.toEqual({ rows: [{ rowId: 'kept', revision, value }], changeCursor: 3, writerContractRef });
+            await expect(answer!({ kind: 'sharedWithMe', pluginId, collectionId, query: { query: { ...query, limit: 1 } } }))
+                .resolves.toMatchObject({ rows: [], changeCursor: 3 });
+        });
+
+        it('reads 50 large rows in order through successive carrier-sized pages', async () => {
+            const { readRequestPluginData } = await import('./requestPluginData');
+            const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+            const { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } = await import('@happier-dev/protocol/plugins/data/collectionQueryWireV1');
+            const { SOCKET_HEARTBEAT_PACKET_MAX_BYTES } = await import('@happier-dev/protocol/actions/externalActionLimits');
+            const { pluginId, collectionId } = contract;
+            names.mockReturnValue({ queries: [collectionId] });
+            const expected = Array.from({ length: 50 }, (_, index) => String(index));
+            const pageRows = expected.map(rowId => {
+                const value = task(rowId, 'x'.repeat(320 * 1024));
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is Task => input !== null,
+                    value, encryptionMode: 'e2ee', ...sealing });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { rowId, revision: 1, content: encoded.content, projection: encoded.projection };
+            });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: raw => {
+                const { cursor, limit = 50 } = raw as { cursor?: string; limit?: number };
+                const start = Number(cursor ?? '0');
+                const end = start + limit;
+                return { body: { rows: pageRows.slice(start, end), changeCursor: 3, ...(end < 50 ? { nextCursor: String(end) } : {}) } };
+            } });
+            type Page = { rows: { rowId: string; value: Task }[]; nextCursor?: string };
+            let answer: ((value: unknown) => Promise<unknown>) | undefined;
+            await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime },
+                { kind: 'actions', contribution: { pluginId, localId: 'list' }, input: null },
+                { computer: { machineId, installationId }, approvedAsk: true,
+                    caller: { surface: 'agent', authority: 'account_automation',
+                        actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } },
+                    readSavedSecrets: async () => new Map(),
+                    admitCollectionQuery(handle: NonNullable<typeof answer>) { answer = handle; },
+                });
+            expect(answer).toBeTypeOf('function');
+            const received: string[] = [];
+            let cursor: string | undefined;
+            do {
+                const page = await answer!({ kind: 'query', pluginId, collectionId,
+                    query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', ...(cursor ? { cursor } : {}) } }) as Page;
+                expect(new TextEncoder().encode(JSON.stringify(page)).byteLength * 4 / 3)
+                    .toBeLessThan(SOCKET_HEARTBEAT_PACKET_MAX_BYTES);
+                received.push(...page.rows.map(row => row.rowId));
+                expect(page.rows.every(row => row.value.title.length === 320 * 1024)).toBe(true);
+                expect(page.rows.length).toBeGreaterThan(0);
+                cursor = page.nextCursor;
+            } while (cursor && received.length < expected.length);
+            expect(cursor).toBeUndefined();
+            expect(received).toEqual(expected);
         });
 
         it('keeps a row they changed meanwhile, and refuses a value that belongs to another row', async () => {
@@ -418,7 +585,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             names.mockClear();
             names.mockReturnValue({ rows: [kept] });
             expect(await approve('run')).toMatchObject({ ok: true });
-            expect(names.mock.calls).toEqual([[{ actionId: 'run', input: null, computer: { machineId, installationId }, agentCaller: true, authority: 'account_automation' }]]);
+            expect(names.mock.calls).toEqual([[{ actionId: 'run', input: null, computer: { machineId, installationId, serverIdentityId }, agentCaller: true, authority: 'account_automation' }]]);
             expect(rows.get('kept')?.value.title).toBe('Changed by the Agent');
             names.mockReturnValue({ result: { titles: ['Saved'] } });
             expect(await approve('list')).toMatchObject({ ok: true });
@@ -426,7 +593,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 { pluginId: 'acme.tasks', kv: [], result: { titles: ['Saved'] } }]);
         });
 
-        it.each(['allowed', 'Ask first', 'Off', 'without the mark', 'without a Session', 'moved Session', 'without a start record', 'previous computer', 'different computer key', 'updated Ask'] as const)("answers an Agent's Ask for saved data by itself when eligible (%s)", async saved => {
+        it.each(['allowed', 'Session arrives last', 'Machine arrives last', 'Ask first', 'Off', 'without the mark', 'without a Session', 'moved Session', 'without a start record', 'previous computer', 'different computer key', 'updated Ask'] as const)("answers an Agent's Ask for saved data by itself when eligible (%s)", async saved => {
             const rule = saved === 'Ask first' ? { approvalRequiredSurfaces: ['agent'] } : saved === 'Off' ? { disabledSurfaces: ['agent'] } : null;
             const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'acme.tasks/actions/list', input: null, secretInputPaths: [],
@@ -452,8 +619,11 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 id: 'their-session', serverId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadataView,
                 [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope, ownerMetadataView },
             }) };
-            storage.setState({ sessions, machineListByServerId: { [serverId]: [...new Set([machineId, sessionMachine])]
-                .map(id => createMachineFixture({ id, isShared: true, access })) }, machineListStatusByServerId: { [serverId]: 'idle' } });
+            const machines = [...new Set([machineId, sessionMachine])].map(id => createMachineFixture({ id, isShared: true, access }));
+            const waitingForSession = saved === 'Session arrives last';
+            const waitingForMachine = saved === 'Machine arrives last';
+            storage.setState({ sessions: waitingForSession ? {} : sessions, machineListByServerId: { [serverId]: waitingForMachine ? [] : machines },
+                machineListStatusByServerId: { [serverId]: 'idle' } });
             receivingInstallation = saved === 'different computer key' ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : installation;
             homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
                 installationId, installationPublicKey: encodeBase64(receivingInstallation.publicKey), access } } });
@@ -495,12 +665,22 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const settingsReads = homes.requestsFor('/v2/account/settings').length;
             storage.getState().applyArtifacts([{ id: artifactId, ownerAccountId: accountId, isDecrypted: true, title: 'List', seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1,
                 header: buildTargetActionApprovalArtifactHeaderV1(ask) }]);
-            if (saved === 'allowed') await vi.waitFor(() => expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [],
+            if (waitingForSession || waitingForMachine) {
+                await new Promise(resolve => setTimeout(resolve, 300));
+                expect(seen).toEqual([]);
+                if (waitingForSession) storage.getState().applySessions(Object.values(sessions));
+                else {
+                    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+                    await publishMachineInventoryForTest(account.accountOnlyLifetime.scope, machines);
+                }
+            }
+            const answers = saved === 'allowed' || waitingForSession || waitingForMachine;
+            if (answers) await vi.waitFor(() => expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [],
                 rows: [{ collectionId: 'tasks', rowId: 'kept', entry: { revision: 3, value: task('kept', 'Saved') } }] }]), { timeout: 20_000 });
             else if (rule) await vi.waitFor(() => expect(homes.requestsFor('/v2/account/settings').length).toBeGreaterThan(settingsReads), { timeout: 20_000 });
             await new Promise(resolve => setTimeout(resolve, 300));
-            expect(seen).toHaveLength(saved === 'allowed' ? 1 : 0);
-            expect(names.mock.calls).toHaveLength(saved === 'allowed' ? 1 : 0);
+            expect(seen).toHaveLength(answers ? 1 : 0);
+            expect(names.mock.calls).toHaveLength(answers ? 1 : 0);
         }, 60_000);
 
         it.each([{ surface: 'agent', agentCaller: true }, { surface: 'ui', agentCaller: false }] as const)(
@@ -508,9 +688,164 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 names.mockClear();
                 names.mockReturnValue({ result: { titles: [] } });
                 expect(await invoke('acme.tasks/actions/list', null, undefined, { surface, authority: 'present_user', caller: { kind: 'host' } })).toMatchObject({ ok: true });
-                expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId }, agentCaller, authority: 'present_user' }]]);
+                expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId, serverIdentityId }, agentCaller, authority: 'present_user' }]]);
             });
     });
+
+    it.each(['plain', 'e2ee'] as const)('saves a revision together with its predecessor, shares, and unshares in the guest App (%s)', async accountMode => {
+        const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+        const { savedDatabaseQueries } = await import('../../../../../../../packages/plugins/database-workbench/src/savedQueries');
+        const { projectSavedDatabaseQueryConnection } = await import('../../../../../../../packages/plugins/database-workbench/src/savedQueryMigrationArtifact');
+        const { SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1: save, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1: share,
+            SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1: unshare } =
+            await import('../../../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries');
+        const { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const { addSealingAccountHomeForTests, makeSignedAccountResourceRecipient, makeClassicalAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const sealingHome = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        await installed.dispose();
+        account.dispose();
+        const home = { name: 'Guest Workbench', serverUrl: 'https://guest-workbench.test', serverIdentityId: sealingHome,
+            accountId, currentAccount: true };
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        serverId = accountMode === 'e2ee'
+            ? (await addSealingAccountHomeForTests(homes, { ...home, credentials })).serverId
+            : await homes.addHome({ ...home, accountEncryptionMode: 'plain' });
+        recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl,
+            requirements: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } });
+        await homes.setActionPolicy(serverId, ACTION_INVOKE_ACTION_ID_V1, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: accountMode === 'plain' ? { t: 'plain', v: {} }
+            : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }) } } });
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) answerComputer(actionId, accountMode, sealingHome);
+        account = await captureLazyActionAccountContext(serverId);
+        expect(account).toMatchObject({ serverIdentityId: sealingHome, accountId, credentialAuthorityKind: 'account' });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const prior = storage.getState();
+        onTestFinished(() => storage.setState(prior));
+        const ownerMetadataView = { path: '/shop', host: 'guest-workbench', machineId };
+        const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId },
+            scopedInstallation: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } };
+        const access = { role: 'manage', accessState: 'ready', resourceMode: accountMode, sessionStart: 'scoped',
+            custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
+        storage.setState({ sessions: { 'their-session': createSessionFixture({ id: 'their-session', serverId, active: true,
+            encryptionMode: accountMode, metadataLayoutVersion: 1, ownerMetadataView,
+            [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataView,
+                ownerMetadataEnvelope: accountMode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata })
+                    : { t: 'plain', v: ownerMetadata } },
+        }) }, machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access })] },
+        machineListStatusByServerId: { [serverId]: 'idle' } });
+        installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateDatabase,
+            accountLifetime: account.accountOnlyLifetime, publishProjection: true });
+
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
+            contribution: manifest.contributes.accountCollections!.find(({ id }) => id === savedDatabaseQueries.id)! as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
+        const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+        const identity = { pluginId: manifest.id, collectionId: contract.collectionId, ownerAccountId: accountId };
+        const audience = { kind: 'team', teamId: 'team-shop' } as const;
+        const address = { ...identity, encryptionMode: accountMode, access: 'owner' };
+        const crypto = accountMode === 'e2ee' ? sealing : { material: null, writePolicy: null, randomBytes: getRandomBytes };
+        const recipient = accountMode === 'e2ee' ? await makeSignedAccountResourceRecipient({ homeId: sealingHome, accountId, recoverySecret: secret }) : null;
+        const classical = makeClassicalAccountResourceRecipient(nacl.box.keyPair.fromSecretKey(secret).publicKey);
+        const { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeTeamGrantsRequestV1Schema } =
+            await import('@happier-dev/protocol/plugins/data/collectionSharingV1');
+        const rows = new Map<string, import('@happier-dev/protocol/plugins/data/collectionsV1').PluginCollectionRowV1>();
+        const grants = new Set<string>();
+        let kv: { key: string; value: string; version: number } | undefined;
+        homes.answer(serverId, 'POST /v1/kv/bulk', { select: raw => {
+            const { keys } = raw as { keys: string[] };
+            return { body: { values: kv && keys.includes(kv.key) ? [kv] : [] } };
+        } });
+        homes.answer(serverId, 'POST /v1/kv', { select: raw => {
+            const { mutations: [mutation] } = raw as { mutations: [{ key: string; value: string; version: number }] };
+            kv = { ...mutation, version: mutation.version + 1 };
+            return { body: { success: true, results: [{ key: kv.key, version: kv.version }] } };
+        } });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: raw => ({
+            body: { row: rows.get((raw as { rowId: string }).rowId) ?? null, absenceEpoch: 0 },
+        }) });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, { select: () => ({
+            body: { rows: [...rows.values()], changeCursor: 3 },
+        }) });
+        homes.answer(serverId, `POST ${PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1}`, { select: raw => {
+            const mutation = PluginCollectionMutationRequestV1Schema.parse(raw);
+            const results = mutation.operations.map(operation => {
+                if (operation.kind !== 'put') throw new Error('Expected only the query revision writes');
+                expect(operation.expectedRevision).toEqual(rows.get(operation.rowId)?.revision ?? 'absent');
+                const revision = operation.expectedRevision === 'absent' ? 1 : operation.expectedRevision + 1;
+                return { rowId: operation.rowId, content: operation.content, projection: operation.projection, revision };
+            });
+            expect(results).toHaveLength(2);
+            for (const row of results) rows.set(row.rowId, row);
+            return { body: { status: 'updated', changeCursor: 4, results: results.map(({ rowId, revision }) => ({ rowId, revision, deleted: false })) } };
+        } });
+        homes.answer(serverId, `POST ${paths.get}`, { select: raw => {
+            const { rowId } = raw as { rowId: string };
+            return { body: { ...address, rowId, encryptedDataKey: null, row: rows.get(rowId) } };
+        } });
+        homes.answer(serverId, `POST ${paths.census}`, { select: raw => ({ body: {
+            ...address, rowId: (raw as { rowId: string }).rowId, dataEncryptionKey: null, callerDataEncryptionKey: null,
+            recipients: recipient ? [{ recipientAccountId: accountId, ...recipient.projection, contentKey: { status: 'available', accountSigningPublicKey: classical.publicKey,
+                    contentPublicKey: encodeBase64(classical.contentPublicKey), contentPublicKeySignature: encodeBase64(classical.contentPublicKeySig) },
+                contentPublicKeyFingerprint: recipient.verified.bindingFingerprint, encryptedDataKey: null,
+                recipientContentPublicKeyFingerprint: null }] : [],
+        } }) });
+        homes.answer(serverId, `POST ${paths.setGrant}`, { select: raw => {
+            const request = PluginCollectionSharingSetGrantRequestV1Schema.parse(raw);
+            expect(request).toMatchObject({ ...identity, principal: audience, accessLevel: 'view' });
+            expect(Boolean(request.promotion)).toBe(accountMode === 'e2ee');
+            grants.add(request.rowId);
+            return { body: { changed: true } };
+        } });
+        homes.answer(serverId, `POST ${paths.revokeTeamGrants}`, { select: raw => {
+            const request = PluginCollectionSharingRevokeTeamGrantsRequestV1Schema.parse(raw);
+            expect(request).toMatchObject(identity);
+            return { body: { changed: request.rowIds.map(id => grants.delete(id)).some(Boolean) } };
+        } });
+        for (const byAgent of [false, true]) {
+            rows.clear();
+            const queryId = byAgent ? 'agent-report' : 'person-report';
+            const rowId = `${queryId}:1`;
+            const definition = { label: 'Report', connectionRef: { ownerAccountId: accountId, connectionId: 'shop' },
+                sql: 'SELECT 1', parameters: [] };
+            const value = { ...definition, rowId, ownerAccountId: accountId, queryId, revision: 1, visibility: 'private' as const };
+            const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (input): input is NonNullable<typeof input> => input !== null,
+                value: { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] }, encryptionMode: accountMode, ...crypto });
+            if (encoded.status === 'failed') throw new Error(encoded.reason);
+            rows.set(rowId, { rowId, revision: 7, content: encoded.content, projection: encoded.projection });
+            const results: unknown[] = [];
+            onComputer = sent => {
+                expect(byAgent).toBe(true);
+                expect(sent?.pluginId).toBe(manifest.id);
+                results.push(sent?.result);
+                return { ok: true, result: sent?.result ?? null };
+            };
+            const act = (localId: string, value: unknown) => {
+                const action = { action: { pluginId: manifest.id, localId }, input: value };
+                const input = byAgent ? { artifactId: 'approved-workbench-query', decision: 'approve', serverIdentityId: sealingHome, originServerId: serverId } : action;
+                const actionBinding = { ...binding(`workbench-${requests += 1}`, byAgent ? 'approval.request.decide' : ACTION_INVOKE_ACTION_ID_V1), serverIdentityId: sealingHome };
+                return executeOriginalAccountActionTransport({ account, accountMode, binding: actionBinding, input, authority: 'present_user',
+                    invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, defaultSessionId: 'their-session' },
+                    ...(byAgent ? { approvedAction: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: action,
+                        askedBy: { surface: 'agent', authority: 'account_automation' as const,
+                            actionCaller: { kind: 'session' as const, sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } } } : {}),
+                    machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } });
+            };
+            const assertAction = async (id: string, value: unknown) => {
+                const result = await act(id, value);
+                if (!result.ok) throw new Error(`${byAgent ? 'Agent' : 'person'} ${id}: ${JSON.stringify(result)}`);
+            };
+            const nextId = `${queryId}:2`;
+            await assertAction(save, { ...definition, sql: 'SELECT 2', previous: { rowId, ownerAccountId: accountId, revision: 1 } });
+            expect(rows.get(rowId)?.revision).toBe(8);
+            expect(rows.has(nextId)).toBe(true);
+            await assertAction(share, { audience, query: { rowId: nextId, ownerAccountId: accountId, revision: 2 } });
+            expect([...grants]).toEqual([nextId]);
+            await assertAction(unshare, { rowId: nextId, ownerAccountId: accountId, revision: 2 });
+            expect([...grants]).toEqual([]);
+            expect(results).toHaveLength(byAgent ? 3 : 0);
+        }
+    }, 60_000);
 
     describe("their Agent's changes to a saved database there", () => {
         const pluginId = 'happier.database';
@@ -530,22 +865,32 @@ describe("an encrypted person's saved Capture choice on another person's compute
         });
 
         /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
-        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession }: Readonly<{
-            level: string; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; }>) {
+        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared }: Readonly<{
+            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; }>) {
             const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
             const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId,
                 contribution: contribution as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
             const value = { ownerAccountId, connectionId: 'shop', label: 'Shop', engine: 'postgresql', savedSecretRef: login, placement: 'machine', agentAccess: level,
-                originScope: { kind: 'machine', serverId: serverIdentityId, accountId }, originMachine: { machineId, installationId } };
+                originScope: { kind: 'machine', serverId: serverIdentityId, accountId: ownerAccountId }, originMachine: { machineId, installationId } };
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: () => {
+                if (level === null) return { status: 503, body: { error: 'unavailable' } };
                 const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (row): row is typeof value => row !== null, value, encryptionMode: 'e2ee', ...sealing });
                 if (encoded.status === 'failed') throw new Error(encoded.reason);
                 return { body: { row: { rowId: 'shop', revision: 2, content: encoded.content, projection: encoded.projection }, absenceEpoch: 0 } };
             } });
             homes.answer(serverId, '/v2/account/settings', { body: { version: 8, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', ...sealing, payload: { actionsSettingsV1: { v: 1, actions: {}, ...rules } } }) } } });
+            if (shared) homes.answer(serverId, `POST ${PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get}`, { select: request => {
+                expect(request).toMatchObject({ ownerAccountId, rowId: 'shop' });
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: () => true, value,
+                    encryptionMode: 'plain', material: null, writePolicy: null, randomBytes: getRandomBytes });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { body: { pluginId, collectionId: contribution.id, ownerAccountId, rowId: 'shop', access: 'view',
+                    encryptionMode: 'plain', encryptedDataKey: null,
+                    row: { rowId: 'shop', revision: 2, content: encoded.content, projection: encoded.projection } } };
+            } });
             const { storage } = await import('@/sync/domains/state/storage');
             const previous = storage.getState();
             onTestFinished(() => storage.setState(previous));
@@ -584,19 +929,49 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 const artifactId = await store(index, buildTargetActionApprovalArtifactHeaderV1(ask), JSON.stringify(ask));
                 return { artifactId, ask };
             }));
-            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
             const sent: unknown[] = [];
             onComputer = data => { sent.push(data); return { ok: true, result: { status: 'executed' } }; };
+            return { questions, sent, storage };
+        }
+
+        async function decideDatabaseAsks(...args: Parameters<typeof agentAsksFor>) {
+            const { questions, sent } = await agentAsksFor(...args);
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
             const results = [];
-            // What the open App does for each question it sees (`observeSavedDataAsks`).
             for (const { artifactId } of questions) results.push(await createLazyDefaultActionExecutor().execute('approval.request.decide',
                 { artifactId, decision: 'approve', bySettings: true }, { surface: 'ui', serverId, expectedAccountId: accountId }));
             return { results, sent };
         }
         const writes = ['update orders set paid = true', 'delete from drafts'];
 
+        it.each([
+            { level: 'none', refusal: 'database_agent_access_none', owner: accountId },
+            { level: 'read', refusal: 'database_agent_access_read_only', owner: accountId },
+            { level: 'readWriteAsk', refusal: null, owner: accountId },
+            { level: 'read', refusal: 'database_not_an_editor', owner: 'other-owner' },
+        ])('honors $level before asking on the guest Agent’s write (owner $owner)', async ({ level, refusal, owner }) => {
+            await agentAsksFor([], { level, rules: allow, ...(owner !== accountId ? { ownerAccountId: owner, shared: true } : {}) });
+            const ask = { kind: 'approval_request_created', artifactId: 'database-ask', actionId: ACTION_INVOKE_ACTION_ID_V1 };
+            const onMachine = vi.fn((_sent: RequestPluginDataV1 | undefined): ActionExecuteResult => ({ ok: true, result: ask }));
+            onComputer = onMachine;
+
+            const result = await invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+                operation: 'statement.run', mode: 'write', target: { kind: 'connection', ownerAccountId: owner, connectionId: 'shop' },
+                statements: [{ sql: writes[0], parameters: [] }],
+            }, 'custodian', { surface: 'agent', authority: 'account_automation',
+                caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } });
+
+            if (refusal) {
+                expect(result).toMatchObject({ ok: false, errorCode: refusal });
+                expect(onMachine).not.toHaveBeenCalled();
+            } else {
+                expect(result).toMatchObject({ ok: true, result: ask });
+                expect(onMachine.mock.calls).toEqual([[undefined]]);
+            }
+        }, 60_000);
+
         it('answers each one by itself with "No approval" and their own Allow', async () => {
-            const { results, sent } = await agentAsksFor(writes, { level: 'readWriteNoApproval', rules: allow });
+            const { results, sent } = await decideDatabaseAsks(writes, { level: 'readWriteNoApproval', rules: allow });
             expect(results, JSON.stringify(results)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
             expect(sent).toEqual(writes.map(() => ({ pluginId, kv: [], secrets: [{ ref: login, value: 'postgresql://shop' }],
                 rows: [{ collectionId: 'database-connections', rowId: 'shop', entry: { revision: 2, value: expect.objectContaining({ agentAccess: 'readWriteNoApproval' }) } }] })));
@@ -613,16 +988,136 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(await choose('happier.database/actions/targets/forget', {})).toBe('ask');
         }, 60_000);
 
+        function observeDatabaseAsk({ artifactId, ask }: Awaited<ReturnType<typeof agentAsksFor>>['questions'][number],
+            storage: Awaited<ReturnType<typeof agentAsksFor>>['storage']) {
+            onTestFinished(observeSavedDataAsks(account));
+            storage.getState().applyArtifacts([{ id: artifactId, ownerAccountId: accountId, isDecrypted: true, title: 'Run SQL',
+                seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, header: buildTargetActionApprovalArtifactHeaderV1(ask) }]);
+        }
+
+        it.each([
+            { scenario: 'none', level: 'none', refusal: 'database_agent_access_none', retry: null },
+            { scenario: 'read', level: 'read', refusal: 'database_agent_access_read_only', retry: null },
+            { scenario: 'Send Again after failed delivery', level: 'none', refusal: 'database_agent_access_none', retry: 'person' },
+            { scenario: 'the same settings answer after failed delivery', level: 'none', refusal: 'database_agent_access_none', retry: 'settings' },
+        ] as const)('settles an observed database question with the refusal for $scenario', async ({ level, refusal, retry }) => {
+            const { questions: [question], sent, storage } = await agentAsksFor([writes[0]], { level, rules: allow });
+            const { artifactId } = question;
+            const sessionId = 'their-session';
+            const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            const { PENDING_INPUT_PROTOCOL_VERSION_V4 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+            const defaults = createRootLayoutFeaturesResponse();
+            const features = createRootLayoutFeaturesResponse({ capabilities: { ...defaults.capabilities,
+                session: { ...defaults.capabilities.session, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 } } } });
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+            const encryption = await createEncryptionFromAuthCredentials(account.credentials);
+            const sessionKey = new Uint8Array(32).fill(53);
+            const codec = await encryption.openEncryption(sessionKey);
+            const encryptedSessionKey = await encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' });
+            const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
+                metadata: { path: '/shop', host: 'computer', machineId } });
+            if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected Session owner metadata');
+            const [metadata] = await codec.encrypt([JSON.parse(row.metadata)]);
+            const session = { ...row, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!),
+                dataEncryptionKey: encodeBase64(encryptedSessionKey, 'base64'),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata: row.ownerMetadata.v }) };
+            homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+            const readBatch = createSessionReadBatchFetchBoundary(async url => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+                ? Response.json({ session }) : undefined);
+            homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (_body, request) => {
+                const response = await readBatch(request.url, request.init);
+                if (!response) throw new Error('Expected a Session read');
+                return { status: response.status, body: await response.json() };
+            } });
+            homes.answer(serverId, '/v1/actions/action.spec.get/execution-authorization', {
+                status: 503, body: { error: 'target_unavailable' },
+            });
+            const told: unknown[] = [];
+            const attempted: string[] = [];
+            let pendingAvailable = retry === null;
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            homes.answer(serverId, `POST ${pendingPath}`, { select: async body => {
+                const pending = body as { localId: string; ciphertext?: string; content?: { t: string; c?: string } };
+                expect(pending.localId).toBe(`approval-result:${artifactId}`);
+                attempted.push(pending.localId);
+                if (!pendingAvailable) return { status: 503, body: { error: 'unavailable' } };
+                const ciphertext = pending.ciphertext ?? pending.content?.c;
+                if (!ciphertext) throw new Error('Expected encrypted Session input');
+                const [opened] = await codec.decrypt([decodeBase64(ciphertext, 'base64')]);
+                told.push(JSON.parse((opened as { content: { text: string } }).content.text));
+                return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: pending.localId } } };
+            } });
+            observeDatabaseAsk(question, storage);
+
+            const execution = { ok: false, effectAttempted: false, errorCode: refusal, error: databaseAccessRefusalMessageV1(refusal) };
+            const readQuestion = async () => {
+                const artifact = await account.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
+                return JSON.parse(artifact!.body as string);
+            };
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+            const replay = createLazyDefaultActionExecutor();
+            const answer = (bySettings: boolean) => replay.execute('approval.request.decide',
+                { artifactId, decision: 'approve', ...(bySettings ? { bySettings } : {}) },
+                { surface: 'ui', serverId, expectedAccountId: accountId });
+            if (retry) {
+                await vi.waitFor(async () => {
+                    expect(await readQuestion()).toMatchObject({ status: 'failed', execution,
+                        delivery: { status: expect.stringMatching(/^(outcomeUnknown|rejected)$/) } });
+                }, { timeout: 10_000 });
+                expect(attempted).toHaveLength(1);
+                expect(told).toEqual([]);
+                pendingAvailable = true;
+                const answerResult = await answer(retry === 'settings');
+                expect(answerResult).toMatchObject(retry === 'settings' ? execution : {
+                    ok: true, result: { status: 'failed', execution, delivery: { status: 'accepted' } },
+                });
+                expect(told, 'The Agent receives the saved refusal after the repeated answer').toHaveLength(1);
+            }
+
+            await vi.waitFor(async () => {
+                expect(await readQuestion(), `Pending requests: ${attempted.length}, decrypted replies: ${told.length}`)
+                    .toMatchObject({ status: 'failed', execution, delivery: { status: 'accepted' } });
+            }, { timeout: 10_000 });
+            const settledVersion = homes.artifacts(serverId).read(artifactId)?.seq;
+            expect(await readQuestion()).not.toHaveProperty('decision');
+            expect(told).toEqual([expect.objectContaining({ artifactId, status: 'failed', execution: expect.objectContaining(execution) })]);
+
+            expect(await answer(true)).toMatchObject(execution);
+            expect(homes.artifacts(serverId).read(artifactId)?.seq).toBe(settledVersion);
+            expect(attempted).toHaveLength(retry ? 2 : 1);
+            expect(told).toHaveLength(1);
+            expect(sent).toEqual([]);
+        }, 60_000);
+
+        it.each([
+            { rule: 'Ask', level: 'readWriteAsk' },
+            { rule: 'unreadable', level: null },
+        ])('leaves an observed database question open when the rule is $rule', async ({ level }) => {
+            const { questions: [question], sent, storage } = await agentAsksFor([writes[0]], { level, rules: allow });
+            observeDatabaseAsk(question, storage);
+            await vi.waitFor(() => expect(homes.requestsFor(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)).toHaveLength(1), { timeout: 10_000 });
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+            expect(await createLazyDefaultActionExecutor().execute('approval.request.decide',
+                { artifactId: question.artifactId, decision: 'approve', bySettings: true },
+                { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            expect(homes.artifacts(serverId).read(question.artifactId)?.seq).toBe(1);
+            expect(sent).toEqual([]);
+        }, 60_000);
+
         it.each([
             { rule: 'a database that asks first', level: 'readWriteAsk', rules: allow },
-            { rule: 'a database set to None', level: 'none', rules: allow },
-            { rule: 'a database set to Read', level: 'read', rules: allow },
             { rule: 'their own Ask', level: 'readWriteNoApproval', rules: ownAsk },
             { rule: 'Ask first in this Session', level: 'readWriteNoApproval', rules: allow,
                 inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'ask_first' } as const },
             { rule: "somebody else's database", level: 'readWriteNoApproval', rules: allow, ownerAccountId: 'olivia' },
         ])('leaves both questions to the person for $rule', async ({ rule: _rule, ...saved }) => {
-            const { results, sent } = await agentAsksFor(writes, saved);
+            const { results, sent } = await decideDatabaseAsks(writes, saved);
             expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: 'present_user_required' })));
             expect(sent).toEqual([]);
         }, 60_000);

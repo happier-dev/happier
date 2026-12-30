@@ -301,11 +301,11 @@ function resolveWebFocusableElement(node: unknown, isWeb: boolean): HTMLElement 
     return node;
 }
 
-export type ModalPanePresentationInput = Readonly<{
+export type ModalPanePresentationInput<Node = React.ReactNode, CloseResult = void> = Readonly<{
     targetOpen: boolean;
-    node: React.ReactNode | null;
+    node: Node | null;
     overlay: boolean;
-    onClose: () => void;
+    onClose: () => CloseResult;
     /**
      * The pane's open motion settled. Its JS-driven fade and slide report no layout or animation event, so
      * retained bodies placed over it (`refreshPortalGeometry`) measure their now-drawn frame here.
@@ -314,73 +314,40 @@ export type ModalPanePresentationInput = Readonly<{
 }>;
 
 /**
- * One cancellation-aware close lifecycle for right/details/bottom panes.
- * The retained-presence owner runs the animation; this hook delays the state
- * close until that transition settles and bypasses it for reduced motion.
+ * Ask the pane owner to close first. Retained presence animates the exit after
+ * the owner commits the close, including when a draft guard admits it.
  */
-export function useModalPanePresentation(input: ModalPanePresentationInput): Readonly<{
+export function useModalPanePresentation<Node, CloseResult = void>(input: ModalPanePresentationInput<Node, CloseResult>): Readonly<{
     present: boolean;
-    node: React.ReactNode | null;
+    node: Node | null;
     progress: Animated.Value;
     durationMs: number;
     useNativeDriver: boolean;
     closing: boolean;
-    requestClose: () => void;
+    requestClose: () => CloseResult | undefined;
 }> {
     const reduceMotion = useReducedMotionPreference();
     const durationMs = reduceMotion ? motionTokens.durationMs.instant : motionTokens.durationMs.base;
     // Pane progress also drives docked width/height interpolation, which needs
     // the JS driver on both native and web.
     const useNativeDriver = false;
-    const [closing, setClosing] = React.useState(false);
-    const closeTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-    const closeInFlightRef = React.useRef(false);
-
-    const effectiveTargetOpen = input.targetOpen && !(input.overlay && closing);
     const presence = usePaneAnimatedPresence({
-        targetOpen: effectiveTargetOpen,
-        node: input.node,
+        targetOpen: input.targetOpen,
+        node: { content: input.node, overlay: input.overlay },
         durationMs,
         useNativeDriver,
         onOpened: input.onOpened,
     });
-
-    const clearPendingClose = React.useCallback(() => {
-        if (closeTimeoutRef.current) {
-            clearTimeout(closeTimeoutRef.current);
-            closeTimeoutRef.current = null;
-        }
-    }, []);
-
-    React.useEffect(() => {
-        if (input.targetOpen) return;
-        clearPendingClose();
-        closeInFlightRef.current = false;
-        setClosing(false);
-    }, [clearPendingClose, input.targetOpen]);
-
-    React.useEffect(() => () => clearPendingClose(), [clearPendingClose]);
-
+    const closing = presence.node?.overlay === true && !input.targetOpen;
     const onCloseRef = React.useRef(input.onClose);
     onCloseRef.current = input.onClose;
     const requestClose = React.useCallback(() => {
-        if (!input.overlay || !presence.present || reduceMotion) {
-            onCloseRef.current();
-            return;
-        }
-        if (closeInFlightRef.current) return;
-
-        closeInFlightRef.current = true;
-        setClosing(true);
-        clearPendingClose();
-        closeTimeoutRef.current = setTimeout(() => {
-            closeTimeoutRef.current = null;
-            onCloseRef.current();
-        }, durationMs);
-    }, [clearPendingClose, durationMs, input.overlay, presence.present, reduceMotion]);
+        if (input.targetOpen) return onCloseRef.current();
+    }, [input.targetOpen]);
 
     return React.useMemo(() => ({
         ...presence,
+        node: presence.node?.content ?? null,
         durationMs,
         useNativeDriver,
         closing,

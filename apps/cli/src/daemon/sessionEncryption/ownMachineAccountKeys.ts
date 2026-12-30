@@ -2,8 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readOwnApiTokenKeylessSessionStatusTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -18,6 +20,7 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { lendStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
 import { resolveCliAccountScopedCryptoMaterial, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -171,7 +174,8 @@ export async function admitOwnEncryptedPendingWake(input: Readonly<{
   verifyLocalNativeResume?: () => Promise<OwnSessionLocalConversation | null>;
 }>): Promise<Readonly<{ nativeResume?: OwnSessionLocalConversation }> | null> {
   const { message, binding, guest } = input;
-  if (typeof message !== 'object' || message === null || !('role' in message) || message.role !== 'user') return null;
+  const isUserMessage = typeof message === 'object' && message !== null && 'role' in message && message.role === 'user';
+  if (!isUserMessage && !isSessionOpenRequestV1(message)) return null;
   const decision = await admitUnattendedOwnSessionStart({
     accountMadeSessionKey: input.accountMadeSessionKey,
     hasSenderProof: () => {
@@ -221,7 +225,7 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
   else if (readAccountE2eeCustody(requester) !== 'active') {
     throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
   }
-  return preserveStoredCredentialsHostContext(requester, { ...requester, encryption });
+  return lendStoredCredentialRecoveryHistory(installed, preserveStoredCredentialsHostContext(requester, { ...requester, encryption }));
 }
 
 /**
@@ -271,8 +275,8 @@ export async function admitRotatedAccountContent(
 
 /**
  * A limited API token's call on its owner's computer. The owner's statement and the token's signature travel sealed with
- * the call; the Home can add neither. For a call into a Session the token must also hold that Session's key, the same
- * one the Account made. The call then runs without the Account's keys. Null means the call isn't proven.
+ * the call; the Home can add neither. An exact Session call must prove its key unless the verified grant is for a
+ * content-free Status read. The call then runs without the Account's keys. Null means the call isn't proven.
  */
 export async function openOwnLimitedTokenRequest(input: Readonly<{
   envelope: ExternalActionRequestEnvelopeV2;
@@ -301,6 +305,13 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
   }
   if (!opened) return null;
   if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey };
+  const keylessSessionStatusTarget = readOwnApiTokenKeylessSessionStatusTargetV1(binding);
+  if (keylessSessionStatusTarget) {
+    if (!opened.sessionDataKey) return { ...opened, invocationKey, keylessSessionStatusTarget };
+    opened.sessionDataKey.fill(0);
+    invocationKey.fill(0);
+    return null;
+  }
   const ownSessionKey = opened.sessionDataKey ? await own.readOwnSessionDataKey?.(target.sessionId, input.signal) : null;
   return ownSessionKey && opened.sessionDataKey && timingSafeEqual(ownSessionKey, opened.sessionDataKey) ? { ...opened, invocationKey } : null;
 }

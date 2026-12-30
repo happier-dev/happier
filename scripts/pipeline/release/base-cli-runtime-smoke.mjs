@@ -103,6 +103,105 @@ export function createBaseCliRuntimeSmokeSource({ root, targetOs }) {
 
 export const cliDaemonServiceSmokePassed = '[release] SEA daemon service schema smoke passed';
 
+export const cliSplitRuntimeSmokePassed = '[release] SEA split runtime smoke passed';
+
+/** @param {string} root */
+export function createCliSplitRuntimeSmokeSource(root) {
+  return `
+    import assert from 'node:assert/strict';
+    import { readFile, writeFile } from 'node:fs/promises';
+    import https from 'node:https';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { join } from 'node:path';
+    import { Readable, Writable } from 'node:stream';
+    import { pathToFileURL } from 'node:url';
+
+    const root = ${JSON.stringify(root)};
+    const scratch = process.env.HAPPIER_HOME_DIR;
+    const load = (name) => import(pathToFileURL(join(root, 'package-dist', 'runtime', name + '.mjs')).href);
+    async function check(name, run) {
+      try {
+        await run();
+        console.log('[release] SEA split runtime smoke passed: ' + name);
+      } catch (error) {
+        console.error('[release] SEA split runtime smoke failed: ' + name, error);
+        process.exitCode = 1;
+      }
+    }
+
+    const started = performance.now();
+    await check('ZIP extraction', async () => {
+      const { extractArchivePayloadToDirectory } = await load('archiveExtraction');
+      const archivePath = join(scratch, 'tool.zip');
+      const extractDir = join(scratch, 'extracted tool');
+      // A stored ZIP containing tool.txt with one line of text.
+      await writeFile(archivePath, Buffer.from(
+        'UEsDBBQAAAAAAAAAIQB6DT1dEAAAABAAAAAIAAAAdG9vbC50eHRhcmNoaXZlIHBheWxvYWQKUEsBAhQDFAAAAAAAAAAhAHoNPV0QAAAAEAAAAAgAAAAAAAAAAAAAAIABAAAAAHRvb2wudHh0UEsFBgAAAAABAAEANgAAADYAAAAAAA==',
+        'base64',
+      ));
+      await extractArchivePayloadToDirectory({ archivePath, archiveName: 'tool.zip', extractDir });
+      assert.equal(await readFile(join(extractDir, 'tool.txt'), 'utf8'), 'archive payload\\n');
+    });
+
+    await check('Workflow YAML', async () => {
+      const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await load('workflowDocumentV1');
+      const yaml = [
+        'kind: happier.workflow',
+        'version: 1',
+        'definition:',
+        '  version: 1',
+        '  defaults:',
+        '    agentTarget:',
+        '      kind: agent',
+        '      identity: { pluginId: happier.agent.claude, localId: claude }',
+        '  blocks: [Summarize the current work]',
+      ].join('\\n');
+      const parsed = await parseWorkflowDocumentYamlIngressV1(yaml);
+      assert.equal(parsed.ok, true, 'Workflow YAML read failed: ' + parsed.code);
+      const outputPath = join(scratch, 'exported workflow.yaml');
+      await writeFile(outputPath, await serializeWorkflowDocumentYamlV1(parsed.document));
+      assert.deepEqual(await parseWorkflowDocumentYamlIngressV1(await readFile(outputPath, 'utf8')), parsed);
+    });
+
+    await check('push request', async () => {
+      const originalRequest = https.request;
+      const requests = [];
+      // Answer at the HTTPS boundary so the packaged client and SDK build the real request.
+      https.request = (options) => {
+        const chunks = [];
+        return new Writable({
+          write(chunk, encoding, callback) {
+            chunks.push(chunk);
+            callback();
+          },
+          final(callback) {
+            requests.push({ method: options.method, path: options.path, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+            const response = Readable.from(['{"data":[{"status":"ok"}]}']);
+            response.statusCode = 200;
+            response.headers = { 'content-type': 'application/json' };
+            this.emit('response', response);
+            callback();
+          },
+        });
+      };
+      syncBuiltinESMExports();
+      try {
+        const { PushNotificationClient } = await load('pushNotifications');
+        const client = new PushNotificationClient('smoke', {}, 'https://smoke.invalid', 'smoke');
+        const message = { to: 'ExponentPushToken[smoke]', title: 'Packaged runtime', body: 'Smoke check' };
+        assert.equal((await client.sendPushNotifications([message])).acceptedCount, 1);
+        assert.deepEqual(requests, [{ method: 'POST', path: '/--/api/v2/push/send', body: [message] }]);
+      } finally {
+        https.request = originalRequest;
+        syncBuiltinESMExports();
+      }
+    });
+
+    console.log('[release] SEA split runtime smoke took ' + ((performance.now() - started) / 1000).toFixed(3) + ' s');
+    if (!process.exitCode) console.log(${JSON.stringify(cliSplitRuntimeSmokePassed)});
+  `;
+}
+
 export function createCliDaemonServiceSmokeSource(root) {
   return `
     import { readdir, readFile } from 'node:fs/promises';

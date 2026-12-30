@@ -7,6 +7,8 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useUsageWidgetModel } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageWidgetResource';
+import { UsageWidgetPageAuthorityContext } from '@/components/settings/usage/widgets/usageWidgetPageContext';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useUsagePlans } from '@/components/settings/usage/widgets/plans/useUsagePlans';
 import { resolveUsageResetStartBinding } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { t } from '@/text';
@@ -14,14 +16,21 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 
 type Props = Readonly<{
     sessionId: string;
-    serverId: string;
     onSelect(reset: PendingResetStartBindingV1): void;
 }>;
 
 /** Mounted only after explicit composer intent; the shared Usage Resource owns quota demand. */
-export default function AgentInputResetStartPicker(props: Props) {
+export default function AgentInputResetStartPicker({ accountLifetime, ...props }: Props & Readonly<{
+    accountLifetime: ServerAccountScopeLifetime | null;
+}>) {
+    return <UsageWidgetPageAuthorityContext.Provider value={accountLifetime}>
+        <ResetStartPickerBody {...props} />
+    </UsageWidgetPageAuthorityContext.Provider>;
+}
+
+function ResetStartPickerBody(props: Props) {
     const { model } = useUsageWidgetModel({ session: props.sessionId, includeQuotaHistory: true }, 'usage_capacity');
-    const slice = model.shownQuery?.authority.serverId === props.serverId ? model.slice : null;
+    const { slice } = model;
     return <View testID="agent-input-reset-start-picker">
         {slice ? <ResetStartOptions {...props} slice={slice} resource={model} />
             : model.pending ? <ItemLoadStateRows state={{ kind: 'loading' }} rows={3} lines={2} shape="list"

@@ -1,3 +1,5 @@
+import { MachineRepairNativeInputV1Schema, MachineRepairNativeResultV1Schema,
+    type MachineRepairNativeInputV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { z } from 'zod';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupNativeSshHostKeyV1Schema } from '@happier-dev/protocol/machines/setup/backupReceiverV1';
@@ -27,6 +29,7 @@ export type MachineAdministratorEstablishFrame = AdministratorInput & {
 export type MachineEffectInternalRequest =
     | { v: 1; mode: 'apply'; preparation: MachineSetupPreparationV1 }
     | { v: 1; mode: 'check'; preparation: MachineSetupBoundRecipeCheckV1 }
+    | (OnlineIdentity & { v: 1; mode: 'apply'; repairAccess: MachineRepairNativeInputV1 })
     | { v: 1; mode: 'check'; security: true; machineId: string; installationId: string; operationId: string }
     | (OnlineIdentity & { v: 1; mode: 'check'; continueWithApply: true; firewallStages: true;
         basis: Plan['basis']; firewallIntent: MachineFirewallTransitionIntentV1 })
@@ -116,6 +119,7 @@ export const MachineEffectInternalRequestSchema: z.ZodType<MachineEffectInternal
         && sameStrictJsonValue(entry.plan.basis, plans[0]!.plan.basis))) }).strict(),
     z.object({ ...Apply, ...OnlineIds, plans: Plans.refine(plans => plans.every(entry => onlineBasis(entry.plan.basis))) }).strict(),
     z.object({ v: z.literal(1), mode: z.literal('apply'), ...OnlineIds, intent: NativeIntent }).strict(),
+    z.object({ v: z.literal(1), mode: z.literal('apply'), ...OnlineIds, repairAccess: MachineRepairNativeInputV1Schema }).strict(),
 ]);
 
 const FirewallIndex = { planIndex: z.number().int().nonnegative(), planDigest: z.string().regex(/^[a-f0-9]{64}$/) };
@@ -137,6 +141,7 @@ const Result = z.object({
     initialPresence: z.array(z.enum(['present', 'absent', 'unknown'])).optional(),
     sshHostKeys: z.array(MachineSetupNativeSshHostKeyV1Schema).optional(),
     restoration: z.optional(MachineFirewallRestorationV1Schema),
+    repairAccess: z.optional(MachineRepairNativeResultV1Schema),
     comparison: z.object({ targetChanged: z.boolean(), fields: z.array(z.object({
         field: z.string().regex(/^(?:plans\[\d+\]\.)?(?:basis|steps|checks|selectedCheckIds|checkFacts|nativeFacts\[\d+\]\.(?:stepId|status|reason|facts(?:\.[A-Za-z][A-Za-z0-9_]*)?))$/),
         reviewedHash: z.string().regex(/^[a-f0-9]{64}$/), currentHash: z.string().regex(/^[a-f0-9]{64}$/),

@@ -11,6 +11,11 @@ export type TriageListViewInventoryV1 = Readonly<{
   includesKind: (ref: KindReference) => boolean;
 }>;
 
+export const TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1: TriageListViewInventoryV1 = Object.freeze({
+  includesSource: () => true,
+  includesKind: () => true,
+});
+
 const includesPrSource = (source: PluginContributionIdentity) => !sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1);
 export const TRIAGE_PR_VIEW_INVENTORY_V1: TriageListViewInventoryV1 = Object.freeze({
   includesSource: includesPrSource,

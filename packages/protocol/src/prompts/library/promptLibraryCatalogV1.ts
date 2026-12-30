@@ -5,6 +5,7 @@ import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/r
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PromptStackEntryV1StoredSchema, PromptLibraryStackUpdateInputV1Schema, PromptLibraryStackUpdateResultV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1 } from './promptStacksV1.js';
 import type { ArtifactFolderActionPortV1 } from './promptFolderActionsV1.js';
+import { isRegistrySourceAtV1 } from '../../registries/registrySourcesV1.js';
 import type { RegistrySourcesMutationV1, RegistrySourcesMutationResultV1 } from '../../registries/registrySourcesMutationV1.js';
 import { readStackSkillIdsV1, convertStackSkillEntriesV1, migrateStackSkillRulesV1, unconsumedStackSkillEntriesV1 } from './skills/convertStackSkillEntriesV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from './promptPlacementV1.js';
@@ -16,7 +17,7 @@ import type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCat
 export type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCatalogUnavailableReasonV1.js';
 export type PromptLibraryCatalogRowV1 = Readonly<{ record: PromptLibraryRecordV1; revision: number }>;
 export type PromptLibraryCatalogDiagnosticV1 = Readonly<{ key: PromptLibraryCatalogKeyV1; revision: number | 'absent';
-  reason: 'invalid-stored-content' | 'unreachable' | 'cancelled' | 'source-version-conflict' | 'authority-not-confirmed' }>;
+  reason: PromptLibraryCatalogUnavailableReasonV1 }>;
 export type PromptLibrarySourceCleanupV1 = Readonly<{ status: 'complete' }> | Readonly<{
   status: 'cleanup-pending'; reason: 'source-unavailable' | 'source-conflict' | 'history-incomplete' | 'artifacts-unavailable' | 'cancelled';
 }>;
@@ -200,16 +201,13 @@ async function migrateStackSkills(input: PromptLibraryLoadInputV1,
   initial: Extract<PromptLibraryCatalogSnapshotV1, { rows: unknown }>): Promise<PromptLibraryCatalogSnapshotV1> {
   const migration = input.skillMigration;
   if (!migration) return initial;
-  let catalog: PromptLibraryCatalogSnapshotV1 = initial;
-  let codingMigrationDiagnostic: PromptLibraryCatalogDiagnosticV1 | undefined;
+  let catalog = initial;
   const source = initial.rows.find(row => row.record.key === 'coding');
   if (source && hasLegacyCodingSkills(source.record)) {
     const destination = readPromptLibraryCatalogRecordV1({ catalog: initial, key: 'skill-rules' });
-    const unavailable = (): PromptLibraryCatalogSnapshotV1 => {
-      codingMigrationDiagnostic = { key: 'coding', revision: source.revision,
-        reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
-      return { ...initial, status: 'partial', diagnostics: [...initial.diagnostics, codingMigrationDiagnostic] };
-    };
+    const unavailable = (): typeof initial => ({ ...initial, status: 'partial',
+      diagnostics: [...initial.diagnostics, { key: 'coding', revision: source.revision,
+        reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }] });
     if (destination.status !== 'ready' || destination.record.key !== 'skill-rules' || destination.revision === 'absent') catalog = unavailable();
     else {
       const entries = unconsumedStackSkillEntriesV1(source.record.value.entries, { kind: 'account' }, destination.record.value.consumedLegacyEntryIds);
@@ -221,19 +219,18 @@ async function migrateStackSkills(input: PromptLibraryLoadInputV1,
           { kind: 'account' }, { ...classified, nowMs: (input.nowMs ?? Date.now)() });
         if (value !== destination.record.value) {
           try {
-            const receipt = await migration.writeRecord({ record: { key: 'skill-rules', value },
-              expectedRevision: destination.revision });
-            catalog = receipt.status === 'updated' ? await readCatalog(input) : unavailable();
+            const record = { key: 'skill-rules', value } as const;
+            const receipt = await migration.writeRecord({ record, expectedRevision: destination.revision });
+            if (receipt.status === 'updated' && input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+            catalog = receipt.status === 'updated'
+              ? { ...catalog, rows: catalog.rows.map(row => row.record.key === record.key ? { record, revision: receipt.revision } : row) }
+              : unavailable();
           } catch { catalog = unavailable(); }
         }
       }
     }
   }
-  if (catalog.status !== 'ready' && catalog.status !== 'partial') return catalog;
-  const result = await dropVoiceStackSkills(input, catalog);
-  if (!codingMigrationDiagnostic || (result.status !== 'ready' && result.status !== 'partial')) return result;
-  // A successful independent Voice CAS rereads rows, not the failed coding migration.
-  return { ...result, status: 'partial', diagnostics: [...result.diagnostics.filter(item => item.key !== 'coding'), codingMigrationDiagnostic] };
+  return dropVoiceStackSkills(input, catalog);
 }
 
 /** D32 has no destination identity: drop voice skills through the existing load/transfer CAS. */
@@ -253,8 +250,12 @@ async function dropVoiceStackSkills(input: PromptLibraryLoadInputV1, initial: Ex
   const converted = convertStackSkillEntriesV1(entries, { kind: 'voice' }, read);
   if (converted.remainingEntries.length === entries.length) return initial;
   try {
-    const receipt = await migration.writeRecord({ record: { key: 'voice', value: { ...source.record.value, entries: converted.remainingEntries } }, expectedRevision: source.revision });
-    return receipt.status === 'updated' ? readCatalog(input) : initial;
+    const record = { key: 'voice', value: { ...source.record.value, entries: converted.remainingEntries } } as const;
+    const receipt = await migration.writeRecord({ record, expectedRevision: source.revision });
+    if (receipt.status === 'updated' && input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+    return receipt.status === 'updated'
+      ? { ...initial, rows: initial.rows.map(row => row.record.key === record.key ? { record, revision: receipt.revision } : row) }
+      : initial;
   } catch {
     return unavailable();
   }
@@ -418,7 +419,7 @@ export function readPromptLibraryCatalogRecordV1(input: Readonly<{
 }
 
 export type PromptLibraryStackActionPortV1 = Pick<ArtifactFolderActionPortV1,
-  'serverId' | 'matchesServerId' | 'assertCurrent' | 'readCatalog' | 'writeRecord'>;
+  'serverId' | 'matchesServerId' | 'assertCurrent' | 'readCatalog' | 'writeRecord' | 'readLibraryItem'>;
 
 /** Registry edits share the incumbent Account catalog and its single-row revision CAS. */
 export async function updatePromptLibraryRegistrySourcesV1(port: PromptLibraryStackActionPortV1,
@@ -432,8 +433,17 @@ export async function updatePromptLibraryRegistrySourcesV1(port: PromptLibrarySt
   if(read.authority === 'inactive' && projection.sourceSettingsVersion === undefined) return {status:'unavailable',reason:'source-currentness-unavailable'};
   const value = { ...read.record.value, sources:[...read.record.value.sources], disabledSourceIds:[...read.record.value.disabledSourceIds] };
   if(mutation.kind === 'create') {
-    if(!value.sources.some(source=>source.id===mutation.source.id || source.url===mutation.source.url)) value.sources.push(mutation.source);
-    else return {status:'updated',revision:read.revision === 'absent' ? 0 : read.revision};
+    const {source}=mutation;
+    const index=value.sources.findIndex(saved=>saved.id===source.id || isRegistrySourceAtV1(saved,source.url,source.format === 'design-md'));
+    if(index<0) value.sources.push(source);
+    else {
+      // Another device saved this address meanwhile: the asked kinds join it, and an equal one needs no write.
+      const saved=value.sources[index]!;
+      if(saved.format !== source.format) return {status:'conflict',revision:read.revision === 'absent' ? 0 : read.revision};
+      const kinds=[...new Set([...saved.kinds,...source.kinds])];
+      if(kinds.length === saved.kinds.length) return {status:'updated',revision:read.revision === 'absent' ? 0 : read.revision};
+      value.sources[index]={...saved,kinds};
+    }
   } else if(mutation.kind === 'setBuiltInEnabled') {
     value.disabledSourceIds=value.disabledSourceIds.filter(id=>id !== mutation.sourceId);
     if(!mutation.enabled) value.disabledSourceIds.push(mutation.sourceId);
@@ -465,7 +475,7 @@ export async function updatePromptLibraryStackV1(port: PromptLibraryStackActionP
 ): Promise<z.infer<typeof PromptLibraryStackUpdateResultV1Schema>> {
   const assertCurrent = () => { signal?.throwIfAborted(); port.assertCurrent(); };
   assertCurrent();
-  const projection = await port.readCatalog(signal);
+  const projection = await port.readCatalog(signal, input.surface);
   assertCurrent();
   const read = readPromptLibraryCatalogRecordV1({ ...projection, key: input.surface });
   if (read.status !== 'ready') return read;

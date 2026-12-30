@@ -42,6 +42,7 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRe
     ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema,
     type ReviewCommentPrepareMutationResponseV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { TeamSharedKindScreen } from '@/components/settings/teams/shared/TeamSharedKindScreen';
@@ -61,12 +62,14 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { reviewViewRoute } from './artifactViewRoute';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -99,6 +102,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
         return React.createElement('CodeEditor', { testID: props.testID, value: props.value, onChangeText: props.onChange });
     }) };
 });
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ArtifactView } from './ArtifactView';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useDocCollaboration } from './useDocCollaboration';
@@ -131,19 +135,19 @@ function OpenView({ id, edit = false }: Readonly<{ id: string; edit?: boolean }>
 // distinct bytes: each test then starts from a cold preview rather than a cache hit.
 let setupSequence = 0;
 
-async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: Promise<Response>, warm = false,
+async function setup(kind: 'image' | 'html' | 'file' | 'document' | 'design', delayBlob?: Promise<Response>, warm = false,
     override?: (request: ServedHomeRequest) => Response | Promise<Response> | undefined, cold = false, currentAccount = false,
     serverIdentityId?: string, settings?: Readonly<Record<string, unknown>>) {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
     const bytes = new TextEncoder().encode(kind === 'html' ? '<!doctype html><h1>Saved HTML</h1>' : `Private bytes ${++setupSequence}`);
     const reference = { blobId: 'e704b26f-9c31-4728-9590-858378e34ed9', mime: kind === 'html' ? 'text/html' : kind === 'image' ? 'image/png' : 'application/zip',
         sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
-    const row: DecryptedArtifact = { id: 'document', title: 'Saved', header: { kind: kind === 'html' ? 'html' : kind === 'document' ? 'markdown' : 'artifact.legacy', title: 'Saved' },
+    const row: DecryptedArtifact = { id: 'document', title: 'Saved', header: { kind: kind === 'html' ? 'html' : kind === 'document' ? 'markdown' : kind === 'design' ? 'design_work.v1' : 'artifact.legacy', title: 'Saved' },
         isDecrypted: true, body: warm ? reference : undefined, storageMode: 'plain', ownerAccountId: 'owner', access: 'owner',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const head: Artifact = { id: row.id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: kind === 'document' ? 'The garden keeps one cedar tree.' : reference }),
+        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: kind === 'document' ? 'The garden keeps one cedar tree.' : kind === 'design' ? '{}' : reference }),
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     artifacts.replaceStoredRow(head);
@@ -489,7 +493,6 @@ describe('Artifact composed view reads', () => {
         const selected = ReviewStartInputSchema.parse({ profileId, profileSourceCustody, scope: 'repository', instructions: 'Review this repository.', reviewers: [
             { kind: 'engine', engineId: 'codex' },
             { kind: 'session', session: { serverId: 'review-home', sessionId: 'existing-reviewer' } },
-            { kind: 'person', principal: { kind: 'account', accountId: 'owner' }, required: false },
         ] });
         const built = buildReviewStepsWorkflowV1(selected, { reviewId, roundOrdinal: 1 });
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
@@ -522,7 +525,12 @@ describe('Artifact composed view reads', () => {
         let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
         const starts: unknown[] = [];
         const { served, artifacts } = await setup('document', undefined, false, request => {
-            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(record));
+            if (request.path === '/v1/reviews/get') {
+                const detail = reviewDetailResponse(record);
+                return Response.json({ ...detail, human: { ...detail.human, requests: [{
+                    id: 'current-person', roundOrdinal: 1, principal: { kind: 'account', accountId: 'owner' }, required: false, needsAccess: false,
+                }] } });
+            }
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {
                 workflows: { enabled: true }, automations: { enabled: true }, execution: { runs: { enabled: true } },
@@ -530,6 +538,9 @@ describe('Artifact composed view reads', () => {
                 capabilities: { serverIdentity: { serverIdentityId: 'srv_review_new_round_workflow' } } }));
             if (request.path === '/v3/automations/runs/workflow-storage') {
                 const operation = (request.body as { operation: string }).operation;
+                // Nothing went on from the round's Run yet.
+                if (operation === 'get' && (request.body as { runId: string }).runId === deriveReviewContinuationRunIdV1(runId) && starts.length === 0)
+                    return Response.json({ error: 'run_not_found' }, { status: 404 });
                 if (operation === 'get') return Response.json({ run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus });
                 if (operation === 'invocations.list') {
                     // The started round's first step refuses: nothing records the round on the Review itself.
@@ -581,7 +592,9 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            expect(served.requests.filter(request => (request.body as { operation?: string })?.operation === 'get')).toHaveLength(0);
+            // Opening reads the round's Run once, for how it ended; nothing else is read before New round is asked for.
+            await waitForHomeGovernance(() => expect(served.requests.filter(request =>
+                (request.body as { operation?: string })?.operation === 'get')).toHaveLength(1));
             await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
             await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
@@ -593,7 +606,7 @@ describe('Artifact composed view reads', () => {
             const closed = vi.fn();
             confirmation = await renderScreen(<Component {...dialog.props} onClose={closed}
                 setChrome={value => { chrome.current = value as typeof chrome.current; }} />);
-            await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:reviewer:step-1-reviewer-3')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:reviewer:current-person')).not.toBeNull());
             const text = JSON.stringify(confirmation.tree.toJSON());
             // The Session reviewer has the name the Review page gives it: its Agent.
             expect(confirmation.getTextContent()).toContain(resolveAgentCatalogTitle('claude'));
@@ -602,12 +615,10 @@ describe('Artifact composed view reads', () => {
             expect(text).toContain(asSentence('reviewWalkthrough.detail.continuesSession'));
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');
             expect(text).toContain('reviewWalkthrough.detail.optional');
-            expect(confirmation.findByTestId('review-start-cost-consent')).not.toBeNull();
+            expect(text).not.toContain('Approve paid review');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
-                expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-                await confirmation.pressByTestIdAsync('review-start-cost-consent');
                 await waitForHomeGovernance(async () => {
                     await footer.update(<>{chrome.current!.footer}</>);
                     expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
@@ -716,7 +727,9 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         let confirmation: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            expect(served.requests.filter(request => (request.body as { operation?: string })?.operation === 'get')).toHaveLength(0);
+            // Opening reads the round's Run once, for how it ended; nothing else is read before New round is asked for.
+            await waitForHomeGovernance(() => expect(served.requests.filter(request =>
+                (request.body as { operation?: string })?.operation === 'get')).toHaveLength(1));
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:tab:runs')).not.toBeNull());
             await screen.pressByTestIdAsync('review-detail:tab:runs');
             // Retry stands only on the reviewer that did not finish.
@@ -1055,8 +1068,61 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
     it.each([
-        { access: 'owner', canEdit: true, canManage: true, canShare: true },
-        { access: 'admin', canEdit: true, canManage: true, canShare: true },
+        { access: 'owner', canDelete: true },
+        { access: 'admin', canDelete: false },
+    ] as const)('shows document editing and sharing for $access access, with Delete available: $canDelete', async ({ access, canDelete }) => {
+        const { head, row } = await setup('document');
+        const ownerAccountId = access === 'owner' ? row.ownerAccountId : 'colleague';
+        head.access = access;
+        head.ownerAccountId = ownerAccountId;
+        const artifact = { ...row, access, ownerAccountId, body: 'The garden keeps one cedar tree.' };
+        getStorage().getState().addArtifact(artifact);
+        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={artifact} presentation="page" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
+            expect(screen.findByTestId('artifact:edit')).not.toBeNull();
+            expect(screen.findByTestId('artifact:share')).not.toBeNull();
+            expect(screen.findByType(PageHeaderMenu).props.actions.map((action: PageHeaderMenuAction) => action.id)).toEqual(canDelete ? ['download', 'delete'] : ['download']);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('uses the current public link facts in Delete while the same saved body remains open', async () => {
+        const { served, row } = await setup('document');
+        const inventoryRow = { ...row, sourceServerId: served.homes.owner!.id };
+        getStorage().getState().updateArtifact(inventoryRow);
+        const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
+        const screen = await renderScreen(<OpenView id={row.id} />);
+        const deleteQuestion = async () => {
+            confirm.mockClear();
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: { id: string }) => item.id === 'delete');
+            expect(action).toBeDefined();
+            await act(async () => { await action!.onSelect(); });
+            expect(confirm).toHaveBeenCalledTimes(1);
+            return confirm.mock.calls[0]?.[1];
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(await deleteQuestion()).not.toContain('approvals.deletePublicLinkConsequence');
+
+            await act(async () => {
+                const current = getStorage().getState().artifacts[row.id]!;
+                getStorage().getState().updateArtifact({ ...current, hasOpenDesignPreviewLink: true });
+            });
+            expect(await deleteQuestion()).toContain('approvals.deletePublicLinkConsequence');
+
+            await act(async () => {
+                const current = getStorage().getState().artifacts[row.id]!;
+                getStorage().getState().updateArtifact({ ...current, hasOpenDesignPreviewLink: undefined });
+            });
+            expect(await deleteQuestion()).not.toContain('approvals.deletePublicLinkConsequence');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
         { access: 'edit', canEdit: true, canManage: false, canShare: false },
         { access: 'view', canEdit: false, canManage: false, canShare: false },
         { access: undefined, canEdit: true, canManage: true, canShare: false },
@@ -1269,6 +1335,48 @@ describe('Artifact composed view reads', () => {
             await screen.unmount();
         }
     });
+    it.each([['edit', true], ['view', false]] as const)('opens a shared Design in Studio for whoever may change it (%s)', async (access, offered) => {
+        const { head, row } = await setup('document');
+        const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
+        head.header = encodePlainArtifactStoredContent(header);
+        head.access = access;
+        const artifact: DecryptedArtifact = { ...row, title: header.title, header, rawHeader: header, access, ownerAccountId: 'colleague' };
+        getStorage().getState().addArtifact(artifact);
+        reviewDestinationNavigation.push.mockClear();
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={artifact} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:history')).not.toBeNull());
+            expect(screen.findByTestId('artifact:edit') !== null).toBe(offered);
+            if (!offered) return;
+            await screen.pressByTestIdAsync('artifact:edit');
+            await vi.waitFor(() => expect(reviewDestinationNavigation.push)
+                .toHaveBeenCalledWith(`/plugins/happier.design/design-studio/work/${row.id}`));
+        } finally {
+            await screen.unmount();
+        }
+    });
+    it('shows an asset pack as its pictures, not as the data it is stored in', async () => {
+        const { head, row } = await setup('document');
+        const header = { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Brand marks' };
+        const body = JSON.stringify({ kind: 'asset', version: '1', itemType: 'icon', items: [
+            { id: 'item-1', label: 'Mark', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+            { id: 'item-2', label: 'Wordmark', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+        ] });
+        head.header = encodePlainArtifactStoredContent(header);
+        head.body = encodePlainArtifactStoredContent({ body });
+        const artifact = { ...row, title: header.title, header, rawHeader: header, body };
+        getStorage().getState().addArtifact(artifact);
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={artifact} />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Wordmark'), { timeout: 10_000 });
+            expect(screen.findAllByTestId('store.asset.gallery.picture').length).toBeGreaterThan(0);
+            expect(screen.getTextContent()).toContain('capabilities.store.kindWord.asset');
+            expect(screen.getTextContent()).not.toContain('contentBase64');
+            expect(screen.findByTestId('artifact:edit')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
     it.each([false, true])('names a busy body read and safely retries without an inventory reload (edit=%s)', async edit => {
         let busy = true;
         const { served } = await setup('document', undefined, false, request => request.path === '/v1/artifacts/document' && busy
@@ -1386,6 +1494,91 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it.each([
+        { order: 'the Doc is shared with a Team the reader is in', entityIds: ['document'], changeKinds: ['artifact'] },
+        { order: 'the reader joins the Team or Group it is shared with', entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], changeKinds: ['account'] },
+    ] as const)('opens a Doc that was not found once $order, without a reload', async ({ entityIds, changeKinds }) => {
+        let shared = false;
+        const { served, head, row } = await setup('document', undefined, false, request => request.path !== '/v1/artifacts/document' ? undefined
+            : shared ? Response.json({ ...head, ownerAccountId: 'colleague', access: 'view' }) : Response.json({ error: 'not_found' }, { status: 404 }), true);
+        const reads = () => served.requests.filter(request => request.path === '/v1/artifacts/document').length;
+        const wake = (ids: readonly string[], kinds: readonly ('artifact' | 'account')[]) => act(async () => {
+            publishHomeAccountChange(getActiveServerSnapshot().serverId, ids, { changeKinds: kinds });
+        });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:notFound')).not.toBeNull());
+            // Another Doc's change says nothing about this one.
+            await wake(['another-document'], ['artifact']);
+            await flushHookEffects();
+            expect(reads()).toBe(1);
+
+            shared = true;
+            // A new share of a Doc whose key is already here arrives as a readable row without its text.
+            if (changeKinds[0] === 'artifact') await act(async () => {
+                getStorage().getState().addArtifact({ ...row, ownerAccountId: 'colleague', access: 'view' });
+            });
+            await wake(entityIds, changeKinds);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(screen.findByTestId('artifact:notFound')).toBeNull();
+            const opened = reads();
+            await wake(entityIds, changeKinds);
+            await flushHookEffects();
+            expect(reads(), 'an opened Doc is not read again by the same notice').toBe(opened);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('reads a Doc again when it was shared while its first read was still under way', async () => {
+        const first = createDeferred<Response>();
+        let reads = 0;
+        const { head } = await setup('document', undefined, false,
+            request => request.path !== '/v1/artifacts/document' ? undefined : ++reads === 1 ? first.promise : Response.json(head), true);
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(reads).toBe(1));
+            await act(async () => { publishHomeAccountChange(getActiveServerSnapshot().serverId, ['document'], { changeKinds: ['artifact'] }); });
+            await act(async () => { first.resolve(Response.json({ error: 'not_found' }, { status: 404 })); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(reads).toBe(2);
+        } finally {
+            first.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
+    it('warns when a public preview opens after the Artifact detail was already open', async () => {
+        const { head, artifacts, served } = await setup('design', undefined, false, undefined, true, true);
+        const screen = await renderScreen(<OpenView id="document" />);
+        const confirmation = vi.mocked(Modal.confirm);
+        confirmation.mockClear();
+        confirmation.mockResolvedValue(false);
+        const askToDelete = async () => {
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: { id: string }) => item.id === 'delete');
+            if (!action) throw new Error('Artifact detail did not offer Delete');
+            await act(async () => { await action.onSelect(); });
+        };
+        try {
+            await vi.waitFor(() => expect(screen.findByType(PageHeaderMenu).props.actions.some((item: { id: string }) => item.id === 'delete')).toBe(true));
+            await askToDelete();
+            expect(confirmation.mock.calls.at(-1)?.[1]).not.toContain('approvals.deletePublicLinkConsequence');
+            // Publication changes the Home's projection without revising the saved Design body.
+            Object.assign(head, { hasOpenDesignPreviewLink: true });
+            artifacts.replaceStoredRow(head);
+            await act(async () => { await sync.refreshArtifactsByIds(['document']); });
+            expect(getStorage().getState().artifacts.document?.hasOpenDesignPreviewLink).toBe(true);
+            const artifactReads = () => served.requests.filter(request => request.path === '/v1/artifacts/read'
+                || request.path === '/v1/artifacts/document').length;
+            const readsBefore = artifactReads();
+            await askToDelete();
+            expect(confirmation.mock.calls.at(-1)?.[1]).toContain('approvals.deletePublicLinkConsequence');
+            expect(artifactReads()).toBe(readsBefore);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('re-reads the header audience when the Account wake says the Doc changed, without a reload', async () => {
         let roster: unknown = null;
         const { served } = await setup('document', undefined, false,
@@ -1424,6 +1617,7 @@ describe('Artifact composed view reads', () => {
         try {
             // The API owner exhausts its existing transient-read backoff before this finite opening fails.
             await vi.waitFor(() => expect(screen.findByTestId(failedId) !== null).toBe(true), { timeout: 10_000 });
+            if (failure === 'network') expect(screen.getTextContent()).toContain((await import('@/text')).t('settingsPlugins.targetSelection.unreachableThisHome'));
             expect(screen.findByTestId(edit ? 'artifact-editor:unavailable' : 'artifact:notFound') === null).toBe(true);
             const failedReads = served.requests.filter(request => request.path === '/v1/artifacts/document').length;
             expect(failedReads).toBeGreaterThan(0);
@@ -1468,7 +1662,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
+    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'sessionWork.cameBack.couldNotOpen.other', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
         await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document'
                 ? Response.json({ error: status === 404 ? 'not_found' : 'forbidden' }, { status }) : undefined, true);
@@ -1603,18 +1797,182 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('displays a workspace copy without fabricating a Session destination', async () => {
-        const row: DecryptedArtifact = { id: 'workspace-copy', title: 'Copied note', isDecrypted: true,
-            header: { kind: 'published.v1', title: 'Copied note' }, body: 'Frozen workspace bytes',
-            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
-            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    function workspaceCopy(serverId?: string): Extract<DecryptedArtifact, { isDecrypted: true }> {
+        return { id: 'workspace-copy', title: 'Edited title', isDecrypted: true,
+            header: { kind: 'published.v1', title: 'Edited title' }, body: 'Frozen workspace bytes',
+            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain', sourceServerId: serverId,
+            headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: new Date(2023, 5, 12).getTime(),
+            updatedAt: new Date(2024, 6, 18).getTime(),
             provenance: { savedBy: { kind: 'person', accountId: 'owner' }, source: {
                 machineId: 'machine', rootPath: '/repo', path: 'docs/note.txt', sha: 'a'.repeat(64),
             } } };
-        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
-        expect(screen.findByTestId('artifact:provenance')).not.toBeNull();
-        expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
-        await screen.unmount();
+    }
+
+    it.each(['pane', 'page'] as const)('shows the source path and copy date in the %s without a reachable checkout', async presentation => {
+        const row = workspaceCopy();
+        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation={presentation} />);
+        try {
+            expect(screen.getTextContent()).toContain('docs/note.txt');
+            expect(screen.getTextContent()).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(row.createdAt));
+            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['image/png', 'text/plain'])('says which Session gave a returned %s back, and opens it', async mime => {
+        const row = workspaceCopy('work-home');
+        const artifact = Object.assign(row, {
+            header: { ...row.header, mime, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
+            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+                machineId: 'machine', path: 'shop-window.png', sessionId: 'worker-session', sha: 'a'.repeat(64),
+            } },
+        });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            const { t } = await import('@/text');
+            // Its name isn't known here: the chip says what All results says, not the file's name.
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            expect(screen.getTextContent()).not.toContain('shop-window.png');
+            reviewDestinationNavigation.push.mockClear();
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            expect(reviewDestinationNavigation.push).toHaveBeenCalledWith('/session/worker-session?serverId=work-home');
+        } finally { await screen.unmount(); }
+    });
+
+    it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
+        const row = workspaceCopy();
+        const artifact = Object.assign(row, {
+            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
+        });
+        const namedRun = { id: 'nightly', revision: 1, updatedAt: 1, summary: null, automation: null, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            const { t } = await import('@/text');
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            await act(async () => { getStorage().getState().upsertWorkflowRuns([namedRun], getStorage().getState().profileScope); });
+            expect(screen.getTextContent()).toContain('Nightly stock list');
+            expect(screen.getTextContent()).not.toContain('docs/note.txt');
+            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('dates a page snapshot by the moment it shows', async () => {
+        const row = workspaceCopy();
+        const at = Date.parse('2026-05-04T10:42:00.000Z');
+        const artifact = Object.assign(row, { header: { ...row.header, returned: { v: 1, at,
+            by: { kind: 'account', id: 'viewer', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } } });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            const { t } = await import('@/text');
+            const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+            expect(screen.getTextContent()).toContain(t('widgetDefinition.asOf', { time: formatAsOfTime(at) }));
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens the source Session on the Home named by a published bundle', async () => {
+        const { ARTIFACT_HTML_BUNDLE_MIME_V1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'published', serverUrl: 'https://published-source.test', accountId: 'owner', currentAccount: true },
+                { key: 'active', serverUrl: 'https://active-source.test', accountId: 'active-owner', currentAccount: true },
+            ],
+            route: request => createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined,
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const row = workspaceCopy(served.homes.published!.id);
+        const artifact = Object.assign(row, {
+            header: { ...row.header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
+            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+                machineId: 'machine', path: 'report/index.html', sessionId: 'source-session', sha: 'a'.repeat(64),
+            } },
+        });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            reviewDestinationNavigation.push.mockClear();
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            expect(getStorage().getState().profileScope?.serverId).toBe(served.homes.active!.id);
+            expect(reviewDestinationNavigation.push).toHaveBeenCalledWith(`/session/source-session?serverId=${encodeURIComponent(served.homes.published!.id)}`);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['active', 'addressed'] as const)('opens the saved file in its Project on the %s Home without a Session', async origin => {
+        const { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+        const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const row = workspaceCopy();
+        const opened = createPlainArtifactHttpFixture(row, 'owner');
+        const provenance = await sealArtifactPrivateRevisionMetadata({
+            mode: 'plain', artifactId: row.id, bodyVersion: opened.bodyVersion!, provenance: row.provenance!,
+        });
+        const checkout = { id: 'source-project', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 };
+        let addressedServerId = '';
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'addressed', serverUrl: 'https://addressed-copy.test', accountId: 'owner', currentAccount: true },
+                { key: 'active', serverUrl: 'https://active-copy.test', accountId: 'active-owner', currentAccount: true },
+            ],
+            route: request => {
+                if (request.home === 'addressed' && request.method === 'GET' && request.path === `/v1/artifacts/${row.id}`) {
+                    return Response.json({ ...opened, provenance });
+                }
+                if (request.home === 'addressed' && request.method === 'POST' && request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+                    return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [{ ...checkout, serverId: addressedServerId }] }));
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        addressedServerId = served.homes.addressed!.id;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const activeServerId = served.homes.active!.id;
+        const expectedServerId = origin === 'addressed' ? addressedServerId : activeServerId;
+        const expectedProjectId = origin === 'addressed' ? checkout.id : 'active-project';
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [
+            { ...checkout, serverId: activeServerId, id: 'wrong-machine', machineId: 'different' },
+            { ...checkout, serverId: activeServerId, id: 'active-project' },
+        ] });
+
+        let state = createWorkspaceState(createWorkspaceEmptyTab('artifact-tab'));
+        const dispatch = (action: Parameters<typeof reduceWorkspaceState>[1]) => { state = reduceWorkspaceState(state, action); };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog, dispatch,
+            transport: { commit: () => {} }, createId: () => 'file-tab', onChange: () => {} });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'file-tab' });
+        const unregister = registerMountedWorkspaceAction(request => Promise.resolve(execute(request.actionId, request.input)));
+        const frame = (artifact: DecryptedArtifact | null) => (
+            <WorkspaceNavigationProvider value={{ active: true, state, canGoBack: false, canGoForward: false, dispatch,
+                openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {},
+                navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+                registerBackStep: () => () => {}, back: () => {}, forward: () => {} }}>
+                {artifact ? <ArtifactView artifactId={artifact.id} artifact={artifact} presentation="page" /> : <ArtifactDetailScreen />}
+            </WorkspaceNavigationProvider>
+        );
+        reviewDestinationNavigation.params = { id: row.id, serverId: addressedServerId };
+        const screen = await renderScreen(frame(origin === 'addressed' ? null : workspaceCopy('different-home')));
+        try {
+            if (origin === 'active') {
+                expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+                await screen.update(frame(workspaceCopy(activeServerId)));
+            } else {
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('docs/note.txt'));
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:provenance:open')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact:provenance:open');
+            await vi.waitFor(() => expect(Object.values(state.tabs).map(tab => tab.target)).toContainEqual(expect.objectContaining({
+                kind: 'project', params: expect.objectContaining({ workspaceRefId: expectedProjectId, serverId: expectedServerId, initialFile: 'docs/note.txt' }),
+            })));
+        } finally {
+            await screen.unmount();
+            unregister();
+        }
     });
     it.each(['pane', 'page'] as const)('never mounts cached approval custody as a Document in the %s', async presentation => {
         const row: DecryptedArtifact = { id: 'approval', sourceServerId: 'reading-home', title: 'Review request', isDecrypted: true,
@@ -1651,7 +2009,7 @@ describe('Artifact composed view reads', () => {
         expect(screen.findByTestId('artifact:locked')).toBeTruthy();
         expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.unreadableTitle'));
         expect(screen.getTextContent()).not.toContain(t('settingsAccount.restoreRequiredTitle'));
-        expect(screen.getTextContent()).not.toContain(t('artifacts.error'));
+        expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.couldNotOpen.other'));
         await screen.unmount();
     });
 
@@ -1736,7 +2094,7 @@ describe('Artifact composed view reads', () => {
         const round = (ordinal: number, reviewerId: string, name: string) => ({ ordinal, state: 'completed', startedAt: ordinal,
             finishedAt: ordinal + 1, reviewerIds: [reviewerId], reviewerDisplayNames: { [reviewerId]: name }, runs: [] });
         const first = round(1, 's0:r0', 'Claude');
-        const revision = (version: number, rounds: unknown[]): DecryptedArtifact => ({ id: 'document', title: 'Started Review',
+        const revision = (version: number, rounds: unknown[]): Extract<DecryptedArtifact, { isDecrypted: true }> => ({ id: 'document', title: 'Started Review',
             isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Started Review' },
             body: JSON.stringify({ v: 1, rounds }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
@@ -1802,7 +2160,7 @@ describe('Artifact composed view reads', () => {
         { state: 'completed', total: 7, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceAllDecided', countFact: false },
         { state: 'completed', total: 0, needsDecision: 0, sentence: 'reviewWalkthrough.detail.glanceNoFindings', countFact: false },
         { state: 'running', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceRunning', countFact: false },
-        { state: 'failed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceToDecide(count=2)', countFact: false },
+        { state: 'failed', total: 7, needsDecision: 2, sentence: 'reviewWalkthrough.detail.glanceFailed', countFact: false },
         { state: 'completed', total: null, needsDecision: 0, sentence: 'Stored round summary', countFact: false },
     ] as const)('renders the Review owner count verdict for $state ($total findings, $needsDecision undecided)', async testCase => {
         const reviewId = `review-counts-${testCase.state}-${testCase.total}-${testCase.needsDecision}`;
@@ -2157,6 +2515,7 @@ describe('Artifact composed view reads', () => {
     });
 
     it('reads workflow finding history with the Review Findings and makes no history read for a direct Review', async () => {
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
         const { served, scope } = await serveReviewHome(request => {
             if (request.path === '/v1/reviews/get') {
                 const reviewId = (request.body as { reviewId: string }).reviewId;
@@ -2173,17 +2532,32 @@ describe('Artifact composed view reads', () => {
                 findingIdentity: 'f'.repeat(64), priorReviewCount: 2, priorRunCount: 4, firstObservedAt: 1,
                 inCurrentReview: true, inPreviousReview: true, currentAppearances: [], previousAppearances: [],
                 newSincePrevious: false, openReviewCount: 1,
+            }, {
+                findingIdentity: 'e'.repeat(64), priorReviewCount: 1, priorRunCount: 1, firstObservedAt: 1,
+                inCurrentReview: false, inPreviousReview: true, currentAppearances: [], previousAppearances: [],
+                newSincePrevious: false, openReviewCount: 1, latestOpen: { reviewId: 'earlier-review', commentId: 'left-open', createdAt: 1 },
             }] });
+            if (request.path === '/v1/artifacts/read') return artifacts.handle(request.path, { method: request.method,
+                body: JSON.stringify(request.body) }) ?? undefined;
+            if (request.path === '/v1/reviews/comments') return Response.json({ cursor: null, items: request.url.searchParams.get('reviewId') === 'earlier-review'
+                ? [storePlainReviewCommentFixture(buildReviewCommentFixture({ id: 'left-open', reviewId: 'earlier-review', accountId: 'owner',
+                    roundOrdinal: 1, findingIdentity: 'e'.repeat(64), finding: { id: 'left-open', title: 'Upload path is not checked',
+                        summary: 'Any path is written.', severity: 'high', category: 'security' } }))] : [] });
         });
-        const review = (id: string): DecryptedArtifact => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
+        const review = (id: string): Extract<DecryptedArtifact, { isDecrypted: true }> => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Repository Review' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
             ownerAccountId: 'owner', access: 'view', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        for (const id of ['workflow-review-history', 'direct-review-history', 'earlier-review']) {
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture(review(id), 'owner'));
+        }
         const screen = await renderScreen(<ArtifactView artifactId="workflow-review-history" artifact={review('workflow-review-history')} presentation="page" />);
         try {
             await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1));
             // A Hunt finding's standing across runs is a fact on its row: one read, with the opened Findings.
             await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/history/list')).toHaveLength(1));
+            // This Hunt reported nothing, yet what an earlier one left open stays in sight.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Upload path is not checked'));
             await screen.pressByTestIdAsync('review-detail:tab:activity');
             await flushHookEffects();
             expect(served.requests.filter(request => request.path === '/v1/reviews/history/list')).toMatchObject([

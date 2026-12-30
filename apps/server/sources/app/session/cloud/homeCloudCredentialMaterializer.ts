@@ -59,7 +59,7 @@ export function bindHomeCloudCredentialMaterializer(params: Readonly<{
         const jobId = params.invocation.requestId;
         const result = await acquireHostedQualifiedCredential({
             ownerAccountId, ref, jobId, refreshOwnerId: `hosted-cloud:${params.occurrenceId}`, signal: options.signal,
-            cloudSessionCredential,
+            cloudSessionCredential: cloudSessionCredential ?? null,
             readReferencedSecrets: references => inReadSnapshot(tx =>
                 readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }), { signal: options.signal }),
             async materialize(input) {

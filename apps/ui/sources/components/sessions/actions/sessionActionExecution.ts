@@ -1,6 +1,6 @@
 import { resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { roleActions } from '@/sync/ops/roles/roleActions';
-import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { showPutUnderSessionModal } from '@/components/sessions/work/PutUnderSessionModal';
 import { showMakeCoordinatorDialog } from '@/components/sessions/coordinator/MakeCoordinatorDialog';
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
@@ -195,6 +195,7 @@ function publishSessionBotChangeNotice(params: Readonly<{
     address: SessionAddress;
     accepted: SessionBotV1 | null;
     previous: SessionBotV1 | null;
+    previousPausedAt: number | null;
 }>) {
     const name = getSessionName(params.target.session, params.target.serverId);
     const key = `session-bot:${params.address.serverId}:${params.address.sessionId}`;
@@ -214,7 +215,12 @@ function publishSessionBotChangeNotice(params: Readonly<{
             run: () => {
                 retirePresentationNotice(key);
                 fireAndForget((async () => {
-                    const undone = await undoSessionBotChange({ address: params.address, accepted: params.accepted, previous: params.previous });
+                    const undone = await undoSessionBotChange({
+                        address: params.address,
+                        accepted: params.accepted,
+                        previous: params.previous,
+                        previousPausedAt: params.previousPausedAt,
+                    });
                     if (!undone.ok) publishPresentationNotice({ key, severity: 'error', message: t('bots.refused') });
                 })(), { tag: 'sessionActionExecution.undoSessionBotChange' });
             },
@@ -351,8 +357,10 @@ async function runStopArchiveFlow(params: Readonly<{
         hideInactiveSessions: params.context?.hideInactiveSessions === true,
         isPinned: params.target.isPinned,
         archiveAfterStop: params.archiveAfterStop,
-        stopSession: async () => {
-            const result = await stopSession(params.address.sessionId, { serverId: params.address.serverId });
+        stopSession: async (stopIntent) => {
+            const result = await stopSession(params.address.sessionId, {
+                serverId: params.address.serverId, ...(stopIntent ? { stopIntent } : {}),
+            });
             if (result.success && params.archiveAfterStop === 'never') {
                 publishPresentationNotice({ key: `session-stop:${params.address.serverId}:${params.address.sessionId}`,
                     severity: 'info', message: t('sessionInfo.sessionStopped') });
@@ -448,11 +456,12 @@ export async function executeSessionAction(params: Readonly<{
         case SESSION_ACTION_MAKE_REGULAR_ID: {
             const accepted = params.actionId === SESSION_ACTION_MAKE_BOT_ID ? { kind: 'bot' as const } : null;
             const previous = readSessionBotV1(params.target.session.metadata?.bot);
+            const previousPausedAt = previous ? params.target.session.botPausedAt ?? null : null;
             const result = await sessionDisplayActions.setBot(params.target.sessionId, accepted,
                 { serverId: params.target.serverId });
             if (!result.ok) throw new HappyError(result.error, false);
             if (targetAddress) {
-                publishSessionBotChangeNotice({ target: params.target, address: targetAddress, accepted, previous });
+                publishSessionBotChangeNotice({ target: params.target, address: targetAddress, accepted, previous, previousPausedAt });
                 // Accepted only: the header mark acknowledges it and the rail's Bots entry nudges (lab `b-promote`).
                 announceBotMarkerAccepted({ serverId: targetAddress.serverId, sessionId: targetAddress.sessionId, bot: accepted !== null });
             }
@@ -500,7 +509,7 @@ export async function executeSessionAction(params: Readonly<{
         case SESSION_ACTION_COORDINATOR_ANSWERS_ID: {
             if (!targetAddress) throwUnsupportedSingleTargetAction();
             const setAnswers = params.context?.operations?.setSessionAnswersWorkerQuestions ?? roleActions.setSessionAnswersWorkerQuestions;
-            const enabled = !readSessionAnswersWorkerQuestionsV1(params.target.session.metadata);
+            const enabled = !params.target.answersWorkerQuestions;
             const result = await setAnswers(targetAddress.sessionId, enabled, { serverId: targetAddress.serverId });
             if (!result.ok) throw new HappyError(t('errors.unknownError'), false);
             return;
@@ -520,12 +529,13 @@ export async function executeSessionAction(params: Readonly<{
         }
         case SESSION_ACTION_STOP_ID:
             if (!targetAddress) throwUnsupportedSingleTargetAction();
-            await runStopArchiveFlow({
+            if (await runStopArchiveFlow({
                 target: params.target,
                 address: targetAddress,
                 context: params.context,
                 archiveAfterStop: 'never',
-            });
+            }) === false) return;
+            recordHelperWorkEvent({ kind: 'stopped', sessionId: targetAddress.sessionId, serverId: targetAddress.serverId });
             return;
         case SESSION_ACTION_ARCHIVE_ID:
             if (!targetAddress) throwUnsupportedSingleTargetAction();

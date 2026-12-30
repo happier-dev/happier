@@ -60,8 +60,8 @@ it.each([
   expect(await runtime[entry](options)).toMatchObject(refusal);
 });
 
-it('still reopens a Session of the Machine owner', async () => {
-  const { runtime, options, missing, happyHomeDir } = await createOwnerDaemon('own');
+it('reaches the folder check when reopening a Session of the Machine owner', async () => {
+  const { runtime, options, happyHomeDir } = await createOwnerDaemon('own');
   const homePost = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const answered = absentAccountPluginAvailabilityHttpResponse(url, body);
     if (!answered) throw new Error(`Unexpected Home write: ${new URL(url).pathname}`);
@@ -71,10 +71,10 @@ it('still reopens a Session of the Machine owner', async () => {
   const plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir, controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   onTestFinished(() => plugins.dispose());
-  // Custody is settled before the workspace; a folder that needs approval stops this launch there.
+  // Custody is settled before the workspace. Reopening refuses a missing folder.
   const result = await runtime.spawnSession({ ...options, approvedNewDirectoryCreation: false,
     executionAuthorization: { provenance: 'user_request', requestId: 'reopen', requestedAt: Date.now() } });
-  expect(result, JSON.stringify(result)).toEqual({ type: 'requestToApproveDirectoryCreation', directory: missing });
+  expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING' });
 }, 60_000);
 
 it("prepares another person's signed start for that person, never as the Machine owner", async () => {

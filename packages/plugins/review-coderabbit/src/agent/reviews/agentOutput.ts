@@ -43,7 +43,7 @@ function errorGuidance(error: AgentError): string {
       error.waitMs === undefined ? '' : ` The limit resets in about ${minutes(error.waitMs)}.`}`;
   }
   if (error.errorType === 'auth' || error.code === 'reauthentication_required') {
-    return 'CodeRabbit needs you to sign in again. Run `coderabbit auth login` for the selected account, then retry.';
+    return 'If the review used a connected account, reconnect it in Happier. If it used this machine’s own login, run `coderabbit auth login` on that machine. Then retry the review.';
   }
   return error.retryable === true
     ? 'CodeRabbit hit a temporary failure. Try the review again shortly.'
@@ -213,10 +213,11 @@ export function createCodeRabbitAgentOutput(publish: (text: string) => void) {
       // Close the document started by the findings, or write it whole when there were none.
       publish((findings.length === 0 ? '{"findings":[],' : '],') + fields.slice(1));
       const diagnostic = failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]);
+      const partialDiagnostic = !invalidOutput && errors[0] ? diagnostic : processFailure;
       return {
         hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null),
         diagnostic,
-        ...(!invalidOutput && reviewOutcome === 'partial' && errors[0] ? { partialDiagnostic: diagnostic } : {}),
+        ...(reviewOutcome === 'partial' && partialDiagnostic ? { partialDiagnostic } : {}),
       };
     },
   };

@@ -45,7 +45,6 @@ export async function readRecording(
     const options = signal === undefined ? undefined : { signal };
     const stat = await host.statOpenableContent(ref, options);
     if (stat.status !== 'ready') return stat;
-    if (stat.sizeBytes > MAX_RECORDING_BYTES) return { status: 'tooLarge' };
     const read = await host.readOpenableContent({ ref, expectedRevision: stat.revision, maxBytes: MAX_RECORDING_BYTES }, options);
     if (read.status !== 'ready') return read;
     if (read.content.kind !== 'utf8' || !isRecording(read.content.text)) return { status: 'invalid' };

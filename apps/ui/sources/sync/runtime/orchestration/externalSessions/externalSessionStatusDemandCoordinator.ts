@@ -75,20 +75,7 @@ function reconcileServer(
 ): void {
     const transport = transports.get(serverId);
     if (!transport) return;
-    const entries = precomputedEntries ?? entriesForServer(serverId);
-    const loaded: ExternalSessionStatusDemandEntryV1[] = [];
-    const visible: ExternalSessionStatusDemandEntryV1[] = [];
-    const open: ExternalSessionStatusDemandEntryV1[] = [];
-    for (const entry of entries) {
-        if (entry.demand === 'open') {
-            open.push(entry);
-        } else if (entry.demand === 'visible') {
-            visible.push(entry);
-        } else {
-            loaded.push(entry);
-        }
-    }
-    transport.batcher.replace({ loaded, visible, open });
+    transport.batcher.replace(precomputedEntries ?? entriesForServer(serverId));
 }
 
 export function registerExternalSessionStatusDemandTransport(

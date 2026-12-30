@@ -1,3 +1,4 @@
+import { SupporterGitHubCompletionV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import type { FastifyReply } from "fastify";
 import { z } from "zod/mini";
 
@@ -142,7 +143,7 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
     app.post("/v1/supporter/github/complete", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },
         schema: { body: completeRequestSchema, response: {
-            200: z.strictObject({ linked: z.enum(["sponsor", "supporter", "contributor", "none"]) }),
+            200: SupporterGitHubCompletionV1Schema,
             404: z.strictObject({ error: z.literal("not_found") }),
         } },
     }, async (request, reply) => {
@@ -336,7 +337,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     app.addHook("onClose", async () => { await discord.close(); });
     const authorize = (supporterDiscord: z.infer<typeof supporterDiscordRecordBindingSchema> | null) =>
         createExternalAuthorizeUrl({ flow: "connect", purpose: "supporter_discord", providerId: "discord", provider: discord, env, supporterDiscord });
-    const resultUrl = (result: "supporter" | "contributor" | "none") => `https://happier.dev/supporters?linked=${result}`;
+    const resultUrl = (result: "supporter" | "contributor" | "none") => `https://happier.dev/supporters?via=discord&linked=${result}`;
 
     app.post("/v1/supporter/discord/start", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },

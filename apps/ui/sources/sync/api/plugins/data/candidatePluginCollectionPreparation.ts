@@ -311,19 +311,10 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                 || !contractMatchesRef(input.candidate.targetContract, binding.data.target)) {
                 return rejected('collection_candidate_preparation_contract_mismatch');
             }
-            const declarations = resolvePluginCollectionMigrationChainV1({
-                sourceSchemaVersion: input.candidate.sourceContract.schemaVersion,
-                targetSchemaVersion: input.candidate.targetContract.schemaVersion,
-                readableSchemaVersions: input.candidate.targetContract.readableSchemaVersions,
-                migrations: input.candidate.targetContract.migrations,
-            });
             const runtimeMigrations = input.candidate.collectionMigrations[
                 input.candidate.targetContract.collectionId
             ] ?? [];
-            if (declarations === null || runtimeMigrations.length !== input.candidate.targetContract.migrations.length) {
-                return rejected('collection_candidate_preparation_contract_mismatch');
-            }
-            const migrations = runtimeMigrations.slice(runtimeMigrations.length - declarations.length);
+            let migrations: typeof runtimeMigrations | undefined;
             const sourceStoredReadSchema = prepareCollectionContractSchema(input.candidate.sourceContract).storedReadSchema;
             const targetValidate = prepareCollectionContractSchema(input.candidate.targetContract).validate;
 
@@ -331,21 +322,36 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
             do {
                 const page = await requestSourcePage({ operation, ...(cursor ? { cursor } : {}) });
                 if (page.kind !== 'ready') return page;
-                const stageItems: CandidateStageItem[] = [];
                 const beforePage = currentness(operation);
                 if (beforePage) return unavailable(beforePage);
+                const sourceRows = page.page.rows.filter(row => !row.alreadyStaged);
+                cursor = page.page.nextCursor;
+                if (sourceRows.length === 0) continue;
+                if (migrations === undefined) {
+                    const declarations = resolvePluginCollectionMigrationChainV1({
+                        sourceSchemaVersion: input.candidate.sourceContract.schemaVersion,
+                        targetSchemaVersion: input.candidate.targetContract.schemaVersion,
+                        readableSchemaVersions: input.candidate.targetContract.readableSchemaVersions,
+                        migrations: input.candidate.targetContract.migrations,
+                    });
+                    if (declarations === null || runtimeMigrations.length !== input.candidate.targetContract.migrations.length) {
+                        return rejected('collection_candidate_preparation_contract_mismatch');
+                    }
+                    migrations = runtimeMigrations.slice(runtimeMigrations.length - declarations.length);
+                }
+                const stageItems: CandidateStageItem[] = [];
                 const resourceKeys = await openCollectionResourceKeys(
-                    page.page.rows.map(row => (row.alreadyStaged ? null : row.encryptedDataKey)),
+                    sourceRows.map(row => row.encryptedDataKey),
                     operation,
+                    { collection: input.candidate.sourceContract, owned: true },
                     { currentDataKeyOnly: true },
                 );
                 const afterPageKeys = currentness(operation);
                 if (afterPageKeys) return unavailable(afterPageKeys);
-                for (let index = 0; index < page.page.rows.length; index += 1) {
-                    const row = page.page.rows[index]!;
+                for (let index = 0; index < sourceRows.length; index += 1) {
+                    const row = sourceRows[index]!;
                     const beforeRow = currentness(operation);
                     if (beforeRow) return unavailable(beforeRow);
-                    if (row.alreadyStaged) continue;
                     const preopenedResourceDataKey = { key: resourceKeys[index] ?? null };
                     const source = await mergeLogicalRow<Readonly<Record<string, JsonValue>>>({
                         contract: input.candidate.sourceContract,
@@ -392,7 +398,6 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                     const staged = await requestStageBatch({ operation, items: stageItems });
                     if (staged.kind !== 'staged') return staged;
                 }
-                cursor = page.page.nextCursor;
             } while (cursor);
             const afterPages = currentness(operation);
             return afterPages ? unavailable(afterPages) : { kind: 'prepared' };

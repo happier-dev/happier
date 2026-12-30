@@ -539,7 +539,7 @@ describe('Team overview: Shared with this Team', () => {
     ).toEqual([]);
   });
 
-  it('opens a kind list beside the overview where a pane fits, named with its count, and keeps shipped pages pushed', async () => {
+  it('updates a shared kind pane header from the Home while the pane stays open', async () => {
     detailsPane.available = true;
     const serverId = await addHome([
       { kind: 'machines', status: 'available', count: 2 },
@@ -558,7 +558,19 @@ describe('Team overview: Shared with this Team', () => {
     expect(ids(screen)).toContain('team-overview-identity');
     expect(screen.findByTestId('team-overview-shared-pane.header.title')?.props.children)
       .toBe(t('teams.overview.shared.kinds.machines'));
-    expect(screen.getTextContent()).toContain(t('teams.overview.summary.credentialsShared', { count: 2 }));
+    const { PaneHeader } = await import('@/components/appShell/panes/PaneHeader');
+    const subtitle = () => screen.tree.findAllByType(PaneHeader)
+      .find(node => node.props.testID === 'team-overview-shared-pane.header')?.props.subtitle;
+    expect(subtitle()).toBe(t('teams.overview.summary.credentialsShared', { count: 2 }));
+    const previousReads = harness.requestsFor(SUMMARY.path).length;
+    harness.answer(serverId, SUMMARY.path, { body: { teamId: 'team-1', kinds: [
+      { kind: 'machines', status: 'available', count: 4 },
+      { kind: 'projectSources', status: 'available', count: 3 },
+      { kind: 'sessions', status: 'available', count: 23 },
+    ] } });
+    await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await vi.waitFor(() => expect(subtitle()).toBe(t('teams.overview.summary.credentialsShared', { count: 4 })));
+    expect(harness.requestsFor(SUMMARY.path)).toHaveLength(previousReads + 1);
 
     // Machines share from each Machine's own Share menu, so their list offers no "Share a …"; Sources start at the
     // existing Sources page.

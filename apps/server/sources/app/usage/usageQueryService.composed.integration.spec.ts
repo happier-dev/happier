@@ -11,17 +11,17 @@ import { join } from 'node:path';
 
 import { db } from '@/storage/db';
 import { resolveExternalSessionIdentityTag } from '../../../../cli/src/api/session/external/linking/externalSessionTagLookupCandidates';
-import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { buildClaudeAssistantUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildAssistantObservation';
 import { buildClaudeSdkResultUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildSdkResultObservation';
 import { buildUsageEventIngestRequest } from '../../../../cli/src/usage/buildUsageEventIngestRequest';
 import { createUsageObservationPublisher } from '../../../../cli/src/usage/createUsageObservationPublisher';
 import { ingestNativeUsageEvents } from './ingestUsageEvent';
-import { captureUsageAnalytics, projectUsageAnalytics, queryUsageAnalytics } from './usageQueryService';
-import { headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
-import { resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
+import { queryUsageAnalytics } from './usageQueryService';
+import { settleUsageCount } from './counted/usageCount';
+import { finishUsageCountDiscovery, querySettledUsage, seedCountedUsageEvents, seedCountedUsageReport } from './counted/usageCount.testkit';
 import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
+import { USAGE_SUM_QUARTER_MS } from './usageSum';
 import { deleteNativeUsageHistory, recordUsageEvent } from './usageWriteService';
 import { getUsageAnalyticsQueryRequestKey, readUsageAccountingMetadata, readUsageCoverageTotalBound, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
     UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -49,10 +49,11 @@ import { reconcileAgentSessionScopedEnvironment } from '../../../../cli/src/sess
 // Cross-package composition belongs in the existing composed integration lane,
 // separate from the server-only compiler project and aggregation fixtures.
 describe('native usage producer → ingest → query', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-composed-', initAuth: false });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-usage-composed-', initAuth: false });
+        await finishUsageCountDiscovery();
     }, 120_000);
 
     afterAll(async () => {
@@ -132,7 +133,7 @@ describe('native usage producer → ingest → query', () => {
             const [capture] = await collector.discover();
             await collector.setConsent(capture.sourceId, true);
             await collector.flushPending();
-            const { coverage, totals } = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+            const { coverage, totals } = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
             expect(totals.tokens.total).toBeGreaterThan(0);
             expect(totals.tokens.total).toBeLessThan(122);
             expect(finalCoverageReason).toBe('native_history_left_unread');
@@ -213,7 +214,7 @@ describe('native usage producer → ingest → query', () => {
         ], [100, 13, 2], [[2, 'ambiguous_overlap']]);
     });
 
-    it('matches HEAD for the reversed same-source pair that the Codex producer does not emit', async () => {
+    it('keeps a completed response before a repeated same-source counter', async () => {
         await checkCausalUsageFixture([
             { day: 0, stream: 'codex', path: 'runtime', scope: 'session_cumulative', amount: 100 },
             { day: 1, stream: 'codex', path: 'runtime', scope: 'turn_delta', amount: 13, response: 'one' },
@@ -327,7 +328,7 @@ describe('native usage producer → ingest → query', () => {
             ], [20, 5], []);
         });
 
-    it('preserves HEAD for a same-source exact receipt before the incomplete and catching-up checkpoints', async () => {
+    it('counts a same-source exact receipt before the incomplete and catching-up checkpoints', async () => {
         await checkCausalUsageFixture([
             { day: 0, stream: 'codex', path: 'runtime', scope: 'session_cumulative', amount: 100 },
             { day: 0, stream: 'codex', path: 'runtime', scope: 'turn_delta', amount: 12, response: 'first' },
@@ -675,30 +676,22 @@ describe('native usage producer → ingest → query', () => {
         const compactPrefix = async (end: number) => {
             const query = request(0, end, true);
             const demand = { contributionQueries: [], sessionQueries: [query] };
-            const captured = await captureUsageAnalyticsBatch(account.id, [query]);
+            const sessions = new Set([getUsageAnalyticsQueryRequestKey(query)]);
+            const captured = await captureUsageAnalyticsBatch(account.id, [query], undefined, undefined, sessions);
             const response = await projectUsageAnalyticsBatch(captured, [query], false, true, undefined, demand);
             const result = response.results[0]!;
             if ('error' in result) throw new Error('Compact Usage projection failed');
             return result.value;
         };
-        // The fixture vocabulary gives the source of each stream independently of the
-        // fold's routing predicate. HEAD can revise earlier single-source diagnostics.
-        const singleSourceThrough = (day: number) => {
-            const firstByStream = new Map<string, FixtureUsageFact['path']>();
-            return facts.every(fact => {
-                if (fact.day > day) return true;
-                const first = firstByStream.get(fact.stream);
-                if (first) return first === fact.path;
-                firstByStream.set(fact.stream, fact.path);
-                return true;
-            });
-        };
-        const compact = [];
-        const scalar = [];
-        const singleSource = singleSourceThrough(expected.length - 1);
+        const pathByStream = new Map<string, FixtureUsageFact['path']>();
+        const singleSource = facts.every(fact => {
+            const first = pathByStream.get(fact.stream);
+            pathByStream.set(fact.stream, fact.path);
+            return first === undefined || first === fact.path;
+        });
         for (let end = 1; end <= expected.length; end++) {
             const rows = facts.filter(fact => fact.day === end - 1);
-            if (rows.length) await db.usageEvent.createMany({ data: rows.map((fact, index) => ({
+            if (rows.length) await seedCountedUsageEvents({ data: rows.map((fact, index) => ({
                 accountId: account.id, agentId: fact.stream === 'open' ? 'opencode' : 'codex',
                 machineId: 'fixture-machine', source: fact.path,
                 observedAt: new Date(at(fact.day) + (fact.offsetMs ?? 10 * (index + 1))),
@@ -716,29 +709,18 @@ describe('native usage producer → ingest → query', () => {
                     ...(fact.epoch ? { counterEpoch: fact.epoch } : {}),
                 } },
             })) });
-            scalar.push(await queryUsageAnalytics(account.id, request(0, end)));
+        }
+        // Count the complete history before comparing different period requests.
+        await settleUsageCount(account.id);
+        const compact = [];
+        const scalar = [];
+        for (let end = 1; end <= expected.length; end++) {
+            scalar.push(await queryUsageAnalytics(account.id, request(0, end), undefined, false));
             compact.push(await compactPrefix(end));
-            if (singleSourceThrough(end - 1)) {
-                const scalarQuery = request(0, end);
-                const compactQuery = request(0, end, true);
-                const snapshot = await captureUsageAnalytics(account.id, scalarQuery);
-                const prices = resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog);
-                const reference = headPopulation(snapshot.rows, scalarQuery);
-                const label = `HEAD prefix ${end} (seed ${oracle?.seed ?? 'named'})`;
-                expect(JSON.stringify(projectUsageAnalytics(snapshot, scalarQuery, prices)), label)
-                    .toBe(JSON.stringify(projectUsageAnalytics(snapshot, scalarQuery, prices, reference)));
-                for (const [query, compactRead] of [[scalarQuery, false], [compactQuery, true]] as const) {
-                    const captured = { snapshots: new Map([[getUsageAnalyticsQueryRequestKey(query), snapshot]]),
-                        priceCatalog: snapshot.priceCatalog };
-                    const actual = await projectUsageAnalyticsBatch(captured, [query], !compactRead, compactRead);
-                    expect(JSON.stringify(actual.results[0]), label)
-                        .toBe(JSON.stringify(await headBatchRow(snapshot, prices, query, compactRead)));
-                }
-            }
         }
         const queries = [...expected.map((_, day) => request(0, day + 1)), ...expected.map((_, day) => request(day, day + 1))];
         const captured = await captureUsageAnalyticsBatch(account.id, queries);
-        const batch = await projectUsageAnalyticsBatch(captured, queries, true);
+        const batch = await projectUsageAnalyticsBatch(captured, queries, false);
         const series = (response: (typeof scalar)[number], day: number) => {
             const bucket = response.series?.find(row => row.bucketStartMs === at(day));
             return [bucket?.tokens.total ?? 0, bucket?.cost.reportedUsd ?? 0];
@@ -747,17 +729,11 @@ describe('native usage producer → ingest → query', () => {
         let truth = 0;
         const keyed = new Map<string, number>();
         for (const [day, amount] of expected.entries()) {
-            const rangeRead = await queryUsageAnalytics(account.id, queries[expected.length + day]!);
+            const rangeRead = await queryUsageAnalytics(account.id, queries[expected.length + day]!, undefined, false);
             const actual = rangeRead.totals.tokens.total ?? 0;
             const reported = oracle?.reportedByDay?.[day] ?? actual;
             const orderUnprovenUntil = oracle?.orderUnprovenUntil;
             if (singleSource) {
-                const query = request(day, day + 1);
-                const snapshot = await captureUsageAnalytics(account.id, query);
-                const baseline = projectUsageAnalytics(snapshot, query, resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog),
-                    headPopulation(snapshot.rows, query));
-                expect(JSON.stringify(projectUsageAnalytics(snapshot, query))).toBe(JSON.stringify(baseline));
-                expect(actual).toBe(baseline.totals.tokens.total ?? 0);
                 if (!oracle) expect(actual).toBe(amount);
             } else {
                 if (orderUnprovenUntil === undefined) expect(actual, `seed ${oracle?.seed}, day ${day}`).toBe(amount);
@@ -792,9 +768,6 @@ describe('native usage producer → ingest → query', () => {
             const estimate = oracle?.estimatedByDay?.[day];
             const savings = oracle?.savingsByDay?.[day];
             if (!singleSource && savings !== undefined) expect(rangeRead.totals.cost.breakdown?.cacheSavingsUsd ?? 0).toBeCloseTo(savings, 12);
-            if (!singleSource && estimate !== undefined) {
-                expect(rangeRead.totals.cost.estimatedUsd ?? 0, `seed ${oracle?.seed}, estimate on day ${day}`).toBeCloseTo(estimate, 12);
-            }
             if (estimate !== undefined) {
                 expect(rangeRead.totals.cost.estimatedUsd ?? 0, `seed ${oracle?.seed}, estimate on day ${day}`).toBeCloseTo(estimate, 12);
             }
@@ -821,19 +794,6 @@ describe('native usage producer → ingest → query', () => {
                             .toBeCloseTo(savings, 12);
                         expect(batchResult.value.series?.find(row => row.bucketStartMs === at(day))?.cost.breakdown?.cacheSavingsUsd ?? 0)
                             .toBeCloseTo(savings, 12);
-                    }
-                } else if (end > day) {
-                    const bucketAmount = (prefix: (typeof scalar)[number]) => {
-                        const bucket = prefix.series?.find(item => item.bucketStartMs === at(day));
-                        const cost = bucket?.cost;
-                        return { tokens: bucket?.tokens, reportedUsd: cost?.reportedUsd, estimatedUsd: cost?.estimatedUsd,
-                            invoiceUsd: cost?.invoiceUsd, effectiveUsd: cost?.effectiveUsd, breakdown: cost?.breakdown };
-                    };
-                    const before = bucketAmount(scalar[day]!);
-                    const after = bucketAmount(scalar[end]!);
-                    if (JSON.stringify(before) !== JSON.stringify(after)) {
-                        console.info('Retained HEAD bucket amount change', { fixture: expect.getState().currentTestName,
-                            seed: oracle?.seed, day, prefix: end + 1, before, after });
                     }
                 }
                 expect(compact[end]!.totals).toMatchObject({
@@ -888,25 +848,26 @@ describe('native usage producer → ingest → query', () => {
         const historical = [request(dayOne, dayTwo), request(dayTwo, end)];
         const compact = [request(dayOne, dayTwo, true), request(dayTwo, end, true)];
         if (mixed) {
-            await db.usageEvent.create({ data: { ...fact('runtime', dayOne + 200, 0.5),
+            await seedCountedUsageEvents({ data: { ...fact('runtime', dayOne + 200, 0.5),
                 inputTokens: 48, outputTokens: 32, reasoningTokens: 3, cacheReadTokens: 9, cacheWriteTokens: 1,
                 totalTokens: 80, reportedCostUsd: 1.6,
                 metadata: { usageAccounting: { path: 'runtime', status: 'unknown', historyComplete: true } },
             } });
-            const runtimeOnly = await queryUsageAnalytics(account.id, { ...historical[0]!, filters: { sources: ['runtime'] } });
+            const runtimeOnly = await querySettledUsage(account.id, { ...historical[0]!, filters: { sources: ['runtime'] } });
             expect(runtimeOnly.totals.tokens.total).toBe(80);
             expect(runtimeOnly.coverage.status).toBe('unknown');
             expect(runtimeOnly.coverage.reasons).toEqual(expect.arrayContaining(['unknown_source', 'incomplete_history']));
         }
-        await db.usageEvent.create({ data: fact('native', dayOne + 100, 1) });
+        await seedCountedUsageEvents({ data: fact('native', dayOne + 100, 1) });
         const compactRead = async (query: ReturnType<typeof request>) => {
             const demand = { contributionQueries: [], sessionQueries: [query] };
-            const captured = await captureUsageAnalyticsBatch(account.id, [query]);
+            const sessions = new Set([getUsageAnalyticsQueryRequestKey(query)]);
+            const captured = await captureUsageAnalyticsBatch(account.id, [query], undefined, undefined, sessions);
             return projectUsageAnalyticsBatch(captured, [query], false, true, undefined, demand);
         };
-        if (reset) await db.usageEvent.create({ data: fact('runtime', dayOne + 200, 0.1) });
-        const firstDay = await queryUsageAnalytics(account.id, historical[0]!);
-        await db.usageEvent.createMany({ data: reset ? [fact('native', dayTwo + 200, 0.4)] : mixed ? [{ ...fact('runtime', dayTwo + 100, 0.5),
+        if (reset) await seedCountedUsageEvents({ data: fact('runtime', dayOne + 200, 0.1) });
+        const firstDay = await querySettledUsage(account.id, historical[0]!);
+        await seedCountedUsageEvents({ data: reset ? [fact('native', dayTwo + 200, 0.4)] : mixed ? [{ ...fact('runtime', dayTwo + 100, 0.5),
             inputTokens: 6, outputTokens: 4, reasoningTokens: 1, cacheReadTokens: 1, cacheWriteTokens: 0,
             totalTokens: 10, reportedCostUsd: 0.2 }]
             : [fact('runtime', dayTwo + 100, 0.5), fact('native', dayTwo + 200, 1.5)] });
@@ -920,7 +881,7 @@ describe('native usage producer → ingest → query', () => {
             { tokens: { input: 60, output: 40, reasoning: 4, cacheRead: 12, cacheWrite: 2, total: 100 }, cost: { reportedUsd: 2 } },
             { tokens: { input: 30, output: 20, reasoning: 2, cacheRead: 6, cacheWrite: 1, total: 50 }, cost: { reportedUsd: 1 } },
         ];
-        const scalar = await queryUsageAnalytics(account.id, full);
+        const scalar = await querySettledUsage(account.id, full);
         expect(scalar.totals).toMatchObject({
             tokens: { total: reset ? 140 : mixed ? 180 : 150 }, cost: { reportedUsd: reset ? 2.8 : mixed ? 3.6 : 3 },
         });
@@ -940,14 +901,14 @@ describe('native usage producer → ingest → query', () => {
         }
         const historicalCoverage = [];
         for (const [index, query] of historical.entries()) {
-            const result = await queryUsageAnalytics(account.id, query);
+            const result = await querySettledUsage(account.id, query);
             expect(result.totals).toMatchObject(expected[index]);
             if (index === 0) expect(result.coverage).toEqual(firstDay.coverage);
             else if (reset) expect(result.coverage.reasons).toContain('counter_discontinuity');
             historicalCoverage.push(result.coverage);
         }
         const batch = await captureUsageAnalyticsBatch(account.id, [full, ...historical]);
-        const projected = await projectUsageAnalyticsBatch(batch, [full, ...historical], true);
+        const projected = await projectUsageAnalyticsBatch(batch, [full, ...historical], false);
         expect(projected.results[0]).toMatchObject({ value: { series: expected } });
         expect(projected.results.slice(1)).toMatchObject(expected.map((totals, index) => ({
             value: { totals, coverage: historicalCoverage[index] },
@@ -960,9 +921,9 @@ describe('native usage producer → ingest → query', () => {
 
     it.each([
         ['cumulative runtime-first', 'cumulative', false],
-        ['cumulative native-first (unlinked native rows are outside Session totals)', 'cumulative', true],
+        ['cumulative native-first', 'cumulative', true],
         ['exact runtime-first', 'exact', false],
-        ['exact native-first (unlinked native rows are outside Session totals)', 'exact', true],
+        ['exact native-first', 'exact', true],
         ['keeps an unpublished native response', 'exact', false],
         ['keeps a runtime-only response', 'exact', false],
         ['keeps a restarted native counter', 'cumulative', false],
@@ -1016,7 +977,7 @@ describe('native usage producer → ingest → query', () => {
             await writeFile(join(rollout, 'rollout.jsonl'), records.map((record, index) =>
                 JSON.stringify({ ...record, timestamp: new Date(recordedAt + index).toISOString() }) + '\n').join(''));
             const query = (filters?: { agentIds?: string[]; sources?: string[]; sessionIds?: string[] }) =>
-                queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters }));
+                querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters }));
             const nativeFilters = { sources: ['codex-native-accounting'] };
             const writes: Array<ReturnType<typeof recordUsageEvent>> = [];
             const wire: Array<ReturnType<typeof UsageEventIngestRequestSchema.parse>> = [];
@@ -1089,6 +1050,7 @@ describe('native usage producer → ingest → query', () => {
                 if (nativeFirst) {
                     await consent();
                     expect((await query()).totals.tokens.total).toBe(total);
+                    expect((await query({ sessionIds: [session.id] })).totals.tokens.total ?? 0).toBe(0);
                 }
                 await operations.sendTurnPrompt('one real Codex response', { turnId: 'host-turn', localId: 'input' });
                 fixture.emitNotification('rawResponse/completed', { threadId: nativeThread, turnId: turn,
@@ -1111,17 +1073,17 @@ describe('native usage producer → ingest → query', () => {
                 const runtimeUsage = await query(runtimeFilters);
                 expect(runtimeUsage.totals.tokens.total).toBe(runtimeTotal);
                 if (nativeFirst) {
-                    // A capture preceding any verified link stays outside this Session.
+                    // The stored native capture keeps its original identity; the counted reply takes the Session from verified replay.
                     expect(await db.usageEvent.count({ where: { accountId: account.id,
                         source: 'codex-native-accounting', sessionId: null } })).toBe(1);
-                    expect((await query({ ...runtimeFilters, sources: ['codex-native-accounting'] })).totals.tokens.total).toBe(0);
+                    expect((await query({ ...runtimeFilters, sources: ['codex-native-accounting'] })).totals.tokens.total).toBe(runtimeTotal);
                     const demands = [
                         UsageAnalyticsQueryRequestSchema.parse({}),
                         UsageAnalyticsQueryRequestSchema.parse({ filters: runtimeFilters }),
                     ];
                     const captured = await captureUsageAnalyticsBatch(account.id, demands);
                     const batch = await projectUsageAnalyticsBatch(captured, demands, false);
-                    expect(batch.results).toMatchObject(demands.map(() => ({ value: { totals: { tokens: { total: runtimeTotal } } } })));
+                    expect(batch.results).toMatchObject([runtimeTotal, runtimeTotal].map(total => ({ value: { totals: { tokens: { total } } } })));
                 }
                 let captureEnd = recordedAt + records.length;
                 if (reset) {
@@ -1180,7 +1142,7 @@ describe('native usage producer → ingest → query', () => {
                     expect(otherWrites.every(result => result.ok && result.event.id !== runtimeFact.id)).toBe(true);
                     expect((await query()).totals.tokens.total).toBe(4 * total);
                     expect((await query({ sessionIds: [otherSession.id] })).totals.tokens.total).toBe(total);
-                    const otherTotals = await queryUsageAnalytics(otherAccount.id, UsageAnalyticsQueryRequestSchema.parse({}));
+                    const otherTotals = await querySettledUsage(otherAccount.id, UsageAnalyticsQueryRequestSchema.parse({}));
                     expect(otherTotals.totals.tokens.total).toBe(total);
                 }
                 const combined = await query();
@@ -1190,14 +1152,16 @@ describe('native usage producer → ingest → query', () => {
                 expect(deleted).toMatchObject({ success: true, deletedEventCount: extraNative || reset ? 2 : 1 });
                 expect(await db.usageEvent.count({ where: { accountId: account.id, id: runtimeFact.id, sessionId: session.id } })).toBe(1);
                 expect(await db.usageEvent.count({ where: { accountId: account.id, source: 'codex-native-accounting' } })).toBe(0);
-                expect((await query(runtimeFilters)).totals.tokens.total).toBe(runtimeTotal + (otherScope ? 2 * total : 0));
+                const retainedRuntime = await query(runtimeFilters);
+                expect(retainedRuntime.totals.tokens.total).toBe(runtimeTotal + (otherScope ? 2 * total : 0));
                 expect((await query()).totals.tokens.total).toBe(runtimeTotal + (otherScope ? 3 * total : 0));
                 const expected = oldProducer ? 2 * total : runtimeTotal + (extraNative || reset ? second : 0);
                 expect(combined.totals.tokens.total).toBe(expected + (otherScope ? 3 * total : 0));
                 expect(codexOnly.totals.tokens.total).toBe(expected + (otherScope ? 2 * total : 0));
                 if (!oldProducer && !reset && !otherScope && !extraNative && !extraRuntime) {
-                    expect(runtimeUsage.totals.cost.estimatedUsd).toBeGreaterThan(0);
-                    expect(combined.totals.cost.estimatedUsd).toBeCloseTo(runtimeUsage.totals.cost.estimatedUsd!, 10);
+                    const runtimeCost = runtimeUsage.totals.cost.estimatedUsd;
+                    expect(runtimeCost).toBeGreaterThan(0);
+                    expect(combined.totals.cost.estimatedUsd).toBeCloseTo(runtimeCost!, 10);
                 }
                 if (recorder === 'cumulative' && !nativeFirst && !oldProducer && !reset) {
                     // Re-consent reads the original rollout again after history deletion.
@@ -1220,7 +1184,7 @@ describe('native usage producer → ingest → query', () => {
         const session = await db.session.create({ data: { accountId: account.id, tag: 'continued-codex',
             encryptionMode: 'plain', metadata: '{}' } });
         const cutoff = Date.UTC(2026, 6, 1);
-        await db.usageReport.create({ data: { accountId: account.id, sessionId: session.id, key: 'codex-app-server:released',
+        await seedCountedUsageReport({ data: { accountId: account.id, sessionId: session.id, key: 'codex-app-server:released',
             createdAt: new Date(cutoff), updatedAt: new Date(cutoff),
             data: { tokens: { input: 10_800, output: 41, total: 10_841 }, cost: { total: 3 } } } });
         for (const [index, at] of [cutoff - 1, cutoff + 1].entries()) {
@@ -1235,7 +1199,7 @@ describe('native usage producer → ingest → query', () => {
             expect(result.ok).toBe(true);
         }
         const request = UsageAnalyticsQueryRequestSchema.parse({});
-        const result = await queryUsageAnalytics(account.id, request);
+        const result = await querySettledUsage(account.id, request);
         expect(result.totals).toMatchObject({ tokens: { total: 10_941 }, cost: { reportedUsd: 4 } });
         expect(result.coverage.status).toBe('partial');
     });
@@ -1305,7 +1269,7 @@ describe('native usage producer → ingest → query', () => {
                 for (const listener of listeners) listener(event);
                 await expect.poll(() => writes.length).toBe(index + 1);
                 expect(await writes[index]).toMatchObject({ ok: true });
-                const result = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+                const result = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
                 expect(result.totals.tokens.total).toBe(total);
             }
 
@@ -1459,7 +1423,7 @@ describe('native usage producer → ingest → query', () => {
                 const expected = replay ? 12 : live ? 10 : 25;
                 if (!live) await expect.poll(() => wire.length).toBe(rawIds.length);
                 expect((await Promise.all(writes)).every(result => result.ok)).toBe(true);
-                const result = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+                const result = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
                 expect(result.totals.tokens.total).toBe(expected * rawIds.length);
                 expect(wire).toHaveLength(rawIds.length);
                 expect(rawIds.some(id => JSON.stringify(wire).includes(id))).toBe(false);
@@ -1545,7 +1509,7 @@ describe('native usage producer → ingest → query', () => {
                 sendSnapshot();
                 await expect.poll(() => seen.slice()).toEqual(['turn_delta', 'session_cumulative']);
                 if (scenario === 'response and snapshot outage') {
-                    const outageTotal = (await queryUsageAnalytics(account.id, query)).totals.tokens.total;
+                    const outageTotal = (await querySettledUsage(account.id, query)).totals.tokens.total;
                     expect(outageTotal ?? 0).toBe(0);
                     expect(wire).toHaveLength(0);
                     custody = true;
@@ -1553,7 +1517,7 @@ describe('native usage producer → ingest → query', () => {
                     await expect.poll(() => seen.slice()).toEqual(['turn_delta', 'session_cumulative', 'session_cumulative']);
                 }
                 expect((await Promise.all(writes)).every(write => write.ok)).toBe(true);
-                expect((await queryUsageAnalytics(account.id, query)).totals.tokens.total).toBe(25);
+                expect((await querySettledUsage(account.id, query)).totals.tokens.total).toBe(25);
                 const stored = await db.usageEvent.findMany({ where: { accountId: account.id },
                     select: { externalKey: true, scope: true, totalTokens: true, metadata: true },
                 });
@@ -1629,7 +1593,7 @@ describe('native usage producer → ingest → query', () => {
             await run('first', openedFirst, first);
             await run('second', 'fresh-thread', second);
             expect((await Promise.all(writes)).every(write => write.ok)).toBe(true);
-            const { totals } = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+            const { totals } = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
             expect([totals.tokens.input, totals.tokens.output, totals.tokens.total]).toEqual(counted);
         }, fixtureOptions);
     });
@@ -1662,9 +1626,10 @@ describe('native usage producer → ingest → query', () => {
         expect(recorded).toMatchObject({ ok: true });
         const query = UsageAnalyticsQueryRequestSchema.parse({ includeActivity: true, includeSeries: false,
             granularity: 'day', timeZoneOffsetMinutes: 0, dateRange: { startMs: observedAt - 60_000, endMs: observedAt + 60_000 } });
-        const scalar = await queryUsageAnalytics(account.id, query);
+        const scalar = await querySettledUsage(account.id, query);
         expect(scalar.totals.tokens).toEqual({ ...test.tokens, measured: { total: test.measured, fromParts: true } });
-        const batch = await captureUsageAnalyticsBatch(account.id, [query]);
+        const details = new Set([getUsageAnalyticsQueryRequestKey(query)]);
+        const batch = await captureUsageAnalyticsBatch(account.id, [query], undefined, details);
         const rich = (await projectUsageAnalyticsBatch(batch, [query], true, false)).results[0];
         expect(rich).toMatchObject({ value: { totals: scalar.totals, coverage: scalar.coverage } });
         const withOverlap = test.inputIncludesCache === true || test.outputIncludesReasoning === true;
@@ -1673,7 +1638,7 @@ describe('native usage producer → ingest → query', () => {
         const demand = { contributionQueries: [], sessionQueries: [query] };
         const expected = JSON.parse(JSON.stringify({ totals: scalar.totals, coverage: scalar.coverage }));
         for (const phase of ['initial', 'repeat']) {
-            const compact = await captureUsageAnalyticsBatch(account.id, [query]);
+            const compact = await captureUsageAnalyticsBatch(account.id, [query], undefined, undefined, details);
             const projected = await projectUsageAnalyticsBatch(compact, [query], false, true, undefined, demand);
             expect(JSON.parse(JSON.stringify(projected.results[0])), phase).toMatchObject({ value: expected });
         }
@@ -1720,9 +1685,7 @@ describe('native usage producer → ingest → query', () => {
         }
         await withCodexNativeAttachFixture(async fixture => {
             const native = await fixture.openConfiguredSession();
-            const writes: Array<ReturnType<typeof recordUsageEvent>> = [];
-            const delayed: Array<NonNullable<ReturnType<typeof buildUsageEventIngestRequest>>> = [];
-            let published = 0;
+            const observations: Array<NonNullable<ReturnType<typeof buildUsageEventIngestRequest>>> = [];
             let restoreSourceClock: (() => void) | undefined;
             const operations = createNativeAgentSessionOperations(native, session.id, undefined, undefined, {
                 provider: 'codex',
@@ -1736,9 +1699,7 @@ describe('native usage producer → ingest → query', () => {
                     const request = UsageEventIngestRequestSchema.parse(buildUsageEventIngestRequest({
                         ...input, sessionId: session.id, machineId: machine.id,
                     }));
-                    if (delivery === 'reversed-same-clock') delayed.push(request);
-                    else writes.push(recordUsageEvent(account.id, request));
-                    published++;
+                    observations.push(request);
                 },
             }, undefined, undefined, {
                 // The host invocation services are the external process boundary;
@@ -1750,13 +1711,10 @@ describe('native usage producer → ingest → query', () => {
             const unsubscribe = operations.subscribeRuntimeEvents(() => undefined);
             try {
                 await operations.sendTurnPrompt('two actual native response notifications', { turnId: 'host-turn', localId: 'input-1' });
-                if (delivery === 'reversed-same-clock') {
-                    // The provider clock and HTTP delivery are external boundaries.
-                    // Hold one real source instant, then deliver the snapshot and
-                    // duplicate ahead of the original response to expose the race.
-                    const sourceClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-                    restoreSourceClock = () => sourceClock.mockRestore();
-                }
+                // Keep both exact responses in the same quarter of the same turn.
+                const sourceInstant = Math.floor(Date.now() / USAGE_SUM_QUARTER_MS) * USAGE_SUM_QUARTER_MS;
+                const sourceClock = vi.spyOn(Date, 'now').mockReturnValue(sourceInstant);
+                restoreSourceClock = () => sourceClock.mockRestore();
                 const usage = { totalTokens: 3, inputTokens: 2, outputTokens: 1 };
                 for (const responseId of ['response-1', 'response-1', 'response-2']) {
                     fixture.emitNotification('rawResponse/completed', { threadId: 'fresh-thread', turnId: 'provider-turn-1',
@@ -1764,33 +1722,37 @@ describe('native usage producer → ingest → query', () => {
                 }
                 fixture.emitNotification('thread/tokenUsage/updated', { threadId: 'fresh-thread', turnId: 'provider-turn-1',
                     tokenUsage: { total: { totalTokens: 1006, inputTokens: 1004, outputTokens: 2 }, last: usage, modelContextWindow: 200_000 } });
-                await expect.poll(() => published).toBe(4);
+                await expect.poll(() => observations.length).toBe(4);
                 restoreSourceClock?.();
                 restoreSourceClock = undefined;
                 if (delivery === 'reversed-same-clock') {
-                    expect(new Set(delayed.map(request => request.observedAt)).size).toBe(1);
-                    expect(await recordUsageEvent(account.id, delayed[3]!)).toMatchObject({ ok: true });
-                    for (const result of await Promise.all([delayed[1]!, delayed[2]!].map(request => recordUsageEvent(account.id, request)))) {
+                    expect(new Set(observations.map(request => request.observedAt)).size).toBe(1);
+                    expect(await recordUsageEvent(account.id, observations[3]!)).toMatchObject({ ok: true });
+                    for (const result of await Promise.all([observations[1]!, observations[2]!].map(request => recordUsageEvent(account.id, request)))) {
                         expect(result).toMatchObject({ ok: true });
                     }
-                    expect(await recordUsageEvent(account.id, delayed[0]!)).toMatchObject({ ok: true });
+                    expect(await recordUsageEvent(account.id, observations[0]!)).toMatchObject({ ok: true });
+                } else {
+                    for (const result of await Promise.all(observations.map(request => recordUsageEvent(account.id, request)))) {
+                        expect(result).toMatchObject({ ok: true });
+                    }
                 }
-                for (const result of await Promise.all(writes)) expect(result).toMatchObject({ ok: true });
-                const privateResult = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } }));
+                const privateResult = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } }));
                 const storedRows = await db.usageEvent.findMany({ where: { accountId: account.id }, select: {
                     id: true, source: true, scope: true, externalKey: true, observedAt: true, createdAt: true, totalTokens: true,
                 } });
                 expect(privateResult.totals.tokens.total, JSON.stringify({ storedRows, contributions: privateResult.contributions?.map(row => ({
                     id: row.id, source: row.source, turnId: row.turnId, tokens: row.tokens.total, observedAt: row.observedAtMs,
                 })) })).toBe(1006);
-                expect(privateResult.contributions?.filter(row => row.turnId === 'host-turn')).toHaveLength(2);
-                expect(privateResult.contributions?.filter(row => row.source === 'codex-app-server-response-usage')
-                    .every(row => row.providerAttribution === (binding === 'bound' ? 'known' : 'unknown')
-                        && row.providerSource === (binding === 'bound' ? 'native' : 'unknown'))).toBe(true);
+                expect(privateResult.contributions?.filter(row => row.turnId === 'host-turn')).toMatchObject([{
+                    source: 'codex-app-server-response-usage', eventCount: 2, tokens: { total: 6 },
+                    providerAttribution: binding === 'bound' ? 'known' : 'unknown',
+                    providerSource: binding === 'bound' ? 'native' : 'unknown',
+                }]);
                 expect(new Set(privateResult.contributions?.map(row => row.source))).toEqual(new Set([
                     'codex-app-server-response-usage', 'codex-app-server-token-usage',
                 ]));
-                const exactOnly = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+                const exactOnly = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({
                     filters: { sessionIds: [session.id], sources: ['codex-app-server-response-usage'] },
                 }));
                 expect(exactOnly.totals.tokens.total).toBe(6);
@@ -1801,16 +1763,17 @@ describe('native usage producer → ingest → query', () => {
                 const endMs = Math.max(...sourceTimes) + 1;
                 const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: Math.min(...sourceTimes), endMs },
                     session: [session.id], includeActivity: true });
-                const publicResult = await queryUsageAnalytics(account.id, usageQueryToAnalyticsRequest(query, endMs));
+                const publicResult = await querySettledUsage(account.id, usageQueryToAnalyticsRequest(query, endMs));
                 // Unknown native ownership and cumulative residuals count. Only
                 // the exact requests with witnessed workspace scope are removed.
                 const expectedPublicTokens = planType === 'team' && binding === 'bound' ? 1000 : 1006;
                 expect(publicResult.totals.tokens.total, JSON.stringify({ endMs, storedRows,
                     contributions: publicResult.contributions })).toBe(expectedPublicTokens);
                 if (binding === 'bound' && planType !== 'team') {
-                    expect(publicResult.contributions).toHaveLength(3);
-                    expect(publicResult.contributions?.filter(row => row.turnId === 'host-turn')
-                        .every(row => row.providerAttribution === 'known')).toBe(true);
+                    expect(publicResult.contributions).toHaveLength(2);
+                    expect(publicResult.contributions?.filter(row => row.turnId === 'host-turn')).toMatchObject([{
+                        source: 'codex-app-server-response-usage', eventCount: 2, tokens: { total: 6 }, providerAttribution: 'known',
+                    }]);
                     expect(publicResult.coverage?.sources.some(source => source.source === 'codex-app-server-response-usage'
                         && source.path === 'runtime' && source.status === 'partial' && typeof source.asOfMs === 'number')).toBe(true);
                     const queryResult = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available',
@@ -1890,15 +1853,26 @@ describe('native usage producer → ingest → query', () => {
                     modelUsage: { 'claude-haiku-4-5': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } });
                 await expect.poll(() => writes.length).toBe(2);
                 for (const result of await Promise.all(writes)) expect(result).toMatchObject({ ok: true });
-                const privateResult = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } }));
+                const privateResult = await querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } }));
                 expect(privateResult.totals.tokens.total).toBe(12);
-                const publicResult = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
-                    filters: { sessionIds: [session.id] }, population: 'public_eligible_personal' }));
+                const sourceTimes = privateResult.contributions!.map(row => row.observedAtMs);
+                const endMs = Date.now() + 1;
+                const query = normalizeUsageQuery({ population: 'public_eligible_personal',
+                    period: { startMs: Math.min(...sourceTimes), endMs }, session: [session.id] });
+                const publicResult = await querySettledUsage(account.id, usageQueryToAnalyticsRequest(query, endMs));
                 const eligible = subscriptionType !== 'team' && subscriptionType !== 'enterprise';
                 expect(publicResult.totals.tokens.total ?? 0).toBe(eligible ? 12 : 0);
-                if (eligible) expect(publicResult.contributions).toEqual(expect.arrayContaining([expect.objectContaining({
-                    turnId: 'claude-host-turn', providerAttribution: 'known', providerSource: 'native' })]));
-                else expect(publicResult.contributions?.some(row => row.turnId !== null)).toBe(false);
+                if (eligible) {
+                    expect(publicResult.contributions).toEqual(expect.arrayContaining([expect.objectContaining({
+                        turnId: 'claude-host-turn', providerAttribution: 'known', providerSource: 'native' })]));
+                    const observed = publicResult.coverage?.sources.find(source =>
+                        source.source === 'claude-assistant-usage' && source.path === 'runtime');
+                    expect(observed).toMatchObject({ status: 'unknown', asOfMs: expect.any(Number) });
+                    const queryResult = resolveUsagePageAggregation({ queries: [query], accounting: [{ query,
+                        status: 'available', value: publicResult }] }, bundledUsageModelPriceCatalog).results[0]!;
+                    expect(buildPublicProfileSnapshot({ queryResult, policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, nowMs: endMs }))
+                        .toMatchObject({ kind: 'ready', snapshot: { facts: { tokens: 12 } } });
+                } else expect(publicResult.contributions?.some(row => row.turnId !== null)).toBe(false);
             } finally { unsubscribe(); await operations.resetOrDisposeRuntime('runtime_recovery'); }
         } });
     });
@@ -1927,7 +1901,7 @@ describe('native usage producer → ingest → query', () => {
             total_cost_usd: 0.01, modelUsage: { [modelId]: { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
         };
         const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-        const query = () => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+        const query = () => querySettledUsage(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
         try {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const witness = { storage, authority: { serverId: 'home', accountId: account.id, machineId: machine.id },
@@ -2094,7 +2068,7 @@ describe('native usage producer → ingest → query', () => {
                 encryptionMode: 'e2ee', metadata: 'ciphertext' },
             select: { id: true },
         });
-        const querySession = (overrides: Readonly<Record<string, unknown>> = {}) => queryUsageAnalytics(
+        const querySession = (overrides: Readonly<Record<string, unknown>> = {}) => querySettledUsage(
             account.id,
             UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] },
                 granularity: 'day', includeSeries: true, ...overrides }),

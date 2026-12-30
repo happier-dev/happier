@@ -8,6 +8,12 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { t } from '@/text';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { SessionCompanionAddBinding } from './picker/SessionCompanionAddControl';
 import type { SessionCompanionInstanceControls } from './SessionCompanionItemFrame';
@@ -21,7 +27,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { SessionCompanionContent } = await import('./SessionCompanionContent');
 const { SessionCompanionScreen } = await import('./SessionCompanionScreen');
 const { SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu');
-const { SessionCompanionRevealPortProvider } = await import('./presentation/SessionCompanionRevealPort');
+const { SessionCompanionRevealOwner, SessionCompanionRevealPortProvider } = await import('./presentation/SessionCompanionRevealPort');
 const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } = await import('@/components/appShell/panes/paneHeaderSlot');
 const { PaneHeaderActions } = await import('@/components/appShell/panes/PaneHeaderActions');
 const { SessionCompanionAddControl } = await import('./picker/SessionCompanionAddControl');
@@ -35,6 +41,12 @@ const initial = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreGlobals: (() => void) | undefined;
 let restoreSyncLoader: (() => void) | undefined;
+
+function CompanionTestHost({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={connection?.credentials ?? null}>
+        <AppPaneProvider>{children}</AppPaneProvider>
+    </InjectedAuthProvider>;
+}
 
 afterEach(async () => {
     standardCleanup();
@@ -59,7 +71,7 @@ function PresentationOwner({ serverId, sessionId }: { serverId: string; sessionI
 }
 
 function HeaderActions() {
-    return <PaneHeaderActions published={usePublishedPaneHeaderContent('companion')} title="Companion" testID="companion-header" />;
+    return <PaneHeaderActions published={usePublishedPaneHeaderContent('companion')} title="Overview" testID="companion-header" />;
 }
 
 // These control tests mount no Board body or primary host.
@@ -86,7 +98,7 @@ async function setActionEnabled(boundary: ReturnType<typeof httpBoundary>, polic
         method: 'POST', body: JSON.stringify({ expectedVersion: previous.version, content: { t: 'plain', v: settings } }),
     })).json() as { success: boolean; version: number };
     expect(update.success).toBe(true);
-    await act(async () => current.applySettingsForScope(scope, settings, update.version));
+    await act(async () => { current.applySettingsForScope(scope, settings, update.version); });
 }
 
 describe('Companion widget write acknowledgement', () => {
@@ -105,7 +117,7 @@ describe('Companion widget write acknowledgement', () => {
             companion = controller;
             return <><PresentationOwner serverId={serverId} sessionId={session.id} /><SessionCompanionContent {...unmountedBoardProps} session={session} serverId={serverId} controller={controller} boardBinding={null} onRevealBoardItem={() => {}} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.addItem({ kind: 'instance', instance: { v: 1, id: 'existing', definition: { kind: 'builtin', id: 'agent_plan' }, bindings: {} } }); });
         await flushHookEffects({ cycles: 3 });
         const controls: SessionCompanionInstanceControls = screen.root.findAll(node => node.props.instanceControls?.instance.id === 'existing')[0]!.props.instanceControls;
@@ -127,19 +139,20 @@ describe('Companion widget write acknowledgement', () => {
         await act(async () => { await controls.rename('My plan'); });
         expect(Modal.confirm).not.toHaveBeenCalled();
         await flushHookEffects({ cycles: 3 });
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { displayName: 'My plan' } }]);
+        const personalCopies = () => companion!.preference.items.filter(item => item.kind === 'instance');
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { displayName: 'My plan' } }]);
         const undo = readPresentationNotice()?.undo;
         expect(undo).toBeDefined();
         await act(async () => { companion!.setDensity('comfortable'); undo!.run(); });
         await flushHookEffects({ cycles: 3 });
         expect(companion!.preference.density).toBe('comfortable');
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
-        expect(companion!.preference.items[0]?.kind === 'instance' && companion!.preference.items[0].instance.displayName).toBeUndefined();
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
+        expect(personalCopies()[0]?.instance.displayName).toBeUndefined();
         await act(async () => { await controls.rename('First name'); });
         const staleUndo = readPresentationNotice()?.undo;
         expect(staleUndo).toBeDefined();
         await act(async () => { await controls.rename('Newer name'); staleUndo!.run(); });
-        expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { displayName: 'Newer name' } }]);
+        expect(personalCopies()).toMatchObject([{ kind: 'instance', instance: { displayName: 'Newer name' } }]);
     });
     it('admits the empty Summary control once before revealing it and keeps its Undo scoped to that change', async () => {
         restoreGlobals = withPopoverWebGlobals();
@@ -155,7 +168,7 @@ describe('Companion widget write acknowledgement', () => {
             return <><PresentationOwner serverId={serverId} sessionId={session.id} /><SessionCompanionContent {...unmountedBoardProps} session={session} serverId={serverId}
                 controller={companion} boardBinding={null} onRevealBoardItem={() => {}} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.setCollapsed(true); });
         await setActionEnabled(boundary, false, 'session.presentation.apply');
         const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;
@@ -192,7 +205,7 @@ describe('Companion widget write acknowledgement', () => {
                 <PaneHeaderSlotScope slotKey="companion"><SessionCompanionScreen {...unmountedBoardProps} sessionId={session.id} address={{ serverId, sessionId: session.id }}
                     onRequestClose={close} onRevealBoardItem={() => {}} /></PaneHeaderSlotScope></PaneHeaderSlotProvider></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.show({ kind: 'builtin', id: 'session_summary' }); companion!.addItem({ kind: 'builtin', id: 'agent_plan' }); });
         const press = (testID: string, actionId: string) => screen.root.findAll(node => node.props.overflowTriggerTestID === testID
             && Array.isArray(node.props.actions))[0]!.props.actions.find((action: { id: string }) => action.id === actionId).onPress();
@@ -270,14 +283,56 @@ describe('Companion widget write acknowledgement', () => {
         await screen.pressByTestIdAsync('session-header-companion');
         await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
         expect(companion!.preference).toMatchObject({ visible: true, collapsed: false });
+        const defaults = companion!.preference.items;
+        expect(defaults).toHaveLength(5);
         await act(async () => { readPresentationNotice()!.undo!.run(); });
+        expect(companion!.preference).toMatchObject({ visible: false, items: [] });
         await screen.update(<Probe operation="show_and_open_full" />);
         await screen.pressByTestIdAsync('session-header-companion');
         await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        expect(companion!.preference.items).toEqual(defaults);
         await screen.pressByTestIdAsync('session-header-companion');
         await flushHookEffects({ cycles: 3 });
         expect(open).toHaveBeenCalledOnce();
         expect(Modal.confirm).not.toHaveBeenCalled();
+    });
+    it('closes the selected desktop Companion pane from the Session header overflow', async () => {
+        restoreGlobals = withPopoverWebGlobals();
+        const boundary = httpBoundary();
+        restoreSyncLoader = (await loadSyncSingletonForTests()).dispose;
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://companion-header-hide.test', accountId: 'account-a', request: boundary.request });
+        const serverId = connection.home.id;
+        storage.setState({ isDataReady: true, profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' } });
+        await setActionEnabled(boundary, true, 'session.presentation.apply');
+        const session = createSessionFixture({ id: 'session-1', serverId });
+        storage.getState().applySessions([session]);
+        const address = { serverId, sessionId: session.id };
+        const scopeId = createSessionPaneScopeId(session.id, serverId, null);
+        const openFullSurface = vi.fn();
+        const current: { pane?: ReturnType<typeof useAppPaneScope> } = {};
+        function Probe() {
+            const pane = useAppPaneScope(scopeId);
+            current.pane = pane;
+            return <><PresentationOwner {...address} /><SessionCompanionRevealOwner address={address} paneScopeId={scopeId}
+                openFullSurface={openFullSurface} closeRight={pane.closeRight} revealBoardItem={() => {}}>
+                <SessionHeaderActionMenu sessionId={session.id} session={session} companionHeaderActionPlacement="overflow"
+                    companionHeaderIntent={{ operation: 'hide', accessibility: 'hide', itemCount: 5, expanded: true, checked: true }} />
+            </SessionCompanionRevealOwner></>;
+        }
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
+        const dropdown = screen.findByType(DropdownMenu);
+        await act(async () => {
+            current.pane!.openRight({ tabId: 'companion' });
+            current.pane!.setRightTab('companion');
+            dropdown.props.onOpenChange(true);
+        });
+        expect(current.pane?.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'companion' });
+        const items: DropdownMenuProps['items'] = dropdown.props.items;
+        const hide = items.find(item => item.checked && item.accessibilityLabel?.includes(t('sessionBoard.companion.actions.hide')));
+        expect(hide).toBeDefined();
+        await act(async () => { dropdown.props.onSelect(hide!.id); });
+        await vi.waitFor(() => expect(current.pane?.scopeState?.right.isOpen).toBe(false));
+        expect(openFullSurface).not.toHaveBeenCalled();
     });
     it.each(['setup', 'inputs', 'rename'] as const)('keeps %s unsaved when the actual local preference owner loses its realm', async operation => {
         restoreGlobals = withPopoverWebGlobals();
@@ -296,7 +351,7 @@ describe('Companion widget write acknowledgement', () => {
                 boardBinding={null} onRevealBoardItem={() => {}}
                 addBinding={{ pluginProjection: null }} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await flushHookEffects({ cycles: 3 });
         const binding: SessionCompanionAddBinding = screen.root.findByType(SessionCompanionAddControl).props.binding;
         const candidate = { key: 'builtin:agent_plan', definition: { kind: 'builtin' as const, id: 'agent_plan' as const }, title: 'Plan', pluginName: 'Happier', sharedPluginName: false, icon: 'list-checks' as const, homeDefault: 'available' as const, target: 'session' as const,
@@ -307,7 +362,8 @@ describe('Companion widget write acknowledgement', () => {
         if (operation !== 'setup') {
             await act(async () => { companion!.addItem({ kind: 'instance', instance: { v: 1, id: 'existing', definition: candidate.definition, bindings: draft.bindings } }); });
             await flushHookEffects({ cycles: 3 });
-            expect(companion!.preference.items).toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
+            expect(companion!.preference.items.filter(item => item.kind === 'instance'))
+                .toMatchObject([{ kind: 'instance', instance: { id: 'existing' } }]);
             const controls: SessionCompanionInstanceControls = screen.root.findAll(node => node.props.instanceControls?.instance.id === 'existing')[0]!.props.instanceControls;
             await expect(controls.setInputs(draft.bindings)).resolves.toEqual({ ok: true });
             const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;

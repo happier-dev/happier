@@ -35,12 +35,38 @@ describe('Side Chat presentation', () => {
     it('keeps a resolved Session available for explicit reclaim when a different renderer holds its route', async () => {
         const presentation = createSideChatPresentation(home, true);
         const record = { kind: 'workflow-definition', id: 'workflow-1' };
-        expect(await presentation.openExisting(a, record, {
+        let allowed = false;
+        const open = () => presentation.openExisting(a, record, {
+            isCurrent: () => true,
+            resolve: async () => null,
+            claim: async () => allowed ? { status: 'applied' } : { status: 'unavailable', reason: 'route_claim_refused' },
+            readSavedRecord: () => undefined,
+        });
+        expect(await open()).toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
+        expect.soft(presentation.read()[0]).toMatchObject({ address: a });
+        expect.soft(presentation.read()[0]?.recordRef).toBeUndefined();
+        expect.soft(await open()).toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
+        allowed = true;
+        expect(await open()).toEqual({ status: 'applied' });
+        expect(presentation.read()[0]?.recordRef).toEqual(record);
+    });
+
+    it('keeps the record the Session is about while another device holds its route', async () => {
+        const saved = { kind: 'workflow-definition', id: 'saved' };
+        const other = { kind: 'workflow-definition', id: 'other' };
+        const openOther = (presentation: ReturnType<typeof createSideChatPresentation>) => presentation.openExisting(a, other, {
             isCurrent: () => true,
             resolve: async () => null,
             claim: async () => ({ status: 'unavailable', reason: 'route_claim_refused' }),
-        })).toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
-        expect(presentation.read()).toMatchObject([{ address: a, recordRef: record }]);
+            readSavedRecord: () => saved,
+        });
+        const fresh = createSideChatPresentation(home, true);
+        await openOther(fresh);
+        expect(fresh.read()).toMatchObject([{ address: a, recordRef: saved }]);
+        const open = createSideChatPresentation(home, true);
+        open.open(a, other);
+        expect(await openOther(open)).toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
+        expect(open.read()).toMatchObject([{ address: a, recordRef: saved }]);
     });
 
     it('refuses another Home and keeps only one window per Session, in focus order', () => {

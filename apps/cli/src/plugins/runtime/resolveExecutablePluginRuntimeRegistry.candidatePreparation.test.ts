@@ -46,7 +46,13 @@ import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/
 import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
 import { bindPluginRuntimeSourceAuthority } from './sourceAuthority';
 import { createDaemonPluginCollectionCandidatePreparationHandler } from '@/rpc/handlers/daemonPluginCollectionCandidatePreparation';
-import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import {
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1,
+    PluginCollectionCandidatePreparationSourcePageRequestV1Schema,
+    PluginCollectionCandidatePreparationStageRequestV1Schema,
+} from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
@@ -142,6 +148,7 @@ async function seedCandidateFixture(input: Readonly<{
     happyHomeDir: string;
     pluginRoot: string;
     readCollection?: boolean;
+    companion?: PluginAccountCollectionContributionV1;
 }>): Promise<void> {
     const manifest = {
         schemaVersion: 2,
@@ -163,7 +170,7 @@ async function seedCandidateFixture(input: Readonly<{
                 dangerLevel: 'safe',
                 ...(input.readCollection ? { hostAccess: ['account-state'] } : {}),
             }],
-            accountCollections: [targetCollection],
+            accountCollections: [targetCollection, ...(input.companion ? [input.companion] : [])],
             ui: {
                 renderers: [{
                     id: 'candidate-migrations',
@@ -220,6 +227,7 @@ async function seedCandidateFixture(input: Readonly<{
         '    toSchemaVersion: 2,',
         "    migrate: (value) => ({ ...value, status: 'open' }),",
         '  }],',
+        ...(input.companion ? [`  ${JSON.stringify(input.companion.id)}: [],`] : []),
         '};',
         '',
     ].join('\n'), 'utf8');
@@ -532,20 +540,27 @@ describe('Collection candidate preparation runtime owner', () => {
             await rm(pluginRoot, { recursive: true, force: true });
         }
     }, 60_000);
-    it('rejects a caller-forged artifact digest before loading candidate code or preparing Account Data', async () => {
+    it.each(['forged digest', 'changed empty Collection', 'populated unchanged Collection'] as const)('handles candidate preparation with a %s', async (scenario) => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-candidate-preparation-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-candidate-preparation-plugin-'));
         const postCalls: unknown[] = [];
+        const sourceReads: string[] = [];
+        const stages: ReturnType<typeof PluginCollectionCandidatePreparationStageRequestV1Schema.parse>[] = [];
+        const companionSource: PluginAccountCollectionContributionV1 = { ...sourceCollection, id: 'notes' };
+        const companion = scenario === 'forged digest' ? undefined
+            : { ...companionSource, schemaVersion: scenario === 'changed empty Collection' ? 2 : 1 };
+        const refs = (contracts: readonly NormalizedPluginAccountCollectionContractV1[]) => contracts.map(
+            ({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }),
+        );
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
-            await seedCandidateFixture({ happyHomeDir, pluginRoot });
+            await seedCandidateFixture({ happyHomeDir, pluginRoot, companion });
             const development = await prepareFixtureDevelopmentGraph(happyHomeDir, pluginRoot);
-            const [writable] = normalizePluginAccountCollectionContractsV1({
+            const writable = normalizePluginAccountCollectionContractsV1({
                 pluginId,
-                contributions: [targetCollection],
+                contributions: [targetCollection, ...(companion ? [companion] : [])],
             });
-            if (!writable) throw new Error('Expected the declared fixture Collection');
             const dependencies = accountStorageDependencies(postCalls);
             let admitted = false;
             runtime = await resolveExecutablePluginRuntimeRegistry({
@@ -562,11 +577,28 @@ describe('Collection candidate preparation runtime owner', () => {
                     http: {
                         ...dependencies.http!,
                         async post(url, body, config) {
+                            if (admitted && url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)) {
+                                const { binding } = PluginCollectionCandidatePreparationSourcePageRequestV1Schema.parse(JSON.parse(body));
+                                const id = binding.source.collectionId;
+                                sourceReads.push(id);
+                                const rowId = id === collectionId ? 'task-1' : 'retained-note';
+                                return { status: 200, data: { rows: id === companion?.id && scenario === 'changed empty Collection' ? [] : [{
+                                    rowId, revision: 7, alreadyStaged: false, content: { t: 'plain', v: {} }, projection: { id: rowId },
+                                }] } };
+                            }
+                            if (admitted && url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1)) {
+                                const request = PluginCollectionCandidatePreparationStageRequestV1Schema.parse(JSON.parse(body));
+                                stages.push(request);
+                                return { status: 200, data: { results: request.items.map(() => ({ status: 'staged' })) } };
+                            }
+                            if (admitted && url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1)) {
+                                return { status: 200, data: { status: 'retired' } };
+                            }
                             if (admitted || !url.endsWith('/collection-writers/claim')) {
                                 return await dependencies.http!.post(url, body, config);
                             }
                             return { status: 200, data: { intent: { pluginId, desiredVersion: null, enabled: true,
-                                offlineUiHosting: 'disabled', writableCollections: [{ pluginId, collectionId, schemaVersion: writable.schemaVersion, contractDigest: writable.contractDigest }], revision: '1' },
+                                offlineUiHosting: 'disabled', writableCollections: refs(writable), revision: '1' },
                                 ...(JSON.parse(body).prepare ? { preparation: [] } : {}) } };
                         },
                     },
@@ -586,42 +618,63 @@ describe('Collection candidate preparation runtime owner', () => {
             expect(findGeneratedReactNativeCollectionMigrationsModule({ owner, platform: 'web' }).entry?.digest)
                 .toBe(currentArtifactDigest);
 
-            const sourceContract = normalizePluginAccountCollectionContractsV1({
+            const sourceContracts = normalizePluginAccountCollectionContractsV1({
                 pluginId,
-                contributions: [sourceCollection],
-            })[0];
-            const targetContract = runtime.contributes.accountCollections?.find((contract) => (
-                contract.pluginId === pluginId && contract.definition.collectionId === collectionId
-            ))?.definition;
+                contributions: [sourceCollection, ...(companion ? [companionSource] : [])],
+            });
             const origin = await runtime.resolveCurrentPluginExecutionOrigin?.(pluginId);
-            if (!sourceContract || !targetContract || !origin || !runtime.prepareCollectionMigrationCandidates) {
+            if (!origin || !('materializationRef' in origin) || !runtime.prepareCollectionMigrationCandidates) {
                 throw new Error('Expected exact current candidate-preparation runtime facts');
             }
 
-            await expect(runtime.prepareCollectionMigrationCandidates({
+            const registry = runtime;
+            const daemonTarget = {
+                serverIdentityId: origin.serverIdentityId,
+                machineId: origin.materializationRef.machineId,
+            };
+            const handler = createDaemonPluginCollectionCandidatePreparationHandler({
+                resolveCurrentTarget: async () => daemonTarget,
+                acquireRuntimeRegistryLease: async () => ({ registry, release: async () => {} }),
+            });
+            const targetRefs = refs(writable);
+            const result = await handler({
+                version: 1,
+                operation: 'prepare',
+                daemonTarget,
                 source: {
                     release: { pluginId, version: '1.0.0' },
-                    collectionContracts: [sourceContract],
+                    collectionContracts: sourceContracts,
                 },
                 candidate: {
                     release: { pluginId, version: targetVersion },
-                    artifactDigest: forgedArtifactDigest,
+                    artifactDigest: scenario === 'forged digest' ? forgedArtifactDigest : currentArtifactDigest,
                     origin,
-                    collectionContracts: [{
-                        pluginId: targetContract.pluginId,
-                        collectionId: targetContract.collectionId,
-                        schemaVersion: targetContract.schemaVersion,
-                        contractDigest: targetContract.contractDigest,
-                    }],
+                    collectionContracts: targetRefs,
                 },
-                signal: new AbortController().signal,
-                isRequestCurrent: () => true,
-            })).resolves.toEqual({
-                kind: 'unavailable',
-                code: 'candidate_contract_mismatch',
             });
-            expect(Reflect.get(globalThis, moduleLoadMarker)).toBe(0);
             expect(postCalls).toEqual([]);
+            if (scenario === 'forged digest') {
+                expect(result).toEqual({ version: 1, kind: 'unavailable', code: 'candidate_contract_mismatch' });
+                expect(Reflect.get(globalThis, moduleLoadMarker)).toBe(0);
+                expect(sourceReads).toEqual([]);
+                expect(stages).toEqual([]);
+                return;
+            }
+            const expectedReads = scenario === 'changed empty Collection' ? [companionSource.id, collectionId] : [collectionId];
+            expect(result).toEqual({
+                version: 1,
+                kind: 'prepared',
+                bindings: refs(sourceContracts).map(source => ({
+                    source,
+                    target: targetRefs.find(target => target.collectionId === source.collectionId),
+                    candidate: { releaseVersion: targetVersion, artifactDigest: currentArtifactDigest },
+                })),
+            });
+            expect(sourceReads).toEqual(expectedReads);
+            expect(stages).toMatchObject([{
+                binding: { target: { collectionId } },
+                items: [{ source: { rowId: 'task-1', revision: 7 }, target: { projection: { id: 'task-1', status: 'open' } } }],
+            }]);
         } finally {
             await runtime?.dispose();
             Reflect.deleteProperty(globalThis, moduleLoadMarker);

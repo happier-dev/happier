@@ -1,9 +1,11 @@
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { logger } from '@/ui/logger';
 import { openBrowser } from './openBrowser';
 
 const openMock = vi.hoisted(() => vi.fn());
@@ -138,6 +140,32 @@ describe('openBrowser', () => {
       restoreRuntime();
       restoreTty?.();
       await rm(pathDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['opened', 'failed'] as const)('keeps the sign-in link out of the debug log when the browser %s', async (result) => {
+    const link = 'https://home.example.test/terminal/connect#key=sign-in-secret';
+    const restoreTty = trySetStdoutIsTty(true);
+    const restoreRuntime = overrideProcessRuntime({ platform: 'darwin' });
+    envScope.patch({ CI: undefined, HAPPIER_NO_BROWSER_OPEN: undefined, HEADLESS: undefined });
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    if (result === 'opened') openMock.mockResolvedValue(undefined);
+    else openMock.mockRejectedValue(Object.assign(new Error(`spawn open ${link} ENOENT`), { code: 'ENOENT', spawnargs: [link] }));
+
+    try {
+      expect(await openBrowser(link)).toBe(result === 'opened');
+      expect(openMock).toHaveBeenCalledWith(link);
+      const logged = inspect(debug.mock.calls, { depth: null, showHidden: true });
+      expect(logged).toContain('[browser]');
+      expect(logged).not.toContain('home.example.test');
+      expect(logged).not.toContain('sign-in-secret');
+      if (result === 'failed') expect(logged).toContain('ENOENT');
+    } finally {
+      debug.mockRestore();
+      openMock.mockReset();
+      envScope.restore();
+      restoreRuntime();
+      restoreTty?.();
     }
   });
 

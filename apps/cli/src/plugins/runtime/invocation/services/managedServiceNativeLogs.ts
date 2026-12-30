@@ -48,6 +48,7 @@ export function createManagedServiceNativeLogs(input: Readonly<{
             const signal = AbortSignal.any([input.signal, ...(options?.signal ? [options.signal] : [])]);
             signal.throwIfAborted();
             const result = await input.invoke({ kind: 'read', maxBytes: input.maxBytes,
+                ...(options?.latest ? { latest: true } : {}),
                 ...(options?.cursor ? { cursor: options.cursor } : {}), signal,
                 ...(options?.allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true } : {}) });
             signal.throwIfAborted();
@@ -78,8 +79,8 @@ export function createManagedServiceNativeLogs(input: Readonly<{
             const watch = { dispose: () => disposal ??= Promise.resolve().then(async () => {
                 lifetime.abort();
                 signal.removeEventListener('abort', onAbort);
-                await (await subscription).dispose();
-                watches.delete(watch);
+                try { await (await subscription).dispose(); }
+                finally { watches.delete(watch); }
             }) };
             const onAbort = () => { void watch.dispose().catch(() => {}); };
             watches.add(watch);
@@ -115,6 +116,10 @@ export function createManagedServiceNativeLogs(input: Readonly<{
                 throw error;
             }
         },
-        async dispose() { await Promise.all([...watches].map(watch => watch.dispose())); },
+        async dispose() {
+            const results = await Promise.allSettled([...watches].map(watch => watch.dispose()));
+            const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+            if (failures.length > 0) throw new AggregateError(failures, 'Native log watches failed to settle');
+        },
     };
 }

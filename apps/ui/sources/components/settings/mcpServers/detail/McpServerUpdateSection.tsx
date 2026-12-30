@@ -22,7 +22,7 @@ import type { useMcpServerUpdate } from './useMcpServerUpdate';
 type Update = ReturnType<typeof useMcpServerUpdate>;
 type Ready = Extract<Update['review'], { status: 'ready' }>;
 
-const MCP_UPDATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+const MCP_UPDATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 
 function formatTime(ms: number): string {
   return formatWithCachedDateTimeFormatter(ms, undefined, MCP_UPDATE_TIME_OPTIONS);
@@ -155,7 +155,7 @@ function UpdateReview(
   const secretOf = (key: string) =>
     review.inputs.find((input) => input.name === key)?.secret ?? false;
   const ask = (target: 'env' | 'header') =>
-    review.missingValues.filter((item) => item.target === target);
+    review.requestedValues.filter((item) => item.target === target);
   const rows = (target: 'env' | 'header') =>
     Object.fromEntries(
       ask(target).map((item): [string, ValueRefV1] => [
@@ -172,17 +172,8 @@ function UpdateReview(
       }
     };
   const attention = (target: 'env' | 'header') =>
-    new Set(
-      ask(target)
-        .filter((item) => {
-          const value = update.values[item.key] ?? seed(secretOf(item.key));
-          return value.t === 'literal'
-            ? value.v.trim().length === 0
-            : value.t === 'savedSecret' && value.secretId.length === 0;
-        })
-        .map((item) => item.key),
-    );
-  const plain = review.missingValues.filter(
+    new Set(review.missingValues.filter((item) => item.target === target).map((item) => item.key));
+  const plain = review.requestedValues.filter(
     (item) => item.target !== 'env' && item.target !== 'header',
   );
   const version = review.pointer.version;
@@ -240,7 +231,7 @@ function UpdateReview(
             </View>
           </View>
         ) : null}
-        {review.missingValues.length > 0 ? (
+        {review.requestedValues.length > 0 ? (
           <View style={styles.needs}>
             <Text variant="label" style={{ color: theme.colors.text.primary }}>
               {t('capabilities.mcpAdd.detail.needsTitle')}
@@ -286,10 +277,9 @@ function UpdateReview(
                       update.setValue(item.key, { t: 'literal', v: next })
                     }
                     accessibilityLabel={item.key}
-                    invalid={
-                      !value ||
-                      (value.t === 'literal' && value.v.trim().length === 0)
-                    }
+                    invalid={review.missingValues.some(
+                      (missing) => missing.target === item.target && missing.key === item.key,
+                    )}
                     monospace
                   />
                 </View>

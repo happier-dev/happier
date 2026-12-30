@@ -22,8 +22,17 @@ export type ProviderAccountUsagePaceV1 = z.infer<typeof ProviderAccountUsagePace
 /** Observations and entitlement facts required by the pace owner. */
 export type ProviderAccountUsagePaceReading = Pick<ProviderAccountUsageSnapshotV1,
   'recordId' | 'fetchedAtMs' | 'observedAtMs' | 'staleAfterMs' | 'state' | 'confidence' | 'planLabel' | 'subscription' | 'meters'>;
+const ProviderAccountUsageBestUsedWeekV1Schema = lazyZodSchema(() => z.strictObject({
+  window: ProviderAccountUsagePaceWindowV1Schema,
+  usedFraction: z.number().check(z.minimum(0), z.maximum(1)),
+  meterLabel: z.string(),
+  planLabel: z.optional(z.string()),
+}));
+type ProviderAccountUsageBestUsedWeek = z.infer<typeof ProviderAccountUsageBestUsedWeekV1Schema>;
+
 export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.strictObject({
   historyStatus: z.enum(['not_loaded', 'unavailable', 'partial', 'returned_page']),
+  bestUsedWeek: z.optional(ProviderAccountUsageBestUsedWeekV1Schema),
   windows: z.array(z.strictObject({ window: ProviderAccountUsagePaceWindowV1Schema, value: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('available'), unusedAmount: z.number().check(z.nonnegative()), unusedFraction: z.number().check(z.minimum(0), z.maximum(1)), unit: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()), sampleCount: z.number().check(z.int(), z.positive()), qualification: z.enum(['confirmed', 'estimated']), method: z.enum(['terminal_observation', 'linear_pace_at_last_observation']) }),
     z.strictObject({ status: z.literal('insufficient_basis'), reason: z.string().check(z.minLength(1)) }),
@@ -480,8 +489,11 @@ export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ histo
       ?? groups.add(key, window.resetAtMs, window.windowDurationMs, { meterId: meter.meterId, samples: [] });
     group.samples.push(snapshot);
   }
-  return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page', windows: [...groups.values()].flatMap<z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema>['windows'][number]>(({ meterId, samples }) => {
-    const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs);
+  let bestUsedWeek: ProviderAccountUsageBestUsedWeek | undefined;
+  const windows = [...groups.values()].flatMap<z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema>['windows'][number]>(({ meterId, samples }) => {
+    // A failed refresh repeats the last reading at the same time. The measured one speaks for the window.
+    const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs
+      || Number(a.state === 'loaded_data') - Number(b.state === 'loaded_data'));
     const latest = sorted[sorted.length - 1]!;
     // Close and report the window with the latest exact provider reading.
     const window = resolveProviderAccountUsagePaceWindow(latest, meterId, operands)!;
@@ -497,11 +509,35 @@ export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ histo
     const terminal = latest.observedAtMs === window.resetAtMs;
     const pace = deriveWitnessedPace({ snapshot: latest, meterId, nowMs: latest.observedAtMs, history: sorted }, terminal, operands);
     if (pace.status === 'unavailable') return insufficient(pace.reason);
-    const unusedFraction = Math.max(0, 1 - pace.projectedResetUtilizationFraction);
+    const usedFraction = pace.projectedResetUtilizationFraction;
+    // A terminal reading at the limit can qualify. An earlier witnessed hit cannot.
+    if (window.windowDurationMs === 7 * PROVIDER_ACCOUNT_USAGE_DAY_MS && usedFraction <= 1
+      && (!bestUsedWeek || preferBestUsedWeek(usedFraction, window.resetAtMs, bestUsedWeek))
+      && !pace.observedCurve?.some(point => point.observedAtMs < window.resetAtMs && point.usedFraction >= 1)) {
+      bestUsedWeek = { window, usedFraction, meterLabel: meter.label, ...(latest.planLabel ? { planLabel: latest.planLabel } : {}) };
+    }
+    const unusedFraction = Math.max(0, 1 - usedFraction);
     return [{ window, value: { status: 'available', unusedAmount: unusedFraction * meter.limit, unusedFraction, unit: meter.unit,
       observedAtMs: latest.observedAtMs, sampleCount: pace.sampleCount, qualification: terminal ? pace.qualification : 'estimated' as const,
       method: terminal ? 'terminal_observation' : 'linear_pace_at_last_observation' } }];
-  }) };
+  });
+  return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page',
+    windows, ...(bestUsedWeek ? { bestUsedWeek } : {}) };
+}
+
+function preferBestUsedWeek(usedFraction: number, resetAtMs: number, best: ProviderAccountUsageBestUsedWeek): boolean {
+  return usedFraction > best.usedFraction || usedFraction === best.usedFraction && resetAtMs > best.window.resetAtMs;
+}
+
+export function projectProviderAccountUsageBestUsedWeek(
+  reads: readonly Readonly<{ unusedCapacity?: { bestUsedWeek?: ProviderAccountUsageBestUsedWeek } }>[] | undefined,
+): ProviderAccountUsageBestUsedWeek | undefined {
+  let best: ProviderAccountUsageBestUsedWeek | undefined;
+  for (const { unusedCapacity } of reads ?? []) {
+    const week = unusedCapacity?.bestUsedWeek;
+    if (week && (!best || preferBestUsedWeek(week.usedFraction, week.window.resetAtMs, best))) best = week;
+  }
+  return best;
 }
 
 export const ProviderAccountUsageEarlierWindowCurvesV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [

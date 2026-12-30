@@ -1,10 +1,9 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
@@ -23,6 +22,7 @@ import {
 } from '@/sync/api/plugins/webhooks/endpointActions';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
+    isPluginMachineExecutionOriginCandidateSelectable,
     type PluginMachineReleaseClassificationV1,
     type PluginMachineExecutionOriginCandidateV1,
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -35,7 +35,12 @@ import {
     readPrivateWebhookEnrollment,
     retainPrivateWebhookEnrollment,
 } from '@/sync/api/plugins/webhooks/privateCredential';
+import { enrollInstalledBrokerWebhookVerifier, prepareInstalledBrokerWebhookVerifierWithdrawal } from '@/sync/api/plugins/webhooks/brokerVerifier';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiWorkflowAction } from '@/sync/ops/actions/workflowActionDeps';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
@@ -46,12 +51,18 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
 import { useGithubHomeAppReturn } from './useGithubHomeAppReturn';
 import { alertWebhookOperationFailure, useCopyWebhookUrl } from './useCopyWebhookUrl';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import {
     useWebhookAdministrationStatus,
     type WebhookEndpointStatus as EndpointStatus,
     type WebhookEndpointAcknowledgement as EndpointAcknowledgement,
     type WebhookDeadLetterStatus as DeadLetterStatus,
 } from './useWebhookAdministrationStatus';
+
+function promptForProviderSigningSecret() {
+    return Modal.prompt(t('settingsPlugins.webhookAdministration.privateCredentialSecret'), undefined,
+        { inputType: 'secure-text' });
+}
 
 type ReleaseClassifier = (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
 
@@ -106,6 +117,7 @@ function describeQueue(endpoint: EndpointStatus): string {
 const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props: Readonly<{
     endpoint: EndpointStatus;
     scope: ServerAccountScope | null;
+    privateBrokerAvailable: boolean;
     privateCredentialAction: Pick<ReturnType<typeof useMountedActionExecution>, 'binding' | 'executeValue' | 'getSignal'>;
     client: PluginWebhookAdministrationHttpClient;
     classifyRelease: ReleaseClassifier;
@@ -129,6 +141,8 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const privateStatus = endpoint.privateCredential;
     const retired = endpoint.revokedAt !== undefined || endpoint.revocationAcknowledged === true;
     const ordinaryCredential = !privateStatus || (privateStatus.status === 'available' && !privateStatus.reEnrollment);
+    const brokerEnrollment = props.privateBrokerAvailable && endpoint.brokerVerifier !== undefined;
+    const providerCredential = ordinaryCredential && !brokerEnrollment && endpoint.brokerVerifier !== 'enrolled';
     const previousCredentialVersionId = endpoint.credentialRotation?.previousCredentialVersionId ?? null;
     // Keep an open editor, pending operation or retry's idempotency key alive offscreen.
     const retained = sendersOpen || busyAction !== null || privateAttempt !== null || operationKeys.current.size > 0;
@@ -172,10 +186,84 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } while (cursor);
     }, [endpoint.webhookEndpointId, props.client]);
 
+    const readBrokerVerifier = React.useCallback(async () => {
+        const { binding, getSignal } = props.privateCredentialAction;
+        if (!binding?.isCurrent()) return null;
+        const signal = getSignal();
+        const account = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
+        const installed = bindUiBrokerAccount(account, signal);
+        if (installed.kind !== 'bound') {
+            throw createPluginWebhookActionRefusal('broker_operation_unavailable', 'webhook_verifier_account');
+        }
+        const read = PluginWebhookEndpointReadResultV1Schema.parse(await props.client.executeAction(
+            'plugin.webhook.endpoint.read', { webhookEndpointId: endpoint.webhookEndpointId, includeBrokerVerifier: true }, { signal },
+        ));
+        if (!read.brokerVerifier) throw createPluginWebhookActionRefusal('broker_operation_unavailable', 'webhook_verifier_read');
+        return { account: installed.broker, accountContext: account, target: read.brokerVerifier, read, signal };
+    }, [props.client, props.privateCredentialAction, endpoint.webhookEndpointId]);
+
+    const writeBrokerVerifier = React.useCallback(async (action: 'configure' | 'rotate') => {
+        setBusyAction(action);
+        try {
+            const context = await readBrokerVerifier();
+            if (!context) return;
+            const { account, accountContext, target, read, signal } = context;
+            if (read.revision !== endpoint.revision || Boolean(target.current) !== (action === 'rotate')) {
+                fireAndForget(props.refresh());
+                throw createPluginWebhookActionRefusal('idempotency_conflict', 'webhook_verifier_revision');
+            }
+            const result = await enrollInstalledBrokerWebhookVerifier({
+                ...account,
+                readCurrentVerifier: async () => {
+                    const current = await readBrokerVerifier();
+                    return current && { revision: current.read.revision, entryDigest: current.target.current?.entryDigest };
+                },
+                reconcileWebhookEndpoint: webhookEndpointId =>
+                    createUiWorkflowAction({ account: accountContext }).reconcileWebhookEndpointPermissions(webhookEndpointId, signal),
+            }, {
+                ...target, webhookEndpointId: read.webhookEndpointId, revision: read.revision, contribution: read.contribution,
+                ...(target.current?.signedEntry ? { replaces: {
+                    entryDigest: target.current.entryDigest, signedEntry: target.current.signedEntry,
+                } } : {}),
+            });
+            props.onAcknowledged(read.webhookEndpointId, { revision: result.endpointRevision });
+            fireAndForget(props.refresh());
+            signal?.throwIfAborted();
+            await Modal.alertAsync(t('settingsPlugins.webhookAdministration.credentialSecretTitle'),
+                t('settingsPlugins.webhookAdministration.credentialSecretBody', { secret: result.signingSecret }));
+            if ('armingFailure' in result) await alertWebhookOperationFailure(result.armingFailure.cause);
+        } catch (error) {
+            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
+            await alertWebhookOperationFailure(error);
+        } finally {
+            setBusyAction(null);
+        }
+    }, [endpoint.revision, props, readBrokerVerifier]);
+
     const revoke = React.useCallback(async () => {
         setBusyAction('revoke');
         const operation = `revoke:${endpoint.revision}`;
         try {
+            let withdraw: (() => Promise<void>) | null = null;
+            if (endpoint.brokerVerifier === 'enrolled') {
+                const context = await readBrokerVerifier();
+                if (context && context.read.revision !== endpoint.revision) {
+                    fireAndForget(props.refresh());
+                    throw createPluginWebhookActionRefusal('idempotency_conflict', 'webhook_verifier_revision');
+                }
+                const current = context?.target.current;
+                if (context && current?.signedEntry) {
+                    withdraw = await prepareInstalledBrokerWebhookVerifierWithdrawal(context.account, {
+                        signedEntry: current.signedEntry, entryDigest: current.entryDigest,
+                    });
+                }
+                if (!withdraw && !await Modal.confirm(
+                    t('settingsPlugins.webhookAdministration.revokeTitle'),
+                    t('settingsPlugins.webhookAdministration.revokeMissingSignerBody'),
+                    { destructive: true },
+                )) return;
+            }
+            if (withdraw) await withdraw();
             const result = PluginWebhookEndpointRevokeResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.revoke',
                 {
@@ -193,7 +281,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } finally {
             setBusyAction(null);
         }
-    }, [endpoint.revision, endpoint.webhookEndpointId, props, stableOperationKey]);
+    }, [endpoint.brokerVerifier, endpoint.revision, endpoint.webhookEndpointId, props, readBrokerVerifier, stableOperationKey]);
 
     const retarget = React.useCallback(async () => {
         const fresh = selection.resolveExecutionOrigin();
@@ -210,6 +298,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         ) return;
         setBusyAction('retarget');
         const operation = `retarget:${endpoint.revision}:${target.machineId}:${target.materializationId}`;
+        let acknowledged = false;
         try {
             const result = PluginWebhookEndpointRetargetResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.retarget',
@@ -228,6 +317,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                 revision: result.revision,
                 targetMaterialization: result.targetMaterialization,
             });
+            acknowledged = true;
             const movePending = await Modal.confirm(
                 t('settingsPlugins.webhookAdministration.movePendingTitle'),
                 t('settingsPlugins.webhookAdministration.movePendingBody'),
@@ -241,7 +331,10 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             }
             fireAndForget(props.refresh());
         } catch (error) {
-            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
+            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) {
+                if (acknowledged) fireAndForget(props.refresh());
+                return;
+            }
             await props.refresh().catch(() => undefined);
             await alertWebhookOperationFailure(error);
         } finally {
@@ -294,9 +387,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     if (!serialized || signal.aborted) return;
                     try { enrollment = JSON.parse(serialized); } catch { enrollment = null; }
                 }
-                const providerSigningSecret = operation === 'webhook.withdraw' ? undefined
-                    : await Modal.prompt(t('settingsPlugins.webhookAdministration.privateCredentialSecret'), undefined,
-                        { inputType: 'secure-text' });
+                const providerSigningSecret = operation === 'webhook.withdraw' ? undefined : await promptForProviderSigningSecret();
                 if (providerSigningSecret === null || signal.aborted) return;
                 const resourceRevision = privateStatus?.status === 'enrolled' ? privateStatus.resourceRevision : undefined;
                 const prepared = await prepareInstalledPrivateWebhookCredential({ lifetime: binding, enrollment, operation,
@@ -329,10 +420,13 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const configureCredential = React.useCallback(async () => {
         setBusyAction('configure');
         try {
+            const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
+            if (providerSigningSecret === null) return;
             const result = PluginWebhookEndpointCredentialConfigureResultV1Schema.parse(
                 await props.client.executeAction('plugin.webhook.endpoint.credential.configure', {
                     webhookEndpointId: endpoint.webhookEndpointId,
                     expectedRevision: endpoint.revision,
+                    ...(providerSigningSecret === undefined ? {} : { providerSigningSecret }),
                 }),
             );
             props.onAcknowledged(result.webhookEndpointId, { revision: result.revision });
@@ -351,14 +445,17 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } finally {
             setBusyAction(null);
         }
-    }, [endpoint.revision, endpoint.webhookEndpointId, props]);
+    }, [endpoint.providerSigningSecretRequired, endpoint.revision, endpoint.webhookEndpointId, props]);
 
     const rotateCredential = React.useCallback(async () => {
         setBusyAction('rotate');
         try {
+            const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
+            if (providerSigningSecret === null) return;
             const result = PluginWebhookEndpointCredentialRotateResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.credential.rotate',
-                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision },
+                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision,
+                    ...(providerSigningSecret === undefined ? {} : { providerSigningSecret }) },
             ));
             props.onAcknowledged(result.webhookEndpointId, { revision: result.revision, credentialRotation: {
                 previousCredentialVersionId: result.previousCredentialVersionId,
@@ -379,7 +476,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } finally {
             setBusyAction(null);
         }
-    }, [endpoint.revision, endpoint.webhookEndpointId, props]);
+    }, [endpoint.providerSigningSecretRequired, endpoint.revision, endpoint.webhookEndpointId, props]);
 
     const finishCredentialRotation = React.useCallback(async () => {
         if (!previousCredentialVersionId) return;
@@ -418,12 +515,9 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const selectedTargetIsCurrent = selectedTarget !== null
         && arePluginMachineMaterializationRefsEqual(selectedTarget, endpoint.targetMaterialization);
     const selectableOrigins = React.useMemo(() => selection.candidates.filter((candidate): candidate is PluginMachineExecutionOriginCandidateV1 => (
-        'materialization' in candidate
-        &&
-        candidate.validation.kind === 'admitted'
-        && candidate.releaseContent === 'matched'
-        && candidate.materialization.portableRelease
+        'materialization' in candidate && isPluginMachineExecutionOriginCandidateSelectable(candidate)
     )), [selection.candidates]);
+    const pinnedTargetUnavailable = selection.state.kind === 'unavailable' && selection.state.storedTarget != null;
     const targetSelection = React.useMemo(() => ({ ...selection, candidates: selectableOrigins }), [selection, selectableOrigins]);
 
     return (
@@ -463,12 +557,13 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             >
                 <WebhookAllowedSenders
                     webhookEndpointId={endpoint.webhookEndpointId}
+                    endpointRevision={endpoint.revision}
                     client={props.client}
                     disabled={!props.statusCurrent || retired}
                     onRevision={acknowledgeSendersRevision}
                 />
             </ExpandableItem>
-            {selectableOrigins.length > 1 ? (
+            {(selectableOrigins.length > 1 || (selectableOrigins.length === 1 && pinnedTargetUnavailable)) ? (
                 <Item
                     title={t('settingsPlugins.webhookAdministration.selectTarget')}
                     mode="info"
@@ -502,32 +597,32 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                         count: endpoint.pendingTargetTransfer.eligibleDeliveryCount,
                     })}
                     onPress={() => { void resumePendingMove(); }}
-                    disabled={!props.statusCurrent || busyAction !== null}
+                    disabled={!props.statusCurrent || busyAction !== null || endpoint.targetStatus === 'unavailable'}
                     loading={busyAction === 'movePending'}
                     showChevron={false}
                 />
             ) : null}
-            {endpoint.routing === 'accountEndpoint' && ordinaryCredential ? (
+            {!retired && endpoint.routing === 'accountEndpoint' && (providerCredential || (brokerEnrollment && endpoint.brokerVerifier === 'available')) ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.configureCredential`}
                     title={t('settingsPlugins.webhookAdministration.configureCredential')}
-                    onPress={() => { void configureCredential(); }}
+                    onPress={() => { void (brokerEnrollment ? writeBrokerVerifier('configure') : configureCredential()); }}
                     loading={busyAction === 'configure'}
                     disabled={!props.statusCurrent || busyAction !== null}
                     showChevron={false}
                 />
             ) : null}
-            {endpoint.routing === 'accountEndpoint' && ordinaryCredential ? (
+            {!retired && endpoint.routing === 'accountEndpoint' && (providerCredential || (brokerEnrollment && endpoint.brokerVerifier === 'enrolled')) ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.rotateCredential`}
                     title={t('settingsPlugins.webhookAdministration.rotateCredential')}
-                    onPress={() => { void rotateCredential(); }}
+                    onPress={() => { void (brokerEnrollment ? writeBrokerVerifier('rotate') : rotateCredential()); }}
                     loading={busyAction === 'rotate'}
                     disabled={!props.statusCurrent || busyAction !== null}
                     showChevron={false}
                 />
             ) : null}
-            {endpoint.routing === 'accountEndpoint' && ordinaryCredential && previousCredentialVersionId ? (
+            {endpoint.routing === 'accountEndpoint' && providerCredential && previousCredentialVersionId ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.finishRotation`}
                     title={t('settingsPlugins.webhookAdministration.finishRotation')}
@@ -538,7 +633,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     showChevron={false}
                 />
             ) : null}
-            {Platform.OS !== 'web' && privateStatus?.status === 'available' ? (
+            {readInstalledBrokerClient() !== null && props.privateBrokerAvailable && !brokerEnrollment && privateStatus?.status === 'available' ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.privateCredential`}
                     title={t('settingsPlugins.webhookAdministration.enrollPrivateCredential')}
@@ -548,9 +643,9 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     showChevron={false}
                 />
             ) : null}
-            {Platform.OS !== 'web' && privateStatus?.status === 'enrolled' ? (
+            {readInstalledBrokerClient() !== null && privateStatus?.status === 'enrolled' ? (
                 <>
-                    {!retired ? (
+                    {!retired && props.privateBrokerAvailable ? (
                         <Item
                             testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.rotatePrivateCredential`}
                             title={t('settingsPlugins.webhookAdministration.rotatePrivateCredential')}
@@ -698,10 +793,12 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     // feature as public ingress, so an unavailable server has nothing to
     // administer and the read would only surface as a load failure.
     const webhooksAvailable = useFeatureEnabled('plugins.webhooks');
+    const privateBrokerAvailable = usePrivateBrokerAvailable(scope?.serverId,
+        webhooksAvailable && scope !== null && readInstalledBrokerClient() !== null);
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
-        useWebhookAdministrationStatus(client, scope, webhooksAvailable);
-    const githubReturn = useGithubHomeAppReturn(client.executeAction, webhooksAvailable && binding !== null);
+        useWebhookAdministrationStatus(client, scope, webhooksAvailable, privateBrokerAvailable);
+    const githubReturn = useGithubHomeAppReturn(client.executeAction, webhooksAvailable && binding !== null, scope);
     const [retainedItemKeys, setRetainedItemKeys] = React.useState<readonly string[]>([]);
     const onRetentionChange = React.useCallback((key: string, retained: boolean) => {
         setRetainedItemKeys(current => current.includes(key) === retained ? current
@@ -715,13 +812,13 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     const renderRow = React.useCallback(({ item }: Readonly<{ item: WebhookStatusRow }>) => item.kind === 'endpoint' ? (
         <WebhookEndpointSection endpoint={item.endpoint} scope={scope} statusCurrent={statusCurrent}
             client={client} classifyRelease={classifyRelease} refresh={refresh} onAcknowledged={acknowledgeEndpoint}
-            onRetentionChange={onRetentionChange} privateCredentialAction={privateCredentialAction} />
+            onRetentionChange={onRetentionChange} privateBrokerAvailable={privateBrokerAvailable} privateCredentialAction={privateCredentialAction} />
     ) : (
         <WebhookDeadLetterSection delivery={item.delivery} statusCurrent={statusCurrent}
             client={client} refresh={refresh} onAcknowledged={acknowledgeDelivery} onRetentionChange={onRetentionChange} />
-    ), [scope, statusCurrent, client, classifyRelease, refresh, acknowledgeEndpoint, acknowledgeDelivery, onRetentionChange, privateCredentialAction]);
-    const rowExtraData = React.useMemo(() => ({ scope, statusCurrent, client, classifyRelease }),
-        [scope, statusCurrent, client, classifyRelease]);
+    ), [scope, statusCurrent, client, classifyRelease, refresh, acknowledgeEndpoint, acknowledgeDelivery, onRetentionChange, privateBrokerAvailable, privateCredentialAction]);
+    const rowExtraData = React.useMemo(() => ({ scope, statusCurrent, client, classifyRelease, privateBrokerAvailable }),
+        [scope, statusCurrent, client, classifyRelease, privateBrokerAvailable]);
 
     if (!webhooksAvailable) {
         return (

@@ -116,7 +116,7 @@ it('TS.D.existingClones finds only immediate-child origin matches and opens a di
   const gitEvents = (await readFile(tracePath, 'utf8')).slice(traceBefore.length).trim().split('\n')
     .map(line => JSON.parse(line) as { event: string; argv?: string[] });
   const origins = gitEvents.filter(event => event.event === 'start'
-    && event.argv?.join(' ').includes('config --local --get remote.origin.url'));
+    && event.argv?.join(' ').includes('remote get-url origin'));
   expect(origins).toHaveLength(4);
   const unavailable = await discover({ cwd: join(folder, 'moved-folder'), repositories: [] });
   expect(unavailable).toMatchObject({ success: false, errorCode: 'ENOENT', error: expect.any(String) });
@@ -126,7 +126,7 @@ it('TS.D.existingClones finds only immediate-child origin matches and opens a di
   if (!opened.ok) throw new Error(`Clone attach refused: ${opened.errorCode}`);
   const project = OpenProjectResultV1Schema.parse(opened.result);
   if (project.kind !== 'opened') throw new Error(`Clone was not opened: ${project.kind}`);
-  const [{ openTeamSetupFirstTask }, { createFrontDoorActionExecute }, { getActiveServerAccountScope },
+  const [{ openTeamSetupFirstTask }, { createFrontDoorActionExecute }, { captureActiveServerAccountScopeLifetime },
     { readNewSessionDraftProjectionFromRepository }, { createNewSessionComposerDocumentOwner },
     { prepareLocalSessionDraftScope }] = await Promise.all([
     import('../../../../apps/ui/sources/components/teams/setup/teamSetupPlan'),
@@ -136,19 +136,20 @@ it('TS.D.existingClones finds only immediate-child origin matches and opens a di
     import('../../../../apps/ui/sources/components/sessions/composer/newSessionComposerDocumentOwner'),
     import('../../../../apps/ui/sources/sync/ops/sessionDrafts/sessionDraftRepository'),
   ]);
-  const scope = getActiveServerAccountScope();
-  if (!scope) throw new Error('Member Account scope unavailable');
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  if (!lifetime) throw new Error('Member Account scope unavailable');
+  const { scope } = lifetime;
   await prepareLocalSessionDraftScope(scope);
   let draftId: string | undefined;
   const executeAction = createFrontDoorActionExecute(undefined, { sessionAuthoringPresentation: {
     navigateToNewSession: input => { draftId = input.draftId; },
   } });
-  const authored = await openTeamSetupFirstTask({ executeAction, project, machineId,
+  const authored = await openTeamSetupFirstTask({ executeAction, lifetime, project, machineId,
     prompt: 'Review my unfinished clone before proposing a change.', context: {
       surface: 'ui', authority: 'present_user', serverId: ui!.serverId,
       expectedAccountId: scope.accountId, actionCaller: { kind: 'host' },
     } });
-  expect(authored.ok).toBe(true);
+  expect(authored).toMatchObject({ kind: 'opened' });
   if (!draftId) throw new Error('Editable first-task composer did not open');
   expect(readNewSessionDraftProjectionFromRepository({ scope, draftId })?.draft).toMatchObject({
     input: 'Review my unfinished clone before proposing a change.', selectedMachineId: machineId, selectedPath: matching,

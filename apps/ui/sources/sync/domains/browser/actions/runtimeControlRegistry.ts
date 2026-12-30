@@ -1,10 +1,11 @@
+import type { BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import type {
     BrowserRuntimeAutomationAdapter,
     BrowserRuntimeDiagnosticsAdapter,
     BrowserRuntimeControlAdapter,
     BrowserRuntimeWorkspaceOpeningAdapter,
 } from './runtimeActionExecutor';
-import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { admittedClientAgentSession, areServerAccountScopesEqual, serverAccountScopedResourceKey, type AdmittedClientAgentSession, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isManagedBrowserView } from '../control/commands';
 import type { BrowserControlViewState } from '../control/state';
@@ -54,47 +55,63 @@ export function registerBrowserRuntimeWorkspaceOpeningAdapter(owner: BrowserRunt
 
 /** The pane column a UI open came from; Details is kept off it (drawer over a side list). */
 export type BrowserWorkspaceOpenerRegion = 'main' | 'side';
+export type BrowserWorkspaceOpenedView = Readonly<{
+    browserSessionId: string;
+    viewId: string;
+    setLiveRequestRules?: (rules: BrowserRequestRulesV1) => Promise<unknown>;
+    reload?: () => Promise<unknown>;
+    capturePagePicture?: (url: string, signal: AbortSignal) => Promise<string | null>;
+}>;
 
 // The scope's current opener keeps deciding every open (platform, policy, tab). A UI caller in
 // another pane column only lends the region it opened from, for the duration of its own command.
 // Agents and external callers lend nothing, so their opens keep the owner's own region.
-const claimedWorkspaceOpenRegions = new Map<string, BrowserWorkspaceOpenerRegion>();
+type WorkspaceOpenPresentation = Readonly<{
+    region?: BrowserWorkspaceOpenerRegion | null;
+    liveRequestRules?: BrowserRequestRulesV1;
+    onOpened?: (view: BrowserWorkspaceOpenedView) => void;
+}>;
+const claimedWorkspaceOpenPresentation = new Map<string, WorkspaceOpenPresentation>();
 
 function workspaceOpenCommandKey(scope: ServerAccountScope, scopeId: string, commandId: string): string {
     return JSON.stringify([serverAccountScopedResourceKey(scope, scopeId), commandId]);
 }
 
-/** Records, for one open command's duration, the pane column its UI caller sits in. */
-export function claimBrowserRuntimeWorkspaceOpenRegion(
-    input: Readonly<{ scope: ServerAccountScope; scopeId: string; commandId: string; region: BrowserWorkspaceOpenerRegion }>,
+/** Carries local presentation facts for the duration of one admitted open command. */
+export function claimBrowserRuntimeWorkspaceOpenPresentation(
+    input: WorkspaceOpenPresentation & Readonly<{ scope: ServerAccountScope; scopeId: string; commandId: string }>,
 ): () => void {
     const key = workspaceOpenCommandKey(input.scope, input.scopeId, input.commandId);
-    claimedWorkspaceOpenRegions.set(key, input.region);
-    return () => { claimedWorkspaceOpenRegions.delete(key); };
+    claimedWorkspaceOpenPresentation.set(key, { region: input.region, onOpened: input.onOpened, liveRequestRules: input.liveRequestRules });
+    return () => { claimedWorkspaceOpenPresentation.delete(key); };
 }
 
-export function readClaimedBrowserRuntimeWorkspaceOpenRegion(
+export function readClaimedBrowserRuntimeWorkspaceOpenPresentation(
     scope: ServerAccountScope,
     scopeId: string,
     commandId: string,
-): BrowserWorkspaceOpenerRegion | null {
-    return claimedWorkspaceOpenRegions.get(workspaceOpenCommandKey(scope, scopeId, commandId)) ?? null;
+): WorkspaceOpenPresentation | null {
+    return claimedWorkspaceOpenPresentation.get(workspaceOpenCommandKey(scope, scopeId, commandId)) ?? null;
 }
 
 export function readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(
     scope: ServerAccountScope,
     scopeId: string,
-    context?: ActionExecutorContext,
+    context?: ActionExecutorContext & AdmittedClientAgentSession,
 ): BrowserRuntimeWorkspaceOpeningAdapter | null {
     const owners = workspaceOpeners.get(serverAccountScopedResourceKey(scope, scopeId)) ?? [];
     for (let index = owners.length - 1; index >= 0; index--) {
         if (owners[index].scopeId === scopeId && owners[index].accountLifetime?.isCurrent()) return owners[index];
     }
-    // Only the asker's own Session id is an additional address form. The validated
-    // replay origin retains the Agent caller after approval executes as the person.
+    // Allow the Agent's own Session address from either the replay origin
+    // or the admitted Machine continuation when no App approval was needed.
     const origin = context?.approvedActionReplay?.origin;
-    if (origin?.surface !== 'agent' || origin.accountId !== scope.accountId
-        || origin.caller?.kind !== 'session' || origin.caller.sessionId !== scopeId) return null;
+    const direct = context?.[admittedClientAgentSession];
+    const agentSessionId = origin
+        ? origin.surface === 'agent' && origin.accountId === scope.accountId && origin.caller?.kind === 'session'
+            ? origin.caller.sessionId : undefined
+        : areServerAccountScopesEqual(direct, scope) ? direct?.sessionId : undefined;
+    if (agentSessionId !== scopeId) return null;
     for (let index = owners.length - 1; index >= 0; index--) {
         const owner = owners[index];
         if (owner.accountLifetime?.isCurrent() && owner.sessionAddress?.sessionId === scopeId
@@ -224,12 +241,13 @@ export function readRegisteredBrowserRuntimeAutomationAdapter(
     return readRegistration(browserSessionId, viewId, scope)?.automation ?? null;
 }
 
-export function readRegisteredBrowserRuntimeDiagnosticsAdapter(browserSessionId: string, viewId: string): BrowserRuntimeDiagnosticsAdapter | null {
-    return readRegistration(browserSessionId, viewId)?.diagnostics ?? null;
+export function readRegisteredBrowserRuntimeDiagnosticsAdapter(browserSessionId: string, viewId: string,
+    scope: ServerAccountScope | null | undefined): BrowserRuntimeDiagnosticsAdapter | null {
+    return scope ? readRegistration(browserSessionId, viewId, scope)?.diagnostics ?? null : null;
 }
 
 export function clearBrowserRuntimeControlRegistryForTests(): void {
     registrationsBySessionId.clear();
     workspaceOpeners.clear();
-    claimedWorkspaceOpenRegions.clear();
+    claimedWorkspaceOpenPresentation.clear();
 }

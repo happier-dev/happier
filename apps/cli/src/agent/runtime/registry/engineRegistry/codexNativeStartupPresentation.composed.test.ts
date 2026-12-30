@@ -15,12 +15,6 @@ import {
     createSessionHostServiceOwners,
 } from './nativeAgentSession.composed.testkit';
 
-// Isolate the native startup lock at its OS boundary; retain real file locking.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 describe('Codex native startup presentation composition', () => {
     it.skipIf(process.platform === 'win32').each([
         { startedBy: 'daemon', startingMode: undefined, remote: true, exclusiveSurface: true },

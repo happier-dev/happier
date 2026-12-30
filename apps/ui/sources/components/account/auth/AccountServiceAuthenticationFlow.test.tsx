@@ -53,7 +53,7 @@ const capability = {
     homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
 };
 
-function directoryActions(actions: AuthEntryActionV1[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
+function directoryActions(actions: Extract<AuthEntryActionV1, { kind: 'authenticate' }>[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
     const projected = projectAuthEntryMethodCapabilities({ v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions });
     return projected.authenticationActions.map(({ method, action, execution }) => {
         if (execution.kind === 'mtls' || execution.kind === 'email_password') throw new Error('Unexpected authentication method in the Directory fixture');
@@ -74,7 +74,7 @@ const service = {
         { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Secret key' } },
         { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Secret key' } },
     ]),
-    transport: { runtimeOrigin: 'http://127.0.0.1:43123' },
+    transport: { runtimeOrigin: 'https://accounts-contact.example.test' },
 } satisfies AccountServiceAuthenticationFlowProps['service'];
 const intent = { kind: 'enter', target: { kind: 'automatic' } } as const;
 const target = { endpoint: service.authority.endpointUrl, serverIdentityId: service.authority.serverIdentityId };
@@ -104,30 +104,30 @@ describe('AccountServiceAuthenticationFlow', () => {
     });
     afterEach(() => { vi.unstubAllGlobals(); restoreLocks(); restoreStorage(); });
 
-    it('preserves exact catalog method/action order and dispatches the tuple mode', async () => {
+    it('shows one entry per provider and starts the ordinary sign-in proof', async () => {
         const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
             returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+        expect(screen.findByTestId('account-service-auth-github-provision-either')).toBeNull();
         expect([
-            screen.findByTestId('account-service-auth-github-provision-either')?.props.testID,
             screen.findByTestId('account-service-auth-github-login-keyless')?.props.testID,
             screen.findByTestId('account-service-auth-key_challenge-provision-keyed')?.props.testID,
             screen.findByTestId('account-service-auth-key_challenge-login-keyed')?.props.testID,
         ]).toEqual([
-            'account-service-auth-github-provision-either',
             'account-service-auth-github-login-keyless',
             'account-service-auth-key_challenge-provision-keyed',
             'account-service-auth-key_challenge-login-keyed',
         ]);
-        await screen.pressByTestIdAsync('account-service-auth-github-provision-either');
+        await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
         expect(screen.findByTestId('oauth-browser-wait-title')).toBeNull();
         const [url] = network.request.mock.calls[0]!;
         expect(new URL(String(url)).origin).toBe(service.transport.runtimeOrigin);
-        expect(new URL(String(url)).searchParams.get('mode')).toBe('keyed');
+        expect(new URL(String(url)).searchParams.get('mode')).toBe('keyless');
+        expect(new URL(String(url)).searchParams.get('proofHash')).toMatch(/^[a-f0-9]{64}$/);
         expect(new URL(String(url)).pathname).toBe('/v1/auth/external/github/params');
         await waitForHomeGovernance(async () => {
             expect(linking.openURL, screen.getTextContent()).toHaveBeenCalledWith('https://oauth.example.test/start');
             expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({
-                mode: 'keyed', entryIntent: intent, returnTo: '/setup/wizard',
+                mode: 'keyless', entryIntent: intent, returnTo: '/setup/wizard',
             });
         });
     });
@@ -250,10 +250,13 @@ describe('AccountServiceAuthenticationFlow', () => {
     it('admits one sibling ceremony and releases the guard after a failed launch', async () => {
         const response = createDeferred<Response>();
         network.request.mockReturnValue(response.promise);
-        const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
-            returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
-        const first = screen.findByTestId('account-service-auth-github-provision-either');
-        const sibling = screen.findByTestId('account-service-auth-github-login-keyless');
+        const authenticationActions = [...service.authenticationActions, ...directoryActions([
+            { kind: 'authenticate', methodId: 'google', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Google' } },
+        ])];
+        const screen = await renderScreen(<AccountServiceAuthenticationFlow service={{ ...service, authenticationActions }} intent={intent}
+            onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+        const first = screen.findByTestId('account-service-auth-github-login-keyless');
+        const sibling = screen.findByTestId('account-service-auth-google-login-keyless');
         if (!first || !sibling) throw new Error('Expected both Account Service actions');
         const pressFirst = first.props.onPress;
         const pressSibling = sibling.props.onPress;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { presentProjectSourceIssue } from './projectSourceIssue';
+import { presentProjectSourceIssue, presentProjectSourceReadIssue } from './projectSourceIssue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -39,12 +39,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import {
-  useWorkspaceRefs,
   useActiveMachineFacts,
-  useActiveServerAccountScope,
   useMachineListForServer,
 } from '@/sync/domains/state/storage';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { EMPTY_WORKSPACE_REFS } from '@/sync/store/domains/projectAccountRows';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -54,8 +52,9 @@ import { resolveWorkspaceRefByAddress, selectSourceCheckoutWorkspaceRefs } from 
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
-import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
+import { useProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
+import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
 import { presentShareAudience, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
@@ -165,7 +164,7 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
       }
       title={
         readable
-          ? document.name
+          ? projectDashboardDisplayName(document)
           : loaded
             ? t('projects.sources.dashboardUnavailableTitle')
             : ' '
@@ -280,6 +279,7 @@ export type ProjectSourceDetailProps = Readonly<{
   creating: boolean;
   onCreated: (sourceId: string) => void;
   onDiscardCreate: () => void;
+  onDraftResolved?: () => void;
   onOpen: (source: ProjectSourceV1) => void;
   onOpenCheckout: (address: WorkspaceAddressV2) => void;
   onOpenDashboard?: (source: ProjectSourceV1, reference: PromptArtifactRefV1, workspace?: WorkspaceAddressV2) => void;
@@ -415,13 +415,13 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     if (props.creating) {
       // An unconfirmed create retries only its sealed intent, after the explicit inspection below.
       if (!retryReady && !parsedNew) return;
-      await controller.save();
-      const saved = controller.getSnapshot();
-      if (retryReady && !saved.uncertainCreate) setInspection('idle');
-      if (saved.current && !saved.draft) props.onCreated(saved.current.id);
+      const created = await controller.save();
+      if (retryReady && !controller.getSnapshot().uncertainCreate) setInspection('idle');
+      if (created) props.onCreated(created.id);
       return;
     }
-    await controller.save();
+    const updated = await controller.save();
+    if (updated && !controller.getSnapshot().draft) props.onDraftResolved?.();
   }, [controller, parsedNew, props, retryReady]);
 
   const remove = React.useCallback(async () => {
@@ -447,10 +447,8 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const setupAttachment = readSourceSetupAttachment(current);
   const sourceId = current?.id;
   const { serverId } = controller.scope;
-  const usesActiveScope = areServerAccountScopesEqual(useActiveServerAccountScope(), controller.scope);
-  const activeRefs = useWorkspaceRefs(sourceId !== undefined && usesActiveScope);
-  const addressedCensus = useAddressedProjectCheckoutCensus(sourceId && !usesActiveScope ? props.lifetime ?? null : null);
-  const refs = usesActiveScope ? activeRefs : addressedCensus.result?.snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
+  const refs = useProjectCheckoutCensus(sourceId ? controller.scope : null, sourceId ? props.lifetime ?? null : null,
+    ({ snapshot }) => snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS);
   const checkouts = React.useMemo(() => sourceId ? selectSourceCheckoutWorkspaceRefs(refs, sourceId, serverId)
     .filter(ref => resolveWorkspaceRefByAddress(refs, workspaceAddressFromRefV2(ref)).kind === 'resolved')
     : EMPTY_WORKSPACE_REFS, [refs, serverId, sourceId]);
@@ -462,7 +460,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   }, [checkouts, current, onUseSetup]);
 
   if (!props.creating && !current) {
-    const banner = presentProjectSourceIssue(state.issue, props.homeName);
+    const banner = presentProjectSourceReadIssue(state.issue, props.homeName);
     // The loading and unavailable states have no page identity of their own, but a detail that stands alone
     // (a phone) still needs its Back: the header draws it, titled as the page it leaves.
     const stateBack = standsAlone && props.onBack
@@ -494,7 +492,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     );
   }
 
-  const teamId = view ? readSourceTeamId({ owner: current?.owner, audience: view.audience }) : null;
+  const audience = (props.creating ? newDraft?.audience : current?.audience) ?? [];
+  const audienceSummary = presentShareAudience({ owner: current?.owner, grants: audience, teamName: props.teamName });
+  const teamId = current ? readSourceTeamId({ owner: current.owner, audience }) : null;
   const team = teamId ? props.teamName(teamId) : null;
   const meta: PageHeaderMetaFact[] = current
     ? [
@@ -517,7 +517,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           : []),
       ]
     : [];
-  const banner = presentProjectSourceIssue(state.issue, props.homeName, state.moveFailure);
+  const banner = presentProjectSourceIssue(state.issue, props.homeName, state.moveFailure, state.moveDocumentRecipients);
   const dashboards = (current?.attachments ?? []).filter(
     (
       attachment,
@@ -589,6 +589,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const addressRefusal = addressStatus?.tone === 'error' ? (
     <ProjectSourceAddressRefusalRow
       testID="projects.sources.detail.address.refusal"
+      scope={controller.scope}
       resolution={addressStatus.resolution}
       reason={addressStatus.reason}
       machineName={addressMachineName}
@@ -623,9 +624,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
                   onChangeText: props.creating
                     ? (name: string) => controller.editCreation({ name })
                     : setTitleDraft,
-                  onCommit: () => {
+                  onCommit: (value: string) => {
                     if (props.creating) return;
-                    const name = (titleDraft ?? '').trim();
+                    const name = value.trim();
                     setTitleDraft(null);
                     if (name && name !== view!.name) controller.edit({ name });
                   },
@@ -670,6 +671,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
                   onPress: () => {
                     controller.discard();
                     if (props.creating) props.onDiscardCreate();
+                    else props.onDraftResolved?.();
                     setAddressError(null);
                   },
                   testID: 'projects.sources.detail.discard',
@@ -848,11 +850,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           testID="projects.sources.detail.audience"
           creating={props.creating}
           compact={compact}
-          summary={presentShareAudience({
-            owner: current?.owner,
-            grants: (props.creating ? newDraft?.audience : view?.audience) ?? [],
-            teamName: props.teamName,
-          })}
+          summary={audienceSummary}
           onShare={
             current && canEdit && !state.conflict
               ? (event) =>
@@ -876,7 +874,6 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           checkouts={checkouts}
           canEdit={canEdit && !state.conflict}
           setupLink={state.setupLink}
-          audience={presentShareAudience({ owner: current.owner, grants: view?.audience ?? [], teamName: props.teamName })}
           onOpenSourceSharing={() => showProjectSourceShareSheet({ controller, name: current.name })}
           onDetach={detachSetup}
         />

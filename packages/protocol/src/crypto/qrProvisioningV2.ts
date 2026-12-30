@@ -15,7 +15,6 @@ import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import { createHomeEnrollmentTokenRecipient, readHomeEnrollmentTokenRecipient, type HomeEnrollmentTokenRecipientProfile } from './homeEnrollmentTokenRecipient.js';
 import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
-import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
 import {
   claimPairingProvisioningResponse,
@@ -35,7 +34,7 @@ import {
  *
  * The relay sees only the SHA-256 verifier of the rendezvous secret; it never
  * receives the raw secret or the binding key, so it cannot derive the binding
- * proof. The JSON/base64url invite encoding is implemented exactly once here;
+ * proof. The compact base64url invite encoding is implemented exactly once here;
  * consumers must not hand-roll it.
  *
  * A6: every invite carries a strict display direction,
@@ -369,7 +368,9 @@ export function verifyHomeQrRequesterProofV2(input: Readonly<Omit<HomeQrBindingP
   const parsedStatus = HomeQrPairingStatusV2Schema.safeParse(input.status);
   if (!parsedStatus.success || parsedStatus.data.state !== 'requested') return null;
   if (!Number.isSafeInteger(input.issuedAtMs) || !Number.isSafeInteger(input.nowMs)) return null;
-  if (input.nowMs < input.issuedAtMs || input.nowMs >= input.expiresAtMs) return null;
+  // A code the requester displays carries that device's clock; its scanner already admitted the same difference.
+  const issuanceSkewMs = input.direction === 'requester_displays' ? HOME_QR_INVITE_V2_MAX_FUTURE_ISSUANCE_SKEW_MS : 0;
+  if (input.nowMs + issuanceSkewMs < input.issuedAtMs || input.nowMs >= input.expiresAtMs) return null;
   if (
     parsedStatus.data.pairId !== input.pairId
     || parsedStatus.data.homeServerIdentityId !== input.homeServerIdentityId
@@ -404,18 +405,94 @@ export function verifyHomeQrRendezvousVerifierV2(qrSecret: Uint8Array, verifier:
   }
 }
 
+// The v2 link implies the invite version, intent and descriptor version. Within
+// the payload, one byte selects the display direction and requester identity
+// kind, followed by the raw secret, optional raw identity, and JSON metadata.
+const HOME_QR_INVITE_FORWARD = 0;
+const HOME_QR_INVITE_REVERSE_PUBLIC_KEY = 1;
+const HOME_QR_INVITE_REVERSE_COMMITMENT = 2;
+
 /**
- * Canonical deterministic invite encoding: strict schema validation, canonical
- * JSON key order, bounded payload, unpadded base64url. Throws on invalid
- * producers (caller-owned invite construction) and oversized payloads.
+ * Canonical, lossless invite encoding. Only the outer payload uses base64url.
+ * A new invite or descriptor field must be added to this array and its reader:
+ * the writer would otherwise leave it out silently.
  */
 export function encodeHomeQrInviteV2Payload(invite: HomeQrInviteV2): string {
-  const parsed = HomeQrInviteV2Schema.parse(invite);
-  const bytes = UTF8_ENCODER.encode(createCanonicalJsonSigningInput(parsed));
-  if (bytes.byteLength > HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES) {
+  return encodeValidatedHomeQrInviteV2Payload(HomeQrInviteV2Schema.parse(invite));
+}
+
+function encodeValidatedHomeQrInviteV2Payload(invite: HomeQrInviteV2): string {
+  const { home } = invite;
+  const endpoints = home.endpoints.map((endpoint) => endpoint.kind === 'https'
+    ? (endpoint.url === home.canonicalServerUrl ? null : endpoint.url)
+    : [endpoint.endpointId, endpoint.relayUrls ?? null, endpoint.directAddresses ?? null]);
+  const { machineRelayUrls } = home;
+  const sharedRelayEndpointIndex = machineRelayUrls === undefined ? -1 : home.endpoints.findIndex((endpoint) =>
+    endpoint.kind === 'iroh' && endpoint.relayUrls?.length === machineRelayUrls.length
+    && endpoint.relayUrls.every((url, index) => url === machineRelayUrls[index]));
+  const metadata = UTF8_ENCODER.encode(JSON.stringify([
+    invite.pairId, invite.issuedAtMs, invite.expiresAtMs, invite.requestedDeviceLabel ?? null,
+    home.homeServerIdentityId, home.canonicalServerUrl, home.revision, endpoints,
+    sharedRelayEndpointIndex >= 0 ? sharedRelayEndpointIndex : machineRelayUrls ?? null,
+  ]));
+  const kind = invite.direction === 'trusted_home_displays' ? HOME_QR_INVITE_FORWARD
+    : 'requesterPublicKeyBase64Url' in invite ? HOME_QR_INVITE_REVERSE_PUBLIC_KEY : HOME_QR_INVITE_REVERSE_COMMITMENT;
+  const requester = invite.direction === 'requester_displays'
+    ? decodeBase64('requesterPublicKeyBase64Url' in invite ? invite.requesterPublicKeyBase64Url : invite.requesterKeyCommitmentBase64Url, 'base64url')
+    : undefined;
+  const metadataOffset = 1 + HOME_QR_SECRET_V2_BYTES + (requester?.length ?? 0);
+  const byteLength = metadataOffset + metadata.length;
+  if (byteLength > HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES) {
     throw new Error('Home QR invite payload exceeds its size limit');
   }
+  const bytes = new Uint8Array(byteLength);
+  bytes[0] = kind;
+  bytes.set(decodeBase64(invite.qrSecretBase64Url, 'base64url'), 1);
+  if (requester) bytes.set(requester, 1 + HOME_QR_SECRET_V2_BYTES);
+  bytes.set(metadata, metadataOffset);
   return encodeBase64(bytes, 'base64url');
+}
+
+function decodeHomeQrInviteV2Bytes(bytes: Uint8Array): unknown {
+  const kind = bytes[0];
+  if (kind !== HOME_QR_INVITE_FORWARD && kind !== HOME_QR_INVITE_REVERSE_PUBLIC_KEY && kind !== HOME_QR_INVITE_REVERSE_COMMITMENT) return null;
+  const secretEnd = 1 + HOME_QR_SECRET_V2_BYTES;
+  const metadataOffset = kind === HOME_QR_INVITE_FORWARD ? secretEnd : secretEnd + HOME_QR_REQUESTER_IDENTITY_BYTES;
+  if (bytes.length <= metadataOffset) return null;
+  const metadata: unknown = JSON.parse(UTF8_DECODER.decode(bytes.subarray(metadataOffset)));
+  if (!Array.isArray(metadata)) return null;
+  const [pairId, issuedAtMs, expiresAtMs, label, homeServerIdentityId, canonicalServerUrl, revision, endpointValues, machineRelays] = metadata;
+  if (!Array.isArray(endpointValues)) return null;
+  const endpoints = endpointValues.map((endpoint: unknown) => {
+    if (!Array.isArray(endpoint)) return { kind: 'https' as const, url: endpoint === null ? canonicalServerUrl : endpoint };
+    const [endpointId, relayUrls, directAddresses] = endpoint;
+    return {
+      kind: 'iroh' as const, endpointId,
+      ...(relayUrls === null ? {} : { relayUrls }),
+      ...(directAddresses === null ? {} : { directAddresses }),
+    };
+  });
+  let machineRelayUrls: unknown = machineRelays ?? undefined;
+  if (typeof machineRelays === 'number') {
+    const relayEndpoint = endpoints[machineRelays];
+    machineRelayUrls = relayEndpoint?.kind === 'iroh' ? relayEndpoint.relayUrls : undefined;
+  }
+  const requester = kind === HOME_QR_INVITE_FORWARD ? {} : {
+    [kind === HOME_QR_INVITE_REVERSE_PUBLIC_KEY ? 'requesterPublicKeyBase64Url' : 'requesterKeyCommitmentBase64Url']:
+      encodeBase64(bytes.subarray(secretEnd, metadataOffset), 'base64url'),
+  };
+  return {
+    v: 2, intent: 'home_device',
+    direction: kind === HOME_QR_INVITE_FORWARD ? 'trusted_home_displays' : 'requester_displays',
+    pairId, issuedAtMs, expiresAtMs,
+    qrSecretBase64Url: encodeBase64(bytes.subarray(1, secretEnd), 'base64url'),
+    ...requester,
+    ...(label === null ? {} : { requestedDeviceLabel: label }),
+    home: {
+      v: 1, homeServerIdentityId, canonicalServerUrl, revision, endpoints,
+      ...(machineRelayUrls === undefined ? {} : { machineRelayUrls }),
+    },
+  };
 }
 
 /**
@@ -441,20 +518,18 @@ export function inspectHomeQrInviteV2Payload(
   | null {
   if (payload.length > Math.ceil(HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES / 3) * 4) return null;
   if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null;
-  const bytes = decodeBase64(payload, 'base64url');
-  if (bytes.length === 0 || bytes.byteLength > HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES) return null;
-
-  let value: unknown;
+  let parsed: ReturnType<typeof HomeQrInviteV2Schema.safeParse>;
   try {
-    value = JSON.parse(UTF8_DECODER.decode(bytes));
+    const bytes = decodeBase64(payload, 'base64url');
+    if (bytes.byteLength > HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES) return null;
+    parsed = HomeQrInviteV2Schema.safeParse(decodeHomeQrInviteV2Bytes(bytes));
+    if (!parsed.success) return null;
+    // Reject noncanonical base64url, metadata, or references (including tuples
+    // whose missing or extra entries would otherwise normalize away).
+    if (encodeValidatedHomeQrInviteV2Payload(parsed.data) !== payload) return null;
   } catch {
     return null;
   }
-  const parsed = HomeQrInviteV2Schema.safeParse(value);
-  if (!parsed.success) return null;
-  // Alternate encodings of a schema-valid invite (different key order,
-  // duplicate keys, whitespace) are not the canonical payload form.
-  if (encodeHomeQrInviteV2Payload(parsed.data) !== payload) return null;
 
   const { nowMs } = options;
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) return null;

@@ -222,7 +222,14 @@ export const ProjectSourcesCreateActionOutputV1Schema = lazyZodSchema(() => z.un
     checkout: z.optional(ProjectSourceCheckoutLinkV1Schema) }),
   ProjectSourcesFailureV1Schema,
 ]));
-export const ProjectSourcesUpdateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
+const ProjectSourceMoveDocumentRecipientsV1Schema = lazyZodSchema(() => z.array(z.strictObject({ accountId: id, displayName: z.nullable(id) })));
+export const ProjectSourceMoveDocumentRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  documentRecipientsAwaitingSignIn: ProjectSourceMoveDocumentRecipientsV1Schema,
+}));
+export const ProjectSourcesUpdateOutputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...ProjectSourcesReadSuccessV1Schema.shape, documentRecipientsAwaitingSignIn: z.optional(ProjectSourceMoveDocumentRecipientsV1Schema) }),
+  z.strictObject({ ...ProjectSourcesFailureV1Schema.shape, details: z.optional(ProjectSourceMoveDocumentRefusalDetailsV1Schema) }),
+]));
 export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), sourceId: id, revision }),
   ProjectSourcesFailureV1Schema,
@@ -249,7 +256,8 @@ export const ProjectSourceMoveResourceEffectsV1Schema = lazyZodSchema(() => z.st
 export type ProjectSourceMoveResourceEffectsV1 = z.infer<typeof ProjectSourceMoveResourceEffectsV1Schema>;
 export const ProjectSourcesMoveToTeamOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('completed'), source: z.extend(ProjectSourceV1Schema, { owner: TeamPrincipalRefV1Schema }),
-    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema) }),
+    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema),
+    documentRecipientsAwaitingSignIn: z.optional(ProjectSourceMoveDocumentRecipientsV1Schema) }),
   z.strictObject({ kind: z.enum(['held', 'partial', 'outcome_unknown']), source: z.optional(ProjectSourceV1Schema),
     childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema),
     failure: z.optional(ActionExecuteFailureSchema) }),

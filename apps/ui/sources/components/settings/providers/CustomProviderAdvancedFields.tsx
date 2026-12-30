@@ -7,7 +7,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { customProviderAdvancedEndpointHasProbe, readCustomProviderDefaultModelsPath, type CustomProviderAdvancedEndpointDraft, type CustomProviderDraft } from '@/providers/authoring/state';
+import { customProviderAdvancedEndpointHasProbe, readCustomProviderPublicHeadersError, readCustomProviderDefaultModelsPath, type CustomProviderAdvancedEndpointDraft, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { t } from '@/text';
 
@@ -33,6 +33,7 @@ const PROBE_PARSER_TITLE_KEYS = {
 export const CustomProviderAdvancedFields = React.memo(function CustomProviderAdvancedFields(props: Readonly<{
     draft: CustomProviderDraft;
     baseUrlFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
+    invalidEndpointProtocols?: ReadonlySet<string>;
     onChange: React.Dispatch<React.SetStateAction<CustomProviderDraft>>;
 }>) {
     const [credentialMenu, setCredentialMenu] = React.useState<string | null>(null);
@@ -87,12 +88,14 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         keyboardType="url"
                         monospace
+                        error={props.invalidEndpointProtocols?.has(endpoint.protocol) ? t('settingsProviders.authoring.baseUrlInvalid') : undefined}
                         onChangeText={(baseUrl) => update(endpoint.protocol, { baseUrl })}
                     />
                     <ProviderFieldRow
                         testID={`settings-provider-authoring-public-headers:${endpoint.protocol}`}
                         title={t('settingsProviders.authoring.publicHeaders')}
                         value={endpoint.publicHeadersText}
+                        error={readCustomProviderPublicHeadersError(endpoint.publicHeadersText)}
                         placeholder={t('settingsProviders.authoring.publicHeadersPlaceholder')}
                         multiline
                         monospace
@@ -128,16 +131,7 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                             }}
                         />
                     ) : null}
-                    <Item
-                        title={t('settingsProviders.authoring.requiresApiKey')}
-                        subtitle={endpoint.requiresApiKey
-                            ? t('settingsProviders.authoring.requiresApiKeyYes')
-                            : t('settingsProviders.authoring.requiresApiKeyNo')}
-                        showChevron={false}
-                        rightElement={<Switch accessibilityLabel={controlLabel(t('settingsProviders.authoring.requiresApiKey'))} value={endpoint.requiresApiKey} onValueChange={(requiresApiKey) => update(endpoint.protocol, { requiresApiKey })} />}
-                        rightElementOutsidePressable
-                    />
-                    {endpoint.requiresApiKey ? (
+                    {props.draft.requiresApiKey ? (
                         <>
                             <DropdownMenu
                                 open={credentialMenu === endpoint.protocol}

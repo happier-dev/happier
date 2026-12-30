@@ -13,7 +13,7 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-artifact-restore-",
             initAuth: false, initEncrypt: true, initFiles: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none", HAPPIER_DB_TX_MAX_RETRIES: "0" } });
     }, 120_000);
     afterEach(() => vi.restoreAllMocks());
     afterAll(async () => await harness.close());
@@ -36,10 +36,26 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
 
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { "x-test-user-id": owner.id };
+            // A selected body stays addressable when a later save moves it into history.
+            const readEdition = (bodyVersion: number) => app.inject({ method: "GET",
+                url: `/v1/artifacts/${id}/revisions/${bodyVersion}`, headers });
+            const readFirst = await readEdition(1);
+            expect(readFirst.statusCode, readFirst.body).toBe(200);
+            expect(readFirst.json()).toMatchObject({ bodyVersion: 1, body: originalBody });
             const updated = await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers,
                 payload: { header, body: currentBody, expectedHeaderVersion: 1, expectedBodyVersion: 1 } });
             expect(updated.statusCode, updated.body).toBe(200);
             expect(updated.json()).toEqual({ success: true, headerVersion: 2, bodyVersion: 2 });
+            const readRetained = await readEdition(1);
+            expect(readRetained.statusCode, readRetained.body).toBe(200);
+            expect(readRetained.json()).toMatchObject({ bodyVersion: 1, body: originalBody });
+            const readCurrent = await readEdition(2);
+            expect(readCurrent.statusCode, readCurrent.body).toBe(200);
+            expect(readCurrent.json()).toMatchObject({ bodyVersion: 2, body: currentBody });
+            expect((await readEdition(3)).statusCode).toBe(404);
+            const history = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers });
+            expect(history.statusCode, history.body).toBe(200);
+            expect(history.json().revisions.map(({ bodyVersion }: { bodyVersion: number }) => bodyVersion)).toEqual([1]);
             const retained = await db.artifactRevision.findUniqueOrThrow({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } });
             expect(Array.from(retained.body)).toEqual(Array.from(Buffer.from(originalBody, "base64")));
             emitUpdate.mockClear();
@@ -65,6 +81,21 @@ describe("Artifact revision restore through HTTP and SQLite", () => {
                 const unchanged = await db.artifact.findUniqueOrThrow({ where: { id } });
                 expect(unchanged).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
                 expect(Array.from(unchanged.body)).toEqual(Array.from(Buffer.from(currentBody, "base64")));
+
+                const stopConflict = observeSqliteRequests({ before: request => {
+                    if (request.model === "Artifact" && request.action === "updateMany") {
+                        throw Object.assign(new Error("Fixture write conflict"), { code: "P2034" });
+                    }
+                } });
+                try {
+                    const conflict = await restore(2);
+                    expect(conflict.statusCode, conflict.body).toBe(503);
+                    expect(conflict.json()).toEqual({ error: "database_transaction_conflict_exhausted", statusCode: 503 });
+                    expect(await db.artifact.findUniqueOrThrow({ where: { id } })).toEqual(unchanged);
+                    expect(cleanupFailed).toBe(false);
+                } finally {
+                    stopConflict();
+                }
 
                 const restored = await restore(2);
                 expect(cleanupFailed).toBe(true);

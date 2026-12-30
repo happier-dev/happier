@@ -80,8 +80,9 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         return await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
     }
 
-    it.each(["available", "stalled_activation", "silent_carrier", "slow_response", "source_refusal", "upstream_unauthorized", "application_exception"] as const)("tests a revision-zero resource through the real broker terminator: %s", async outcome => {
-        const realApplication = outcome === "available" || outcome === "application_exception";
+    it.each(["available", "token_ceiling", "stalled_activation", "silent_carrier", "slow_response", "source_refusal", "upstream_unauthorized", "application_exception"] as const)("tests a revision-zero resource through the real broker terminator: %s", async outcome => {
+        const checksLimits = outcome === "available" || outcome === "token_ceiling";
+        const realApplication = checksLimits || outcome === "application_exception";
         const ordinaryResponse = realApplication || outcome === "available" || outcome === "source_refusal" || outcome === "upstream_unauthorized";
         const custodian = await createAccount();
         const team = await db.team.create({ data: { name: "Initial resource Test" } });
@@ -117,10 +118,34 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         // Keep the database's initial revision, just as the saved-resource route does.
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: custodian.id, displayName: "New source",
-            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            disclosureCeiling: "brokered_only",
+            sessionUsePolicy: checksLimits ? "team_context_required" : "personal_allowed",
+            allMembersDeliveryMode: "brokered",
             sourceBindingJson: JSON.stringify(source), brokerMachineId: broker.id,
         } });
         expect(resource.revision).toBe(0);
+        const limitCreatedAt = new Date();
+        if (checksLimits) {
+            await db.teamCredentialUsageLimit.createMany({ data: [
+                { resourceId: resource.id, subjectKind: "resource", subjectId: "", period: "month",
+                    metric: "total_tokens", maximum: "10", createdAt: limitCreatedAt },
+                { resourceId: resource.id, subjectKind: "resource", subjectId: "", period: "month",
+                    metric: "inference_requests", maximum: "2", createdAt: limitCreatedAt },
+            ] });
+        }
+        if (outcome === "token_ceiling") {
+            await db.usageEvent.create({ data: {
+                accountId: custodian.id,
+                observedAt: new Date(),
+                agentId: "codex",
+                source: "agent",
+                scope: "turn_delta",
+                totalTokens: 10,
+                teamCredentialResourceId: resource.id,
+                teamCredentialActorAccountId: custodian.id,
+                credentialDeliveryMode: "brokered",
+            } });
+        }
         const application = {
             agentTargetKey: "agent:happier.agent.codex/codex",
             implementationIdentity: { pluginId: "happier.provider.openai", localId: "openai" },
@@ -134,9 +159,10 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         }] }) };
         // The remote daemon is a genuine process boundary; all route, placement,
         // actor, binding construction, minting and signature checks stay real.
+        let probeNumber = 0;
         app.forwardRpcForUser = async () => ({ ok: true, result: {
             status: "success", application,
-            request: { v: 1, kind: "resource_test", requestId: "initial-resource-test",
+            request: { v: 1, kind: "resource_test", requestId: `initial-resource-test-${++probeNumber}`,
                 teamId: team.id, resourceId: resource.id, route: "responses",
                 method: "POST", pathAndQuery: "/v1/responses",
                 headers: { "content-type": "application/json" },
@@ -166,10 +192,12 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         // daemon terminator, TCP adapter and first-bytes capability proxy carry
         // the dispatcher's actual bytes into it; no frame codec is imitated.
         let applicationRequest: unknown;
+        let providerRequests = 0;
         const upstream = createServer((request, response) => {
             const chunks: Buffer[] = [];
             request.on("data", chunk => chunks.push(Buffer.from(chunk)));
             request.on("end", () => {
+                providerRequests += 1;
                 applicationRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
                 respond = () => {
                     if (outcome === "application_exception") {
@@ -245,7 +273,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         }) : null;
         const terminator = registerPeerTcpTunnelRelayTerminator({
             accountId: custodian.id, machineId: broker.id, nowMs: Date.now,
-            relayAuthorizationTrustRoots: trustRoots,
+            resolveRelayAuthorizationTrustRoots: () => trustRoots,
             socket: {
                 on(_event, handler) { brokerReceive = handler; },
                 emit(_event, envelope) {
@@ -269,11 +297,11 @@ describe("Resource Test relay composition (SQLite integration)", () => {
                 return await applicationServer.createStreamTarget({ kind: "external", binding, relayAuthorization }, signal);
             },
             observability: { emit(event) {
-                if (outcome === "available" && event.kind === "flow.denied") resolveDenied(String(event.data.reasonCode ?? "unknown"));
+                if (checksLimits && event.kind === "flow.denied") resolveDenied(String(event.data.reasonCode ?? "unknown"));
             } },
         });
         app.forwardTeamCredentialBrokerResourceTest = createTeamCredentialResourceTestBrokerDispatcher({
-            env: signing, enabled: () => true,
+            env: signing,
             createRelayTransport: () => {
                 // Only time is substituted. The deadline is the authorization
                 // actually minted by the production dispatcher, not a test cap.
@@ -294,7 +322,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
                             admissionExpiresAt = verified.payload.exp;
                             expect(PeerTcpTunnelRelayAuthorizationPayloadV2Schema.parse(verified.payload).providerBroker)
                                 .toEqual({ v: 1, kind: "resource_test", teamId: team.id, resourceId: resource.id,
-                                    requestId: "initial-resource-test", actorAccountId: custodian.id,
+                                    requestId: `initial-resource-test-${probeNumber}`, actorAccountId: custodian.id,
                                     expectedResourceRevision: resource.revision, application, source });
                             expect(verifyPeerTcpTunnelRelayAuthorizationV2({ authorization,
                                 nowMs: verified.payload.exp, trustRoots }))
@@ -331,7 +359,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
             expect(tested.statusCode, tested.body).toBe(200);
             const result = TeamCredentialTestActionOutputV1Schema.parse(tested.json());
             expect(result, JSON.stringify(diagnostics.mock.calls))
-                .toMatchObject(outcome === "available" || outcome === "slow_response"
+                .toMatchObject(checksLimits || outcome === "slow_response"
                     ? { result: "available", readiness: { kind: "available" } }
                     : outcome === "source_refusal" || outcome === "upstream_unauthorized"
                         ? { result: "needs_attention", readiness: { kind: "source_unavailable" },
@@ -345,7 +373,28 @@ describe("Resource Test relay composition (SQLite integration)", () => {
             expect(admitted).toBe(true);
             if (realApplication) {
                 expect(applicationRequest).toMatchObject({ model: "gpt-5", input: "Reply with OK." });
-                expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
+                const probeUsage = () => db.usageEvent.findMany({
+                    where: { teamCredentialResourceId: resource.id, source: "team_credential_admission" },
+                    select: { requestCount: true },
+                });
+                expect(await probeUsage()).toEqual([{ requestCount: 1 }]);
+                if (checksLimits) {
+                    const runTest = () => post("/v1/teams/credential-resources/test", custodian.id, {
+                        teamId: team.id, resourceId: resource.id,
+                    });
+                    const atTokenCeiling = await runTest();
+                    expect(atTokenCeiling.statusCode, atTokenCeiling.body).toBe(200);
+                    expect(atTokenCeiling.json()).toMatchObject({ result: "available" });
+                    expect(providerRequests).toBe(2);
+
+                    const atRequestCeiling = await runTest();
+                    expect(atRequestCeiling.statusCode, atRequestCeiling.body).toBe(200);
+                    expect(atRequestCeiling.json()).toMatchObject({
+                        result: "needs_attention", code: "team_credential_usage_limit",
+                    });
+                    expect(providerRequests).toBe(2);
+                    expect(await probeUsage()).toEqual([{ requestCount: 1 }, { requestCount: 1 }]);
+                }
             } else if (ordinaryResponse || outcome === "slow_response") expect(applicationRequest).toMatchObject({ kind: "resource_test", resourceId: resource.id });
             else expect(applicationRequest).toBeUndefined();
         } finally {

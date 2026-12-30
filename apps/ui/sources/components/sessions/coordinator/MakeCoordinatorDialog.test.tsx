@@ -37,6 +37,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 const { MakeCoordinatorDialog } = await import('./MakeCoordinatorDialog');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -50,6 +51,11 @@ beforeEach(async () => {
     // Editing another Session's rule is new Follow work: the Home advertises Following (64fd21f80cd gates follow.set on it).
     serverId = await homes.addHome({ name: 'Coordinator', serverUrl, accountId: 'alice', currentAccount: true, followingEnabled: true });
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { body: { status: 'absent' } });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+    homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+        coordinationCoordinatorSuggestProjectRule: true, coordinationCoordinatorSuggestHomeRule: true,
+    } } } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: true, direct: false, team: false, group: false } });
     homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{
         key: 'role-overrides', revision: 1,
@@ -61,8 +67,7 @@ beforeEach(async () => {
     await sync.awaitBootstrapForegroundAcquisition();
     const session = createSessionFixture({ id: 'coordinator', serverId, projectKey: 'payments',
         metadata: { path: '/work/payments', host: 'test', projectId: 'payments' } });
-    getStorage().setState(state => ({ sessions: { coordinator: session }, settings: { ...state.settings,
-        coordinationCoordinatorSuggestProjectRule: true, coordinationCoordinatorSuggestHomeRule: true } }));
+    getStorage().setState({ sessions: { coordinator: session } });
     homes.answer(serverId, '/v2/sessions/coordinator', { body: createPlainSessionByIdResponseFixture(session) });
     homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({
         sessions: [{ ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) }],
@@ -163,7 +168,7 @@ it('withdraws private Project rules in the role-revocation commit while preservi
     const screen = await renderScreen(<Host />);
     const projectRule = () => screen.findByTestId('make-coordinator-rule-project');
     readProjectRuleCount = () => Number(projectRule() !== null);
-    expect(projectRule()).not.toBeNull();
+    await waitForHomeGovernance(() => expect(projectRule()).not.toBeNull());
     await act(async () => getStorage().setState({ projectAccountRows: { ...rows, status: 'loading', workspaceRefs: [] } }));
     expect(projectRule()).not.toBeNull();
     await act(async () => getStorage().setState({ projectAccountRows: rows }));
@@ -182,13 +187,43 @@ it('withdraws private Project rules in the role-revocation commit while preservi
     expect(projectRule()).not.toBeNull();
 });
 
+it('submits the choices saved in the coordinator Session’s Project', async () => {
+    const scope = getStorage().getState().profileScope;
+    if (!scope) throw new Error('Expected the restored Account scope');
+    const key = { kind: 'project-session-defaults', serverId: scope.serverId, projectKey: 'payments' };
+    const settings = { coordinationCoordinatorRoleId: 'incident-lead', coordinationCoordinatorKeep: 'none',
+        coordinationCoordinatorAnswersWorkerQuestions: false,
+        coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false };
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+        body: { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value: { settings } } } } },
+    });
+    enableAction.mockResolvedValue({ ok: false });
+    const close = vi.fn();
+    function Host() {
+        const [chrome, setChrome] = React.useState<Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]>(null);
+        return <>
+            <MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={close} setChrome={setChrome} />
+            {chrome?.kind === 'card' ? chrome.footer : null}
+        </>;
+    }
+    const screen = await renderScreen(<Host />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('make-coordinator-submit')).toBeTruthy());
+    await act(async () => screen.pressByTestId('make-coordinator-submit'));
+    expect(enableAction.mock.calls[0]?.[1]).toMatchObject({
+        roleId: 'incident-lead', keep: 'none', answersWorkerQuestions: false, ruleSuggestions: [],
+    });
+});
+
 it.each([
     { name: 'a rule is on', suggest: true, message: 'sessionCoordinator.make.done' },
     { name: 'no rule is on', suggest: false, message: 'sessionCoordinator.make.doneNoRule' },
 ])('says what the confirmation changed when $name', async ({ suggest, message }) => {
     // Coordinator is derived from the Follow relation: without a rule, Make coordinator only sets the session up.
-    getStorage().setState(state => ({ settings: { ...state.settings,
-        coordinationCoordinatorSuggestProjectRule: suggest, coordinationCoordinatorSuggestHomeRule: suggest } }));
+    const scope = getStorage().getState().profileScope;
+    if (!scope) throw new Error('Expected the restored Account scope');
+    retainAccountSettingsRawSnapshot(scope, 1, {
+        coordinationCoordinatorSuggestProjectRule: suggest, coordinationCoordinatorSuggestHomeRule: suggest,
+    });
     enableAction.mockResolvedValue({ ok: true, result: { sessionId: 'coordinator', status: 'configured',
         effects: [{ operation: 'role', status: 'accepted' }] } });
     const closed = vi.fn();
@@ -200,6 +235,7 @@ it.each([
         </>;
     }
     const screen = await renderScreen(<Host />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('make-coordinator-submit')).toBeTruthy());
     await act(async () => screen.pressByTestId('make-coordinator-submit'));
     await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
     expect(enableAction).toHaveBeenCalledWith('session.coordinator.enable', expect.objectContaining({ sessionId: 'coordinator',
@@ -207,6 +243,43 @@ it.each([
     expect(readPresentationNotice()?.message).toBe(message);
 });
 
+
+it.each([false, true])('keeps the current manager until explicitly cleared (suggestion: %s)', async (suggestion) => {
+    const currentManagerId = 'current-lead';
+    const coordinator = { ...getStorage().getState().sessions.coordinator!, manager: { sessionId: currentManagerId } };
+    getStorage().setState(state => ({ sessions: { ...state.sessions, coordinator } }));
+    homes.answer(serverId, '/v2/sessions/coordinator', { body: createPlainSessionByIdResponseFixture(coordinator) });
+    const censusPath = '/v2/account/session-follow-rules';
+    homes.answer(serverId, censusPath, { body: { rules: suggestion ? [{
+        ruleId: 'other-lead-rule', version: 1, receiver: { kind: 'session', sessionId: 'other-lead' },
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' },
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId] }) } },
+    }] : [] } });
+    enableAction.mockResolvedValue({ ok: false });
+    const close = vi.fn();
+    function Host() {
+        const [chrome, setChrome] = React.useState<Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]>(null);
+        return <>
+            <MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={close} setChrome={setChrome} />
+            {chrome?.kind === 'card' ? chrome.footer : null}
+        </>;
+    }
+    const screen = await renderScreen(<Host />);
+    const managed = () => screen.findAll(node => node.props.testID === 'make-coordinator-managed-by' && Array.isArray(node.props.items))[0];
+    await waitForHomeGovernance(() => {
+        const home = screen.findAll(node => node.props.testID === 'make-coordinator-rule-home' && node.props.subtitle !== undefined)[0];
+        expect(['sessionCoordinator.make.count', 'sessionCoordinator.make.countAtLeast']).toContain(home?.props.subtitle);
+    });
+    expect(managed()?.props.selectedId).toBe(currentManagerId);
+    await act(async () => screen.pressByTestId('make-coordinator-submit'));
+    expect(enableAction.mock.calls[0]?.[1]).not.toHaveProperty('managedBy');
+
+    await act(async () => managed()?.props.onSelect('__none__'));
+    await act(async () => screen.pressByTestId('make-coordinator-submit'));
+    expect(enableAction.mock.calls[1]?.[1]).toHaveProperty('managedBy', {
+        managerSessionId: null, expectedManagerSessionId: currentManagerId,
+    });
+});
 
 it('withholds private Managed by candidates and masks a retained manager without changing the selection', async () => {
     const receiver = createSessionFixture({ id: 'daily-coordinator', serverId, metadata: { name: 'Private daily coordinator', path: '/daily', host: 'test' } });

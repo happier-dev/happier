@@ -9,10 +9,17 @@ import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/work
 import { buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createCompactSessionListFetchBoundary, createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -21,9 +28,19 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { ModalProvider } from '@/modal/ModalProvider';
+import { resolveKeyboardPlatform } from '@/keyboard/runtime';
+import { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { useWorkBoardSaveState } from './model/useWorkBoards';
+import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from './model/useWorkBoards';
+import { projectBoardMembership } from './model/boardMembership';
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
 import { readFilteredBoardRoute } from './boardsRoutes';
 
@@ -33,13 +50,19 @@ vi.mock('react-native', async () => ({
     useWindowDimensions: () => viewport,
     Dimensions: { get: () => viewport, addEventListener: () => ({ remove() {} }) },
 }));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
+
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+// jsdom cannot measure the native recycler. Render its rows through the real palette.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 
 // Saving a file is the platform's own effect.
 vi.mock('@/sync/runtime/files/saveFileBytes', () => ({ saveFileBytes: vi.fn(async () => 'saved') }));
 
 // The Account fixture's real readiness graph belongs to collection, not a UI interaction deadline.
 await import('@/sync/syncEngine');
+await import('@/components/appShell/search/UniversalSearchModal');
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
@@ -55,13 +78,23 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false,
+    commandContext?: Readonly<{ sideChat: React.ContextType<typeof SideChatContext>; palette?: true }>) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
-    home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: sharedWidget ? 'viewer' : 'owner', ...(handleRequest ? { handleRequest } : {}) });
+    home = await createPlainArtifactHomeFixture('https://board-phone.test', {
+        accountId: sharedWidget ? 'viewer' : 'owner',
+        ...(handleRequest ? { handleRequest } : {}),
+        ...(alongsideFiltered ? { serverFeatures: createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+        }) } : {}),
+    });
     const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
     if (!credentials) throw new Error('Expected the Board Home credential');
+    // A filtered Board reads its Sessions only while the Home is connected, so this Home answers the socket too.
+    const socket = alongsideFiltered ? installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary,
+        { serverUrl: home.home.serverUrl, token: credentials.token }) : null;
     // Boards read only for a sign-in the connection has admitted.
     await restoreConnectionToActiveServer(credentials);
     prepare?.(home.home.id);
@@ -88,26 +121,73 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     });
     const press = async (testID: string) => { await act(async () => { find(testID)!.click(); }); };
     const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
-    await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
-        <AppPaneProvider><DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
-            pathname={`/boards/${board.id}`} focused visible phone={!desktop}
-            navigation={navigation}>
-            <BoardScreen boardId={board.id} />
-            {observer}
-        </DestinationInstanceHost></AppPaneProvider>
-    </InjectedAuthProvider>));
+    const filter = typeof alongsideFiltered === 'function'
+        ? alongsideFiltered(home.home.id)
+        : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
+    const authority = commandContext && captureActiveServerAccountScopeLifetime();
+    const setFocus = (target: 'saved' | 'filtered', filteredVisible = true) => act(async () => {
+        const boardPanes = (
+            <AppPaneProvider>
+                <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
+                    pathname={`/boards/${board.id}`} focused={target === 'saved'} visible phone={!desktop}
+                    navigation={navigation}>
+                    <BoardScreen boardId={board.id} />
+                    {observer}
+                </DestinationInstanceHost>
+                {alongsideFiltered ? <DestinationInstanceHost tabId="board-filtered" ref={{ kind: 'boards', params: {} }}
+                    pathname="/boards" focused={target === 'filtered'} visible={filteredVisible} phone={!desktop} navigation={navigation}>
+                    <FilteredBoardScreen filter={filter} />
+                </DestinationInstanceHost> : null}
+            </AppPaneProvider>
+        );
+        root.render(<InjectedAuthProvider credentials={credentials}>
+            {commandContext?.palette ? <ModalProvider><MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost />
+                <CommandPaletteProvider><SideChatContext.Provider value={commandContext.sideChat}>
+                    {boardPanes}
+                </SideChatContext.Provider></CommandPaletteProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider></ModalProvider>
+            : commandContext ? <CurrentUiContextCommandsProvider authority={authority ?? null}>
+                <SideChatContext.Provider value={commandContext.sideChat}>{boardPanes}</SideChatContext.Provider>
+            </CurrentUiContextCommandsProvider> : boardPanes}
+        </InjectedAuthProvider>);
+    });
+    await setFocus('saved', false);
     // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
     const measure = async () => { for (const node of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
         const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
         if (handler) await act(async () => handler({ nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } }));
     } };
-    return { serverId: home.home.id, find, expectReady, press, measure, navigation, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
+    return { serverId: home.home.id, find, expectReady, press, measure, navigation, setFocus, dispose: async () => { await act(async () => root.unmount()); container.remove(); socket?.dispose(); } };
 }
 
 const sharedTextWidget = () => WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
     sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
     inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
     body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'The shared body rendered' } } },
+});
+
+it('says a removed Board card is gone and offers no Retry', async () => {
+    const board = createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' });
+    const isHomeMounted = () => true;
+    const membership = projectBoardMembership(board, { isHomeMounted, sections: {}, filtered: null });
+    let move: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
+    function MoveObserver() {
+        move = useDispatchWorkBoardIntent({ board, membership, isHomeMounted });
+        return null;
+    }
+    const screen = await mountBoard(undefined, undefined, undefined, true, undefined, 'edit', value => value, <MoveObserver />);
+    try {
+        await screen.expectReady('board-header');
+        const key = buildWorkBoardItemKeyV1({ kind: 'session', qualifiedId: { serverId: screen.serverId, id: 'removed-session' } });
+        let result;
+        await act(async () => { result = await move!({ kind: 'set_positions', boardId: board.id, positionsByItemRef: { [key]: { x: 48, y: 24 } } }); });
+        expect(result).toMatchObject({ status: 'refused', code: 'board-item-gone' });
+        await screen.expectReady('board-save-failed');
+        const failure = screen.find('board-save-failed')!;
+        expect(failure.textContent).toContain(t('entityDragDrop.reasons.gone'));
+        expect(failure.textContent).not.toContain(t('boards.saveFailed.retry'));
+    } finally { await screen.dispose(); }
 });
 
 it('renders the shared inline widget inside a Work Board opened by another Account', async () => {
@@ -156,6 +236,97 @@ it('downloads a Board as a PDF with the widget nobody scrolled to', async () => 
     } finally { await screen.dispose(); }
 });
 
+it.each(['edit', 'view'] as const)('uses the owner widget key when a person with %s access moves it by keyboard', async access => {
+    const widget = sharedTextWidget();
+    let key = '';
+    const screen = await mountBoard(undefined, undefined, undefined, true, widget, access, board => {
+        key = buildWorkBoardWidgetKeyV1(board.widgets![0]!.ref);
+        return { ...board, mode: 'canvas', positionsByItemRef: { [key]: { x: 48, y: 24 } } };
+    });
+    try {
+        await screen.expectReady(`board-canvas-widget:${key}`);
+        await screen.measure();
+        const gripId = `board-canvas-organize:${key}`;
+        await screen.expectReady(gripId, access === 'edit');
+        const grip = screen.find(gripId);
+        if (grip) {
+            grip.focus();
+            for (const movementKey of [' ', 'ArrowRight', 'Enter']) {
+                await act(async () => { grip.dispatchEvent(new KeyboardEvent('keydown', { key: movementKey, bubbles: true, cancelable: true })); });
+            }
+        }
+        await waitForHomeGovernance(() => {
+            const row = home!.boundary.read('qa43-board')!;
+            if (row.body === undefined) throw new Error('Expected the stored Board body');
+            const body = decodePlainArtifactStoredContent(row.body) as { body: string };
+            const board = JSON.parse(body.body) as WorkBoardV1;
+            expect(Object.keys(board.positionsByItemRef)).toEqual([key]);
+            expect(board.positionsByItemRef[key]).toEqual(access === 'edit' ? { x: 72, y: 24 } : { x: 48, y: 24 });
+        });
+    } finally { await screen.dispose(); }
+});
+
+it('reads a shown Board before focus while drag and card focus follow the active pane', async () => {
+    const session = createSessionFixture({ id: 'filtered-card', active: true, activeAt: Date.now() });
+    let requests = 0;
+    let key = '';
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path.split('?')[0] !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(path, init);
+        requests += 1;
+        return Response.json(createSessionListSourceFixture({ sessions: [{
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, activeAt: session.activeAt }),
+            viewer: createSessionOwnerViewerFixture(session),
+        }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+    });
+    const screen = await mountBoard(undefined, undefined, request, true, sharedTextWidget(), 'edit', board => {
+        key = buildWorkBoardWidgetKeyV1(board.widgets![0]!.ref);
+        return { ...board, mode: 'canvas', positionsByItemRef: { [key]: { x: 48, y: 24 } } };
+    }, undefined, true);
+    try {
+        const gripId = `board-canvas-organize:${key}`;
+        await screen.expectReady(gripId);
+        await screen.measure();
+        const grip = screen.find(gripId)!;
+        const filtered = screen.find('board-filter-view')!;
+        expect(filtered).toBeTruthy();
+        expect(requests).toBe(0);
+        await screen.setFocus('saved');
+        await waitForHomeGovernance(() => expect(requests).toBeGreaterThan(0));
+        const findCard = () => filtered.querySelector<HTMLElement>('[data-testid^="board-status-card:"]');
+        await waitForHomeGovernance(async () => { await act(async () => {}); expect(findCard()).not.toBeNull(); });
+        const moveGrip = async () => {
+            await act(async () => { grip.focus(); });
+            for (const movementKey of [' ', 'ArrowRight', 'Enter']) {
+                await act(async () => { grip.dispatchEvent(new KeyboardEvent('keydown', { key: movementKey, bubbles: true, cancelable: true })); });
+            }
+        };
+        const position = () => {
+            const storedBody = home!.boundary.read('qa43-board')?.body;
+            if (storedBody === undefined) throw new Error('Expected the stored Board body');
+            const body = decodePlainArtifactStoredContent(storedBody) as { body: string };
+            return (JSON.parse(body.body) as WorkBoardV1).positionsByItemRef[key];
+        };
+        await screen.setFocus('filtered');
+        await moveGrip();
+        expect(position()).toEqual({ x: 48, y: 24 });
+        const card = findCard()!;
+        await act(async () => { card.click(); });
+        await screen.setFocus('saved');
+        await moveGrip();
+        await waitForHomeGovernance(() => expect(position()).toEqual({ x: 72, y: 24 }));
+        expect(document.activeElement).toBe(grip);
+        await screen.setFocus('filtered');
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(screen.find('board-filter-view')).toBe(filtered);
+            expect(document.activeElement).toBe(findCard());
+        });
+    } finally { await screen.dispose(); }
+});
+
 describe('What a person may do on a Board somebody shared with them', () => {
     const openMenu = async (screen: Awaited<ReturnType<typeof mountBoard>>, widget: WidgetDefinitionV1) => {
         await screen.expectReady(`board-widget:${widget.id}`);
@@ -179,6 +350,121 @@ describe('What a person may do on a Board somebody shared with them', () => {
         } finally { await screen.dispose(); }
     });
 
+    it('publishes the commands for the available Board controls and withdraws them when those controls go away', async () => {
+        let inventory: ReturnType<typeof useCurrentUiContextCommandInventory> | undefined;
+        function ObserveCommands() {
+            inventory = useCurrentUiContextCommandInventory();
+            return null;
+        }
+        const sideChat = { openDraft: vi.fn() } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, undefined, undefined, true, sharedTextWidget(), 'view',
+            board => board, <ObserveCommands />, false, { sideChat });
+        const commandKeys = () => inventory?.read().map(command => 'key' in command ? command.key : undefined) ?? [];
+        try {
+            await screen.expectReady('board-header.view-only');
+            await screen.expectReady('board-header.ask-agent');
+            expect(screen.find('board-header.settings')).toBeNull();
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
+
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', 'edit');
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            expect(inventory?.read()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'board.askAgent', title: t('sideChat.new') }),
+                expect.objectContaining({ key: 'board.scheduleDigest', title: t('boards.digest.menu') }),
+            ]));
+
+            await screen.setFocus('filtered');
+            await screen.expectReady('board-header.ask-agent', false);
+            await screen.expectReady('board-settings.schedule-digest', false);
+            expect(commandKeys()).not.toContain('board.askAgent');
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
+        } finally { await screen.dispose(); }
+    });
+
+    it.each(['en', 'de'] as const)('opens the current Board commands from Ctrl+K in %s', async language => {
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations(language);
+        const openDraft = vi.fn();
+        const sideChat = { openDraft } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, () => storage.getState().applySettingsLocal({ preferredLanguage: language }),
+            undefined, true, sharedTextWidget(), 'view', board => board, undefined, false, { sideChat, palette: true });
+        const host = () => screen.find('universal-search-host');
+        const row = (key: string) => host()?.querySelector<HTMLElement>(`[data-testid="command-palette:option:${key}"]`) ?? null;
+        const keyDown = async (target: EventTarget, key: string, shortcut = false) => {
+            const meta = ['macos', 'ios'].includes(resolveKeyboardPlatform());
+            await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', {
+                key, code: shortcut ? 'KeyK' : key, bubbles: true, cancelable: true,
+                metaKey: shortcut && meta, ctrlKey: shortcut && !meta,
+            })));
+        };
+        const search = async (title: string) => {
+            if (!host()) await keyDown(document, 'k', true);
+            await screen.expectReady('universal-search-host');
+            await waitForHomeGovernance(() => expect(host()?.querySelector('input')).toBeTruthy());
+            const input = host()!.querySelector('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, title);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        const changeAccess = async (access: 'view' | 'edit') => {
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', access);
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+        };
+        try {
+            await screen.expectReady('board-header.view-only');
+            expect(getPreferredLanguage()).toBe(language);
+            await screen.press('board-header.ask-agent');
+            const headerCall = openDraft.mock.calls[0];
+            expect(headerCall).toBeDefined();
+            openDraft.mockClear();
+
+            await search(t('sideChat.new'));
+            await waitForHomeGovernance(() => expect(row('board.askAgent')?.textContent ?? '').toContain(t('sideChat.new')));
+            await act(async () => { row('board.askAgent')!.click(); });
+            await screen.expectReady('universal-search-host', false);
+            await waitForHomeGovernance(() => expect(openDraft).toHaveBeenCalledExactlyOnceWith(...headerCall!));
+
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+            await keyDown(host()!.querySelector('input')!, 'Escape');
+            await screen.expectReady('universal-search-host', false);
+
+            await changeAccess('edit');
+            await screen.expectReady('board-header.settings');
+            await search(t('boards.digest.menu'));
+            await waitForHomeGovernance(() => expect(row('board.scheduleDigest')?.textContent ?? '').toContain(t('boards.digest.menu')));
+            await act(async () => { row('board.scheduleDigest')!.click(); });
+            await screen.expectReady('board-digest-sheet');
+            expect(screen.find('board-digest-sheet')?.textContent).toContain(t('boards.digest.title', { board: 'QA43 Board' }));
+            await keyDown(document.activeElement ?? document, 'Escape');
+            await screen.expectReady('board-digest-sheet', false);
+
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            await changeAccess('view');
+            await screen.expectReady('board-header.view-only');
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+
+            await screen.setFocus('filtered');
+            await search(t('sideChat.new'));
+            expect(row('board.askAgent')).toBeNull();
+        } finally {
+            await screen.dispose();
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
+    });
+
     it('lets an editor change it, without the Share and Delete only its owner has', async () => {
         const widget = sharedTextWidget();
         const screen = await mountBoard(undefined, undefined, undefined, true, widget, 'edit');
@@ -190,6 +476,68 @@ describe('What a person may do on a Board somebody shared with them', () => {
             await screen.expectReady('board-settings.name');
             expect(screen.find('board-settings.share')).toBeNull();
             expect(screen.find('board-settings.delete')).toBeNull();
+        } finally { await screen.dispose(); }
+    });
+
+    it('shows a withdrawn Board is gone after a failed rename and offers no resend', async () => {
+        const id = 'qa43-board';
+        const edited = 'Private unsaved Board name';
+        const sentDraftTo: string[] = [];
+        let withdrawn = false;
+        const screen = await mountBoard(undefined, undefined, async (path, init) => {
+            const body = String(init?.body ?? '');
+            const url = new URL(path, 'https://board-phone.test');
+            const payload = body ? JSON.parse(body) : {};
+            const stored = [payload.header, payload.body].map(value =>
+                typeof value === 'string' ? decodePlainArtifactStoredContent(value) : null,
+            );
+            if (body.includes(edited) || JSON.stringify(stored).includes(edited)) sentDraftTo.push(url.pathname);
+            if (url.pathname === `/v1/artifacts/${id}` && init?.method === 'POST') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            if (!withdrawn) return null;
+            if (url.pathname === `/v1/artifacts/${id}` && (init?.method ?? 'GET') === 'GET') {
+                return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            }
+            if (url.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                return createArtifactReadBatchHttpResponse(JSON.parse(body), artifactId => ({
+                    artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+                }));
+            }
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                return createArtifactListHttpResponse(url, []);
+            }
+            return null;
+        }, true, sharedTextWidget());
+        try {
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.name');
+            const input = screen.find('board-settings.name') as HTMLInputElement;
+            await act(async () => {
+                input.focus();
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, edited);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(input.value).toBe(edited);
+            await act(async () => { input.blur(); });
+            await screen.expectReady('board-save-failed');
+            const initialSends = sentDraftTo.slice();
+            expect(new Set(initialSends)).toEqual(new Set([`/v1/artifacts/${id}`]));
+
+            withdrawn = true;
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { expect(await account.workflowArtifacts.read(id, { fresh: true })).toBeNull(); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-not-found');
+            expect(screen.find('board-not-found')?.textContent).toContain(t('boards.notFound.title'));
+            expect(screen.find('board-create-failed')).toBeNull();
+            expect(screen.find('board-save-failed')).toBeNull();
+            expect(screen.find('board-settings.name')).toBeNull();
+            expect(document.body.textContent).not.toContain(edited);
+            expect(sentDraftTo).toEqual(initialSends);
+            expect(home!.boundary.readPlainBody(id)).toContain('QA43 Board');
         } finally { await screen.dispose(); }
     });
 
@@ -273,14 +621,14 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 expect(field()?.value).toBe(edited);
                 if (phase === 'refused write') {
                     await screen.expectReady('board-save-failed');
-                    expect(saveState?.failure).not.toBeNull();
+                    expect(saveState?.failures.at(-1)).not.toBeUndefined();
                     const dismiss = [...screen.find('board-save-failed')!.querySelectorAll<HTMLElement>('[role="button"],button')]
                         .find(button => button.textContent?.includes(t('boards.saveFailed.dismiss')));
                     expect(dismiss).toBeDefined();
                     await act(async () => { dismiss!.click(); });
                 }
                 await screen.expectReady('board-save-failed', false);
-                expect(saveState?.failure).toBeNull();
+                expect(saveState?.failures.at(-1)).toBeUndefined();
 
                 await changeAccess('edit');
                 await screen.expectReady('board-header.settings');
@@ -290,7 +638,7 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 expect(field()!.value).toBe(edited);
                 expect(field()?.readOnly).toBe(false);
                 expectTitle(savedName);
-                expect(saveState).toEqual({ pending: [], failure: null });
+                expect(saveState).toEqual({ pending: [], failures: [] });
                 expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);
             } finally {
                 await act(async () => { releaseWrite.resolve(); });
@@ -500,6 +848,117 @@ describe('Board phone Add entry points', () => {
             await dispose();
         }
     });
+});
+
+it('keeps the filtered Board Session visible while the Run read fails and retries', async () => {
+    const coordinator = 'coordinator';
+    const session = createSessionFixture({ id: 'matching-session', active: true, activeAt: Date.now() });
+    const first = createDeferred<void>();
+    const recover = createDeferred<void>();
+    let runReads = 0;
+    let runReadsFail = true;
+    let sessionReads = 0;
+    const runPage = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+            const input = JSON.parse(String(init.body));
+            if (input.operation === 'list' && input.request?.underSessionId === coordinator) {
+                runReads += 1;
+                if (runReadsFail) {
+                    await first.promise;
+                    return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+                }
+                await recover.promise;
+                return Response.json(runPage);
+            }
+            return Response.json(runPage);
+        }
+        if (path.split('?')[0] !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(path, init);
+        if (JSON.parse(String(init.body)).underSessionId !== coordinator) return Response.json(createSessionListSourceFixture({
+            sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        }));
+        sessionReads += 1;
+        return Response.json(createSessionListSourceFixture({ sessions: [{
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, activeAt: session.activeAt }),
+            viewer: createSessionOwnerViewerFixture(session),
+        }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+    });
+    const screen = await mountBoard(undefined, undefined, request, true, undefined, 'edit', undefined, undefined,
+        serverId => readFilteredBoardRoute(JSON.stringify({
+            show: ['sessions', 'runs'], startedBy: ['you'], scope: 'all_accessible', attention: 'any',
+            underSessionId: coordinator, homeServerIds: [serverId], audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] }, source: 'all',
+        }))!);
+    const cardId = `board-status-card:${buildWorkBoardItemKeyV1({ kind: 'session', qualifiedId: { serverId: screen.serverId, id: session.id } })}`;
+    const line = 'board-undetermined';
+    const retry = `${line}-run-action`;
+    try {
+        await screen.setFocus('filtered');
+        await screen.measure();
+        await waitForHomeGovernance(() => expect(sessionReads).toBeGreaterThan(0));
+        await screen.expectReady(cardId);
+        await waitForHomeGovernance(() => expect(runReads).toBe(1));
+        expect(screen.find(line)).not.toBeNull();
+        expect(screen.find(retry)).toBeNull();
+
+        await act(async () => first.resolve());
+        await waitForHomeGovernance(() => {
+            expect(screen.find(retry), `After ${runReads} Run reads: ${screen.find(line)?.textContent}`).not.toBeNull();
+        });
+        expect(screen.find(cardId)).not.toBeNull();
+        const failedReads = runReads;
+        runReadsFail = false;
+        await screen.press(retry);
+        await waitForHomeGovernance(() => expect(runReads).toBeGreaterThan(failedReads));
+        expect(screen.find(line)).not.toBeNull();
+        expect(screen.find(cardId)).not.toBeNull();
+
+        await act(async () => recover.resolve());
+        await screen.expectReady(line, false);
+        expect(screen.find(cardId)).not.toBeNull();
+    } finally {
+        first.resolve();
+        recover.resolve();
+        await screen.dispose();
+    }
+});
+
+it.each(['needs_you', 'running'] as const)('says a saved Board could not read its Runs (%s), not that nothing is here, until a Retry succeeds', async section => {
+    let failing = true;
+    let runReads = 0;
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+            runReads += 1;
+            return failing ? Response.json({ error: 'storage_unavailable' }, { status: 503 })
+                : Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+        }
+        if (path.split('?')[0] === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
+            sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        }));
+        return createEmptyAccountBootstrapHttpResponse(path, init);
+    });
+    const screen = await mountBoard({ picked: [], sections: [section] }, undefined, request, true, undefined, 'edit', undefined, undefined, true);
+    const retry = 'board-undetermined-run-action';
+    try {
+        await screen.measure();
+        await waitForHomeGovernance(() => expect(runReads).toBeGreaterThan(0));
+        await screen.expectReady(retry);
+        // The read has ended: the error line with its Retry stands alone, nothing is still being checked.
+        await screen.expectReady('board-pending', false);
+        expect(document.body.textContent).not.toContain(t('boards.empty.sourcedTitle'));
+
+        failing = false;
+        await screen.press(retry);
+        await screen.expectReady('board-undetermined', false);
+        await screen.expectReady('board-empty');
+        expect(document.body.textContent).toContain(t('boards.empty.sourcedTitle'));
+    } finally { await screen.dispose(); }
 });
 
 it('names a Board of everything under a coordinator after that coordinator', async () => {

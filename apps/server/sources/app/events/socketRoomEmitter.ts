@@ -1,5 +1,7 @@
 export type SocketRoomEventName = "update" | "ephemeral" | "session";
 
+export const HOME_PUBLIC_ADDRESS_CHANGED_EVENT = "happier:home-public-address-changed:v1";
+
 export const CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT =
     "happier:credential-qualified-session-delivery:v1";
 
@@ -185,10 +187,8 @@ export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRow
         fromCursor: record.fromCursor,
         toCursor: record.toCursor,
         ...(rows ? { rows } : {}),
-        // Each socket's page is projected by the receiving node, never carried on the payload.
-        payload: { id: update.id, seq: update.seq, createdAt: update.createdAt,
-            ...(update.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false } : {}),
-            body: sanitizedBody },
+        // Preserve the wake's routing hints. The receiving node projects each socket's rows.
+        payload: { ...update, id: update.id, seq: update.seq, createdAt: update.createdAt, body: sanitizedBody },
         recipientFilter: filter as AccountChangeRowsDeliveryV1["recipientFilter"],
     };
 }

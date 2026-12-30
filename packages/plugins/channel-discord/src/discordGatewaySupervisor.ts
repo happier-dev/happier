@@ -908,9 +908,15 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           if (invalidated()) continue;
           const nowMs = clock.now();
           const deadlines: number[] = [];
-          for (const record of blockedUntilByFingerprint.values()) {
-            if (record.until > nowMs) deadlines.push(record.until);
+          for (const [fingerprint, record] of blockedUntilByFingerprint) {
+            if (record.until > nowMs) {
+              deadlines.push(record.until);
+            } else {
+              blockedUntilByFingerprint.delete(fingerprint);
+              changedConnections.add(record.connectionId);
+            }
           }
+          if (invalidated()) continue;
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
           const waitController = new AbortController();

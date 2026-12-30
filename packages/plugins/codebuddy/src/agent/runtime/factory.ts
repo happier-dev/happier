@@ -1,10 +1,10 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentExecutionRunConversationRuntimeV1, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
 import { canonicalizePathSync, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { CODEBUDDY_NATIVE_HOME, prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
-import { CODEBUDDY_TERMINAL_SURFACE } from '../terminal/contribution.js';
 import { prepareCodeBuddyConnectedAccount } from './connectedAccounts.js';
 import { codeBuddyLaunchSettings, readCodeBuddyOverruledRules, readCodeBuddySavedEnvironment } from './launchSettings.js';
 import { createCodeBuddyPromptUsage } from './usage.js';
@@ -62,6 +62,8 @@ async function prepare(request: AgentSessionOpenRequest | AgentExecutionRunOpenR
         },
       } } : {}),
       sessionUpdates: { project: () => null,
+        isInternalAssistantUpdate: (update) => isRecord(update) && isRecord(update._meta)
+          && update._meta['codebuddy.ai/isCompactInternal'] === true,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },
       ...(account ? { models: account.models } : {}) } };
   // The rules of a running process stay as it was started, so a permission that needs others takes a new process.
@@ -80,6 +82,5 @@ async function prepare(request: AgentSessionOpenRequest | AgentExecutionRunOpenR
 }
 
 export const createCodeBuddyAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
-  surfaces: { terminal: CODEBUDDY_TERMINAL_SURFACE },
   sessions: { open: createAcpConversationOpener(prepare) },
 })) satisfies AgentRuntimeFactory;

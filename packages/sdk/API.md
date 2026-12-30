@@ -29,15 +29,11 @@ Declaration: `dist/index.d.ts`
 - type `HappierEmbedCredential` from `dist/index.d.ts`
 - type `HappierEmbedListSessionsInput` from `dist/index.d.ts`
 - type `HappierEmbedOptions` from `dist/index.d.ts`
-- type `HappierExecutionRunStream` from `dist/index.d.ts`
-- type `HappierExecutionRunStreamEvent` from `dist/index.d.ts`
-- type `HappierExecutionRuns` from `dist/index.d.ts`
 - type `HappierMachine` from `dist/index.d.ts`
 - type `HappierMachineActionExecute` from `dist/index.d.ts`
 - type `HappierMachineActionExecutionOptions` from `dist/index.d.ts`
 - type `HappierMachineActions` from `dist/index.d.ts`
 - type `HappierMachineClient` from `dist/index.d.ts`
-- type `HappierMachineExecutionRuns` from `dist/index.d.ts`
 - type `HappierMachineSessions` from `dist/index.d.ts`
 - type `HappierSession` from `dist/index.d.ts`
 - type `HappierSessionController` from `dist/index.d.ts`
@@ -48,6 +44,7 @@ Declaration: `dist/index.d.ts`
 - type `HappierSessionExecutionRuns` from `dist/index.d.ts`
 - value `HappierSessionInitialInputError` from `dist/index.d.ts`
 - type `HappierSessionListInput` from `dist/index.d.ts`
+- type `HappierSessionListResult` from `dist/index.d.ts`
 - type `HappierSessionLiveOptions` from `dist/index.d.ts`
 - type `HappierSessionSendAndWaitInput` from `dist/index.d.ts`
 - type `HappierSessionSnapshot` from `dist/index.d.ts`

@@ -1,6 +1,7 @@
 import {
     getMachineContributionRegistryProjectionAuthorityRevision,
     getMachineContributionRegistryProjectionRevision,
+    publishMachineContributionRegistryProjectionInvalidation,
     machineContributionRegistryProjectionDescribe,
     type MachineContributionRegistryProjectionFailureReason,
     type DeferredDaemonProjection,
@@ -11,6 +12,7 @@ import {
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeMachineRequestRecovery } from '@/sync/domains/machines/reachability/machineReachability';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
@@ -564,9 +566,13 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 && inputs === previousInputs && sameScopeAndLocale && sameAuthority
                 && current.questionKey === published.questionKey && current.projectionDigest === published.projectionDigest
                 && current.deferredHydrationRejection === published.deferredHydrationRejection && sameCoverage;
-            // Freshness and held bytes renew above; unchanged published facts
-            // do not wake every passive reader of this Machine.
-            if (!sameReadyFacts) notifyDaemonMergedProjectionPublication(cacheKey);
+            if (!sameReadyFacts) {
+                notifyDaemonMergedProjectionPublication(cacheKey);
+            } else if (current.projectionRevision !== published.projectionRevision
+                && published.projectionRevision === getMachineContributionRegistryProjectionRevision(projectionScope)) {
+                // An unchanged answer can make this Machine's stale readers current again.
+                PROJECTION_SUMMARY_SUBSCRIPTIONS.get(cacheKey)?.notify();
+            }
         }
         return published;
     };
@@ -644,6 +650,14 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         };
         try {
         if (requestAbort.signal.aborted || (routedAccount && !routedAccount.currentness.isCurrent())) return null;
+        // A reconnect can overtake a pending projection reply. Advance the shared
+        // revision while that answer is in flight so mounted demand sees the wake.
+        const stopRecovery = full && routedAccount ? subscribeMachineRequestRecovery((scope, machineId) => {
+            if (machineId === projectionScope.machineId && areServerAccountScopesEqual(scope, routedAccount.scope)
+                && !requestAbort.signal.aborted && getMachineContributionRegistryProjectionRevision(projectionScope) === requestRevision) {
+                publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'refresh');
+            }
+        }) : undefined;
         let res = await machineContributionRegistryProjectionDescribe(params.machineId, {
             ...(selected ? { selection: 'mountedActions' as const, ...selected } : { selection: params.selection }),
             locale,
@@ -660,7 +674,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                     && !daemonProjectionHasSections(held, sections) } : {}),
             ...(sectionCache && routedAccount ? { sectionCache,
                 sectionStore: openDaemonProjectionSectionStore(routedAccount.scope, pluginUiProjectionAdmissionTargetKey(projectionScope)) } : {}),
-        });
+        }).finally(stopRecovery);
         if (requestAbort.signal.aborted) return null;
         if (routedAccount ? !routedAccount.currentness.isCurrent() : issuedDepartures !== readHomeAccountDepartures(params.serverId)) return null;
         if (res.supported !== true) {

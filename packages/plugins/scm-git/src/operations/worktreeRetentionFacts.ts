@@ -3,16 +3,19 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { basename, dirname, join } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
+import type { BackendRuntimeWorktreesEnrichmentResponse } from '@happier-dev/plugin-sdk/scm/backend';
 import { inspectGitCheckoutIdentity, resolveGitAdminPath, type GitCheckoutIdentity } from '../checkoutIdentity.js';
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
+import { GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { parseGitStatusPorcelainV2Z } from '../statusParser.js';
-import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from '../worktreeListParser.js';
 import { readGitWorktreeDefaultRefResolver } from '../worktreeDefaultRef.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
 
-type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>;
+type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>
+    & Pick<BackendRuntimeWorktreesEnrichmentResponse, 'gitMissingWorktreePaths'>;
 
 /** Storage discovery uses the same orphan proof as retirement, without repairing registration. */
 export async function resolveGitRetainedWorktreeRepository(path: string): Promise<string | null> {
@@ -156,7 +159,8 @@ export async function readGitRetentionFacts(
     if (!identity || !canonicalAbsolutePathsEqual(identity.gitDirPath, identity.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.commonDirPath, repository.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.worktreePath, path)) return undefined;
-    const command = (cwd: string, args: string[]) => runScmCommand({ bin: 'git', cwd, args, env: buildScmNonInteractiveEnv() });
+    const command = (cwd: string, args: string[], stdin?: string) =>
+        runScmCommand({ bin: 'git', cwd, args, stdin, env: buildScmNonInteractiveEnv() });
     const [branches, refs, stashes, listed] = await Promise.all([
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)', 'refs/heads']),
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref:short)']),
@@ -254,7 +258,18 @@ export async function readGitRetentionFacts(
         losses.stashes.push({ name, oid });
     }
     const files = readRepositoryFileSystem();
-    const worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null });
+    const worktrees = [...parseGitWorktreeListRecords(listed.stdout)]
+        .sort((left, right) => left.path.localeCompare(right.path));
+    const detachedHeads = new Set(worktrees.flatMap(({ bare, branch, headRevision }) =>
+        !bare && branch === null && headRevision !== null && !remoteOids.has(headRevision) ? [headRevision] : []));
+    if (detachedHeads.size > 0) {
+        // Count the union so detached checkouts that share commits produce a single loss count.
+        const detached = await command(path, ['rev-list', '--count', '--stdin', '--not', '--branches', '--remotes'],
+            [...detachedHeads].join('\n') + '\n');
+        const count = detached.stdout.trim();
+        if (!detached.success || !/^\d+$/u.test(count)) return undefined;
+        if (count !== '0') losses.unpushedBranches.push({ name: 'HEAD', ahead: Number(count) });
+    }
     for (const worktree of worktrees) {
         if (!canonicalAbsolutePathsEqual(worktree.path, path)) losses.dependentWorktrees.push(worktree.path);
     }
@@ -267,16 +282,20 @@ export async function readGitRetentionFacts(
         }
         const known = preResolved?.completeStatuses?.get(worktree.path);
         if (known !== undefined) return { kind: 'ready' as const, stdout: known };
-        const status = await command(worktree.path, [...GIT_WORKTREE_CHANGES_STATUS_ARGS]);
+        const status = await command(worktree.path, [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, ...GIT_WORKTREE_CHANGES_STATUS_ARGS]);
         if (!status.success) return { kind: 'failed' as const };
         return { kind: 'ready' as const, stdout: status.stdout };
     });
     const statuses: string[] = [];
+    const gitMissingWorktreePaths: string[] = [];
     for (let index = 0; index < worktrees.length; index += 1) {
         const check = worktreeChecks[index]!;
         if (check.kind === 'failed') return undefined;
-        if (check.kind === 'missing') continue;
         const worktree = worktrees[index]!;
+        if (check.kind === 'missing') {
+            gitMissingWorktreePaths.push(worktree.path);
+            continue;
+        }
         statuses.push(worktree.path, check.stdout);
         const changes = parseGitStatusPorcelainV2Z(check.stdout);
         for (const { path: changed } of changes.files) losses.changes.push({ path: changed, untracked: false, worktreePath: worktree.path });
@@ -284,5 +303,6 @@ export async function readGitRetentionFacts(
     }
     losses.dependentWorktrees.sort();
     return { kind: 'main', commonDirPath: identity.commonDirPath, losses,
+        ...(gitMissingWorktreePaths.length > 0 ? { gitMissingWorktreePaths } : {}),
         fingerprint: `sha256:${createHash('sha256').update(JSON.stringify([refs.stdout, stashes.stdout, listed.stdout, statuses])).digest('hex')}` };
 }

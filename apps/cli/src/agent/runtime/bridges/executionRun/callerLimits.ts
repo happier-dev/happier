@@ -20,16 +20,18 @@ export function refuseExecutionRunOutsideCallerLimits(
 }
 
 /**
- * A message takes its sender's API token limits with it in Home's receipt. A collaborator's receipt
- * carries what sharing allows instead, which says nothing about this Run.
+ * A message takes its sender's API token limits with it in Home's receipt. A collaborator's permission
+ * modes there may be what sharing allows, which says nothing about this Run; only a token limits models.
  */
 export function refuseExecutionRunInputOutsideTokenLimits(
   run: LimitedRun,
   receipt: ExecutionRunAdmittedPendingInputV1['inputAdmissionReceipt'],
 ): 'model_not_granted' | 'permission_mode_not_granted' | null {
-  if (!receipt?.callerInputConstraints || receipt.sessionRelationship === 'sharedEditor'
-    || receipt.sessionRelationship === 'sharedAdmin') return null;
-  const refusal = refuseExecutionRunOutsideCallerLimits(run, { callerInputConstraints: receipt.callerInputConstraints });
+  if (!receipt?.callerInputConstraints) return null;
+  const { models, permissionModes } = receipt.callerInputConstraints;
+  const shared = receipt.sessionRelationship === 'sharedEditor' || receipt.sessionRelationship === 'sharedAdmin';
+  const refusal = refuseExecutionRunOutsideCallerLimits(run, {
+    callerInputConstraints: { models, permissionModes: shared ? null : permissionModes } });
   if (!refusal) return null;
   return refusal.errorCode === 'model_not_granted' ? 'model_not_granted' : 'permission_mode_not_granted';
 }

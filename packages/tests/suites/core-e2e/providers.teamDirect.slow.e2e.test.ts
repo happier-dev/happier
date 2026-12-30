@@ -12,7 +12,8 @@ import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/cata
 import { sessionModelSelectionV2TeamBindingIntent, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -20,7 +21,6 @@ import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemo
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -123,7 +123,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
       enabled: true, connectionId: id, machineId: primary.target.machineId });
     const offer = (await describe(id)).teamCredentialSourceOffer;
     if (!offer) throw new Error('Missing custodian Provider offer');
-    return TeamCredentialResourceSummaryV1Schema.parse(await action(owner, 'teams.credentials.create', {
+    return TeamCredentialCreateActionOutputV1Schema.parse(await action(owner, 'teams.credentials.create', {
       teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
       source: { v: 1, kind: 'provider_connection', connectionId: id, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
         credentialSlotId: offer.credentialSlotId },
@@ -180,9 +180,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
   const launched = SessionSpawnNewActionResultV1Schema.parse(started.result);
   if (launched.type !== 'success') throw new Error(`Team Session launch returned ${launched.type}`);
   const { sessionId } = launched;
-  const { token, accountMachineKey } = member.auth;
-  const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
-  expect(crypto.metadata.modelSelectionIntentV2).toMatchObject({
+  expect((await member.readSessionMetadata(sessionId)).modelSelectionIntentV2).toMatchObject({
     ref: { source: 'team_resource', resourceId: resource.id, deliveryMode: 'direct', modelId },
   });
   const incompatible = await share(ProviderConnectionIdSchema.parse('pc_incompatible_team_direct'), 'anthropic');

@@ -42,6 +42,7 @@ import {
     recipientDeliveryMode,
     requestPolicySummary,
     resourceDeliverySummary,
+    resourceSharerLabel,
     resourceStateLabel,
     sessionUsePolicyLabel,
     resourceSourceLabel,
@@ -162,8 +163,9 @@ function openCredentialRecovery(
     if (recovery.destination === 'retry') void target.reload();
     else if (recovery.destination === 'app_update') target.router.push(UPDATES_ROUTE);
     else if (recovery.destination === 'choose_another_resource') target.router.push(teamCredentialsPath(target.address));
-    else if (recovery.destination === 'provider_connection' && target.connectionId !== undefined) target.router.push(providerConnectionDetailRoute(target.connectionId));
-    else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
+    else if (recovery.destination === 'provider_connection' && target.connectionId !== undefined) {
+        target.router.push(providerConnectionDetailRoute(target.connectionId, { serverId: target.address.serverId }));
+    } else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
 }
 
 /**
@@ -224,15 +226,15 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const registry = useProjectedConnectedServicesRegistry();
     const sharedBy = view.resource?.custodianAccountId === context.scope.accountId
         ? t('teams.credentials.sharedByYou')
-        : named?.sourceOwnerDisplayName ? t('session.sharing.sharedBy', { name: named.sourceOwnerDisplayName }) : null;
+        : named ? resourceSharerLabel(named) : null;
     const frame = (body: React.ReactNode) => (
         <>
             <PageHeader
                 testID="team-credential-header"
                 alwaysShowTitle
-                title={view.displayName ?? t('teams.credentials.title')}
+                title={view.displayName ?? view.lockedName?.title ?? t('teams.credentials.title')}
                 leading={named ? <ConnectedServiceMark service={named.sourcePresentation?.kind === 'connected_service' ? named.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(named, registry)} size="page" /> : undefined}
-                description={sharedBy ?? t('teams.pages.credentialDetail')}
+                description={[sharedBy, view.lockedName?.hint].filter(Boolean).join(' · ') || t('teams.pages.credentialDetail')}
             />
             {props.conditionBanners}
             {body}
@@ -351,8 +353,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 testID="team-credential-not-found"
                 kind="unavailable"
                 size="pane"
-                title={t('teams.errors.notFound')}
-                reason={t('teams.credentials.detail.notFound')}
+                title={t('teams.credentials.detail.notFound')}
                 action={{ label: t('teams.credentials.title'), onPress: () => router.push(teamCredentialsPath(context.address)) }}
             />
         ) : (
@@ -635,9 +636,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     title={t('teams.credentials.detail.usage')}
                     onPress={() => router.push(teamCredentialUsagePath(context.address, resourceId))}
                 />
-                {capabilities.managePolicy && (
-                    externalApiAvailability.available
-                    || externalApiAvailability.reason === 'home_not_public_https'
+                {(externalApiAvailability.available
+                    ? capabilities.managePolicy || capabilities.readOwnExternalApiKeys === true
+                    : capabilities.managePolicy && externalApiAvailability.reason === 'home_not_public_https'
                 ) ? (
                     <Item
                         testID="team-credential-open-external-api"

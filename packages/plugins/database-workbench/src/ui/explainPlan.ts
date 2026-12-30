@@ -28,7 +28,7 @@ export type ExplainPlan = Readonly<{
 }>;
 
 const NODE =
-  /^(\s*)(?:->\s+)?(.+?)\s+\(cost=([\d.]+)\.\.([\d.]+) rows=(\d+) width=\d+\)(?:\s+\((?:actual time=[\d.]+\.\.([\d.]+) rows=(\d+) loops=(\d+)|(never executed))\))?\s*$/u;
+  /^(\s*)(?:->\s+)?(.+?)\s+\(cost=([\d.]+)\.\.([\d.]+) rows=(\d+) width=\d+\)(?:\s+\((?:actual time=[\d.]+\.\.([\d.]+) rows=(\d+(?:\.\d+)?) loops=(\d+)|(never executed))\))?\s*$/u;
 const TIMING = /^(Planning|Execution) Time:\s+([\d.]+) ms$/u;
 const OBJECT = /\s(?:on|using)\s/u;
 

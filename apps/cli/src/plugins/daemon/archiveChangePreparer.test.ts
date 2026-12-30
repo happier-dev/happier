@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { computePluginUiArtifactFileSetSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -11,9 +11,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestNpmTarball } from '@/plugins/distribution/testkit/npmTarball';
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
-import { decideUserPluginChange, describeUserPluginChangeFailure } from '@/plugins/daemon/changeClient';
+import { decideUserPluginChange, describeUserPluginChangeFailure, requestUserPluginChange, resolvePluginChangeRequestClientPaths } from '@/plugins/daemon/changeClient';
+import { resolveArchiveInstallSource } from '@/plugins/distribution/archive/integrity';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
+import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readPluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -27,6 +29,7 @@ import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProvid
 import { createDaemonArchivePluginChangePreparer } from './archiveChangePreparer';
 import { createDaemonPluginChangeService } from './changeService';
 import { prepareInstallationOnly } from './installationPreparation.testkit';
+import { installPortableCollectionMigrationArchive } from './portableCollectionMigration.testkit';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 import { inspectPluginSource } from '@/plugins/store/install/source';
 
@@ -325,6 +328,116 @@ async function startArchiveServer(bytes: Buffer | (() => Buffer), expectedPath?:
 }
 
 describe('createDaemonArchivePluginChangePreparer', () => {
+  it('reviews a caller-relative archive against the same sidecar and bytes as an absolute archive', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-client-home-'));
+    roots.push(happyHomeDir);
+    const fixture = await createArchiveFixture();
+    const relativeLocator = basename(fixture.archivePath);
+    await writeFile(`${fixture.archivePath}.sha256`, `${fixture.archiveDigestSha256}  ${relativeLocator}\n`);
+    const service = createDaemonPluginChangeService({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
+        happyHomeDir, runtimeLifecycle: { prepare: async () => { throw new Error('Review must precede publication'); } },
+      })),
+    });
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(fixture.root);
+    try {
+      const source = { locator: fixture.archivePath, expectedIntegrity: fixture.integrity };
+      await expect(resolveArchiveInstallSource({ locator: fixture.archivePath })).resolves.toEqual(source);
+      await expect(resolveArchiveInstallSource({ locator: relativeLocator })).resolves.toEqual(source);
+      const remote = { kind: 'installArchive', locator: 'https://example.test/fixture.tgz?download=1' } as const;
+      const npm = { kind: 'installNpm', packageName: '@acme/candidate' } as const;
+      expect(resolvePluginChangeRequestClientPaths(remote)).toEqual(remote);
+      expect(resolvePluginChangeRequestClientPaths(npm)).toEqual(npm);
+      await expect(requestUserPluginChange({
+        request: { kind: 'installArchive', locator: relativeLocator, expectedIntegrity: fixture.integrity }, approval: 'none',
+      }, {
+        ensureDaemon: async () => {},
+        requestChange: async request => {
+          cwd.mockRestore();
+          return await service.requestPluginChange(request);
+        },
+      })).resolves.toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation',
+        review: { pluginId: 'acme.archive-candidate', updateChannel: { kind: 'archive', locator: fixture.archivePath } } });
+    } finally {
+      cwd.mockRestore();
+      await service.shutdown();
+    }
+  });
+
+  it.each(['intact install', 'missing runtime file'] as const)('preserves rollback on identical archive reinstall (%s)', async (installedState) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-identical-home-'));
+    roots.push(happyHomeDir);
+    const first = await createArchiveFixture({ packageVersion: '1.2.3' });
+    const second = await createArchiveFixture({ packageVersion: '1.2.4' });
+    const locator = join(happyHomeDir, 'plugin.tgz');
+    const pluginId = 'acme.archive-candidate';
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    async function install() {
+      const result = await service.requestPluginChange({ kind: 'installArchive', locator });
+      if (result.kind === 'reviewRequired') {
+        await expect(service.decidePluginChange({
+          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+        })).resolves.toMatchObject({ kind: 'committed', pluginId });
+      } else {
+        expect(result).toMatchObject({ kind: 'committed', pluginId });
+      }
+    }
+    try {
+      await writeFile(locator, await readFile(first.archivePath));
+      await install();
+      await writeFile(locator, await readFile(second.archivePath));
+      await install();
+      const installedPath = (await store.read()).plugins[pluginId]?.install.installedPath;
+      if (!installedPath) throw new Error('Expected installed plugin path');
+      const installedFile = join(installedPath, 'dist', 'daemon.mjs');
+      const original = await readFile(installedFile);
+      if (installedState === 'missing runtime file') await rm(installedFile);
+
+      await install();
+
+      const reinstalledPath = (await store.read()).plugins[pluginId]?.install.installedPath;
+      if (!reinstalledPath) throw new Error('Expected reinstalled plugin path');
+      await expect(readFile(join(reinstalledPath, 'dist', 'daemon.mjs'))).resolves.toEqual(original);
+      expect(reinstalledPath).not.toBe(installedPath);
+      expect((await store.rollbackWithResult(pluginId)).catalog.plugins[pluginId].install.manifestVersion).toBe('1.2.3');
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('reports changed archive bytes with the same version as an update', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-same-version-home-'));
+    roots.push(happyHomeDir);
+    const installed = await createArchiveFixture();
+    const changed = await createArchiveFixture();
+    const locator = join(happyHomeDir, 'plugin.tgz');
+    const pluginId = 'acme.archive-candidate';
+    expect(changed.integrity).not.toBe(installed.integrity);
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) };
+    const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
+    try {
+      await writeFile(locator, await readFile(installed.archivePath));
+      const review = await service.requestPluginChange({ kind: 'installArchive', locator });
+      if (review.kind !== 'reviewRequired') throw new Error(`Expected review, received ${review.kind}`);
+      await expect(service.decidePluginChange({
+        pendingChangeId: review.pendingChangeId, decision: 'installAndTrust',
+      })).resolves.toMatchObject({ kind: 'committed', pluginId });
+
+      const tracker = createPluginRegistryUpdateTracker({ happyHomeDir });
+      expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+      await writeFile(locator, await readFile(changed.archivePath));
+      expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+        state: 'update_available', latest: { kind: 'version', version: '1.2.3' },
+      });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it('isolates invalid Settings during archive admission and still requires installation review', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-settings-home-'));
     roots.push(happyHomeDir);
@@ -405,12 +518,13 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       optionalSessionsAccess: ['read', 'write'],
     });
     let servedBytes = await readFile(initial.archivePath);
-    // Secret-looking query parameters select the user's resource: they are
-    // retained verbatim for review, trust, and updates rather than redacted.
+    // Query parameters select the user's resource and are retained verbatim for trust and
+    // updates. What is shown leaves them out: a signed address carries its own permission.
     const pathAndQuery = '/download?project=acme%20tools&asset=plugin.tgz&asset=portable'
       + '&opaqueGrant=opaque-private-secret&token=private-archive-secret';
     const origin = await startArchiveServer(() => servedBytes, pathAndQuery);
     const locator = `http://127.0.0.1:${origin.port}${pathAndQuery}`;
+    const shownLocator = `http://127.0.0.1:${origin.port}/download`;
     const reloadController = createPluginReloadController({ happyHomeDir });
     const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController });
     const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
@@ -439,10 +553,11 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     expect(begun).toMatchObject({
       kind: 'reviewRequired', reviewKind: 'installation', reason: 'firstInstall',
       review: {
-        source: { kind: 'archive', locator, integrity: initial.integrity },
-        updateChannel: { kind: 'archive', locator },
+        source: { kind: 'archive', locator: shownLocator, integrity: initial.integrity },
+        updateChannel: { kind: 'archive', locator: shownLocator },
       },
     });
+    expect(JSON.stringify(begun)).not.toContain('private');
     if (begun.kind !== 'reviewRequired') throw new Error('Expected initial archive review');
     await expect(service.decidePluginChange({
       pendingChangeId: begun.pendingChangeId,
@@ -832,6 +947,26 @@ describe('createDaemonArchivePluginChangePreparer', () => {
           trustState: 'trusted',
         }],
       });
+  });
+
+  it('publishes the installed Collection migration bundle as a portable release and an Account-hosted source', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-collection-home-'));
+    roots.push(happyHomeDir);
+    const { inventory, collectionId, graph } = await installPortableCollectionMigrationArchive(happyHomeDir);
+    const publication = inventory.releasePublications[0];
+    expect(publication?.sourceClass).toBe('versionedArchive');
+    expect(publication?.facts.collectionContracts).toMatchObject([{ collectionId, schemaVersion: 2 }]);
+    const expectedSlots = ['android', 'ios', 'web'].map(platform => ({
+      contributionId: collectionId,
+      artifactId: graph.artifactId,
+      tier: 'reactNative',
+      artifactDigest: graph.digest,
+      hostUiApiRange: graph.hostUiApiRange,
+      artifactGraph: graph,
+      platform,
+    }));
+    expect.soft(publication?.facts.uiSlots).toEqual(expectedSlots);
+    expect(inventory.accountExecutableSources).toMatchObject([{ artifacts: [{ graph, slots: expectedSlots }] }]);
   });
 
   it('rejects a caller-pinned archive digest mismatch before review or runtime preparation', async () => {

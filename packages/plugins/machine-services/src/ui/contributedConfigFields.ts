@@ -14,7 +14,7 @@ import {
 
 /**
  * Typed fields for an installed check kind, drawn from the configuration schema it declares (the closed JSON-schema
- * subset kinds publish: objects, strings, numbers, enums, kind-tagged variants and lists of records). The draft keeps
+ * subset kinds publish: objects, primitive values and alternatives, enums, kind-tagged variants and lists of records). The draft keeps
  * what the person typed; `contributedConfigValue` turns it into the configuration the kind's schema then validates.
  */
 type Schema = Readonly<Record<string, unknown>>;
@@ -48,6 +48,19 @@ const enumOf = (schema: Schema): string[] | null => {
 };
 const typeOf = (schema: Schema) =>
   typeof schema.type === 'string' ? schema.type : null;
+
+type PrimitiveType = 'string' | 'number' | 'boolean';
+
+function primitiveAlternatives(schema: Schema) {
+  if (!Array.isArray(schema.anyOf) || schema.anyOf.length === 0) return null;
+  const types = schema.anyOf.map((option: unknown) => typeOf(schemaOf(option)));
+  return types.every((type): type is PrimitiveType => type === 'string' || type === 'number' || type === 'boolean') ? types : null;
+}
+
+function readNumber(draft: unknown) {
+  const text = typeof draft === 'string' ? draft.trim() : '';
+  return text === '' || !Number.isFinite(Number(text)) ? undefined : Number(text);
+}
 
 /** A property name in words ("serviceName" → "Service name"); a declared title wins. */
 function labelFor(key: string, schema: Schema): string {
@@ -92,6 +105,12 @@ export function contributedConfigDraft(schema: Schema, seed?: unknown): Draft {
     return typeof seed === 'number' ? String(seed) : seed;
   }
   if (schema.const !== undefined) return schema.const;
+  const primitives = primitiveAlternatives(schema);
+  if (primitives) {
+    const value = seed ?? schema.default;
+    const type = primitives.find(option => option === typeof value);
+    return type ? { type, text: String(value) } : { type: primitives[0] };
+  }
   const tagged = variants(schema);
   if (tagged) {
     const chosen =
@@ -126,6 +145,13 @@ export function contributedConfigDraft(schema: Schema, seed?: unknown): Draft {
 /** The configuration the draft says: trimmed text, parsed numbers, and empty optional fields left out. */
 export function contributedConfigValue(schema: Schema, draft: Draft): unknown {
   if (schema.const !== undefined) return schema.const;
+  if (primitiveAlternatives(schema)) {
+    const { type, text } = record(draft);
+    if (typeof text !== 'string') return undefined;
+    if (type === 'number') return readNumber(text);
+    if (type === 'boolean') return text === 'true';
+    return text;
+  }
   const tagged = variants(schema);
   if (tagged) {
     const chosen =
@@ -139,8 +165,8 @@ export function contributedConfigValue(schema: Schema, draft: Draft): unknown {
     return Object.fromEntries(
       properties(schema).flatMap(([key, property]) => {
         const value = contributedConfigValue(property, values[key]);
-        // An empty field is left out: a required one then keeps the check unavailable, as empty native fields do.
-        return value === undefined || value === '' ? [] : [[key, value]];
+        // An explicitly typed empty string in a primitive union is a value.
+        return value === undefined || (value === '' && !primitiveAlternatives(property)) ? [] : [[key, value]];
       }),
     );
   }
@@ -148,12 +174,7 @@ export function contributedConfigValue(schema: Schema, draft: Draft): unknown {
     return (Array.isArray(draft) ? draft : []).map((item) =>
       contributedConfigValue(schemaOf(schema.items), item),
     );
-  if (type === 'number' || type === 'integer') {
-    const text = typeof draft === 'string' ? draft.trim() : '';
-    return text === '' || !Number.isFinite(Number(text))
-      ? undefined
-      : Number(text);
-  }
+  if (type === 'number' || type === 'integer') return readNumber(draft);
   return typeof draft === 'string' ? draft.trim() : draft;
 }
 
@@ -296,6 +317,41 @@ function SchemaField(props: FieldProps): ReactElement | null {
           }),
         ),
       ),
+    );
+  }
+  const primitives = primitiveAlternatives(schema);
+  if (primitives) {
+    const entry = record(draft);
+    const type = primitives.find(option => option === entry.type) ?? primitives[0];
+    const value = typeof entry.text === 'string' ? entry.text : undefined;
+    const setValue = (text: string) => props.onChange(() => ({ type, text }));
+    const typeLabel = t(`${K}.valueType`, '{label} type', { label });
+    const typeNames = {
+      string: t(`${K}.type.text`, 'Text'),
+      number: t(`${K}.type.number`, 'Number'),
+      boolean: t(`${K}.type.boolean`, 'Boolean'),
+    };
+    return h(Stack, { gap: 'small' },
+      h(Field, { label: typeLabel }, h(Select, {
+        label: typeLabel, presentation: 'field', value: type, testID: `${props.testID}-type`,
+        options: primitives.map(option => ({ value: option, label: typeNames[option] })),
+        onChange: next => {
+          const selected = primitives.find(option => option === next);
+          if (selected && selected !== type) props.onChange(() => ({ type: selected }));
+        },
+      })),
+      h(Field, { label, required: !props.optional },
+        type === 'boolean' ? h(Select, {
+          label, presentation: 'field', value: value ?? null, testID: props.testID,
+          options: [
+            { value: 'true', label: t(`${K}.boolean.true`, 'True') },
+            { value: 'false', label: t(`${K}.boolean.false`, 'False') },
+          ],
+          onChange: next => { if (typeof next === 'string') setValue(next); },
+        }) : h(TextField, {
+          label, presentation: 'field', value: value ?? '', testID: props.testID, onChange: setValue,
+          ...(type === 'number' ? { keyboardType: 'numeric' as const } : { autoCorrect: false, autoCapitalize: 'none' as const }),
+        })),
     );
   }
   const choices = enumOf(schema);

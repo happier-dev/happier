@@ -6,7 +6,7 @@ import {
 
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
-import { buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetSizeActions } from '@/components/widgets/frame/widgetFrameMenu';
+import { buildWidgetBellActions, buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetSizeActions } from '@/components/widgets/frame/widgetFrameMenu';
 import type { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { t } from '@/text';
 
@@ -39,6 +39,7 @@ export type SessionBoardItemMenuInput = Readonly<{
     item: SessionSurfaceItemV1 | null;
     /** The placement's current semantic width, announced as the selected value. */
     width?: SessionBoardItemWidth | undefined;
+    bell?: Parameters<typeof buildWidgetBellActions>[0];
     onReadFull?: (() => void) | undefined;
     onEdit?: (() => void) | undefined;
     /** Starts the inline title editor. Present so rename is not pointer-only. */
@@ -64,6 +65,15 @@ export type SessionBoardItemMenuInput = Readonly<{
     /** Ephemeral renderer measurement used only to choose an allowed semantic fallback. */
     reportedHeight?: number | null | undefined;
     onSetHeight?: ((height: SessionSurfaceItemV1['height']) => void) | undefined;
+    /**
+     * A live page's place under "You keep here" in Overview: personal, on every device of this Account. It
+     * stands in for Add to Companion, so one page never offers two ways to keep it at hand.
+     */
+    keep?: Readonly<{ kept: boolean; settled: boolean; onKeep: () => void; onTakeOut: () => void }> | undefined;
+    /** The viewer's own order of a live page's parts; present only when the page names them. */
+    onArrangePage?: (() => void) | undefined;
+    /** A live page's dated copy, seen in both of its forms before it is kept. */
+    onPageSnapshot?: (() => void) | undefined;
     /** Viewer-local placement only; it never mutates or duplicates the shared item. */
     onAddToCompanion?: (() => void) | undefined;
     /** Viewer-local inverse of `onAddToCompanion`; deliberately non-destructive. */
@@ -101,6 +111,9 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     const geometryGroup = { id: 'geometry', title: t('sessionBoard.item.menuGroups.geometry') } as const;
     const destructiveGroup = { id: 'destructive', title: t('sessionBoard.item.menuGroups.destructive') } as const;
 
+    // Being told about a number only reads the item, so anybody who sees it can ask for it.
+    actions.push(...buildWidgetBellActions(input.bell).map(action => ({ ...action, group: contentGroup })));
+
     // A long or read-only note is never solved by clipping: the canonical
     // full-content route stays reachable from every density.
     if (input.onReadFull && item.source.kind === 'declarative') {
@@ -124,13 +137,25 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
             group: contentGroup,
             onPress: input.onRemoveFromCompanion,
         });
-    } else if (input.onAddToCompanion) {
+    } else if (input.onAddToCompanion && !input.keep) {
         actions.push({
             id: 'add-to-companion',
             title: t('sessionBoard.companion.actions.addToCompanion'),
             icon: 'stack-simple',
             group: contentGroup,
             onPress: input.onAddToCompanion,
+        });
+    }
+
+    if (input.keep) {
+        const { kept, settled, onKeep, onTakeOut } = input.keep;
+        actions.push({
+            id: 'keep-in-overview',
+            title: t(kept ? 'keptPages.takeOut' : 'keptPages.keep'),
+            subtitle: t(kept ? 'keptPages.takeOutHint' : 'keptPages.keepHint'),
+            icon: 'stack-simple',
+            group: contentGroup,
+            ...(settled ? { onPress: kept ? onTakeOut : onKeep } : { disabled: true }),
         });
     }
 
@@ -152,6 +177,10 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     const promotable = canPromoteSessionWidgetDefinitionSourceV1(item.source);
     actions.push(...buildWidgetDefinitionActions({ ...input.definition,
         ...(!promotable ? { onAddTo: undefined, onSaveAsYours: undefined } : {}), group: contentGroup }));
+    if (input.onArrangePage) actions.push({ id: 'arrange-page', title: t('keptPages.arrange'), subtitle: t('keptPages.arrangeMenuHint'),
+        icon: 'arrows-down-up', group: contentGroup, onPress: input.onArrangePage });
+    if (input.onPageSnapshot) actions.push({ id: 'page-snapshot', title: t('keptPages.snapshot'), subtitle: t('keptPages.snapshotMenuHint'),
+        icon: 'image', group: contentGroup, onPress: input.onPageSnapshot });
     if (input.visualCopy?.onSaveArtifact) actions.push({ id: 'saveArtifact', title: t('widgetDefinition.visualSaveMenu'),
         icon: 'floppy-disk', group: contentGroup, onPress: input.visualCopy.onSaveArtifact });
     if (input.visualCopy?.onCopyToSession) actions.push({ id: 'copyToSession', title: t('widgetDefinition.visualCopyToSessionMenu'),

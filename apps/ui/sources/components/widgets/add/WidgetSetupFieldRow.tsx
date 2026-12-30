@@ -21,6 +21,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { isUnavailableWidgetInputValue } from '@/sync/domains/widgets/widgetBinding';
 
 import { isNothingToChoose, readOptionSourceEmptyState } from './optionSourceEmptyState';
 import {
@@ -86,6 +87,8 @@ export function WidgetSetupFieldRow(props: Readonly<{
     /** A primitive value currently pinned (text, number, boolean) for the plain controls. */
     plainValue: JsonValue | undefined;
     phone: boolean;
+    /** The inputs' column has no room for a label and its control side by side (a pane beside a Session). */
+    narrow?: boolean;
     /** A repair opened the step at this input: its choices start open. */
     autoOpen?: boolean;
     /**
@@ -103,7 +106,8 @@ export function WidgetSetupFieldRow(props: Readonly<{
 }
 
 function rowSubtitle(props: Readonly<{ entry: WidgetSetupField; row: WidgetSetupRow }>, inherited?: string): string | undefined {
-    if (props.row.kind === 'invalid') return t('widgetAdd.invalidReason');
+    if (props.row.kind === 'invalid') return t(isUnavailableWidgetInputValue(props.row.issue.reasonCode)
+        ? 'widgetAdd.invalidReason' : 'widgetAdd.inputsInvalid');
     if (props.row.kind === 'needed' && props.entry.neededHint) return props.entry.neededHint;
     return inherited ?? props.entry.field.description;
 }
@@ -196,7 +200,8 @@ function describeTrigger(binding: WidgetBindingInForce, row: WidgetSetupRow, sec
     spoken: string;
     field: Readonly<{ leading?: React.ReactNode; secondary?: string | null; quietValue?: boolean; invalid?: boolean }>;
 }> {
-    const warning = row.kind === 'invalid' ? t('widgetAdd.invalidValue') : null;
+    const warning = row.kind === 'invalid' ? t(isUnavailableWidgetInputValue(row.issue.reasonCode)
+        ? 'widgetAdd.invalidValue' : 'widgetAdd.inputsInvalid') : null;
     if (binding.kind === 'group' || binding.kind === 'page') {
         const detail = formatFollowReading(binding.source, row.kind === 'follows' ? row.valueLabel : undefined);
         return {
@@ -226,7 +231,7 @@ function ViewerFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>)
         <Item
             testID={props.testID}
             title={props.entry.field.title}
-            subtitle={props.row.kind === 'invalid' ? t('widgetAdd.invalidReason') : t('widgetAdd.viewerOnly')}
+            subtitle={rowSubtitle(props, t('widgetAdd.viewerOnly'))}
             subtitleLines={0}
             showChevron={false}
             mode="info"
@@ -313,7 +318,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
         }} /> : undefined;
     const subtitle = row.kind === 'invalid' && !entry.follow && row.label
         ? `${row.label} · ${rowSubtitle(props)}`
-        : choices || inheritedSubtitle !== undefined || (row.kind === 'needed' && entry.neededHint)
+        : row.kind === 'invalid' || choices || inheritedSubtitle !== undefined || (row.kind === 'needed' && entry.neededHint)
             ? rowSubtitle(props, inheritedSubtitle) : field.description;
     const titleAccessory = row.kind === 'needed' && field.required ? <NeededTag /> : undefined;
     // The shared field decides how a fixed choice is drawn (two to four short ones are a segmented
@@ -344,7 +349,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                 subtitleLines={0}
                 titleAccessory={titleAccessory}
                 showChevron={false}
-                accessoryLayout={props.phone ? 'stacked' : 'inline'}
+                accessoryLayout={props.phone || props.narrow ? 'stacked' : 'inline'}
                 rightElement={bindingMenu}
             />
         );
@@ -353,8 +358,6 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
         <Item
             testID={props.testID}
             title={field.prompt ?? field.title}
-            // A chosen value that stopped resolving says why; a typed one is still being typed, and the
-            // step's line says what is needed.
             subtitle={subtitle}
             subtitleStyle={inheritedSubtitle !== undefined && subtitle === inheritedSubtitle ? { color: placeholderInk } : undefined}
             subtitleLines={0}
@@ -449,13 +452,14 @@ export function WidgetSetupOptionsNotice(props: Readonly<{
 type ChoiceControls = Parameters<NonNullable<React.ComponentProps<typeof HappierInputField<JsonValue>>['renderChoiceControls']>>[0];
 function WidgetChoiceControls(props: Readonly<{ control: ChoiceControls; label: string }>) {
     const { control, label } = props;
-    const commands = useCurrentUiContextLocalCommands(control.disabled ? [] : [
-        { key: 'open', title: `${t('common.open')}: ${label}`, invoke: value => control.onOpenChange(typeof value === 'boolean' ? value : !control.open) },
+    const commands = useCurrentUiContextLocalCommands([
+        ...(control.disabled ? [] : [{ key: 'open', title: `${t('common.open')}: ${label}`,
+            invoke: (value: unknown) => control.onOpenChange(typeof value === 'boolean' ? value : !control.open) }]),
         ...(control.open ? [{ key: 'close', title: `${t('common.close')}: ${label}`, invoke: () => control.onOpenChange(false) }] : []),
-        ...(control.open && control.searchable ? [{ key: 'search', title: `${t('common.search')}: ${label}`,
+        ...(control.open && control.searchable && !control.disabled ? [{ key: 'search', title: `${t('common.search')}: ${label}`,
             invoke: (value: unknown) => { if (typeof value === 'string') control.onQueryChange(value); } }] : []),
     ], { unbound: 'local' });
-    return <>{control.render({ onOpenChange: next => { void commands.invoke('open', next); },
+    return <>{control.render({ onOpenChange: next => { void commands.invoke(next ? 'open' : 'close', next); },
         onQueryChange: value => { void commands.invoke('search', value); } })}</>;
 }
 

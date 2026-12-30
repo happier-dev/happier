@@ -7,7 +7,7 @@ import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk
 import { readFxJournalFrame, readFxJournalHeader } from './journal.js';
 import { FX_JOURNAL_BLOBS } from './layout.js';
 import { FX_IO_CONCURRENCY, fxFile, fxSidecarWitness, FxSourceError, isFxRecord as isRecord, readFxMetadata,
-  readFxSessionBlob, resolveFxSessionStore, type FxSessionStore } from './source.js';
+  readFxSessionBlob, readFxSidecarFacts, resolveFxSessionStore, type FxSessionStore } from './source.js';
 import { fxImageUnavailable, fxJournalToolImageBlob, readFxToolImages, readFxUserImages } from './images.js';
 
 export type FxTranscriptRow = Readonly<{ item: AgentExternalSessionTranscriptItem & Readonly<{ createdAtMs: number }>; text?: string; unsupported?: true;
@@ -35,7 +35,7 @@ const FX_JOURNAL_BOOKKEEPING = new Set(['set', 'closed', 'snapshot', 'child_spaw
   'input_accepted', 'input_delivered', 'input_withdrawn', 'turn_cancelling']);
 const FX_JOURNAL_ITEM_BOOKKEEPING = new Set(['recovery', 'model_recovery', 'own_resend', 'turn_closing', 'workspace_capture',
   'author', 'child_report', 'tool_running', 'assistant_running', 'context_note', 'runtime_context', 'toolbox_menu',
-  'toolbox_noted', 'turn_effort', 'model_call', 'tool_display_output', 'file_review']);
+  'toolbox_noted', 'turn_effort', 'model_call', 'tool_display_output', 'file_review', 'sent_rules']);
 
 class FxReplayYield extends Error {}
 
@@ -72,6 +72,26 @@ type FrameParserOptions = Readonly<{
   collectSidecarNames?: Set<string>;
 }>;
 
+function collectFxRowSidecars(store: FxSessionStore, row: FxTranscriptRow, keys: Set<string>) {
+  if (Array.isArray(row.images)) {
+    for (const image of row.images) {
+      if (!isRecord(image)) continue;
+      if (store.kind === 'journal' && typeof image.blob === 'string') keys.add(`${FX_JOURNAL_BLOBS}/${image.blob}`);
+      else if (typeof image.snapshot_path === 'string') keys.add(image.snapshot_path);
+    }
+  }
+  if (!row.result) return;
+  if (store.kind === 'journal') {
+    const digest = fxJournalResultBlob(row.result.handle);
+    if (digest) keys.add(`${FX_JOURNAL_BLOBS}/${digest}`);
+    const imageDigest = fxJournalToolImageBlob(row.result.imageHandle);
+    if (imageDigest) keys.add(`${FX_JOURNAL_BLOBS}/${imageDigest}`);
+  } else {
+    keys.add(`tool-results/${row.result.handle}`);
+    if (typeof row.result.imageHandle === 'string') keys.add(`tool-results/${row.result.imageHandle}`);
+  }
+}
+
 function createFxFrameParser(options: FrameParserOptions) {
   const items: FxTranscriptRow[] = [];
   let pending: FxTranscriptRow[] = [];
@@ -106,16 +126,9 @@ function createFxFrameParser(options: FrameParserOptions) {
         if (open || typeof text !== 'string') { unsupported(seq, timestamp); break; }
         open = true;
         const images = value.images ?? [];
-        if (options.collectSidecarNames && Array.isArray(images)) {
-          for (const img of images) {
-            if (!isRecord(img)) continue;
-            if (options.store.kind === 'journal' && typeof img.blob === 'string') {
-              options.collectSidecarNames.add(`${FX_JOURNAL_BLOBS}/${img.blob}`);
-            } else if (typeof img.snapshot_path === 'string') options.collectSidecarNames.add(img.snapshot_path);
-          }
-        }
-        pending = text || !Array.isArray(images) || images.length
-          ? [{ ...textRow(seq, timestamp, text, true), images }] : [];
+        const row = { ...textRow(seq, timestamp, text, true), images };
+        if (options.collectSidecarNames) collectFxRowSidecars(options.store, row, options.collectSidecarNames);
+        pending = text || !Array.isArray(images) || images.length ? [row] : [];
         break;
       }
       case 'assistant':
@@ -148,20 +161,11 @@ function createFxFrameParser(options: FrameParserOptions) {
           || !['complete', 'partial', 'unknown'].includes(String(value.completeness))
           || !['success', 'failure'].includes(String(value.status))) { unsupported(seq, timestamp); break; }
         if (value.completeness !== 'complete') partial = true;
-        if (options.collectSidecarNames) {
-          if (options.store.kind === 'journal') {
-            const digest = fxJournalResultBlob(value.artifact_ref);
-            if (digest) options.collectSidecarNames.add(`${FX_JOURNAL_BLOBS}/${digest}`);
-            const imageDigest = fxJournalToolImageBlob(value.tool_image_handle);
-            if (imageDigest) options.collectSidecarNames.add(`${FX_JOURNAL_BLOBS}/${imageDigest}`);
-          } else {
-            options.collectSidecarNames.add(`tool-results/${value.artifact_ref}`);
-            if (typeof value.tool_image_handle === 'string') options.collectSidecarNames.add(`tool-results/${value.tool_image_handle}`);
-          }
-        }
         calls.delete(value.call_id);
-        results.set(value.call_id, { ...toolRow(seq, timestamp, { type: 'tool-result', callId: value.call_id, output: '' }),
-          result: { handle: value.artifact_ref, callId: value.call_id, failed: value.status === 'failure', imageHandle: value.tool_image_handle } });
+        const row = { ...toolRow(seq, timestamp, { type: 'tool-result', callId: value.call_id, output: '' }),
+          result: { handle: value.artifact_ref, callId: value.call_id, failed: value.status === 'failure', imageHandle: value.tool_image_handle } };
+        if (options.collectSidecarNames) collectFxRowSidecars(options.store, row, options.collectSidecarNames);
+        results.set(value.call_id, row);
         if (!calls.size) {
           flushAssistant();
           for (const call of stepRows) {
@@ -256,12 +260,15 @@ function createFxFrameParser(options: FrameParserOptions) {
     if (frame.kind !== 'item' || typeof frame.type !== 'string' || journalEnd !== null) return blockJournal();
     const kind = frame.type;
     if (FX_JOURNAL_ITEM_BOOKKEEPING.has(kind)) return;
+    if (kind !== 'turn_end' && kind !== 'interruption' && !Object.hasOwn(EVENT_FIELDS, kind)) {
+      // The checked frame has a known position in this turn. Report its gap and keep reading.
+      return unsupported(frame.seq, frame.ts);
+    }
     const consumeBody = (value: unknown) => {
       if (kind === 'turn_end' || kind === 'interruption') {
         journalEnd = { kind: kind === 'turn_end' ? 'turn_completed' : 'interrupted', value };
         return;
       }
-      if (!EVENT_FIELDS[kind]) return blockJournal();
       consumeEvent(frame.seq, frame.ts, kind, value, line.endOffsetBytes);
     };
     const data = frame.data;
@@ -389,7 +396,7 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
       items[index] = { ...hydrated, text: body, result: row.result };
     });
   }
-  const sidecarWitness = await fxSidecarWitness(store, signal);
+  const sidecarFacts = await readFxSidecarFacts(store, signal);
   const after = await stat(path, { bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || after.size < before.size
     || (after.size === before.size && before.mtimeNs !== after.mtimeNs)) {
@@ -407,7 +414,8 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
     eventsMtimeNs: String(before.mtimeNs),
     eventsCtimeNs: String(before.ctimeNs),
     tailWitness,
-    sidecarWitness,
+    sidecarWitness: fxSidecarWitness(sidecarFacts),
+    prefix: (count: number) => fxPrefix(store, items, count, sidecarFacts),
     hydrateRow: (row: FxTranscriptRow) => hydrateFxTranscriptRow(store, row, signal),
     identity: `${before.dev}:${before.ino}:${before.birthtimeMs}`,
   };
@@ -464,7 +472,7 @@ export async function readFxTranscriptIncremental(
   const eventsMtimeNs = String(before.mtimeNs);
   const eventsCtimeNs = String(before.ctimeNs);
   if (beforeSize === prior.eventsSize && eventsMtimeNs === prior.eventsMtimeNs && eventsCtimeNs === prior.eventsCtimeNs && !prior.partial) {
-    const currentSidecarWitness = await fxSidecarWitness(store, signal);
+    const currentSidecarWitness = fxSidecarWitness(await readFxSidecarFacts(store, signal));
     if (currentSidecarWitness === prior.sidecarWitness) return { kind: 'already_current' };
     return { kind: 'gap_or_cursor_expired' };
   }
@@ -503,10 +511,12 @@ export async function readFxTranscriptIncremental(
       onLine: line => parser.onLine(line),
     });
 
-    const currentSidecarWitness = await fxSidecarWitness(store, signal);
+    const sidecarFacts = await readFxSidecarFacts(store, signal);
+    const currentSidecarWitness = fxSidecarWitness(sidecarFacts);
     if (currentSidecarWitness !== prior.sidecarWitness) {
       if (newSidecarNames.size === 0) return { kind: 'gap_or_cursor_expired' };
-      const priorOnlyWitness = await fxSidecarWitness(store, signal, newSidecarNames);
+      const priorKeys = [...sidecarFacts.keys()].filter(key => !newSidecarNames.has(key));
+      const priorOnlyWitness = fxSidecarWitness(sidecarFacts, priorKeys);
       if (priorOnlyWitness !== prior.sidecarWitness) return { kind: 'gap_or_cursor_expired' };
     }
 
@@ -585,12 +595,13 @@ async function hydrateFxTranscriptRow(store: FxSessionStore, row: FxTranscriptRo
 }
 
 /** A normalized prefix witness also catches same-size rewrites and sidecar-only edits. */
-export function fxPrefix(rows: readonly FxTranscriptRow[], count: number, sidecarWitness = ''): string {
+function fxPrefix(store: FxSessionStore, rows: readonly FxTranscriptRow[], count: number, sidecarFacts: ReadonlyMap<string, string>): string {
   const digest = createHash('sha256');
-  digest.update(sidecarWitness).update('\0');
+  const sidecars = new Set<string>();
   for (let index = 0; index < count; index++) {
     const row = rows[index]!;
+    collectFxRowSidecars(store, row, sidecars);
     digest.update(JSON.stringify([row.item, row.images, row.result?.handle, row.result?.callId, row.result?.failed, row.result?.imageHandle]));
   }
-  return digest.digest('base64url');
+  return digest.update('\0').update(fxSidecarWitness(sidecarFacts, sidecars)).digest('base64url');
 }

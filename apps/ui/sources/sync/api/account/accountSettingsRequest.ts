@@ -15,6 +15,7 @@ import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchest
 
 export type CapturedAccountSettingsRequest = AccountEncryptionMigrationScope & Readonly<{
     endpointUrl: string;
+    credentials: AuthCredentials;
     request: ServerFetch;
     signal: AbortSignal;
     target: Readonly<{
@@ -86,12 +87,13 @@ export async function captureAccountSettingsRequest(params: Readonly<{
     const target = { serverUrl: activeServer.serverUrl, serverId: params.settingsScope.serverId, ...transport };
     const endpoint = { endpointUrl: target.serverUrl, serverId: target.serverId, credentials: endpointCredentials, ...transport };
     const read = createServerFetchAtEndpoint({ ...endpoint, signal: abortController.signal, isCurrent });
+    const write = createServerFetchAtEndpoint(endpoint);
     const request = lendHttpConditionalTransportScope<ServerFetch>(async (path, init, options) => {
         if (!isCurrent()) throw new Error('Account Settings request scope changed');
         const readOnly = isIdempotentServerRead(init?.method ?? 'GET', path);
         // Retirement cancels reads, but an admitted write may already have committed.
         // Keep its acknowledgement observable on the original endpoint and bearer.
-        const capturedRequest = readOnly ? read : createServerFetchAtEndpoint(endpoint);
+        const capturedRequest = readOnly ? read : write;
         const response = await capturedRequest(path, init, options);
         // A received mutation acknowledgement remains an external fact after
         // retirement. The one-shot writer parses it and keeps projection scoped;
@@ -104,6 +106,7 @@ export async function captureAccountSettingsRequest(params: Readonly<{
     return {
         scope: params.settingsScope,
         endpointUrl: activeServer.serverUrl,
+        credentials: endpointCredentials,
         request,
         signal: abortController.signal,
         target,

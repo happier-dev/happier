@@ -46,11 +46,7 @@ export function useLastNewSessionProjectAgent(workspace: ProjectAgentWorkspace |
 }
 
 export function rememberLastNewSessionProjectAgent(workspace: ProjectAgentWorkspace, agent: ProjectAgentLocation): void {
-    try { projectAgents.set(projectAgentKey(workspace), agent); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[new-session] Project Agent choice could not be persisted.');
-    }
+    projectAgents.set(projectAgentKey(workspace), agent);
 }
 
 export const retainedNewSessionProjectAgentMemoryKey = 'remoteWorkspaceAgentV1';
@@ -61,7 +57,7 @@ export function migrateNewSessionProjectAgentMemoryFromSettings(settings: unknow
     const previousChoices = z.record(z.string(), ProjectAgentLocationSchema).parse(seed);
     for (const [key, agent] of Object.entries(previousChoices)) {
         if (projectAgents.readStrict(key, value => ProjectAgentLocationSchema.parse(value)) === undefined) {
-            projectAgents.set(key, agent);
+            projectAgents.setStrict(key, agent);
         }
     }
     return retained;
@@ -72,11 +68,7 @@ export function readLastNewSessionAgentPickerView(scope: ServerAccountScope | nu
 }
 
 export function rememberLastNewSessionAgentPickerView(scope: ServerAccountScope | null, view: NewSessionAgentPickerViewV1): void {
-    try { pickerViews.set(selectionKey(scope), NewSessionAgentPickerViewV1Schema.parse(view)); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[new-session] Picker focus could not be persisted.');
-    }
+    pickerViews.set(selectionKey(scope), NewSessionAgentPickerViewV1Schema.parse(view));
 }
 
 export function readOrdinaryNewSessionDraftId(scope: ServerAccountScope | null): string | null {
@@ -90,21 +82,13 @@ export function useOrdinaryNewSessionDraftId(scope: ServerAccountScope | null): 
 export function rememberOrdinaryNewSessionDraftId(scope: ServerAccountScope, draftId: string): void {
     const parsed = NewSessionOrdinaryEntryDraftIdSchema.safeParse(draftId);
     if (!parsed.success) return;
-    try { ordinaryDraftIds.set(selectionKey(scope), parsed.data); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[new-session] Draft entry could not be persisted.');
-    }
+    ordinaryDraftIds.set(selectionKey(scope), parsed.data);
 }
 
 export function clearOrdinaryNewSessionDraftIdExact(scope: ServerAccountScope, draftId: string): void {
     if (readOrdinaryNewSessionDraftId(scope) !== draftId) return;
     // Keep an explicit clear so a retained predecessor cache cannot resurrect it.
-    try { ordinaryDraftIds.set(selectionKey(scope), null); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[new-session] Draft entry could not be cleared.');
-    }
+    ordinaryDraftIds.set(selectionKey(scope), null);
 }
 
 export function readLastUsedBackendSelection(scope: ServerAccountScope | null): LastUsedBackendSelection {
@@ -119,12 +103,7 @@ export function rememberLastUsedBackendSelection(scope: ServerAccountScope | nul
     lastUsedBackendTarget: PersistedBackendTargetRefV2 | null;
     lastUsedAgent?: string | null;
 }>): void {
-    try {
-        selections.set(selectionKey(scope), parseSelection({ ...readLastUsedBackendSelection(scope), ...selection }));
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[new-session] Last-used Agent could not be persisted.');
-    }
+    selections.set(selectionKey(scope), parseSelection({ ...readLastUsedBackendSelection(scope), ...selection }));
 }
 
 /** A predecessor Settings cache is an import source, never a competing writer. */
@@ -140,15 +119,15 @@ export function migrateNewSessionUiState(scope: ServerAccountScope | null, setti
         throw new UiStatePersistenceError(new Error('Retained New Session target could not be admitted'));
     }
     if ((seed.lastUsedBackendTarget !== null || seed.lastUsedAgent !== null) && selections.readStrict(key, admitSelection) === undefined) {
-        selections.set(key, seed);
+        selections.setStrict(key, seed);
     }
     if (Object.hasOwn(record, 'lastNewSessionAgentPickerViewV1')) {
         const view = NewSessionAgentPickerViewV1Schema.parse(record.lastNewSessionAgentPickerViewV1);
-        if (pickerViews.readStrict(key, value => NewSessionAgentPickerViewV1Schema.parse(value)) === undefined) pickerViews.set(key, view);
+        if (pickerViews.readStrict(key, value => NewSessionAgentPickerViewV1Schema.parse(value)) === undefined) pickerViews.setStrict(key, view);
     }
     if (Object.hasOwn(record, 'newSessionOrdinaryEntryDraftId')) {
         const draftId = OrdinaryDraftMemorySchema.parse(record.newSessionOrdinaryEntryDraftId);
-        if (ordinaryDraftIds.readStrict(key, value => OrdinaryDraftMemorySchema.parse(value)) === undefined) ordinaryDraftIds.set(key, draftId);
+        if (ordinaryDraftIds.readStrict(key, value => OrdinaryDraftMemorySchema.parse(value)) === undefined) ordinaryDraftIds.setStrict(key, draftId);
     }
     const { lastUsedBackendTarget: _target, lastUsedAgent: _agent,
         lastNewSessionAgentPickerViewV1: _view, newSessionOrdinaryEntryDraftId: _draft, ...retained } = record;
@@ -160,11 +139,11 @@ export function migrateNewSessionUiStateScope(from: ServerAccountScope | null, t
     const fromKey = selectionKey(from);
     const toKey = selectionKey(to);
     const previous = selections.readStrict(fromKey, admitSelection);
-    if (previous && selections.readStrict(toKey, admitSelection) === undefined) selections.set(toKey, previous);
+    if (previous && selections.readStrict(toKey, admitSelection) === undefined) selections.setStrict(toKey, previous);
     const admitView = (value: unknown) => NewSessionAgentPickerViewV1Schema.parse(value);
     const view = pickerViews.readStrict(fromKey, admitView);
-    if (view !== undefined && pickerViews.readStrict(toKey, admitView) === undefined) pickerViews.set(toKey, view);
+    if (view !== undefined && pickerViews.readStrict(toKey, admitView) === undefined) pickerViews.setStrict(toKey, view);
     const admitDraftId = (value: unknown) => OrdinaryDraftMemorySchema.parse(value);
     const draftId = ordinaryDraftIds.readStrict(fromKey, admitDraftId);
-    if (draftId !== undefined && ordinaryDraftIds.readStrict(toKey, admitDraftId) === undefined) ordinaryDraftIds.set(toKey, draftId);
+    if (draftId !== undefined && ordinaryDraftIds.readStrict(toKey, admitDraftId) === undefined) ordinaryDraftIds.setStrict(toKey, draftId);
 }

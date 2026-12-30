@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
+import { openSessionStartPresetV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resolveTerminalHost } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { deriveSavedSecretImportResourceIdV1, resolveAccountSettingsVoiceCredentialSource, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { deriveSavedSecretImportResourceIdV1, listAccountSettingsSavedSecretReferences, resolveAccountSettingsVoiceCredentialSource, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -18,6 +20,8 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { openConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -27,31 +31,43 @@ import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
 import { encodeBase64 } from '@/encryption/base64';
 import { readConnectedAccountCatalogRowInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { deleteProfileRecord, readProfileCatalogInContext, writeProfileRecord } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogLabelsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storage';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
 import type { InvalidateSync } from '@/utils/sessions/sync';
 import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
+import releasedDefaults from './releasedAccountSettingsDefaults.v0.2.28.fixture.json';
 import releasedVoiceDefault from './releasedVoiceDefault.v0.2.28.fixture.json';
 import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeCapture, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
 import { deleteRetainedAccountSettingsUpgradeItem } from './upgradeAccountSettings';
+import { restoreAccountSettingsFromHistorySnapshot } from './accountSettingsHistoryRestore';
 
+import { resolveForegroundProfileSavedSecretEnvironment } from '../../../../../cli/src/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
+import { resolveSpawnChildEnvironment } from '../../../../../cli/src/daemon/spawn/resolveSpawnChildEnvironment';
+import { projectAdmittedSpawnProfileValues } from '../../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
+import { readProfilesFromAccountSettings } from '../../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
+import { homeSavedSecretFixture, withSavedSecretMaterializer } from '../../../../../cli/src/settings/secrets/savedSecretCatalog.testkit';
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
+import { createIsolatedFakeClaudeControlShim } from '../../../../../../packages/tests/src/testkit/fakeClaude';
+import { releasedClaudePreset, releasedTypedClaudePreset } from '../../../../../../packages/tests/src/testkit/releasedClaudePreset';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
 import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packages/plugins/openai-compat/src/manifest';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -203,17 +219,18 @@ const noLongerUsed: readonly string[] = [
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'piNativeTerminalEnabled',
-    'sessionListGroupGitWorktreesV1'].sort();
+    'sessionListGroupGitWorktreesV1', 'usePathPickerSearch', 'useProfiles'].sort();
 const listLeaves = (value: unknown, path = ''): Array<readonly [string, unknown]> => value !== null && typeof value === 'object' && !Array.isArray(value)
     ? Object.entries(value).flatMap(([key, entry]) => listLeaves(entry, path ? `${path}.${key}` : key)) : [[path, value]];
 /** Limits its server, but not in a way any version can read. */
 const unreadableRule = { id: 'broken-rule', serverId: 'ruled-mcp', target: 7 };
 const unopenable = { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: Buffer.from(new Uint8Array(60).fill(7)).toString('base64') } };
 
-async function writeVersions(account: TestAccount, versions: readonly Json[]) {
+async function writeVersions(account: TestAccount, versions: readonly Json[], contentKey: Uint8Array | null = null) {
     const stored = versions.map(raw => {
         const content = AccountSettingsStoredContentEnvelopeSchema.parse(account.secret ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            kind: 'account_settings', material: { type: 'legacy', secret: account.secret }, payload: raw, randomBytes: bytes,
+            kind: 'account_settings', material: contentKey ? { type: 'dataKey', machineKey: contentKey } : { type: 'legacy', secret: account.secret },
+            payload: raw, randomBytes: bytes,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) } : { t: 'plain', v: raw });
         return content.t === 'plain' ? JSON.stringify(content) : content.c;
     });
@@ -281,7 +298,7 @@ async function closeApp() { await connection?.dispose(); connection = undefined;
 /** The wake every later Settings change uses. */
 async function nextSync() { await (Reflect.get(getSyncSingleton(), 'settingsSync') as InvalidateSync).invalidateAndAwait(); }
 
-async function read(account: TestAccount) {
+async function read(account: TestAccount, typedProfileEnv = { profileId: 'typed', envName: 'TOKEN' }) {
     const scope = { serverId: connection!.serverId, accountId: account.id };
     const context = await captureLazyActionAccountContext(connection!.serverId);
     const { encryption } = getSyncSingleton();
@@ -313,7 +330,7 @@ async function read(account: TestAccount) {
             secrets: { rows: await db.savedSecretResource.count({ where: { ownerAccountId: account.id } }),
                 token: await valueOf({ kind: 'personal-saved-secret', secretId: 'token' }),
                 voice: await valueOf({ kind: 'personal-saved-secret', secretId: 'voice:realtime_elevenlabs:api_key' }),
-                typed: await valueOf({ kind: 'profile-environment-variable', profileId: 'typed', envName: 'TOKEN' }),
+                typed: await valueOf({ kind: 'profile-environment-variable', ...typedProfileEnv }),
                 inference: await valueOf({ kind: 'legacy-inference-openai-key' }),
                 signed: await valueOf({ kind: 'notification-channel-signing-secret', channelId: 'signed' }),
                 changed: await valueOf({ kind: 'notification-channel-signing-secret', channelId: 'changed-hook' }) },
@@ -341,6 +358,117 @@ function expectConverted(result: Awaited<ReturnType<typeof read>>) {
 }
 
 describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a real Home (%s)', mode => {
+    const releasedRestoreShapes = mode === 'plain'
+        ? ['without a preset', 'with a typed preset credential', 'with a selected Saved Secret'] as const
+        : ['with a typed preset credential'] as const;
+    it.each(releasedRestoreShapes)(
+        'restores a full released Settings document %s after conversion and reopening', async shape => {
+            const account = await createAccount(mode);
+            const envName = 'ANTHROPIC_AUTH_TOKEN';
+            const typedProfileEnv = { profileId: 'editor-preset', envName };
+            const withPreset = shape !== 'without a preset';
+            const currentCredential = withPreset ? randomBytes(24).toString('hex') : null;
+            const released = (current: boolean, credential: string | null): Json => {
+                // Captured from ui-web-v0.2.28 Settings defaults and its writeback projection.
+                const settings = { ...releasedDefaults, ...(current ? {
+                    wrapChatCodeBlocks: !releasedDefaults.wrapChatCodeBlocks,
+                    showLineNumbers: !releasedDefaults.showLineNumbers,
+                    ...(withPreset ? { avatarStyle: releasedSettings.avatarStyle, sessionNonSteerableSendPrompt: 'queue_silently' } : {}),
+                } : {}) };
+                if (credential === null) return settings;
+                const usesSavedSecret = shape === 'with a selected Saved Secret';
+                const profile = {
+                    id: typedProfileEnv.profileId, name: current ? 'Current preset' : 'Historical preset',
+                    createdAt: 1, updatedAt: current ? 2 : 1, version: '1.0.0', isBuiltIn: false, defaultEnabled: true,
+                    compatibility: {}, compatibilityByTargetKey: { 'agent:claude': true, 'agent:codex': true, 'agent:gemini': true },
+                    defaultPermissionModeByAgent: {}, defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByAgent: {}, defaultPersistenceModeByTargetKey: {},
+                    environmentVariables: [{ name: envName, value: usesSavedSecret ? `\${${envName}}` : credential }],
+                    envVarRequirements: usesSavedSecret ? [{ name: envName, kind: 'secret', required: true }] : [],
+                };
+                return {
+                    ...settings, profiles: [profile],
+                    secretBindingsByProfileId: usesSavedSecret ? { [profile.id]: { [envName]: 'token' } } : {},
+                    ...(usesSavedSecret ? { secrets: [{ id: 'token', name: 'Personal', kind: 'token', createdAt: 1,
+                        updatedAt: profile.updatedAt, encryptedValue: storedSecret(account, credential) }] } : {}),
+                };
+            };
+            // Released Settings used the original content key for the outer Account blob.
+            const contentKey = account.secret ? await deriveLegacyAccountContentKey(account.secret) : null;
+            try {
+                await writeVersions(account, [released(false, withPreset ? randomBytes(24).toString('hex') : null),
+                    released(true, currentCredential)], contentKey);
+            } finally { contentKey?.fill(0); }
+            await openApp(account);
+            const before = await read(account, typedProfileEnv);
+            expect(before.failure).toBeNull();
+            expect(before.current).toMatchObject({ wrapChatCodeBlocks: !releasedDefaults.wrapChatCodeBlocks, showLineNumbers: !releasedDefaults.showLineNumbers,
+                avatarStyle: withPreset ? 'pixelated' : releasedDefaults.avatarStyle,
+                sessionNonSteerableSendPrompt: withPreset ? 'queue_silently' : releasedDefaults.sessionNonSteerableSendPrompt });
+            const currentPreferences = accountSettingsParse(before.current);
+            expect(before.profiles).toEqual(withPreset ? [typedProfileEnv.profileId] : []);
+            expect(before.secrets.rows).toBe(withPreset ? 1 : 0);
+            if (withPreset) expect((shape === 'with a selected Saved Secret' ? before.secrets.token : before.secrets.typed) === currentCredential).toBe(true);
+
+            await expect(restoreAccountSettingsFromHistorySnapshot({
+                credentials: account.credentials, settingsScope: { serverId: connection!.serverId, accountId: account.id },
+                resolveEncryption: async () => getSyncSingleton().encryption, historyVersion: 1, expectedSettingsVersion: before.settingsVersion,
+            })).resolves.toMatchObject({ status: 'applied', settingsVersion: before.settingsVersion + 1 });
+
+            await closeApp();
+            await openApp(account);
+            const after = await read(account, typedProfileEnv);
+            expect(after.current).toMatchObject({ wrapChatCodeBlocks: releasedDefaults.wrapChatCodeBlocks, showLineNumbers: releasedDefaults.showLineNumbers,
+                avatarStyle: currentPreferences.avatarStyle, sessionNonSteerableSendPrompt: currentPreferences.sessionNonSteerableSendPrompt });
+            expect(sameStrictJsonValue(after.rows, before.rows)).toBe(true);
+            expect(sameStrictJsonValue(after.secrets, before.secrets)).toBe(true);
+        }, timeout,
+    );
+
+    it('keeps entries that are not moved yet after restoring and reopening Settings', async () => {
+        const account = await createAccount(mode);
+        const versions = releasedVersions(account);
+        const historyVersion = 7;
+        const history = versions[historyVersion - 1];
+        const goneHook = (versions[4].notificationChannelsV1 as Json[]).find(hook => hook.id === 'gone-hook')!;
+        const topics = { ready: false, permissionRequest: true };
+        const seeded = versions.map((version, index) => {
+            if (index === historyVersion - 1) return {
+                ...history, analyticsOptOut: false, notificationChannelsV1: [...history.notificationChannelsV1 as Json[], goneHook],
+                // An earlier version may hold the server nobody can move, and 0.2 kept a choice for an Agent 0.3 no longer has.
+                mcpServersSettingsV1: versions[7].mcpServersSettingsV1, backendEnabledByTargetKey: { 'agent:codex': false, 'agent:customAcp': true },
+            };
+            if (index === versions.length - 1) return { ...version,
+                notificationChannelsV1: (version.notificationChannelsV1 as Json[]).map(hook =>
+                    hook.id === 'broken-hook' ? { ...hook, topics, signingSecret: unopenable } : hook),
+            };
+            return version;
+        });
+        await writeVersions(account, seeded);
+        await openApp(account);
+        const before = await read(account);
+        expectConverted(before);
+        const scope = { serverId: connection!.serverId, accountId: account.id };
+        const result = await restoreAccountSettingsFromHistorySnapshot({
+            credentials: account.credentials, settingsScope: scope, resolveEncryption: async () => getSyncSingleton().encryption,
+            historyVersion, expectedSettingsVersion: before.settingsVersion,
+        });
+        expect(result.status).toBe('applied');
+        await closeApp();
+        await openApp(account);
+        const reopened = await read(account);
+        expect(reopened.current.analyticsOptOut).toBe(false);
+        expect(reopened.current.backendEnabledByTargetKey).toEqual({ [codex]: false });
+        expect(reopened.current.mcpServersSettingsV1).toEqual(before.current.mcpServersSettingsV1);
+        expect(reopened.current.acpCatalogSettingsV1).toEqual(before.current.acpCatalogSettingsV1);
+        expect(sameStrictJsonValue(reopened.current.notificationChannelsV1, before.current.notificationChannelsV1)).toBe(true);
+        expect(reopened.named).toEqual(expect.arrayContaining([
+            'acp:broken-agent', 'mcp:broken-mcp', 'mcp:ruled-mcp', 'notification:broken-hook',
+        ]));
+        expect(reopened.servers).toEqual(['mcp']);
+        expect(reopened.agents).toEqual(['my-agent']);
+        expect(reopened.channels).toEqual(['signed', 'changed-hook', 'open-hook']);
+    }, timeout);
+
     it('moves everything readable once, names each broken entry and leaves no converted secret behind', async () => {
         const account = await createAccount(mode);
         await writeVersions(account, releasedVersions(account));
@@ -477,6 +605,50 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         }
     }, timeout);
 
+    it('brings the Session tags 0.2 failed to bring and then dropped at a later change of Settings', async () => {
+        const [failed, done] = [await createAccount(mode), await createAccount(mode)];
+        const readTags = async (account: TestAccount) => ({
+            tags: (await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, select: { id: true } })).map(({ id }) => id).sort(),
+            assigned: await db.sessionTagAssignment.count({ where: { accountId: account.id } }), pins: await db.sessionPin.count({ where: { accountId: account.id } }),
+        });
+        for (const account of [failed, done]) {
+            const session = await db.session.create({ data: { accountId: account.id, tag: `${account.id}-a`, metadata: mode === 'plain' ? '{}' : 'sealed', encryptionMode: mode } });
+            // Every save of 0.2 took the old choices out of Settings, whether or not the Home had them by then.
+            await writeVersions(account, [{ sessionTagsV1: { [session.id]: ['urgent', `Only ${account.id}`] }, pinnedSessionKeysV1: [session.id] }, { analyticsOptOut: true }]);
+            if (account === done) await db.sessionOrganizationTag.create({ data: { id: `Only ${account.id}`, accountId: account.id, tagKey: `Only ${account.id}`, tagHash: 'released' } });
+            const before = await readTags(account);
+            if (account === failed && mode === 'e2ee') {
+                // Settings this App can't open yet say nothing about tags: the device asks again at its next start.
+                const [earlier] = await db.accountSettingsSnapshot.findMany({ where: { accountId: account.id } });
+                const where = { id: earlier!.id };
+                const other = await createAccount(mode);
+                await writeVersions(other, [{ sessionTagsV1: {} }, {}]);
+                const [unopened] = await db.accountSettingsSnapshot.findMany({ where: { accountId: other.id } });
+                await db.accountSettingsSnapshot.update({ where, data: { settingsDbValue: unopened!.settingsDbValue } });
+                await openApp(account);
+                await nextSync();
+                expect(await readTags(account)).toEqual(before);
+                await closeApp();
+                await db.accountSettingsSnapshot.update({ where, data: { settingsDbValue: earlier!.settingsDbValue } });
+            }
+            let saves = 0;
+            intercept = async (path, _init, forward) => { if (path === '/v2/session-organization/import') saves += 1; return await forward(); };
+            await openApp(account);
+            await nextSync();
+            if (account === failed) {
+                await vi.waitFor(async () => expect(await readTags(account)).toMatchObject({ tags: [expect.any(String), expect.any(String)], assigned: 2, pins: 1 }), { timeout: 30_000 });
+            } else {
+                // Its tag is there, so 0.2 had brought them; what the person changed since then stays.
+                expect(await readTags(account)).toEqual(before);
+            }
+            const settled = saves;
+            await nextSync();
+            expect(saves).toBe(settled);
+            intercept = null;
+            await closeApp();
+        }
+    }, timeout);
+
     it('applies the settings of the Home while the conversion still runs', async () => {
         const account = await createAccount(mode);
         await writeVersions(account, releasedVersions(account));
@@ -532,6 +704,107 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         expect(second).toEqual(first);
         return { ...second, app: storage.getState().settings, cli: accountSettingsParse(second.current), account };
     }
+
+    it('launches the released editor’s typed, selected and computer credential sources', async () => {
+        const account = await createAccount(mode);
+        const auth = 'ANTHROPIC_AUTH_TOKEN';
+        const secondAuth = 'MINIMAX_AUTH_TOKEN';
+        const address = 'http://127.0.0.1:8765';
+        const model = 'standin-model-28';
+        const [typed, secondTyped, personal, machine] = Array.from({ length: 4 }, () => randomBytes(24).toString('hex'));
+        const preset = releasedClaudePreset;
+        const released = {
+            profiles: [
+                releasedTypedClaudePreset({ address, model, token: typed!, minimaxToken: secondTyped! }),
+                { ...preset, id: 'editor-selected', environmentVariables: [{ name: auth, value: '${ANTHROPIC_AUTH_TOKEN}' }],
+                    envVarRequirements: [{ name: auth, required: true, kind: 'secret' }] },
+                { ...preset, id: 'editor-machine', environmentVariables: [{ name: auth, value: '${COMPUTER_TOKEN}' }],
+                    envVarRequirements: [{ name: 'COMPUTER_TOKEN', required: false, kind: 'config' }] },
+            ],
+            secrets: [{ id: 'editor-personal', name: 'Selected key', kind: 'token', createdAt: 1, updatedAt: 1,
+                encryptedValue: storedSecret(account, personal!) }],
+            secretBindingsByProfileId: { 'editor-selected': { [auth]: 'editor-personal' } },
+        };
+        const { current, failure } = await openOnSecondDevice(released, account);
+        expect(failure).toBeNull();
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+        try {
+            await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+            const fakeClaude = await createIsolatedFakeClaudeControlShim({
+                testDir: join(runtime.happyHomeDir, 'claude'), captureEnvironmentKeys: [], logFullStdin: false,
+            });
+            const catalog = await readProfileCatalogInContext(context);
+            if (catalog.status !== 'ready') throw new Error('Profile Catalog unavailable');
+            const profiles = readProfilesFromAccountSettings(current, undefined, undefined, catalog);
+            const profileActionExecute = createUiProfileActionExecuteV1(context);
+            const launch = async (profileId: string, processEnv: NodeJS.ProcessEnv = {}) => {
+                const profile = profiles.visibleProfiles.find(candidate => candidate.id === profileId);
+                if (!profile || isLaunchProfileV2(profile)) throw new Error('Legacy preset unavailable');
+                const bindings = profiles.secretBindingsByProfileId[profileId] ?? {};
+                const openedBindings = await Promise.all(Object.values(bindings).map(async ref => {
+                    const parsed = parseSavedSecretRefV1(ref);
+                    const opened = await readSavedSecretReferenceInContext(context, ref);
+                    if (parsed.kind !== 'shared_resource' || !opened.ok) throw new Error('Migrated Saved Secret unavailable');
+                    const resource = homeSavedSecretFixture({ resourceId: parsed.resourceId, value: opened.value, revision: opened.revision }).resource;
+                    return [ref, resource] as const;
+                }));
+                const resources = new Map(openedBindings);
+                const readiness = resolveStrictV2ProfileSecretReadiness({
+                    profile, defaultBindings: bindings, resolveSavedSecretReference: ref => ({
+                        ref, kind: 'shared_resource', status: resources.has(ref) ? 'ready' : 'temporarily_unavailable',
+                        entry: null, secret: null, revision: resources.get(ref)?.revision ?? null, fingerprint: null,
+                    }),
+                });
+                if (!readiness.ok) throw new Error(readiness.reason);
+                const options = { directory: runtime.happyHomeDir, profileId, secretReferenceOverlay: readiness.secretReferenceOverlay,
+                    backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'claude' } as const };
+                const admission = await openSessionStartPresetV1(options, { profileActionExecute }, {});
+                if (!admission.ok || !('admittedPresetSecretBindingsV1' in admission)) throw new Error('App preset admission unavailable');
+                const launch = projectAdmittedSpawnProfileValues(options, admission.admittedPresetSecretBindingsV1, profiles);
+                if (!launch.ok || !launch.admittedPreset) throw new Error('Preset admission unavailable');
+                const { savedSecretMaterializer } = withSavedSecretMaterializer({ savedSecretResources: [...resources.values()] });
+                const saved = resolveForegroundProfileSavedSecretEnvironment({
+                    admitted: launch.admittedPreset, foregroundSatisfiedSecretRequirementNames: [], savedSecretMaterializer,
+                });
+                const child = await resolveSpawnChildEnvironment({
+                    options: launch.options, happyHomeDir: runtime.happyHomeDir, pluginRuntimeRegistry: runtime.registry,
+                    daemonSpawnHooks: null,
+                    processEnv: { PATH: process.env.PATH, HAPPIER_CLAUDE_PATH: fakeClaude.executablePath, ...processEnv },
+                    profileEnvironmentVariables: { ...launch.environment, ...saved }, savedSecretEnvironmentNames: Object.keys(saved),
+                    logDebug() {}, logInfo() {}, logWarn() {},
+                });
+                if (!child.ok) throw new Error(child.errorMessage, { cause: child.errorDetail ?? child.errorCode });
+                await child.cleanupOnExit?.();
+                return { environment: child.extraEnvForChild, profile, bindings, overlay: readiness.secretReferenceOverlay };
+            };
+
+            const started = await launch('editor-typed');
+            expect(started.environment[auth] === typed, 'first typed credential is exact').toBe(true);
+            expect(started.environment[secondAuth] === secondTyped, 'second typed credential is exact').toBe(true);
+            expect(started.environment.ANTHROPIC_BASE_URL).toBe(address);
+            expect(started.environment.ANTHROPIC_MODEL).toBe(model);
+            expect(started.overlay).toBeUndefined();
+            for (const name of [auth, secondAuth]) {
+                expect(started.profile.envVarRequirements).toContainEqual({ name, kind: 'secret', required: true });
+                const references = listAccountSettingsSavedSecretReferences(current, started.bindings[name]!, {
+                    profileRecords: catalog.records.map(row => row.record),
+                });
+                expect(references).toContainEqual(expect.objectContaining({
+                    referrer: { kind: 'profile', id: 'editor-typed', displayName: preset.name },
+                }));
+            }
+            const selected = await launch('editor-selected');
+            expect(selected.environment[auth] === personal, 'the selected personal credential is exact').toBe(true);
+            expect(selected.overlay).toBeUndefined();
+            const inherited = await launch('editor-machine', { COMPUTER_TOKEN: machine });
+            expect(inherited.environment[auth] === machine, 'the computer supplies its credential').toBe(true);
+            expect(inherited.bindings).toEqual({});
+        } finally {
+            context.dispose();
+            await runtime.dispose();
+        }
+    }, timeout);
 
     const otherDisplay = { participantPicker: { presentation: 'table' } };
     const existingDisplay = { ...otherDisplay, sessionWork: { rowLayout: { preset: 'detailed' } } };
@@ -725,17 +998,21 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
 
     // What each means is the Voice reader's decision; the conversion only stores its answer.
     it.each([
-        ['Happier Voice', 'happier', 'my-agent', HAPPIER_HOSTED_VOICE_PROVIDER_ID], ['an own ElevenLabs Account', 'byo', 'my-agent', elevenLabs],
-        ['Happier Voice, with everything at its default,', 'happier', null, HAPPIER_HOSTED_VOICE_PROVIDER_ID],
-    ])('keeps %s chosen on 0.2', async (_name, billingMode, agentId, providerId) => {
+        ['Hosted with a saved agent and key', 'happier', 'my-agent', true, null],
+        ['own ElevenLabs Account', 'byo', 'my-agent', true, elevenLabs],
+        ['Hosted with default settings', 'happier', null, false, null],
+    ])('upgrades the 0.2 choice for %s', async (_name, billingMode, agentId, hasKey, providerId) => {
         const account = await createAccount(mode);
         const voice = { ...releasedVoiceDefault, adapters: { ...releasedVoiceDefault.adapters, realtime_elevenlabs: { ...releasedVoiceDefault.adapters.realtime_elevenlabs,
-            billingMode, byo: { agentId, apiKey: billingMode === 'byo' ? storedSecret(account, 'voice-secret') : null } } } };
+            billingMode, byo: { agentId, apiKey: hasKey ? storedSecret(account, 'voice-secret') : null } } } };
         const { app, current, secrets, failure } = await openOnSecondDevice({ voice }, account);
-        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: billingMode === 'byo' ? 1 : 0 });
+        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: hasKey ? 1 : 0 });
         expect.soft(app.voice.providerId).toBe(providerId);
         expect.soft(current).toMatchObject({ voiceSettingsV1: { providerId, providers: { [elevenLabs]: { config: { billingMode: 'byo', agentId: agentId ?? '' } } } } });
-        expect.soft((current as { voice: { providerId: string } }).voice.providerId).toBe('realtime_elevenlabs');
+        expect.soft(current.voice).toMatchObject({
+            providerId: 'realtime_elevenlabs',
+            adapters: { realtime_elevenlabs: { billingMode } },
+        });
     }, timeout);
 
     it.each([
@@ -797,9 +1074,10 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         };
         expect.soft(await resolves(bound, selected ?? direct), 'computer resolves the bound key').toBe(true);
         if (extra) {
-            const other = await db.savedSecretResource.findFirst({ where: { ownerAccountId: account.id,
-                displayName: `Voice: ${stt} (Local Direct)` } });
-            expect.soft(await resolves(other && formatSharedSavedSecretRefV1(other.id) || undefined, direct),
+            // An encrypted Account keeps the names in the encrypted content, so look as the App does.
+            const catalog = await readSavedSecretCatalogLabelsInContext(context);
+            const other = catalog.ok ? catalog.resources.find(({ name }) => name === `Voice: ${stt} (Local Direct)`) : undefined;
+            expect.soft(await resolves(other?.ref, direct),
                 'the additional key opens as a Saved Secret').toBe(true);
         }
     }, timeout);
@@ -1067,6 +1345,46 @@ describe('an Account that already has something in 0.3', () => {
     const createSecret = (owner: TestAccount, resourceId: string) => post(owner, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'], {
         resourceId, displayName: 'Shared', kind: 'apiKey', encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [],
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: { v: 1, name: 'Shared', kind: 'apiKey', value: 'their-key' } }) });
+
+    it('opens other presets while recording a conflicting Provider takeover for review', async () => {
+        const account = await createAccount('plain');
+        const legacyKey = 'legacy-openai';
+        const incumbentKey = 'incumbent-openai';
+        await createSecret(account, incumbentKey);
+        const incumbentRef = formatSharedSavedSecretRefV1(incumbentKey);
+        const readHeaders = { authorization: `Bearer ${account.credentials.token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+        const openAi = { id: 'openai', name: 'OpenAI', isBuiltIn: true, createdAt: 1, updatedAt: 1,
+            environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://api.openai.com/v1' }, { name: 'OPENAI_MODEL', value: 'gpt-5-codex-high' }],
+            envVarRequirements: [{ name: 'OPENAI_API_KEY', kind: 'secret', required: true }] };
+        await writeVersions(account, [{
+            profiles: [openAi, { id: 'personal', name: 'Personal', createdAt: 1, updatedAt: 1 }],
+            secrets: [{ id: legacyKey, name: 'Legacy', kind: 'apiKey', createdAt: 1, updatedAt: 1, encryptedValue: storedSecret(account, 'legacy-key') }],
+            secretBindingsByProfileId: { openai: { OPENAI_API_KEY: legacyKey } },
+            favoriteProfiles: ['openai'],
+        }]);
+        const existing = { v: 1, id: 'pc-existing', source: { kind: 'contribution', contributionKey: 'happier.provider.openai/openai' },
+            role: 'default', displayName: 'OpenAI', displayNameMode: 'automatic', deployment: { kind: 'external' }, revision: 0, createdAt: 1, updatedAt: 1 };
+        const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [existing],
+            secretBindingsByConnectionId: { 'pc-existing': { account: { apiKey: incumbentRef } } } };
+        const resource = await db.savedSecretResource.findUniqueOrThrow({ where: { id: incumbentKey } });
+        const installed = await app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers: readHeaders,
+            payload: { expectedRevision: 'absent', sourceSettingsVersion: 1, referencedSavedSecretIds: [incumbentRef],
+                savedSecretRevisions: [{ resourceId: incumbentKey, expectedRevision: resource.revision }], content: { t: 'plain', v: catalog } } });
+        expect(installed.json()).toMatchObject({ status: 'updated' });
+
+        await openApp(account);
+        expect(await read(account)).toMatchObject({ failure: null, rows: { profiles: expect.arrayContaining([
+            expect.objectContaining({ id: 'openai', definition: expect.objectContaining({ kind: 'legacy' }) }),
+            expect.objectContaining({ id: 'personal' }),
+        ]) } });
+        const reopened = await app.inject({ method: 'GET', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers: readHeaders });
+        expect(reopened.json()).toMatchObject({ status: 'present', content: { t: 'plain', v: {
+            connections: [existing],
+            secretBindingsByConnectionId: catalog.secretBindingsByConnectionId,
+            migration: { pendingConflicts: [{ sourceProfileId: 'openai', existingConnectionId: 'pc-existing', kinds: ['credential_binding'] }] },
+        } } });
+    }, timeout);
 
     it('keeps the own Voice key when another person shared a secret under its id', async () => {
         const account = await createAccount('plain');

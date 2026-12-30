@@ -1,3 +1,4 @@
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -15,7 +16,7 @@ import {
 import {
   projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
-  sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+  nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
   sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
@@ -284,9 +285,37 @@ describe('fetchAndApplySessionById', () => {
       expect(applySessions).not.toHaveBeenCalled();
     });
 
+    it('refuses a plain context that conflicts with its sealed owner record on a fresh device', async () => {
+      const sessionId = 'sealed-owner-session';
+      const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: { type: 'dataKey', machineKey: OWNER_CONTENT_KEYS.secretKey },
+        ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(sessionId, sessionDataKey()) },
+        randomBytes: tweetnacl.randomBytes,
+      });
+      const read = (envelope: typeof ownerMetadata | ReturnType<typeof createPlainSessionOwnerMetadataEnvelopeV1>) =>
+        fetchAndApplySessionById({
+          sessionId, contentDemand: 'encryption-context', credentials: OWNER_TEST_CREDENTIALS,
+          accountCurrentness: OWNER_CURRENTNESS, encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION,
+          sessionDataKeys: new Map(),
+          request: async () => Response.json({ session: {
+            id: sessionId, createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1,
+            metadataVersion: 1, metadata: JSON.stringify({ v: 1 }), ownerMetadata: envelope,
+            agentStateVersion: 0, agentState: null, share: null,
+          } }),
+          applySessions: vi.fn(), log: { log: () => {} },
+        });
+      await expect.soft(read(ownerMetadata)).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified',
+      });
+      await expect(read(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })))
+        .resolves.toMatchObject({ ok: true, encryptionMode: 'plain' });
+    });
+
     it('refuses a Home-reported plain Session this device admitted as E2EE, or whose row carries an E2EE envelope', async () => {
       // Persisted Session mode never transitions, so neither case may select plaintext writes.
-      const read = (row: Readonly<{ dataEncryptionKey: string | null }>, existing?: Session) => fetchAndApplySessionById({
+      const read = (row: Readonly<{ dataEncryptionKey: string | null }>, existing?: Session, editor = false) => fetchAndApplySessionById({
         sessionId: 'flipped', contentDemand: 'encryption-context', credentials: { token: 't' },
         accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
         encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(),
@@ -294,13 +323,16 @@ describe('fetchAndApplySessionById', () => {
         request: async () => Response.json({ session: {
           id: 'flipped', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
           encryptionMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, metadataLayoutVersion: 0,
-          metadataVersion: 1, metadata: 'not-json', agentStateVersion: 1, agentState: 'not-json', share: null,
+          metadataVersion: 1, metadata: 'not-json', agentStateVersion: 1, agentState: 'not-json',
+          share: editor ? { accessLevel: 'edit', canApprovePermissions: false } : null,
         } }),
         applySessions: vi.fn(), log: { log: () => {} },
       });
       await expect(read({ dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' })).resolves.toMatchObject({
         ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
       await expect(read({ dataEncryptionKey: null }, createSessionFixture({ id: 'flipped', encryptionMode: 'e2ee' }))).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
+      await expect(read({ dataEncryptionKey: null }, createSessionFixture({ id: 'flipped', encryptionMode: 'e2ee' }), true)).resolves.toMatchObject({
         ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
       await expect(read({ dataEncryptionKey: null })).resolves.toMatchObject({ ok: true, encryptionMode: 'plain' });
     });
@@ -442,9 +474,10 @@ describe('fetchAndApplySessionById', () => {
   it('uses the embed envelope at the hydration producer and never opens the Account row envelope', async () => {
     const frame = await createEmbedEncryption();
     const otherFrame = await createEmbedEncryption();
+    const kem = await loadXWingDraft11();
     const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
-      suite: 'legacy',
+      suite: 'other', kem,
       dataKey: sessionDataKey(), recipientPublicKey: decodeBase64(publicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(5),
     }), 'base64');
@@ -811,6 +844,11 @@ describe('fetchAndApplySessionById', () => {
     });
     const ownerMetadataEnvelope =
       createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata);
+    const rawSharedMetadata = { ...sharedMetadata, futureShared: 'shared' };
+    const rawOwnerMetadata = {
+      ...ownerMetadata,
+      workspace: { ...ownerMetadata.workspace, futureWorkspace: 'owner' },
+    };
     const fullAgentState = AgentStateSchema.parse({
       controlledByUser: false,
       requests: {
@@ -835,8 +873,8 @@ describe('fetchAndApplySessionById', () => {
           dataEncryptionKey: null,
           metadataLayoutVersion: 1,
           metadataVersion: 4,
-          metadata: JSON.stringify(sharedMetadata),
-          ownerMetadata: ownerMetadataEnvelope,
+          metadata: JSON.stringify(rawSharedMetadata),
+          ownerMetadata: { ...ownerMetadataEnvelope, v: rawOwnerMetadata },
           agentStateVersion: 5,
           agentState: JSON.stringify(fullAgentState),
           share: null,
@@ -877,7 +915,9 @@ describe('fetchAndApplySessionById', () => {
       mode: 'owner',
       metadataLayoutVersion: 1,
       metadataVersion: 4,
-      sharedMetadataCiphertext: JSON.stringify(sharedMetadata),
+      sharedMetadataCiphertext: JSON.stringify(rawSharedMetadata),
+      rawSharedMetadata,
+      rawOwnerMetadata,
       ownerMetadataEnvelope,
       agentStateVersion: 5,
       agentStateCiphertext: JSON.stringify(fullAgentState),
@@ -958,6 +998,7 @@ describe('fetchAndApplySessionById', () => {
         summary: { text: 'Shared title', updatedAt: 10 },
       },
     });
+    const rawSharedMetadata = { ...sharedMetadata, futureShared: 'shared' };
     const decryptAgentState = vi.fn(async () => {
       throw new Error('shared recipients must not request full Agent state');
     });
@@ -1000,7 +1041,7 @@ describe('fetchAndApplySessionById', () => {
         initializeSessions: async () => {},
         getSessionEncryption: () => ({
           decryptMetadata: async () => null,
-          decryptMetadataPayload: async () => sharedMetadata,
+          decryptMetadataPayload: async () => rawSharedMetadata,
           decryptAgentState,
         }),
       },
@@ -1029,6 +1070,7 @@ describe('fetchAndApplySessionById', () => {
       metadataLayoutVersion: 1,
       metadataVersion: 4,
       sharedMetadataCiphertext: 'encrypted-shared-metadata',
+      rawSharedMetadata,
       value: {
         metadata: sharedMetadata,
         sharedMetadata,
@@ -1702,6 +1744,8 @@ describe('fetchAndApplySessionById', () => {
       'user_action',
       'AskUserQuestion',
       { question: 'Pick a color' },
+      undefined,
+      1,
     );
     } finally {
       storage.setState(initialState, true);
@@ -1772,6 +1816,8 @@ describe('fetchAndApplySessionById', () => {
       'user_action',
       'AskUserQuestion',
       { question: 'Pick a color' },
+      undefined,
+      1,
     );
     } finally {
       storage.setState(initialState, true);
@@ -1883,10 +1929,11 @@ describe('fetchAndApplySessionById', () => {
     ]);
   });
 
-  it('initializes session encryption when dataEncryptionKey is present', async () => {
+  it('opens an older session key by default when reading the Session by ID', async () => {
     onAgentRequest.mockClear();
     const applySessions = vi.fn();
-    const decryptEncryptionKey = vi.fn(async () => sessionDataKey());
+    const decryptEncryptionKey = vi.fn(async (_value: string, scope?: { currentDataKeyOnly?: boolean }) =>
+      scope?.currentDataKeyOnly ? null : sessionDataKey());
     const initializeSessions = vi.fn(async () => {});
     const externalSessionOperationPresentationV1 =
       ExternalSessionOperationSharedPresentationV1Schema.parse({
@@ -1949,11 +1996,11 @@ describe('fetchAndApplySessionById', () => {
     });
 
     expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', {
-      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: true,
+      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: false, onUnavailable: expect.any(Function),
     });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),
-      { sessionId: 's1', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function) },
+      { sessionId: 's1', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function), mayWriteHistoricalRecipientKey: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s1')).toEqual(sessionDataKey());
 
@@ -2177,7 +2224,7 @@ describe('fetchAndApplySessionById', () => {
     expect(decryptEncryptionKey).not.toHaveBeenCalled();
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s_cached', cachedKey]]),
-      { sessionId: 's_cached', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function) },
+      { sessionId: 's_cached', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function), mayWriteHistoricalRecipientKey: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s_cached')).toBe(cachedKey);
     expect(sessionDataKeyEnvelopes.get('s_cached')).toBe('cached-envelope');
@@ -2231,6 +2278,7 @@ describe('fetchAndApplySessionById', () => {
         getSessionEncryption: () => ({
           decryptMetadata,
           decryptMetadataPayload,
+          decryptAgentState: () => agentStateDeferred.promise,
           decryptAgentStateResult,
         }),
       },
@@ -2323,6 +2371,7 @@ describe('fetchAndApplySessionById', () => {
         getSessionEncryption: () => ({
           decryptMetadata: async () => null,
           decryptMetadataPayload,
+          decryptAgentState: async () => (await decryptAgentStateResult()).value,
           decryptAgentStateResult,
         }),
       },

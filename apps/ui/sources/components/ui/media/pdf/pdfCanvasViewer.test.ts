@@ -68,11 +68,11 @@ describe('PDF touch zoom through the canvas engine', () => {
     const observers: IntersectionObserverCallback[] = [];
     // pdf.js is the library boundary; the engine, its slots and the touch recognizer are real.
     const documentProxy = { numPages: 2, getPage: async () => ({
-        getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
+        getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale, userUnit: 2 }),
         render: ({ viewport }: { viewport: { width: number } }) => { rendered.push(viewport.width); return { promise: Promise.resolve(), cancel: () => {} }; },
     }) } as unknown as PdfCanvasDocument;
-    async function open(scales: number[], zooms: unknown[] = [], fit = 1) {
-        const viewer = createPdfCanvasViewer({ container, document: documentProxy, scale: 1, fitScale: () => fit,
+    async function open(scales: number[], zooms: unknown[] = [], fit = 1, createTextLayer?: Parameters<typeof createPdfCanvasViewer>[0]['createTextLayer']) {
+        const viewer = createPdfCanvasViewer({ container, document: documentProxy, scale: 1, fitScale: () => fit, createTextLayer,
             onScaleChange: (scale, zoom) => { scales.push(scale); zooms.push(zoom); } });
         await viewer.ready;
         observers[0]!([{ target: container.querySelector('[data-pdf-page="1"]')!, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
@@ -137,6 +137,37 @@ describe('PDF touch zoom through the canvas engine', () => {
         expect(scales[0]).toBeGreaterThan(1);
         expect(zooms).toEqual(scales);
     });
+    it('bounds modified wheel zoom like pinch and anchors the clamped scale at the pointer', async () => {
+        const scales: number[] = [];
+        await open(scales, [], 0.25);
+        const wheel = (deltaY: number) => container.dispatchEvent(Object.assign(new Event('wheel', { cancelable: true }),
+            { ctrlKey: true, deltaY, clientX: 80, clientY: 60 }));
+        container.scrollTop = 100;
+        for (let i = 0; i < 10; i++) wheel(-1000);
+        const max = { width: page().style.width, top: container.scrollTop };
+        for (let i = 0; i < 20; i++) wheel(1000);
+        expect(max).toEqual({ width: '2400px', top: 580 });
+        expect(page().style.width).toBe('150px');
+        expect(scales.at(-1)).toBe(0.25);
+        expect(scales.every(scale => scale >= 0.25 && scale <= 4)).toBe(true);
+    });
+
+    it('gives page text and Find marks the scale of their canvas at fit and 200% with a non-unit UserUnit', async () => {
+        const viewer = await open([], [], 1, async (_page, _viewport, layer) => {
+            const span = document.createElement('span');
+            span.textContent = 'needle';
+            layer.append(span);
+            return { textDivs: [span], items: [{ str: 'needle' }], render: async () => {}, cancel() {} };
+        });
+        const match = { page: 1, start: 0, end: 6 };
+        viewer.setFindMatches([match], match);
+        const scaleOfMark = () => page().querySelector('[data-pdf-find-current]')?.closest<HTMLElement>('.textLayer')?.style.getPropertyValue('--total-scale-factor');
+        await vi.waitFor(() => expect(scaleOfMark()).toBe('2'));
+        viewer.setScale(2);
+        await vi.waitFor(() => expect(scaleOfMark()).toBe('4'));
+        viewer.dispose();
+    });
+
     it('drops an unfinished pinch when the viewer is disposed', async () => {
         const scales: number[] = [];
         const viewer = await open(scales);

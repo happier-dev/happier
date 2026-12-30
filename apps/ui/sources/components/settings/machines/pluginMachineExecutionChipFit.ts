@@ -10,6 +10,7 @@ export type PluginMachineExecutionCanvasChip = Readonly<{ label: string; note?: 
  */
 export type PluginMachineExecutionChipFit = Parameters<RenderNavigationActions>[3] | Readonly<{
     canvas: true;
+    fileMenu?: true;
     anchor: RefObject<unknown>;
     publish: (chip: PluginMachineExecutionCanvasChip | undefined) => void;
 }>;

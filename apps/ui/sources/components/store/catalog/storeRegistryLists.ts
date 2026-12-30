@@ -51,7 +51,7 @@ export function useStarterList(input: StoreListInput, demand: StoreDemand) {
     return useStoreRegistryItems('starter', input, demand, input.scope);
 }
 
-export function useDeploymentStarterList(input: StoreListInput, demand: StoreDemand, hasOnlineMachine: boolean) {
+export function useDeploymentStarterList(input: StoreListInput, demand: StoreDemand) {
     const read = useStarterList(input, demand);
     const items = useMemo(() => read.items.filter(item => item.starterDeploy !== undefined), [read.items]);
     if (items.length > 0) return { read, items, state: 'results' as const };
@@ -62,5 +62,5 @@ export function useDeploymentStarterList(input: StoreListInput, demand: StoreDem
     }
     if (read.error) return { read, items, state: 'results' as const };
     if (input.query) return { read, items, state: 'noMatches' as const };
-    return { read, items, state: hasOnlineMachine ? 'empty' as const : 'needsMachine' as const };
+    return { read, items, state: 'empty' as const };
 }

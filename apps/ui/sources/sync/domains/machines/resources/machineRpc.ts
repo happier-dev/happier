@@ -8,7 +8,7 @@ import {
     type MachineVitalsWatchView,
     type MachineVitalsWatchResultV1,
 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
-import { MachineVitalsHistoryV1Schema, type MachineVitalsHistoryV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
+import { MachineVitalsHistoryResultV1Schema, MachineVitalsHistoryV1Schema, type MachineVitalsHistoryResultV1, type MachineVitalsHistoryV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { MachineVitalsActionId } from '@happier-dev/protocol/actions/specs/machineVitals';
@@ -24,7 +24,7 @@ export type MachineResourceKey = Readonly<{ machineId: string; serverId?: string
 export type MachineVitalsView = MachineVitalsWatchView;
 export type MachineVitalsRange = MachineVitalsHistoryV1['range'];
 export type MachineVitalsReadInput = MachineResourceKey & Readonly<{ view: MachineVitalsView; signal?: AbortSignal }>;
-export type MachineVitalsHistoryReadInput = MachineResourceKey & Readonly<{ range: MachineVitalsRange; serviceId?: string; signal?: AbortSignal }>;
+export type MachineVitalsHistoryReadInput = MachineResourceKey & Readonly<{ range: MachineVitalsRange; serviceId?: string; replica?: number; signal?: AbortSignal }>;
 export type MachineVitalsWatchInput = MachineVitalsReadInput & Readonly<{ sinceSampledAt?: number; onDispatched?: () => void }>;
 export type MachineResourceRpcResult<T> = Readonly<{ ok: true; value: T }> | MachineDaemonRpcFailure;
 
@@ -75,8 +75,10 @@ export function watchMachineVitalsViaMachineRpc(input: MachineVitalsWatchInput):
         ...(input.onDispatched ? { onDispatched: input.onDispatched } : {}) }), (raw) => MachineVitalsWatchResultV1Schema.safeParse(raw));
 }
 
-export function fetchMachineVitalsHistoryViaMachineRpc(input: MachineVitalsHistoryReadInput): Promise<MachineResourceRpcResult<MachineVitalsHistoryV1>> {
+export function fetchMachineVitalsHistoryViaMachineRpc(input: MachineVitalsHistoryReadInput): Promise<MachineResourceRpcResult<MachineVitalsHistoryResultV1>> {
     const payload = MachineVitalsHistoryGetInputV1Schema.parse({ machineId: input.machineId, range: input.range,
-        ...(input.serviceId === undefined ? {} : { serviceId: input.serviceId }) });
-    return read(input, () => execute(input, 'machines.vitals.history.get', payload), (raw) => MachineVitalsHistoryV1Schema.safeParse(raw));
+        ...(input.serviceId === undefined ? {} : { serviceId: input.serviceId }),
+        ...(input.replica === undefined ? {} : { replica: input.replica }) });
+    const schema = input.serviceId === undefined ? MachineVitalsHistoryV1Schema : MachineVitalsHistoryResultV1Schema;
+    return read(input, () => execute(input, 'machines.vitals.history.get', payload), raw => schema.safeParse(raw));
 }

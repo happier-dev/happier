@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { EntityDragScopeV1Schema } from '../plugins/ui/entityDragDrop.js';
 import { ComposerRefV1Schema } from '../plugins/ui/composer.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { ImageMarksDocumentV1Schema, ImageMarksImageV1Schema, ImageMarksOperationV1Schema } from '../sessions/media/imageMarksV1.js';
+import { ImageMarksDocumentV1Schema, ImageMarksImageV1Schema, ImageMarksOperationV1Schema, ImageMarkVoiceV1Schema } from '../sessions/media/imageMarksV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 
 const identity = () => z.string().check(z.minLength(1));
@@ -35,7 +35,7 @@ export const MediaAnnotationApplyInputV1Schema = lazyZodSchema(() => z.strictObj
   && (input.target.kind !== 'capture' || input.into === undefined)
   && (input.cause === undefined || input.target.kind === 'recordingFrame'))));
 const unavailable = z.strictObject({ status: z.literal('unavailable'), reason: z.enum([
-  'annotation.targetUnavailable', 'flatten.canvasUnavailable', 'flatten.decodeFailed',
+  'annotation.targetUnavailable', 'annotation.personMarks', 'flatten.canvasUnavailable', 'flatten.decodeFailed',
 ]) });
 export const MediaAnnotationReadResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ document: z.optional(ImageMarksDocumentV1Schema), image: ImageMarksImageV1Schema, hasBlur: z.boolean() }), unavailable,
@@ -61,9 +61,15 @@ const fields = [
 ] as const;
 const editFields = [
   { path: 'operations', title: 'Mark operations', widget: 'json', required: false },
-  { path: 'reset', title: 'Restore original', widget: 'boolean', required: false },
+  { path: 'reset', title: 'Remove every mark and restore the original picture', widget: 'boolean', required: false },
 ] as const;
 function createMediaAnnotationActionSpecs() {
+  const markChangeKinds = ['mark.add', 'mark.update'] as const;
+  const voiceOperations = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.enum(markChangeKinds), mark: ImageMarkVoiceV1Schema }),
+    ...ImageMarksOperationV1Schema._zod.def.options.filter(operation =>
+      !markChangeKinds.some(kind => operation.shape.kind._zod.def.values[0] === kind)),
+  ]);
   return [{
   ...client, id: 'media.annotation.read', title: 'Read picture marks',
   description: 'Read the editable marks and original image dimensions of a picture occurrence without opening an annotator.',
@@ -77,8 +83,9 @@ function createMediaAnnotationActionSpecs() {
   description: 'Apply image-space mark operations through the same flatten and picture replacement used by the annotator. Blur is burned into PNG pixels. Numbered comments are step marks with an optional note: add, edit or remove one with mark.add, mark.update or mark.remove; removing a step renumbers the rest. Reset restores the original. Session images and Session video frames (a received video at timeMs) require an into Session and create a copy; source messages are never changed.',
   cli: { commands: [{ path: ['media', 'annotation', 'apply'], visibility: 'canonical' }] },
   bindings: { mcpToolName: 'media_annotation_apply', voiceActionById: 'mounted_client' },
+  prompting: { voiceToolSchema: 'inline' },
   surfaceBindings: { voice: {
-    inputSchema: z.strictObject({ target: captureTarget, ...edits }).check(z.refine(hasOneEdit)),
+    inputSchema: z.strictObject({ target: captureTarget, ...edits, operations: z.optional(z.array(voiceOperations)) }).check(z.refine(hasOneEdit)),
     inputHints: { fields: [fields[1], ...editFields] },
   } },
   inputSchema: MediaAnnotationApplyInputV1Schema, outputSchema: MediaAnnotationApplyResultV1Schema,

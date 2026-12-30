@@ -1,7 +1,7 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 import { HappierRowActionRevealSlot } from '../collection/RowActionRevealSlot.js';
-import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
+import type { HappierFocusable, HappierGestureResponderEvent, HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
 import type { HappierWorkMapNode } from './workMap.js';
 import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
 import type { HappierWorkColors, HappierWorkHost, HappierWorkTextRole, HappierWorkTheme } from './workTheme.js';
@@ -38,7 +38,7 @@ function labelRole(appearance: HappierWorkMapNodeAppearance, compact: boolean): 
 type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   node: TNode;
   presentation: HappierWorkMapNodePresentation;
-  selection: MapSelection;
+  selection: Pick<MapSelection, 'isSelected' | 'subscribe'>;
   readOnly: boolean;
   disabled: boolean;
   accessibilityLabel: string;
@@ -65,7 +65,18 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   rowDecoration?: ReactNode;
   /** The producer's title in place (a rename field); the card does not open while it is shown. */
   labelEditor?: ReactNode;
-  onNodeKeyDown?: (node: TNode, key: string) => boolean;
+  onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
+  graph?: Readonly<{
+    height: number;
+    /** Kept free at the card's end for the line the graph draws there. */
+    footHeight?: number;
+    expanded: boolean | undefined;
+    tabIndex: -1 | 0;
+    targetColor: string | undefined;
+    onFocusChange: (focused: boolean) => void;
+    onHoverChange: (hovered: boolean) => void;
+    controlRef: (target: HappierFocusable | null) => void;
+  }>;
   /** The name's quiet fact (`labelDetail`) stands on its own line under the name, not after it. */
   detailBelow: boolean;
   subtitle: ReactNode;
@@ -81,14 +92,22 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   frameStyle?: ViewStyle | readonly (ViewStyle | null)[];
   /** The renderer's colour for the name in place of its appearance's ink (a failure path's rose heading). */
   labelColor?: string;
+  /** The renderer's own text step for the name in place of its appearance's (a lane's name on the spine). */
+  labelRole?: HappierWorkTextRole;
+  /** The renderer's own row in place of its appearance's (the spine's "Side by side" pill, an error branch's head). */
+  rowStyle?: HappierStyleProp;
+  /** The heading is its words alone: its quiet fact is said by what stands under it. */
+  hidesLabelDetail?: boolean;
+  /** The controls stand before the row, so a row anchored at its end keeps its place. */
+  controlsLead?: boolean;
 }>;
 
 /** The shared row boundary consumes retained producer slots with default prop identity semantics. */
 function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapItemProps<TNode>,
-  'children' | 'joinCaption' | 'detail' | 'controls' | 'controlsOnHover' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle'>
+  'children' | 'joinCaption' | 'detail' | 'controls' | 'controlsOnHover' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle' | 'controlsLead'>
   & Readonly<{ keepsControlsRoom: boolean }>): ReactElement {
   const { node, presentation, readOnly, disabled, theme, Text, styles, testIDPrefix,
-    compact, inLane, compressed, copyRoom, leading, subtitle } = props;
+    compact, inLane, compressed, copyRoom, leading, subtitle, graph } = props;
   const selected = useMapNodeSelected(props.selection, node.nodeId);
   const resolveMaterialColor = useHappierMaterialColorResolver();
   const surfaceColor = resolveMaterialColor(theme.palette.sheet, theme.colors.border);
@@ -129,22 +148,31 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   const statusOnSecondLine = appearance === 'card' && props.detailBelow && !cardAtFloor && Boolean(subtitle);
   const stackStatus = !statusOnSecondLine && appearance === 'card' && (inLane || compressed || wrapRow || statusCrowdsName);
   const tone = presentation.tone ?? 'neutral';
-  const role = labelRole(appearance, compact);
+  const role = props.labelRole ?? labelRole(appearance, compact);
+  // On the spine the quiet fact is a card's one small second line (lab `.wc-node .s`), never a second heading.
+  const belowRole = 'mapDetailCompact';
   const editingLabel = props.labelEditor !== undefined;
+  const labelLines = node.labelLines ?? (graph === undefined ? undefined : 2);
+  const onNodeKeyDown = props.onNodeKeyDown;
   const ordinal = presentation.ordinal === undefined ? null : (
-    <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
-      style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
+    <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={graph === undefined && !compact ? 'mapOrdinal' : role}
+      style={{ color: theme.colors.mutedText }}>{presentation.ordinal}</Text>
   );
   const nodeStyle = (pressed: boolean) => [
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
         appearance === 'frame' && props.detailBelow && node.labelDetail !== undefined ? styles.headerRowDetailed : null,
+        props.rowStyle ?? null,
         wrapRow ? styles.rowWrap : null,
         props.keepsControlsRoom ? styles.cardWithControls : null,
         appearance === 'card' ? cardToneSurface(tone, theme.colors) : null,
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
-        props.rowDecoration ? styles.rowDecorated : null,
+        graph === undefined ? null : {
+          height: graph.height,
+          ...(graph.footHeight === undefined ? {} : { paddingBottom: graph.footHeight }),
+          ...(graph.targetColor === undefined ? {} : { boxShadow: `0 0 0 2px ${graph.targetColor}` }),
+        },
   ];
   const content = (
     <>
@@ -159,7 +187,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           importantForAccessibility="no-hide-descendants"
           testID={`${testIDPrefix}-node-${node.nodeId}-mark`}
           style={appearance === 'card' ? styles.mark : styles.glyph}
-          onLayout={onLeadingLayout}
+          onLayout={graph === undefined ? onLeadingLayout : undefined}
         >
           {leading}
         </View>
@@ -172,7 +200,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           testID={`${testIDPrefix}-node-${node.nodeId}-label`}
           role={role}
           strong={selected}
-          {...(node.labelLines === undefined ? {} : { numberOfLines: node.labelLines })}
+          {...(labelLines === undefined ? {} : { numberOfLines: labelLines })}
           // An authored name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
           // card is one line while its name fits (lab `.wm.sm .wm-node`); a longer name, or a heading with
           // what it tests, wraps instead of being cut. Words keep whole because the copy keeps its floor
@@ -181,14 +209,14 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           style={{ color: props.labelColor ?? (appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text), overflow: 'hidden' }}
         >
           {ordinal}
-          {ordinal === null ? null : ' '}
+          {ordinal === null ? null : '\u2002'}
           {node.label}
-          {node.labelDetail === undefined || props.detailBelow ? null : (
+          {node.labelDetail === undefined || props.detailBelow || props.hidesLabelDetail ? null : (
             <Text role={detailRole(compact)} style={{ color: theme.colors.secondaryText }}>{` \u00b7 ${node.labelDetail}`}</Text>
           )}
         </Text>}
         {node.labelDetail === undefined || !props.detailBelow ? null : (
-          <Text testID={`${testIDPrefix}-node-${node.nodeId}-detail`} role={detailRole(compact)}
+          <Text testID={`${testIDPrefix}-node-${node.nodeId}-detail`} role={belowRole} numberOfLines={2}
             style={{ color: theme.colors.secondaryText }}>{node.labelDetail}</Text>
         )}
         {statusOnSecondLine ? (
@@ -202,14 +230,30 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         ) : null}
       </View>
       {stackStatus || statusOnSecondLine ? null : appearance === 'card'
-        ? <View style={styles.trailingStatus} onLayout={onTrailingStatusLayout}>{props.status}</View>
+        ? <View style={styles.trailingStatus} onLayout={graph === undefined ? onTrailingStatusLayout : undefined}>{props.status}</View>
         : props.status}
     </>
   );
   // A read-only map, or a card whose title is being edited, is not a control: it carries no button semantics.
   if (readOnly || editingLabel) {
     return <View testID={`${testIDPrefix}-node-${node.nodeId}`} accessible={editingLabel ? false : undefined}
-      accessibilityLabel={editingLabel ? undefined : props.accessibilityLabel} style={nodeStyle(false)}>{content}</View>;
+      accessibilityLabel={editingLabel ? undefined : props.accessibilityLabel}
+      style={nodeStyle(false)}
+      {...(graph === undefined ? {} : {
+        ref: graph.controlRef,
+        tabIndex: graph.tabIndex,
+        onFocus: () => graph.onFocusChange(true),
+        onBlur: () => graph.onFocusChange(false),
+        onPointerEnter: () => graph.onHoverChange(true),
+        onPointerLeave: () => graph.onHoverChange(false),
+        onKeyDown: (event: Readonly<{ key: string; preventDefault: () => void; stopPropagation: () => void }>) => {
+          if (onNodeKeyDown?.(node, event.key, event)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        },
+      })}
+    >{content}</View>;
   }
   return (
     <HappierPressable
@@ -219,7 +263,15 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       disabled={disabled}
       accessibilityLabel={props.accessibilityLabel}
       onPress={event => props.onOpen(node, event ?? { nativeEvent: null })}
-      onKeyDown={disabled || props.onNodeKeyDown === undefined ? undefined : key => props.onNodeKeyDown?.(node, key) === true}
+      onKeyDown={disabled || onNodeKeyDown === undefined ? undefined : (key, event) => onNodeKeyDown(node, key, event)}
+      {...(graph === undefined ? {} : {
+        expanded: graph.expanded,
+        tabIndex: graph.tabIndex,
+        controlRef: graph.controlRef,
+        onFocusChange: graph.onFocusChange,
+        hoverWithin: true,
+        onHoverChange: graph.onHoverChange,
+      })}
       style={({ pressed }) => nodeStyle(pressed)}
     >
       {content}
@@ -231,6 +283,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
 function WorkMapItemControls(props: Readonly<{
   card: boolean;
   onHover: boolean;
+  lead: boolean;
   controls: ReactNode;
   styles: WorkMapStyles;
   children: ReactNode;
@@ -239,7 +292,7 @@ function WorkMapItemControls(props: Readonly<{
   const [hovered, setHovered] = useState(false);
   return (
     <View
-      style={card ? null : styles.controlledRow}
+      style={card ? null : props.lead ? styles.controlledRowLead : styles.controlledRow}
       {...(props.onHover ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
     >
       {card ? props.children : <View style={styles.controlledRowPress}>{props.children}</View>}
@@ -254,7 +307,7 @@ function WorkMapItemControls(props: Readonly<{
 const WorkMapItemRow = memo(WorkMapItemView) as typeof WorkMapItemView;
 
 function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemProps<TNode>): ReactElement {
-  const { children, joinCaption, detail, controls, controlsOnHover, framePadding, scale, rootSequencePosition, frameStyle, ...rowProps } = props;
+  const { children, joinCaption, detail, controls, controlsOnHover, framePadding, scale, rootSequencePosition, frameStyle, controlsLead, ...rowProps } = props;
   const { node, presentation, styles, testIDPrefix } = props;
   const appearance = presentation.appearance ?? 'card';
   const item = (
@@ -266,7 +319,7 @@ function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemP
         : null]}
     >
       {controls === null ? <WorkMapItemRow {...rowProps} keepsControlsRoom={false} /> : (
-        <WorkMapItemControls card={appearance === 'card'} onHover={controlsOnHover} controls={controls} styles={styles}>
+        <WorkMapItemControls card={appearance === 'card'} onHover={controlsOnHover} lead={controlsLead === true} controls={controls} styles={styles}>
           <WorkMapItemRow {...rowProps} keepsControlsRoom={appearance === 'card' && !controlsOnHover} />
         </WorkMapItemControls>
       )}

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import type { PendingRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ScmDiffSummaryDiscussInput } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { t } from '@/text';
 
@@ -29,8 +29,8 @@ const READ_NULL = () => null;
 type SessionRecipientStateLike = Readonly<{
     recipient: ParticipantRecipientV1 | null;
     setManualRecipient: (next: ParticipantRecipientV1 | null) => void;
-    executionRunRequestedAction: PendingRequestedActionV1;
-    setExecutionRunRequestedAction: (next: PendingRequestedActionV1) => void;
+    executionRunRequestedAction: PendingMessageRequestedActionV1;
+    setExecutionRunRequestedAction: (next: PendingMessageRequestedActionV1) => void;
     scmDiffSummaryDiscussion?: Omit<ScmDiffSummaryDiscussInput, 'message'> | null;
     clearScmDiffSummaryStops?: () => void;
 }>;

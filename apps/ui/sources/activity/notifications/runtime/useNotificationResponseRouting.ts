@@ -10,6 +10,7 @@ import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 import { homeAddressQuestions, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { executeNotificationPermissionAction, isNotificationExecutionAction, wasNotificationResponseHandled, markNotificationResponseHandled } from './notificationPermissionActions';
 import { consumeNotificationPermissionRecoveryNotice, markNotificationPermissionRecoveryNeeded } from './notificationPermissionRecovery';
@@ -33,12 +34,13 @@ import { loadExpoNotifications, type ExpoNotificationsModule } from '@/utils/pla
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { isUnsafeNotificationServerUrl, parseNotificationTap } from '../notificationRouting';
+import { isUnsafeNotificationServerUrl, parseNotificationTap, type ParsedNotificationTap } from '../notificationRouting';
 // The same saved-Home rule names the Home of an arriving foreground notification.
 import { resolveNotificationSavedHome as findSavedServerProfile } from '../resolveNotificationSavedHome';
 import type { ActivityInteractionCommand } from '@/activity/actions/resolveActivityInteractionCommand';
 import { executeGuardStopWarningAction, reconcileGuardStopWarningNotifications } from '../guardStopWarningLifecycle';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { claimNotificationNavigationIntent, navigateWithNotificationAccount, type NotificationAccountNavigationTarget, type NotificationNavigationIntent } from './navigateWithNotificationAccount';
 import { usePluginNotificationCategories } from './usePluginNotificationCategories';
 import { subscribeDesktopNotificationResponses } from '../channels/tauriNotificationPlugin';
@@ -76,6 +78,7 @@ function resolveNotificationCommandRouteForVerifiedHome(command: NotificationRes
         case 'openMachine':
             return machinePageHref({ door: 'rail', target: { machineId: command.machineId, serverId }, tab: command.tab });
         case 'openSession':
+        case 'openWorkflowRun':
         case 'focusComposer':
         case 'executeAction': {
             const route = resolveNotificationCommandRoute(command);
@@ -164,10 +167,31 @@ export function useNotificationResponseRouting(params: Readonly<{
     const [handledNavigationResponsesSet] = React.useState(() => new Set<string>());
     const handledNavigationResponses = React.useRef(handledNavigationResponsesSet);
     const refreshAuthRef = React.useRef(params.refreshAuth);
+    const supportsNotificationResponses = Platform.OS !== 'web' || (isDesktopHost() && desktopHostKind() === 'tauri');
+    const activeAccount = useActiveServerAccountScopeLifetime(params.enabled && supportsNotificationResponses);
 
     React.useEffect(() => {
         refreshAuthRef.current = params.refreshAuth;
     }, [params.refreshAuth]);
+
+    const restorePendingNavigation = React.useCallback((isDisposed: () => boolean, requireBoundRecord: boolean): boolean => {
+        if (isDisposed()) return false;
+        const pending = getPendingNotificationNav();
+        if (!pending || (requireBoundRecord && !pending.accountId) || !isNotificationServerActive(pending)) return false;
+
+        clearPendingNotificationNav();
+        const admittedServerId = resolveAdmittedNotificationServerId(pending.serverId);
+        const route = admittedServerId
+            ? withInternalRouteQueryParams(pending.route, { serverId: admittedServerId })
+            : pending.route;
+        fireAndForget(navigateWithNotificationAccount({
+            target: { ...pending, route },
+            navigate: () => { navigateExplicit(route); },
+            refreshAuth: refreshAuthRef.current,
+            isDisposed,
+        }), { tag: 'notificationSessionNavigation' });
+        return true;
+    }, [navigateExplicit]);
 
     React.useEffect(() => {
         if (!params.enabled) {
@@ -215,17 +239,13 @@ export function useNotificationResponseRouting(params: Readonly<{
             let intent = initialIntent;
             const isInactive = () => cancellation.signal.aborted || !intent.isCurrent();
             const questions = homeAddressQuestions();
-            setPendingNotificationNav({ serverUrl, route, ...(accountId ? { accountId } : {}) });
+            const questionTarget = command.kind === 'openSession' ? command.questionTarget : undefined;
+            setPendingNotificationNav({ serverUrl, route, ...(accountId ? { accountId } : {}), questionTarget });
             fireAndForget((async () => {
                 try {
                     const connected = await connectHomeAtAddress({
                         serverUrl,
                         source: 'notification',
-                        confirmInsecureHttp: async () => {
-                            const accepted = await questions.confirmInsecureHttp();
-                            if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
-                            return accepted;
-                        },
                         confirmCanonicalUrl: async (addressChange) => {
                             const accepted = await questions.confirmCanonicalUrl(addressChange);
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
@@ -234,7 +254,9 @@ export function useNotificationResponseRouting(params: Readonly<{
                     });
                     if (isInactive()) return;
                     if (connected.kind !== 'connected') {
-                        if (connected.kind === 'declined') clearPendingNotificationNav();
+                        if (connected.kind === 'declined' || (connected.kind === 'invalid_address' && connected.secureAddress)) {
+                            clearPendingNotificationNav();
+                        }
                         const message = homeConnectFailureMessage(connected);
                         if (message) Modal.alert(t('common.error'), message);
                         return;
@@ -245,6 +267,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         serverUrl: connected.profile.serverUrl,
                         serverId: connected.profile.id,
                         route: verifiedRoute,
+                        questionTarget,
                         ...(accountId ? { accountId } : {}),
                     });
                     const switched = await setActiveServerAndSwitch({
@@ -255,7 +278,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                     if (switched === 'blocked' || isInactive()) return;
                     clearPendingNotificationNav();
                     navigateToNotificationAccount({ serverUrl: connected.profile.serverUrl, serverId: connected.profile.id,
-                        route: verifiedRoute, accountId }, () => { navigateExplicit(verifiedRoute); }, intent);
+                        route: verifiedRoute, accountId, questionTarget }, () => { navigateExplicit(verifiedRoute); }, intent);
                 } catch (error) {
                     if (isInactive()) return;
                     Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
@@ -273,22 +296,9 @@ export function useNotificationResponseRouting(params: Readonly<{
                 route: createActivitySurfaceSessionRoute(pendingAction.sessionId, pendingAction.serverId) });
         }
 
-        const pending = getPendingNotificationNav();
-        const restoredSavedNavigation = pending && isNotificationServerActive(pending);
-        if (restoredSavedNavigation) {
-            clearPendingNotificationNav();
-            const admittedServerId = resolveAdmittedNotificationServerId(pending.serverId);
-            const route = admittedServerId
-                ? withInternalRouteQueryParams(pending.route, { serverId: admittedServerId })
-                : pending.route;
-            navigateToNotificationAccount({ ...pending, route }, () => { navigateExplicit(route); });
-        }
+        const restoredSavedNavigation = restorePendingNavigation(() => cancellation.signal.aborted, false);
 
-        const maybeRedirectFromResponse = (response: unknown, defaultActionIdentifier: string, allowExecution = true, expectedAccountId?: string) => {
-            const parsed = parseNotificationTap({
-                response,
-                defaultActionIdentifier,
-            });
+        const maybeRedirectFromResponse = (parsed: ParsedNotificationTap | null, allowExecution = true, expectedAccountId?: string) => {
             if (!parsed) return;
             let command: NotificationResponseCommand = parsed.command;
             if (isNotificationExecutionAction(parsed)) {
@@ -343,7 +353,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                 fireAndForget((async () => {
                     const result = await executeGuardStopWarningAction(command, cancellation.signal, expectedAccountId);
                     if (cancellation.signal.aborted) return;
-                    if (result && !result.ok) Modal.alert(t('common.error'), result.error);
+                    if (result && !result.ok) Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
                     await reconcileGuardStopWarningNotifications();
                     navigateToNotificationAccount({ serverId: command.target.serverId, serverUrl: command.target.serverUrl,
                         route, accountId: expectedAccountId ?? parsed.accountId }, () => { navigateExplicit(route); }, navigationIntent);
@@ -354,7 +364,8 @@ export function useNotificationResponseRouting(params: Readonly<{
             const serverUrl = resolveNotificationCommandServerUrl(command);
             const serverId = resolveNotificationCommandServerId(command);
             const navigationAccountId = command.kind === 'openSettings' || command.kind === 'openInbox' ? null : expectedAccountId ?? parsed.accountId;
-            const navigationTarget = { serverId, serverUrl, accountId: navigationAccountId };
+            const questionTarget = command.kind === 'openSession' ? command.questionTarget : undefined;
+            const navigationTarget = { serverId, serverUrl, accountId: navigationAccountId, questionTarget };
             // Opening a disk alert is the person's intent to prepare the low-disk pile on that exact Home (STO-23).
             if (command.kind === 'openMachine' && command.serverId) {
                 beginMachinePageTabIntent({ serverId: command.serverId, machineId: command.machineId }, command.tab);
@@ -383,6 +394,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         const savedRoute = resolveNotificationCommandRouteForVerifiedHome(command, saved.id) ?? route;
                         setPendingNotificationNav({ serverUrl: saved.serverUrl, serverId: saved.id, route: savedRoute,
                             ...(navigationAccountId ? { accountId: navigationAccountId } : {}),
+                            questionTarget,
                         });
                         fireAndForget((async () => {
                             try {
@@ -413,7 +425,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         return;
                     }
                     // Servers exist but the target isn't saved: redirect to server settings with a prefilled url.
-                    setPendingNotificationNav({ serverUrl, route, ...(navigationAccountId ? { accountId: navigationAccountId } : {}) });
+                    setPendingNotificationNav({ serverUrl, route, ...(navigationAccountId ? { accountId: navigationAccountId } : {}), questionTarget });
                     routeToServerSettingsForUrl(serverUrl);
                     return;
                 }
@@ -448,16 +460,16 @@ export function useNotificationResponseRouting(params: Readonly<{
             fireAndForget(subscribeDesktopNotificationResponses(response => {
                 const content = response?.notification?.request?.content;
                 // URI activation is public input. Guard keeps its action authority;
-                // ordinary Activity permits only a default Session navigation.
+                // Other clicks may navigate to a Session or a managed computer reminder.
                 if (!content?.accountId) return;
+                const tap = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
                 if (content.data?.topic === 'guard_stop_warning') {
-                    maybeRedirectFromResponse(response, 'default', true, content.accountId);
+                    maybeRedirectFromResponse(tap, true, content.accountId);
                     return;
                 }
-                const tap = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
-                if (response.actionIdentifier !== 'default' || tap?.command.kind !== 'openSession'
-                    || !tap.accountId || tap.accountId !== content.accountId) return;
-                maybeRedirectFromResponse(response, 'default', false, content.accountId);
+                if (response.actionIdentifier !== 'default' || tap?.accountId !== content.accountId) return;
+                if (tap.command.kind !== 'openSession' && tap.noticeKind !== 'managed_machine_deletion') return;
+                maybeRedirectFromResponse(tap, false, content.accountId);
             }, cancellation.signal).then(remove => {
                 if (disposed) remove();
                 else subscription = { remove };
@@ -470,7 +482,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                     void Notifications.getLastNotificationResponseAsync()
                         .then(async (response) => {
                             if (!response) return;
-                            maybeRedirectFromResponse(response, defaultActionIdentifier, false);
+                            maybeRedirectFromResponse(parseNotificationTap({ response, defaultActionIdentifier }), false);
                             const clearLastNotificationResponseAsync = (Notifications as ExpoNotificationsWithClear).clearLastNotificationResponseAsync;
                             if (typeof clearLastNotificationResponseAsync === 'function') {
                                 await clearLastNotificationResponseAsync();
@@ -480,7 +492,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                 }
 
                 subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-                    maybeRedirectFromResponse(response, defaultActionIdentifier);
+                    maybeRedirectFromResponse(parseNotificationTap({ response, defaultActionIdentifier }));
                 });
             })
             .catch(() => {});
@@ -491,5 +503,12 @@ export function useNotificationResponseRouting(params: Readonly<{
             subscription?.remove();
             recoverySubscription?.();
         };
-    }, [params.enabled]);
+    }, [params.enabled, restorePendingNavigation]);
+
+    React.useEffect(() => {
+        if (!activeAccount) return;
+        let disposed = false;
+        restorePendingNavigation(() => disposed || !activeAccount.isCurrent(), true);
+        return () => { disposed = true; };
+    }, [activeAccount, restorePendingNavigation]);
 }

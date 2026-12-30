@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SavedContentAuthorshipKindSchema } from '../actions/actionExecutionResult.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 
 export const DeploymentMachinePlacementDiagnosticV1Schema = lazyZodSchema(() => z.union([
@@ -52,6 +53,7 @@ export type DeploymentNativeActivationFailureV1 = z.infer<typeof DeploymentNativ
 /** The fallback names the unavailable result, never an invented provider prerequisite. */
 export const DeploymentFailureRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
     requiredFact: z.literal('deploymentActionResult'),
+    savedContentKind: z.optional(SavedContentAuthorshipKindSchema),
     nativeCompose: z.optional(DeploymentNativeComposeFailureV1Schema),
     nativeActivation: z.optional(DeploymentNativeActivationFailureV1Schema),
     statefulService: z.optional(DeploymentImageResolutionFailureV1Schema.shape.service),

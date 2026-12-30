@@ -142,11 +142,17 @@ notices and publisher appeals. The Inbox notice opens the report on the Home
 that received it. **Triage with agent** prepares a read-only Session for the
 selected report. The operator makes and records the moderation decision.
 
+Open **Listing** inside a report to see the latest retained preview, release notes
+and the listing’s Activity. Select an earlier version to compare it with the latest
+one. A listing an operator can moderate remains available for review after it is
+restricted or withdrawn, while purged content is unavailable.
+
 Use **Restrict** to remove a listing from discovery and stop new public access
 to its versions and asset files. The publisher sees the reason in **Store → My
 listings** and can submit an appeal. Existing copies stay with their recipients.
 Use **Restore** to lift a restriction or **Dismiss** to close a report without
-changing the listing. The Home records each decision in **Activity**.
+changing the listing. The Home records each decision in **Activity**. Choose
+**Community Index** in Home Activity to see only these decisions.
 
 For a court order, copyright takedown, illegal content or malware, **Purge**
 permanently deletes the listing's metadata and published pack bytes from this
@@ -195,7 +201,8 @@ name, and only the operator can change it.
   something first says so. GitHub sign-in needs its own GitHub OAuth app. Choose
   **Set up** to open its row on **Sign-in providers**.
 - **Account types** offers **E2EE only**, **Both**, or **Plaintext only**. The
-  recommendation sets the default for new accounts.
+  recommendation sets the default for new accounts. If the deployment permits
+  no account types, the row shows that nobody can create an account.
 - **New accounts** offers **Anyone**, **Invitation only**, or **Nobody**.
   **Anonymous sign-up** allows an account with only a recovery key and no email.
 - **Storage policy** offers **Required E2EE**, **Optional**, or **Plaintext only**.
@@ -242,6 +249,14 @@ changes apply after the server restarts; the page shows the same **Restart now**
 banner as **Home settings**, counting every pending change on the Home. Admins
 see the rows as facts; only owners change them.
 
+> **0.3 development.** On a Home with a Private Broker, the Broker-backed WorkOS
+> setup uses the same **WorkOS** form. The Broker holds the sealed API key and the
+> Home keeps the public client ID, readiness and exact binding references. The
+> restart and environment rules above describe WorkOS on a standalone Home.
+> Choose **Use connection** to sign the exact WorkOS link before running **Test sign-in**
+> or turning it on.
+> See [WorkOS setup and administration](/self-hosting/auth-enterprise-identity#workos).
+
 These credentials are the Home's; supplying them alone does not connect anyone's
 company account.
 
@@ -252,9 +267,9 @@ company account.
 
 In **Sign-in providers → Company sign-in**, an owner adds a company Home sign-in
 connection through WorkOS. The connection uses the same setup as a Team connection:
-open the **Admin Portal**, choose the exact SSO connection, **Test sign-in**, then
-turn it on. Test sign-in checks the connection without creating or linking an
-account. If the platform credentials are missing, follow the link to **WorkOS**
+open the **Admin Portal** and choose the exact SSO connection. On a standalone Home,
+use **Test sign-in**, then turn it on. Test sign-in checks the connection without
+creating or linking an account. If the platform credentials are missing, follow the link to **WorkOS**
 in **Sign-in platforms** first.
 
 Members see the company's name when signing in. A verified company domain can
@@ -291,8 +306,9 @@ earned and what it cost to run.
 **Reach** shows how devices reach the Home: its public and web-app addresses,
 direct connections and host-side access method. It distinguishes saved addresses
 from deployment-set and inferred addresses. Changing reachability does not change
-the Home's authentication identity. Hosting controls appear only where an
-executor exists.
+the Home's authentication identity. In the 0.3 development build, saving a new
+public address updates what devices discover without a Home restart. Hosting
+controls appear only where an executor exists.
 
 In **development-only, unreleased 0.3**, **Reach** also offers **Allow public
 links on this hostname** for public Session and Artifact links. It is off by
@@ -386,23 +402,66 @@ Connect a compute provider once, and the people you allow can start cloud comput
 on it. They never see the key. Only the Home's owners can open this page.
 
 - **Providers** lists the connected accounts in start order. Drag one to change the
-  order. A computer starts on the first provider that is active, under its limits and
-  offers the size. If that start fails, Happier tries the next one.
+  order. A computer starts on the first active provider that offers and allows its size
+  and has room under its limits. If that provider confirms it made nothing, Happier can
+  try the next eligible provider.
+  In 0.3 development builds, a scheduled Workflow that starts with Broker-held
+  providers stops trying providers when it reaches the first one whose key the
+  Home holds.
+  On Homes configured for Broker-held rentals in 0.3 development builds, review
+  changes to a connection’s sizes, prices, or limits before saving them. New rentals
+  use the reviewed terms. Computers already rented keep their approved size and
+  provider connection when they renew or start again. Current spending limits
+  still apply. Withdrawing the provider connection ends its existing rentals.
+  Ordinary rentals renew while funding is available. A computer rented for a
+  Workflow Run, whether started by hand or on a schedule, renews up to its approved
+  end. If the Run finishes early, the computer pauses and is deleted at that end.
+  You can also delete the computer before that time. When you stop an ordinary
+  rented computer, its details show when the Broker will delete it.
+- **Sizes**, on a provider's page, says which ones new computers may have: **All sizes**,
+  or only those you tick. Existing computers, including stopped ones, keep their size.
+  Placement follows the connected provider account or project
+  (for E2B, connect a key from a project in the region you want).
 - **Draining** makes no new computers; the ones it has keep working and can start
   again. **Paused** also keeps stopped computers off. Running computers finish in both.
 - **Limits** cap how many computers run at once and what the Home spends there in a
-  month. A spending limit needs the price of a standard hour (4 vCPU, 8 GB), which you
+  month. A spending limit needs the price of a standard hour (4 vCPU, 8 GiB), which you
   enter yourself. Without a price, the page says that spend is not tracked.
   When the spending limit is reached, a running computer stops once the time already
   set aside for it ends, usually within the hour, and keeps its files.
+- **Costs**, on a provider's page, says what an hour of each size costs, from the price
+  you entered, and what the provider bills for a computer that is stopped. What the
+  provider doesn't say isn't shown.
+- **Failed starts** counts the computers this provider could not start. Another provider
+  may have started some of them instead.
+- **Spending limits** in **Providers** are the most the Home pays in a day and in a
+  month, for all providers together. Empty means no limit, and with 0 nothing starts.
+  The daily total starts again at midnight UTC, the monthly one on the first of the
+  month. Only providers with a standard-hour price count; the page names the ones that
+  don't. At a limit, the Home refuses new starts and wakes. A running computer keeps its
+  current time and stops when its next hourly renewal is refused. The owners get a notice
+  in **Inbox**. The totals count today's prices and the providers in this list: removing
+  one or changing its price also changes what earlier use counts for.
 - **Key** can be replaced, not read. While the provider still has computers, the new
   key must belong to the same provider account.
 - **Remove** works once the provider has no computers left. It deletes the stored key
   and nothing at the provider.
-- **Running** shows whose computers are on, where, and for how long. If a Team pays for
-  a computer, its name appears on the row. An owner can stop a computer and keep its files.
-- **Access** says who may start computers and how much each person gets. On a Home with
-  plans, the plans decide.
+- **Running** shows whose computers are on, where, in which size, for how long, and what
+  an hour costs. If a Team pays for a computer, its name appears on the row. An owner can
+  stop a computer and keep its files.
+  Once an hour, the Home also looks at each provider for computers it made and has no
+  record of any more. They stand under **No Happier record**, because they may still cost
+  money. An owner can only delete them there, with the files that are still on them.
+- **Access** says who can start computers: everyone on this Home, the people and Teams
+  you choose, or nobody. Of a chosen Team, everyone with a seat can. The same question
+  comes right after you add a provider's key. Somebody you remove can't start another
+  computer; one that is running goes on until it stops. Below, you set the hours a month
+  and the computers at once for each person. On a Home with plans, the plans decide, and
+  **Access** lists the hours of each plan.
+
+A Team can also connect providers it pays itself. Its owners and admins do that on the
+Team's page, with their own key, limits and list of computers. See
+[The Team's own cloud computers](/accounts/teams#the-teams-own-cloud-computers).
 
 If the deployment sets these values itself, the page shows them and changes nothing. See
 [Cloud computers](/self-hosting/env#cloud-computers) for the settings behind it.

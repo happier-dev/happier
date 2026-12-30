@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
+import { projectActionSpecSchemaSections } from '@happier-dev/protocol/actions/actionSpecSections';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { getActionDefinitionForCatalogSurface, resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +14,7 @@ import {
   VOICE_TOOL_RESULTS_JSON_PREFIX,
   renderPromptPlanV1,
 } from '@happier-dev/protocol';
+import { VOICE_SEND_BOUND_SESSION_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 
 import {
   GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID,
@@ -147,10 +149,29 @@ describe('voiceAgentPrompt', () => {
     expect(prompt).toContain('actionId');
     expect(prompt).toContain('schemaPath is only a returned schemaSections path');
     expect(prompt).toContain('never invent JSON Pointer paths or metadata/property leaves');
-    expect(getActionSpec('action.spec.get').description).toContain('returned schemaPath of /inputSchema/definitions/<name>');
+    // The tool itself names the same two things the rule above relies on.
+    expect(getActionSpec('action.spec.get').description).toMatch(/schemaSections.*schemaPath/u);
     expect(prompt).not.toContain('Call with sendSessionMessage');
     expect(buildVoiceClientToolAgentPrompt({ ...input, availableToolNames: ['readCurrentUiContext'] }))
       .not.toContain('action_execute');
+  });
+  it('lets every prompt read each section that getActionSpec returns, also what a waiting call finally returns', () => {
+    const definition = getActionDefinitionForCatalogSurface({ id: 'review.start', surface: 'voice' });
+    if (!definition) throw new Error('review.start is not offered to Voice');
+    const returned = projectActionSpecSchemaSections(definition).schemaSections.map(section => section.path);
+    expect(returned).toContain('/completion/terminalOutputSchema');
+    for (const prompt of [
+      buildVoiceClientToolAgentPrompt({ actionSpecs: listVoiceToolActionSpecs(), availableToolNames: ['searchActionSpecs', 'getActionSpec', 'action_execute'] }),
+      buildLocalVoiceAgentSystemPrompt(),
+      buildLocalVoiceAgentSystemPrompt({ actionTransport: 'mcp' }),
+    ]) {
+      const rule = prompt.split('\n').find(line => line.includes('schemaPath is only a returned schemaSections path'));
+      expect(rule).toBeDefined();
+      // A rule that names some kinds of path forbids the others.
+      const named = [...rule!.matchAll(/\/(inputSchema|outputSchema|completion)\b/gu)].map(match => match[1]);
+      const forbidden = returned.filter(path => named.length > 0 && !named.includes(path.split('/')[1]!));
+      expect(forbidden).toEqual([]);
+    }
   });
   it('takes "this" for the bound Session or the open one, and asks when there is neither', () => {
     const specs = listVoiceToolActionSpecs();
@@ -248,17 +269,18 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 22,
+      revision: 28,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: '19d341eeac8a741e6ea229f8d43770124e725811666275aa9a90fd26ca7a6799',
+      digest: 'd838d2f355d3eff32c5b1621fffff694ce192771d96ac0fb38fd9b03692216a9',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
+    expect(rendered).toContain('Copy the Session name exactly as spoken');
     expect(rendered).toContain('canonical Happier tools');
     expect(rendered).toContain('follow voiceApprovalGuidance on the current approval result');
     expect(rendered).toContain('Never semantically retry a mutation');
@@ -282,7 +304,7 @@ describe('voiceAgentPrompt', () => {
       expect(prompt).toMatch(/With tap_required, say that it waits for a tap on its card on the screen/);
       expect(prompt).toContain('Until the person answers, say only that it waits: nothing was sent, started or changed');
       expect(prompt).toContain('With spoken_decision, say voiceApprovalQuestion word for word, ask for an explicit spoken decision and wait for the answer');
-      expect(prompt).toContain('If a decision returns spoken_decision_required, ask the same question again, wait for the answer and make no new request');
+      expect(prompt).toContain('On spoken_decision_required, follow nextStep. To recover a missing Account question, read the existing request using the available tool for approval.request.get, ask its question, and wait for a new answer.');
       expect(prompt).not.toContain('Voice agent can approve requests is enabled by default');
       expect(prompt).toContain('Read the specific request aloud within the sharing policy');
       expect(prompt).toContain("The person's explicit spoken request is the confirmation");
@@ -473,7 +495,12 @@ describe('voiceAgentPrompt', () => {
     expect(localPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
     expect(localPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
     expect(localPrompt).toContain('first call openSession with that name as sessionTitle');
-    expect(localPrompt).toContain('Omit sessionId when following up with the bound coding Session');
+    expect(localPrompt).toContain('Copy the Session name exactly as spoken');
+    const codingToolkitPrompt = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1', actionTransport: 'mcp' });
+    expect(codingToolkitPrompt).toContain('For coding follow-ups, send with session_message_send. Copy a spoken Session name into sessionTitle.');
+    expect(codingToolkitPrompt).not.toContain('Preserve exact identifiers for other targets.');
+
+    expect(localPrompt).toContain(VOICE_SEND_BOUND_SESSION_GUIDANCE);
     expect(localPrompt).toContain('Only include arguments you know from the active session');
     expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
     expect(localPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');
@@ -495,7 +522,6 @@ describe('voiceAgentPrompt', () => {
       sessionIdPlaceholder: '{{sessionId}}',
     });
 
-    expect(localPrompt).toContain('Use sendSessionMessage only when');
     expect(localPrompt).toContain('give one short acknowledgement and end your reply');
     expect(localPrompt).toContain('If the coding Session reports a terminal failure, use that failure as the outcome');
     expect(localPrompt).toContain('Do not add greeting filler like "Hi there"');

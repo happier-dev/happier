@@ -90,6 +90,15 @@ describe('GitLab plugin manifest', () => {
     const [contribution] = PLUGIN_MANIFEST.contributes.targetedPluginContributions;
     expect(contribution?.descriptor.kinds.map((kind) => kind.id))
       .toEqual(['merge-request', 'issue']);
+    expect(contribution?.descriptor.kinds.filter(kind => kind.task === true)).toMatchObject([{
+      id: 'issue', taskCapabilities: { completedScan: true, completingTransitionId: 'completed',
+        transitions: expect.arrayContaining([
+          expect.objectContaining({ id: 'open', state: { presentation: 'active', nativeLabel: 'Open' } }),
+          expect.objectContaining({ id: 'completed', state: { presentation: 'closed', nativeLabel: 'Closed', completionReason: 'completed' } }),
+        ]) },
+    }]);
+    expect(PLUGIN_MANIFEST.contributes.actions.find(action => action.id === contribution?.operations?.transition))
+      .toMatchObject({ dangerLevel: 'writesRemote', connectedAccountPurposeBindings: [INSTANCE_ACCOUNT_BINDING] });
     // Flattening GitLab's word into GitHub's is the first step toward flattening
     // the rest of its vocabulary.
     expect(JSON.stringify(contribution?.descriptor)).not.toContain('pull-request');
@@ -181,7 +190,7 @@ describe('GitLab plugin manifest', () => {
     // a protocol role, not one of the native detail planes.
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
-      .toEqual(['get', 'listInstances', 'listScopeUnits', 'prepareReviewWorkspace', 'readPullRequestStatus', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
+      .toEqual(['get', 'listInstances', 'listScopeUnits', 'prepareReviewWorkspace', 'readPullRequestStatus', 'resolveResource', 'scan', 'transition', 'verifyReviewWorkspace']);
   });
 
   it('lets the person choose the account wherever an Action form offers one', () => {

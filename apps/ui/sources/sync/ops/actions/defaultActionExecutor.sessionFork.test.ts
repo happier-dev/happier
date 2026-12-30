@@ -15,9 +15,12 @@ import { SessionCreationCorrespondenceV1Schema} from '@happier-dev/protocol/sess
 import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { parseSocketRpcAuthorizationContext, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -59,10 +62,17 @@ vi.mock('@/modal', async () => {
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
 const targetPreflightAdmissionFailure = { ok: false, error: 'database_transaction_timeout', errorCode: 'database_transaction_timeout',
   effectAttempted: false, failureCause: { phase: 'rpc.admission', errorClass: 'Error', errorCode: 'database_transaction_timeout', httpStatus: 503 } } as const;
+const forkAcknowledgementLost = { ok: false, error: 'RPC target disconnected after request submission',
+  errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN } as const;
+const handoffSourceOffline = {
+  ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+  machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+} as const;
 const outgoing = installSessionActionRpcBoundary(request => daemonAnswer(request), {
-  // The Home refusal is the outer acknowledgement. No target daemon receives the request.
+  // These Home responses are outer acknowledgements, rather than target daemon results.
   transformAcknowledgement: acknowledgement => acknowledgement.result === targetPreflightAdmissionFailure
-    ? targetPreflightAdmissionFailure : acknowledgement,
+      || acknowledgement.result === forkAcknowledgementLost
+      || acknowledgement.result === handoffSourceOffline ? acknowledgement.result : acknowledgement,
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -115,15 +125,15 @@ const context = () => ({ surface: 'ui' as const, authority: 'present_user' as co
 function installSession(overrides: Partial<Session> = {}) {
   return installSessionActionFixture({ homes, storage, serverId, session: { id: 'sess_parent', ...overrides } });
 }
-async function installForkRequestIdentityMachine() {
+async function installForkRequestIdentityMachine(cliVersion = MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION) {
   const machine = machineCensus.find(row => row.id === 'machine_1');
   if (!machine) throw new Error('Expected installed machine');
-  const currentMachine = createMachineFixture({ ...machine, daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', cliVersion: MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION }),
+  const currentMachine = createMachineFixture({ ...machine, daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', cliVersion }),
     daemonStateVersion: machine.daemonStateVersion + 1 });
   machineCensus = machineCensus.map(row => row.id === currentMachine.id ? currentMachine : row);
   await sync.refreshMachines({ serverId, machineId: currentMachine.id });
   expect(readMachineDaemonCliVersionForServerScope({ state: storage.getState(), machineId: currentMachine.id,
-    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION);
+    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(cliVersion);
 }
 function setSettings(delta: SettingsWriteDelta) {
   storage.getState().applySettingsLocal(delta);
@@ -412,22 +422,49 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('keeps the daemon attempt identity stable for a safe retry and distinct for another route', async () => {
+  it.each([MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION, '0.3.0-alpha.1'])(
+    'keeps the %s daemon attempt identity stable for a safe retry and distinct for another route', async cliVersion => {
+      installSession();
+      await installForkRequestIdentityMachine(cliVersion);
+      daemonAnswer = () => ({ ok: false, errorCode: 'SPAWN_FAILED', errorMessage: 'not created' });
+      const { harness } = await mountForkFlow();
+      await act(async () => { await harness.getCurrent().submit('native'); });
+      await act(async () => { await harness.getCurrent().submit('native'); });
+      await act(async () => { await harness.getCurrent().submit('replay'); });
+      await harness.unmount();
+      const next = await mountForkFlow();
+      await act(async () => { await next.harness.getCurrent().submit('replay'); });
+      const attempts = rpcRequests(RPC_METHODS.SESSION_FORK).map(request => SessionForkRpcParamsSchema.parse(request.params));
+      expect(attempts).toHaveLength(4);
+      expect(attempts[0], JSON.stringify({ storedVersion: storage.getState().machines.machine_1?.daemonState?.cliVersion,
+        scopedVersion: storage.getState().machineListByServerId[serverId]?.find(machine => machine.id === 'machine_1')?.daemonState?.cliVersion,
+        profileScope: storage.getState().profileScope, serverId,
+      })).toHaveProperty('requestId', expect.any(String));
+      expect(attempts[1]).toHaveProperty('requestId', attempts[0]?.requestId);
+      expect(attempts[2]).toHaveProperty('requestId', expect.any(String));
+      expect(attempts[3]).toHaveProperty('requestId', expect.any(String));
+      expect(new Set([attempts[0]?.requestId, attempts[2]?.requestId, attempts[3]?.requestId]).size).toBe(3);
+    });
+
+  it('opens the exact listed replay fork when its acknowledgement is lost', async () => {
     installSession();
     await installForkRequestIdentityMachine();
-    daemonAnswer = () => ({ ok: false, errorCode: 'SPAWN_FAILED', errorMessage: 'not created' });
-    const { harness } = await mountForkFlow();
-    await act(async () => { await harness.getCurrent().submit('native'); });
-    await act(async () => { await harness.getCurrent().submit('native'); });
+    daemonAnswer = request => {
+      const attempt = SessionForkRpcParamsSchema.parse(request.params);
+      if (!attempt.requestId) throw new Error('Expected exact emitted fork attempt identity');
+      installSession({ id: 'sess_other_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+        forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay',
+          parentCutoffSeqInclusive: 11, requestId: 'other-attempt' } } });
+      installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+        forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay',
+          parentCutoffSeqInclusive: 11, requestId: attempt.requestId } } });
+      return forkAcknowledgementLost;
+    };
+    const { harness, navigate } = await mountForkFlow();
     await act(async () => { await harness.getCurrent().submit('replay'); });
-    const attempts = rpcRequests(RPC_METHODS.SESSION_FORK).map(request => SessionForkRpcParamsSchema.parse(request.params));
-    expect(attempts).toHaveLength(3);
-    expect(attempts[0], JSON.stringify({ storedVersion: storage.getState().machines.machine_1?.daemonState?.cliVersion,
-      scopedVersion: storage.getState().machineListByServerId[serverId]?.find(machine => machine.id === 'machine_1')?.daemonState?.cliVersion,
-      profileScope: storage.getState().profileScope, serverId,
-    })).toHaveProperty('requestId', expect.any(String));
-    expect(attempts[1]).toHaveProperty('requestId', attempts[0]?.requestId);
-    expect(attempts[2]?.requestId).not.toBe(attempts[0]?.requestId);
+    expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
   });
 
   it('recovers the committed child without reissuing the fork or replacing its retained draft after seed consumption', async () => {
@@ -870,6 +907,40 @@ describe('default Action executor Session lifecycle contracts', () => {
       .toEqual({ ok: true, result: terminal });
   });
 
+  it('names the offline source when Search opens Hand off Session', async () => {
+    const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
+    const { SessionHandoffProgressModal } = await import('@/components/sessions/handoff/SessionHandoffProgressModal');
+    const session = installSession({ active: false });
+    daemonAnswer = request => {
+      expect(request.method).toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+      return handoffSourceOffline;
+    };
+    const command = buildCommandPaletteCommands({
+      sessionsById: { [session.id]: session }, activeSessionId: session.id, activeSessionServerId: serverId,
+      isDev: false, features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn() },
+      actions: { execute: executor().execute }, alert: vi.fn(),
+    }).find(item => item.actionSpecId === SESSION_HANDOFF_ACTION_ID_V1);
+    if (!command) throw new Error('Expected Hand off Session in Search');
+    const previousModalCount = vi.mocked(Modal.show).mock.calls.length;
+    const run = command.action();
+    const shown = () => vi.mocked(Modal.show).mock.calls.slice(previousModalCount);
+    await vi.waitFor(() => {
+      expect(shown().map(([config]) => config.component)).toContain(SessionHandoffPickerModal);
+    }, { timeout: 5000 });
+    const picker = shown().find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
+    (picker?.props as { onResolve: (result: SessionHandoffPickerResult) => void })
+      .onResolve({ targetMachineId: 'machine_2' });
+    await run;
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toHaveLength(1);
+    const progress = shown().find(([config]) => config.component === SessionHandoffProgressModal)?.[0];
+    const update = vi.mocked(Modal.update).mock.calls.slice().reverse().find(([, props]) => props && 'requestFailure' in props)?.[1];
+    const props = { ...progress?.props, ...update } as React.ComponentProps<typeof SessionHandoffProgressModal>;
+    const screen = await renderScreen(React.createElement(SessionHandoffProgressModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }));
+    expect(screen.getTextContent()).toContain('tester.local (machine_1) isn’t answering. Try again once it’s back online.');
+  });
+
   it('does not dispatch a handoff whose caller already canceled', async () => {
     installSession();
     const caller = new AbortController();
@@ -942,6 +1013,67 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { handoffId: 'linked-handoff' } });
     expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.method)
       .toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+  });
+
+  it.each([
+    { when: 'late, with a successful source resume', stopped: true, resumeSucceeds: true },
+    { when: 'late, with a refused source resume', stopped: true, resumeSucceeds: false },
+    { when: 'early, before the source stops', stopped: false, resumeSucceeds: false },
+  ])('shows the destination Agent refusal $when', async ({ stopped, resumeSucceeds }) => {
+    const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
+    const { SessionHandoffProgressModal } = await import('@/components/sessions/handoff/SessionHandoffProgressModal');
+    const session = installSession();
+    const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
+    const refusal = {
+      ok: false as const, errorCode, error: 'The Agent is unavailable on the destination computer.',
+      failureCause: { phase: 'session_handoff.target_start', errorClass: 'Error', errorCode, httpStatus: null },
+    } satisfies ActionExecuteFailure;
+    daemonAnswer = request => {
+      if (request.method === `machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`) {
+        if (stopped) installSession({ active: false });
+        const details = projectSessionHandoffFailureDetails(SESSION_HANDOFF_ACTION_ID_V1, {
+          ...refusal, ...(stopped ? { details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } } : {}),
+        });
+        return { ...refusal, ...(details ? { details } : {}) };
+      }
+      if (request.method === `machine_1:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`) {
+        if (!resumeSucceeds) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Source refused resume' };
+        installSession({ active: true });
+        return { type: 'success', sessionId: session.id };
+      }
+      throw new Error(`Unexpected daemon request ${request.method}`);
+    };
+
+    const firstModal = vi.mocked(Modal.show).mock.calls.length;
+    const flow = runSessionHandoffPickerFlow({
+      execute: executor().execute, sessionId: session.id, sourceMachineId: 'machine_1', serverId, placement: 'session_info',
+    });
+    const shown = () => vi.mocked(Modal.show).mock.calls.slice(firstModal);
+    const picker = shown().find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
+    if (!picker?.props) throw new Error('Expected the Session handoff picker');
+    (picker.props as { onResolve: (value: SessionHandoffPickerResult) => void }).onResolve({ targetMachineId: 'machine_2' });
+
+    const result = await flow;
+    expect(result).toMatchObject(refusal);
+    expect(Modal.update).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ inlineErrorCode: errorCode }));
+    expect.soft(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toEqual(stopped ? [
+      expect.objectContaining({ method: `machine_1:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`,
+        params: expect.objectContaining({ type: 'resume-session', sessionId: session.id, directory: '/repo' }) }),
+    ] : []);
+
+    const progress = shown().find(([config]) => config.component === SessionHandoffProgressModal)?.[0];
+    if (!stopped || resumeSucceeds) {
+      expect(result).not.toHaveProperty('recovery');
+      expect(progress).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject({ recovery: { kind: 'session_handoff_source_stopped' } });
+    if (!progress?.props) throw new Error('Expected the recovery progress dialog');
+    const update = vi.mocked(Modal.update).mock.calls.slice().reverse().find(([, props]) => props && 'requestFailure' in props)?.[1];
+    const props = { ...progress.props, ...update } as React.ComponentProps<typeof SessionHandoffProgressModal>;
+    const screen = await renderScreen(React.createElement(SessionHandoffProgressModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }));
+    expect(screen.findByTestId('session-handoff-progress-resume')).not.toBeNull();
   });
 
   it('keeps target preflight refusal evidence from Home before starting a handoff', async () => {

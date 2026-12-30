@@ -1,4 +1,3 @@
-import type { TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import {
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
     AccountRecoveryRotationErrorResponseV1Schema,
@@ -27,7 +26,6 @@ import type { ServerFetch } from '@/sync/http/client';
 export class AccountRecoveryRotationError extends Error {
     constructor(
         readonly code: AccountRecoveryRotationErrorCodeV1 | 'invalid_backup' | 'history_unavailable' | 'action_outcome_unknown',
-        readonly details?: Readonly<{ items: readonly TeamArtifactCustodyLossV1[] }>,
     ) {
         super(code);
         this.name = 'AccountRecoveryRotationError';
@@ -42,24 +40,21 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
     currentBackup: string;
     password: Readonly<{ authKey: Uint8Array; wrappingKey: Uint8Array; kdf: PasswordEnvelopeKdfV1 }> | null;
 }>): Promise<Readonly<{ backup: string; commit(): Promise<boolean> }>> {
+    const { request, currentBackup, homeId, homeOrigin } = input;
     const mutate = async (data: AccountRecoveryRotationRequestV1) => {
-        const response = await input.request(ACCOUNT_RECOVERY_ROTATION_PATH_V1, {
+        const response = await request(ACCOUNT_RECOVERY_ROTATION_PATH_V1, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data),
         }, { retry: 'none' });
         if (!response.ok) {
             const error = AccountRecoveryRotationErrorResponseV1Schema.safeParse(await response.json().catch(() => null));
-            if (error.success) {
-                const { data } = error;
-                const details = 'items' in data && data.items ? { items: data.items } : undefined;
-                throw new AccountRecoveryRotationError(data.error, details);
-            }
+            if (error.success) throw new AccountRecoveryRotationError(error.data.error);
             throw new Error('account_recovery_rotation_failed');
         }
         return AccountRecoveryRotationResponseV1Schema.parse(await response.json());
     };
-    const incumbent = parseRecoveryKey(input.currentBackup);
+    const incumbent = parseRecoveryKey(currentBackup);
     if (!incumbent.ok) throw new AccountRecoveryRotationError('invalid_backup');
     const allocated: Uint8Array[] = [incumbent.bytes];
     const keep = (bytes: Uint8Array) => {
@@ -123,29 +118,37 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
             expectedPasswordRevision: ready.passwordRevision,
             passwordEnvelopeDigest: passwordEnvelope ? computeAccountRecoveryPasswordEnvelopeDigestV1(passwordEnvelope) : null,
         };
-        const issued = await mutate({
-            operation: 'challenge',
-            facts,
-            ...(input.password ? { passwordAuthKey: encodePasswordCredentialFieldV1(input.password.authKey) } : {}),
-        });
-        if (issued.status !== 'challenge') throw new Error('account_recovery_rotation_failed');
-        const operation = createAccountRecoveryRotationContinuationV1(facts);
-        const { signature } = await authChallengeProofV3(incumbent.bytes, {
-            proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
-            challenge: issued.challenge, expectedAccountId: scope.accountId,
-            expectedAudience: { origin: input.homeOrigin, serverIdentityId: input.homeId },
-            readReportedAddress: () => readReportedHomeAddress(input.request),
-            continuation: { operation, credentialKind: 'account' },
-        });
-        const payload = {
-            operation: 'commit' as const, binding: facts, challengeId: issued.challenge.challengeId,
-            signature: encodeBase64(signature, 'base64url'), historyCapsule: encodeBase64(history, 'base64url'),
+        const passwordAuthKey = input.password ? encodePasswordCredentialFieldV1(input.password.authKey) : null;
+        const commitFacts = {
+            operation: 'commit' as const, binding: facts, historyCapsule: encodeBase64(history, 'base64url'),
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), nextSigningSeed, getRandomBytes), 'base64url'),
             passwordEnvelope,
         };
         return {
             backup: formatRecoveryKey(nextRecovery, locator),
             commit: async () => {
+                // Start the server's proof window only after the person confirms the displayed backup.
+                const issued = await mutate({
+                    operation: 'challenge',
+                    facts,
+                    ...(passwordAuthKey === null ? {} : { passwordAuthKey }),
+                });
+                if (issued.status !== 'challenge') throw new Error('account_recovery_rotation_failed');
+
+                const signingBackup = parseRecoveryKey(currentBackup);
+                if (!signingBackup.ok) throw new AccountRecoveryRotationError('invalid_backup');
+                const operation = createAccountRecoveryRotationContinuationV1(facts);
+                const { signature } = await authChallengeProofV3(signingBackup.bytes, {
+                    proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
+                    challenge: issued.challenge, expectedAccountId: scope.accountId,
+                    expectedAudience: { origin: homeOrigin, serverIdentityId: homeId },
+                    acceptAlternateOrigin: true,
+                    readReportedAddress: () => readReportedHomeAddress(request),
+                    continuation: { operation, credentialKind: 'account' },
+                }).finally(() => signingBackup.bytes.fill(0));
+                const payload = {
+                    ...commitFacts, challengeId: issued.challenge.challengeId, signature: encodeBase64(signature, 'base64url'),
+                };
                 try {
                     if ((await mutate(payload)).status === 'rotated') return true;
                 } catch (error) {

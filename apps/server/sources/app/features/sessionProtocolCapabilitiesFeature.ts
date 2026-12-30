@@ -18,6 +18,7 @@ export function resolveSessionProtocolCapabilitiesFeature(): FeaturesPayloadDelt
                         CURRENT_EXTERNAL_SESSION_IMPORT_PUBLICATION_FENCE_VERSION,
                 },
                 follow: { contextVersion: 1 },
+                projectSourceId: true,
             },
         },
     };

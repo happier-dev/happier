@@ -19,6 +19,8 @@ import { useDeploymentChangePress } from './deploymentActionOutcome';
 type RegistryBinding = Extract<EnvironmentSecretBindingV1, { purpose: 'registry' }>;
 const id = 'project-deployments.environment.settings.registry';
 const noop = () => {};
+/** An image reference names its registry without a scheme, so ghcr.io is a complete answer here too. */
+const registryAddress = (entered: string) => /^https?:\/\//iu.test(entered.trim()) ? entered.trim() : `https://${entered.trim()}`;
 
 /** The registry arm of the one Environment binding writer; no credential bytes enter this editor. */
 export function DeploymentRegistryCredentials(props: Readonly<{
@@ -40,7 +42,7 @@ export function DeploymentRegistryCredentials(props: Readonly<{
     targetLinkId: binding?.targetLinkId ?? props.detail.runtimeTargetLink?.id ?? '',
     registryOrigin: binding?.registryOrigin ?? '', access: binding?.access ?? 'pull', source: binding?.source ?? null });
   const candidate = draft?.source ? EnvironmentSecretBindingV1Schema.safeParse({ purpose: 'registry',
-    targetLinkId: draft.targetLinkId, registryOrigin: draft.registryOrigin, access: draft.access, source: draft.source }) : null;
+    targetLinkId: draft.targetLinkId, registryOrigin: registryAddress(draft.registryOrigin), access: draft.access, source: draft.source }) : null;
   const choose = async () => {
     if (!draft || !props.lifetime) return;
     picker.current?.abort();
@@ -67,14 +69,10 @@ export function DeploymentRegistryCredentials(props: Readonly<{
       expectedRevision: props.detail.environment.revision, set: [], remove: [projectEnvironmentSecretBindingIdentityV1(selected)] }));
   };
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.registryTitle')}
-    description={t('projects.deployments.settingsSections.registryBody')}
+    description={t('projects.deployments.settingsSections.registryBody', { format: t('deploymentRecovery.registrySecretFormat') })}
     action={editable && !draft && props.detail.runtimeTargetLink ? <SectionActionButton testID={`${id}.add`} icon="plus"
       title={t('common.add')} onPress={() => open(null)} disabled={change.running} /> : undefined}>
     {draft ? <>
-      <Item title={t('projects.deployments.settingsSections.registryTarget')} accessoryLayout="adaptive"
-        rightElement={<ValueFieldSelect testID={`${id}.target`} label={t('projects.deployments.settingsSections.registryTarget')}
-          items={props.detail.targetLinks.map(({ targetLink }) => ({ id: targetLink.id, title: targetLink.targetKind }))}
-          selectedId={draft.targetLinkId} disabled={change.running} onSelect={targetLinkId => setDraft({ ...draft, targetLinkId })} />} />
       <FieldValueItem title={t('projects.deployments.settingsSections.registryOrigin')} value={draft.registryOrigin}
         fieldTestID={`${id}.origin.input`} onDraftChange={registryOrigin => setDraft({ ...draft, registryOrigin })}
         onCommit={registryOrigin => { setDraft({ ...draft, registryOrigin }); }} disabled={change.running} />

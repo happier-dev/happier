@@ -8,6 +8,8 @@ import { spawn as observedSpawn } from 'node:child_process';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -283,7 +285,7 @@ it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-po
   // Generic system tools deliberately cannot launch Node/package runtimes.
   const managedAgent = pluginExecAgent;
   const custodian = member ? 'company' : 'requester';
-  const daemonCredentials = terminalSignIn(custodian);
+  const daemonCredentials = { ...terminalSignIn(custodian), credentialProvenance: 'stored_session' as const };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, managedAgent, undefined, {
     credentials: daemonCredentials, externalActionAccountId: custodian, homeServerIdentityId: home,
     runnerIdentity: happyHomeDir => {
@@ -291,7 +293,7 @@ it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-po
       return { pid: process.pid, processStartTimeMs: 1, processCommandHash: hashProcessCommand(runnerCommand),
         snapshotIdentity: 'snapshot:s0-managed-runner' };
     },
-    ordinaryAccountSession: !member && !unknown,
+    ...(!member && !unknown ? { ordinaryAccountSession: true, accountActionCredentials: daemonCredentials } : {}),
     ...(unknown ? { retainIncompleteRequesterCustody: true } : {}),
     machineAccess: { custodianAccountId: custodian, role: 'manage' },
     processEnv: { PATH: process.env.PATH },
@@ -482,7 +484,6 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
   });
   const invocationId = 'f11-shared-identity';
-  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(invocationId) })).toMatchObject({ ok: true });
   const services = boundary.control?.agentRuntimeDaemonServices;
   if (!services) throw new Error('Missing registered daemon services');
   const get = vi.mocked(axios.get).getMockImplementation();
@@ -498,6 +499,8 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
     }
     return await get(...args);
   });
+  // Preparing the invocation starts qualification before the first launch.
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(invocationId) })).toMatchObject({ ok: true });
   const launch = async (signal: AbortSignal) => await services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
     v: 1, context: { token: 'a'.repeat(43), sessionId: h.sessionId }, operation: {
       kind: 'host_scm.run_v1', ...h.operationBase(invocationId), command: { bin: 'git', args: ['--version'], cwd: h.cwd },
@@ -510,21 +513,18 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
   }
   const cancelled = new AbortController();
   const childStarts = observeGrantChildren(h.cwd);
-  let detached = false;
-  const first = launch(cancelled.signal).finally(() => { detached = true; });
+  const first = launch(cancelled.signal);
   const second = launch(h.signal);
   // Attach observers before cancellation so a typed rejection is never unhandled.
   const settled = Promise.allSettled([first, second]);
   try {
-    await entered.promise;
+    await Promise.race([entered.promise, first.then(() => {
+      throw new Error('Launch settled before it reached the held identity read');
+    })]);
     cancelled.abort(new DOMException('Launch cancelled', 'AbortError'));
-    // One event-loop turn proves detachment while the HTTP read is still held;
-    // this is not a wall-clock threshold or a production deadline.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(detached, 'cancelled launch must settle before the shared read is released').toBe(true);
+    expect(await first, 'cancelled launch settles while the shared read is held').toMatchObject({ ok: false });
     expect(identityReads).toBe(1);
     expect(childStarts()).toBe(0);
-    expect(await first).toMatchObject({ ok: false });
     if (phase === 'currentness') expect(currentnessSignals.some(signal => signal?.aborted)).toBe(true);
     release.resolve();
     const surviving = await second;
@@ -1532,10 +1532,8 @@ it("doesn't ask a Run about the setup steps its person already answered in the S
 }, 120_000);
 
 it('reports the same Project setup readiness through Account, agent and MCP ingress', async () => {
-  const loopbackFetch = globalThis.fetch;
   const diagnostic = vi.spyOn(logger, 'debug');
-  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+  const credentials = { ...terminalSignIn('requester'), credentialProvenance: 'stored_session' as const };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
     processEnv: process.env,
     externalActionAccountId: 'requester',
@@ -1617,12 +1615,14 @@ it('reports the same Project setup readiness through Account, agent and MCP ingr
       if (!response.ok || response.result.kind !== 'action.execution') throw new Error('Missing daemon Action outcome');
       return response.result.outcome;
     } });
-  // The Home fixture replaces fetch; keep its external responses while letting
-  // the real capability-bound loopback transport reach the TCP test listener.
+  // Keep the Home responder for fixture traffic and use the daemon dispatcher's
+  // Undici implementation for real loopback requests.
+  const { fetch: loopbackFetch } = await vi.importActual<typeof import('undici')>('undici');
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
     new URL(String(url)).pathname === AGENT_RUNTIME_DAEMON_SERVICES_PATH
-      ? loopbackFetch(url, init) : homeFetch(url, init));
+      ? loopbackFetch(String(url), init as Parameters<typeof loopbackFetch>[1])
+      : homeFetch(url, init));
   const mcpClient: Parameters<typeof createHappierMcpServer>[0] = { sessionId: h.sessionId,
     getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
     rpcHandlerManager: new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' }), updateMetadata() {},
@@ -2125,7 +2125,10 @@ it('recovers the captured Session requester before Project preparation and proje
       return native;
     };
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
-    onTestFinished(() => voiceAgentManager.dispose());
+    onTestFinished(async () => {
+      refuseNativeOpen(new Error('Fixture ended before native open settled'));
+      await voiceAgentManager.dispose();
+    });
     const finish: Parameters<typeof stopExecutionRun>[0]['finishRun'] = async (runId, next, toolResult) => {
       await finishExecutionRun({ runId, next, toolResult, runs, controllers, budgetRegistry: null,
         parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
@@ -2205,11 +2208,31 @@ it('recovers the captured Session requester before Project preparation and proje
     expect(h.admission.dependencies()).toMatchObject([{ operationId: runId, state: 'setup' }]);
     const digest = held.operation.setupReview.reviewedEffectDigest;
     expect(held.operation.cancellation).toBe('supported');
-    const decide = () => h.machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_PROJECTS_PREPARE, {
-      workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: h.cwd },
-      heldOperationId: runId, phase: 'setup', expectedEffectDigest: digest,
-      ...(choice === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
-    }, { signal: h.signal, rpcContext, localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId: randomUUID() } });
+    const decide = (confirmed = true) => {
+      const actionRequestId = randomUUID();
+      const input = {
+        workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: h.cwd },
+        heldOperationId: runId, phase: 'setup',
+        expectedEffectDigest: digest,
+        ...(choice === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
+      };
+      // The private RPC receives the exact confirmation its App review owner admitted.
+      return h.machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_PROJECTS_PREPARE, input, {
+        signal: h.signal, rpcContext, localActionContext: {
+          surface: 'rpc', authority: 'present_user', actionRequestId,
+          ...(confirmed ? { presentUserApproval: {
+            actionId: PROJECT_PREPARE_ACTION_ID_V1, requestId: actionRequestId,
+            decidingAccountId: rpcContext.machineAdmission.actorAccountId,
+            inputDigest: computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, input),
+          } } : {}),
+        },
+      });
+    };
+    if (choice === 'thisTime') {
+      expect(await decide(false)).toMatchObject({ operation: { operationId: runId,
+        setupReview: { code: 'project_setup_consent_required' } } });
+      expect(h.nativeEffects()).toBe(beforeNative);
+    }
     if (choice === 'deny' || choice === 'stop' || choice === 'refused') {
       if (choice === 'deny') {
         expect(await h.machine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V1.cancel,
@@ -2265,6 +2288,9 @@ it('recovers the captured Session requester before Project preparation and proje
       await read();
     } else {
       expect(await decide(), choice).toMatchObject({ operation: { operationId: runId } });
+      const answered = await read();
+      expect(answered.kind).toBe('found');
+      if (answered.kind === 'found') expect(answered.operation.setupReview).toBeUndefined();
     }
     expect(await launching).toMatchObject({ ok: true, result: { kind: 'plugin_services.result_v1' } });
     expect(h.trustWrites()).toBe(choice === 'untilChanged' ? 2 : 1);

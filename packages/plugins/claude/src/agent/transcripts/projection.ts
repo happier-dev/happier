@@ -13,7 +13,7 @@ import {
     type ClaudeNativePeerSender,
     type ClaudeNativeTranscriptRowClassification,
 } from './nativeSemanticProjection.js';
-import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
+import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalId, readClaudeMainAssistantStreamMessageId } from './providerFactIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
 import { isClaudeInterruptionMark } from './visibility.js';
 
@@ -85,8 +85,13 @@ function createClaudeAgentSemanticRaw(data: unknown): AgentExternalSessionTransc
 function createClaudeAgentMessageRaw(
     text: string,
     peer?: ClaudeNativePeerSender,
+    streamMessageId?: string | null,
 ): AgentExternalSessionTranscriptItem['raw'] | null {
-    return createClaudeAgentSemanticRaw({ type: 'message', message: text, ...(peer ? { peer } : {}) });
+    return createClaudeAgentSemanticRaw({
+        type: 'message', message: text,
+        ...(peer ? { peer } : {}),
+        ...(streamMessageId ? { streamMessageId } : {}),
+    });
 }
 
 function createClaudeAgentEventRaw(
@@ -305,10 +310,15 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
         withheldEveryPart: false,
         unsupportedRecord: true,
     });
+    // Interactive Claude marks its native output display-only. The SDK delivers its
+    // own command response as assistant text; its JSONL copy must not appear twice.
+    const displayOnlyLocalOutput = classification.content.kind === 'local_command_output'
+        && classification.row?.isDisplayOnly === true;
     if (
         classification.rawType
         && classification.rawType !== 'user'
         && classification.rawType !== 'assistant'
+        && !displayOnlyLocalOutput
     ) {
         return classification.knownNonTranscriptRecord ? noItems : unsupportedRecord();
     }
@@ -376,6 +386,7 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
 
     const items: AgentExternalSessionTranscriptItem[] = [];
     const row = classification.row;
+    const streamMessageId = readClaudeMainAssistantStreamMessageId(row);
     const response = isRecord(row.message) ? row.message : null;
     const progress = classification.rawType === 'assistant' && isClaudeProgressUpdate(row.thinkingDisplay, response?.model);
     let countedEventIndices: number[] | undefined;
@@ -412,7 +423,7 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
                 withheldPart = true;
                 continue;
             }
-            const raw = createClaudeAgentMessageRaw(part.text);
+            const raw = createClaudeAgentMessageRaw(part.text, undefined, preserveBaseIdentity ? streamMessageId : null);
             if (!raw) continue;
             items.push({
                 ...identity,

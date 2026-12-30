@@ -5,6 +5,64 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierLiveStreamInputLayer } from './LiveStreamInputLayer.js';
 import type { HappierLiveStreamInputGesture } from './inputGesture.js';
 
+describe('live stream touch input', () => {
+    it.each([
+        { mode: 'direct', staggered: true },
+        { mode: 'direct', staggered: false },
+        { mode: 'trackpad', staggered: true },
+    ] as const)('sends one secondary click for a two-finger tap ($mode, staggered: $staggered)', ({ mode, staggered }) => {
+        vi.useFakeTimers();
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer
+            inputAccepted mode={mode} localZoom supports={() => true}
+            viewport={{ width: 200, height: 100 }} onGesture={({ action }) => actions.push(action)} testID="viewer" />);
+        try {
+            const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+            // The capture need not be at the page origin. RNW resolves location from its DOM bounds.
+            vi.spyOn(capture, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 200, 100));
+            const contact = (identifier: number, x: number, y: number): Touch => ({
+                identifier, target: capture, clientX: x, clientY: y, pageX: x, pageY: y,
+                screenX: x, screenY: y, radiusX: 1, radiusY: 1, rotationAngle: 0, force: 1,
+            });
+            const first = contact(0, 60, 70);
+            const second = contact(1, 100, 90);
+            const dispatch = (type: 'touchstart' | 'touchend', touches: Touch[], changedTouches: Touch[]) => {
+                capture.dispatchEvent(new TouchEvent(type, {
+                    bubbles: true, cancelable: true, touches, targetTouches: touches, changedTouches,
+                }));
+            };
+            act(() => {
+                dispatch('touchstart', [first], [first]);
+                dispatch('touchend', [], [first]);
+                vi.runOnlyPendingTimers();
+            });
+            expect(actions).toMatchObject([{ kind: 'tap', point: mode === 'direct' ? { x: 0.15, y: 0.2 } : { x: 0.5, y: 0.5 } }]);
+            actions.length = 0;
+
+            act(() => {
+                if (staggered) {
+                    dispatch('touchstart', [first], [first]);
+                    dispatch('touchstart', [first, second], [second]);
+                    dispatch('touchend', [first], [second]);
+                } else {
+                    dispatch('touchstart', [first, second], [first, second]);
+                }
+            });
+            expect(actions).toEqual([]);
+
+            act(() => {
+                dispatch('touchend', [], staggered ? [first] : [first, second]);
+                vi.runOnlyPendingTimers();
+            });
+            expect(actions).toMatchObject([{ kind: 'tap', button: 'right', point: { x: 0.25, y: 0.3 } }]);
+        } finally {
+            mounted.unmount();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('live stream viewer cursor', () => {
     it('stays on the drawn picture when the picture settles after the layer mounted', async () => {
         const positions: { x: number; y: number }[] = [];

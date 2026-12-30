@@ -11,6 +11,7 @@ import { probeRuntimeImport } from '../../utils/proc/runtimeImportProbe.mjs';
 import { sourceBuildNodeArgs } from '../../utils/proc/runSourceBuildCommand.mjs';
 
 import { prepareSourceRuntimeProducer, admitSourceRuntimeReload, normalizeSourceCapturedAfter, readLatestBuiltSourceRevision, retainPlacedStackControl } from '../../build/build_source_runtime.mjs';
+import { reportGeneratedMismatch } from '../../build/source_revision_selection.mjs';
 import { canResolveSourceRevisions, parseSourceOverlayPaths, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
 import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
 import { prepareSourceTreeRuntimeComponents, recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, sourceRevisionTreesRoot } from '../../build/source_revision_tree.mjs';
@@ -74,12 +75,14 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
 }
 
 /** `--rev`, else HEAD for an overlay (`--overlay` or the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`),
- * else the newest built revision, else HEAD. Every host then prepares this exact revision. */
+ * else the newest built revision, else HEAD, or the nearest version that has its generated files. Every host then prepares this exact revision. */
 async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env }) {
   const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
-  const rev = request.rev ?? (request.overlay !== undefined || overlay.length ? 'HEAD'
-    : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) ?? 'HEAD');
-  return await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
+  const named = request.rev ?? (request.overlay !== undefined || overlay.length ? 'HEAD' : undefined);
+  const rev = named ?? await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) ?? 'HEAD';
+  const identity = await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
+  const mismatch = await reportGeneratedMismatch({ repoDir, revision: identity.revision, starts: named === undefined });
+  return mismatch && named === undefined ? await resolveSourceRevisionIdentity({ repoDir, rev: mismatch.nearest }) : identity;
 }
 
 /** Called by the existing restart owner before any incumbent retirement. */
@@ -220,7 +223,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         }] : []),
         ...(daemonRequested ? [{ component: 'daemon', requiresManagedGuest: request.requiresManagedGuest }] : []),
       ];
-      if (request.rev && (placement?.target || placement?.daemonTarget)) {
+      if (placement?.target || placement?.daemonTarget) {
         const { createRemoteStackControlPreparation } = await import('../../utils/dev_targets/source_stack_control.mjs');
         const toolingSourceDir = fileURLToPath(new URL('../../../../../', import.meta.url));
         const toolingRevision = (await resolveSourceRevisionIdentity({ repoDir: toolingSourceDir })).revision;
@@ -306,8 +309,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       await pending.setPhase({ phase: 'checking' });
       // An automatic miss must replace the old UI selection as part of the server swap.
       const uiSelection = ui ?? (components.server && uiMode === 'auto' ? null : undefined);
-      const retainedControl = stackControl && Object.keys(components).length
-        ? await retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : undefined;
       const migration = { server: components.server, env: serverEnv, stackBaseDir,
         currentServerDir: join(repoDir, 'apps/server'), signal: pending.signal };
       const preflightPhase = retainedDatabasePreflightPhase({ ...migration, retainedHostStack });
@@ -316,18 +317,21 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         finishPhase('retained-db-preflight');
       };
       if (preflightPhase === 'before') await preflight();
-      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending, stackControl: retainedControl,
+      // The probes validate the components. Selection still needs the durable
+      // control root for future placed commands and rollback.
+      const retainControl = stackControl && Object.keys(components).length
+        ? retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : Promise.resolve(undefined);
+      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending,
         env: { ...serverEnv, HAPPIER_STACK_REPO_DIR: repoDir }, logger });
-      let admitted;
-      try {
-        admitted = await check();
-      } catch (error) {
+      const readiness = check().catch(async error => {
         pending.signal.throwIfAborted();
         // Readiness retries the finished capture, never producer preparation.
         // The probes keep their existing budget and cancellation signal.
         await log(`[reload] readiness failed; retrying adoption of the same producer capture:${formatSourceReloadRefusal(error, env)}`);
-        admitted = await check();
-      }
+        return await check();
+      });
+      preparations.push(retainControl, readiness);
+      const [retainedControl, admitted] = await Promise.all([retainControl, readiness]);
       finishPhase('replacement-checks');
       if (preflightPhase === 'after') await preflight();
       const sourceCaptures = { ...remote?.sourceCaptures, ...Object.fromEntries(Object.entries(components)
@@ -345,7 +349,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       // restart owner restarts it if the replacement fails after retirement.
       await pending.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir, env }));
       await remote?.activate();
-      await admitted.activate();
+      await admitted.activate(retainedControl);
       finishPhase('selection');
       // Successful selection is already authoritative. A diagnostic write must
       // not mislabel a validated graph as a failed preparation afterwards.

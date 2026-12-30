@@ -1,8 +1,12 @@
+import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
+
 export type EmbedSnippetsInput = Readonly<{
     /** The Happier web app the frame loads from (`HappierSession happierUrl`). */
     happierUrl: string;
     /** The Home the backend SDK talks to (`connect({ endpoint })`). */
     serverUrl: string;
+    /** The persisted Account mode, when the Home has answered. */
+    accountMode: AccountEncryptionModeResponse['mode'] | null;
     /** The embed's listing organization: without a folder or a tag there is nothing safe to list. */
     hasListingOrganization: boolean;
     /** Plain words for the organization, used in the listing comment ("folder Leads · tag inbound"). */
@@ -28,7 +32,7 @@ function quote(value: string): string {
  * The one formatter of the copy-paste snippets (plan 04 §4.1, §4.10). Pure: it reads nothing and
  * holds no key; the key is referenced as `HAPPIER_EMBED_KEY`. The backend snippet declares the one
  * rule the host must write, `canOpenSession`; it is the host's authorization and the snippet does
- * not work without it. Listing is emitted only when the embed has a folder or tag to list by.
+ * not work without it. Listing requires a known Plain Account and a folder or tag to list by.
  */
 export function buildEmbedSnippetsV1(input: EmbedSnippetsInput): EmbedSnippets {
     const newChat = input.createAllowed && input.newChat;
@@ -62,7 +66,9 @@ export function buildEmbedSnippetsV1(input: EmbedSnippetsInput): EmbedSnippets {
         );
     }
     backend.push(``);
-    if (input.hasListingOrganization) {
+    if (input.accountMode !== 'plain') {
+        backend.push(`// Keep the ids of the Sessions it starts.`);
+    } else if (input.hasListingOrganization) {
         backend.push(
             `// List this embed's chats${input.organizationLabel ? ` (${input.organizationLabel})` : ''}. Your rule above still decides who may open each.`,
             `export const listChats = () => happier.embed.listSessions();`,

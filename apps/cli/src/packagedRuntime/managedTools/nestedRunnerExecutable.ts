@@ -53,21 +53,26 @@ export async function resolveNestedRunnerExecutable(params: Readonly<{
     const baseEnv = params.member
         ? { PATH: buildMemberAgentExecutionPath({ HOME: params.member.memberIdentity.home }) }
         : params.hostEnvironment;
-    const child = buildScopedProcessEnv({
+    return projectNestedRunnerExecutable(launch.command, params.pathCommand, params.cwd, buildScopedProcessEnv({
         baseEnv, explicitEnv: params.childEnvironment, unsetEnvKeys: params.unsetEnvKeys,
-    });
+    }));
+}
+
+/** Project a command-name lookup for an executable already selected by the host. */
+export function projectNestedRunnerExecutable(command: string, pathCommand: string, cwd: string,
+    child: NodeJS.ProcessEnv): Readonly<{ command: string; environment: Readonly<Record<string, string>> }> {
     const pathKey = process.platform === 'win32'
         ? Object.keys(child).find(key => key.toLowerCase() === 'path') ?? 'Path'
         : 'PATH';
-    const directory = dirname(launch.command);
+    const directory = dirname(command);
     // A vendor command name can only represent the exact executable already selected by the host.
-    const found = process.platform === 'win32' ? resolveExecutableCommand(params.pathCommand, {
-        cwd: params.cwd, env: mergeProcessEnv({ baseEnv: child, explicitEnv: { [pathKey]: directory } }),
-    }) : basename(launch.command) === params.pathCommand ? launch.command : null;
-    if (directory.includes(delimiter) || !found || relative(found, launch.command) !== '') {
+    const found = process.platform === 'win32' ? resolveExecutableCommand(pathCommand, {
+        cwd, env: mergeProcessEnv({ baseEnv: child, explicitEnv: { [pathKey]: directory } }),
+    }) : basename(command) === pathCommand ? command : null;
+    if (directory.includes(delimiter) || !found || relative(found, command) !== '') {
         return unavailable('The selected Agent CLI cannot be launched by the command name required by this native reviewer.',
             'runner_command_name_mismatch');
     }
     const path = resolveExecutableSearchPath(child);
-    return { command: launch.command, environment: { [pathKey]: path ? `${directory}${delimiter}${path}` : directory } };
+    return { command, environment: { [pathKey]: path ? `${directory}${delimiter}${path}` : directory } };
 }

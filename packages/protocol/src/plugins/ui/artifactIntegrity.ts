@@ -78,6 +78,15 @@ export type PluginUiArtifactFileSetEntryV1 = Readonly<{
   bytes: Uint8Array;
 }>;
 
+export function comparePluginUiArtifactFileSetEntriesV1(
+  left: Pick<PluginUiArtifactFileSetEntryV1, 'relativePath'>,
+  right: Pick<PluginUiArtifactFileSetEntryV1, 'relativePath'>,
+): number {
+  const a = left.relativePath;
+  const b = right.relativePath;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   const out = new Uint8Array(size);
@@ -93,7 +102,7 @@ function canonicalPluginUiArtifactFileSetBytesV1(
   files: readonly PluginUiArtifactFileSetEntryV1[],
 ): Uint8Array {
   const chunks: Uint8Array[] = [utf8ToBytes('happier.pluginUi.fileSet.v1\n')];
-  const sorted = [...files].sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+  const sorted = [...files].sort(comparePluginUiArtifactFileSetEntriesV1);
   for (const file of sorted) {
     const relativePath = file.relativePath.trim();
     const pathBytes = utf8ToBytes(relativePath);
@@ -149,26 +158,33 @@ export function verifyPluginUiArtifactBytesIntegrityV1(input: Readonly<{
   };
 }
 
-export function verifyPluginUiArtifactFileSetIntegrityV1(input: Readonly<{
+type VerifyPluginUiArtifactFileSetIntegrityV1Input = Readonly<{
   files: readonly PluginUiArtifactFileSetEntryV1[];
   integrity: PluginUiArtifactIntegrityBindingV1;
-}>): VerifyPluginUiArtifactBytesIntegrityV1Result {
+}>;
+
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+): VerifyPluginUiArtifactBytesIntegrityV1Result;
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+  sha256Bytes: (bytes: Uint8Array) => Promise<Uint8Array>,
+): Promise<VerifyPluginUiArtifactBytesIntegrityV1Result>;
+export function verifyPluginUiArtifactFileSetIntegrityV1(
+  input: VerifyPluginUiArtifactFileSetIntegrityV1Input,
+  sha256Bytes?: (bytes: Uint8Array) => Promise<Uint8Array>,
+): VerifyPluginUiArtifactBytesIntegrityV1Result | Promise<VerifyPluginUiArtifactBytesIntegrityV1Result> {
   const expectedDigest = input.integrity.digest.trim().toLowerCase();
   if (!SHA256_HEX_DIGEST_PATTERN.test(expectedDigest)) {
-    return { ok: false, reasonCode: 'unsupported_digest' };
+    const unsupported = { ok: false, reasonCode: 'unsupported_digest' } as const;
+    return sha256Bytes ? Promise.resolve(unsupported) : unsupported;
   }
 
-  const actualDigest = computePluginUiArtifactFileSetSha256DigestV1(input.files);
-  if (actualDigest !== expectedDigest) {
-    return {
-      ok: false,
-      reasonCode: 'digest_mismatch',
-      actualDigest,
-    };
-  }
-
-  return {
-    ok: true,
-    digest: actualDigest,
-  };
+  const compare = (actualDigest: PluginUiArtifactDigestV1): VerifyPluginUiArtifactBytesIntegrityV1Result =>
+    actualDigest === expectedDigest
+      ? { ok: true, digest: actualDigest }
+      : { ok: false, reasonCode: 'digest_mismatch', actualDigest };
+  return sha256Bytes
+    ? computePluginUiArtifactFileSetSha256DigestV1(input.files, sha256Bytes).then(compare)
+    : compare(computePluginUiArtifactFileSetSha256DigestV1(input.files));
 }

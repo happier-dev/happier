@@ -1,3 +1,4 @@
+import { DeploymentRuntimeLinkCollectorPinV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -12,7 +13,10 @@ export { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployment
 import { DeploymentStepV1Schema, type DeploymentStepV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { DeploymentContentV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 export const DeploymentEnvironmentArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1), title: z.string(), environmentId: z.optional(z.string()) });
-export const DeploymentTargetLinkArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1), title: z.string(), environmentId: z.optional(z.string()), secretMark: z.optional(z.string()) });
+export const DeploymentTargetLinkArtifactHeaderV1Schema = z.strictObject({
+    kind: z.literal(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1), title: z.string(), environmentId: z.optional(z.string()),
+    secretMark: z.optional(z.string()), telemetryCollectorPin: z.optional(DeploymentRuntimeLinkCollectorPinV1Schema),
+});
 export const DeploymentReceiptArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1), title: z.string(),
     steps: z.optional(z.array(DeploymentStepV1Schema)) });
 export type DeploymentReceiptArtifactHeaderV1 = z.infer<typeof DeploymentReceiptArtifactHeaderV1Schema>;
@@ -48,6 +52,7 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
     if (!generic) return references;
 
     const named = new Map<string, AccountSettingsSavedSecretReference>();
+    let unread = false;
     let cursor: string | undefined;
     do {
         const page = DeploymentEnvironmentListResultV1Schema.safeParse(await port.listEnvironments(cursor));
@@ -58,6 +63,8 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
         const byId = new Map(ids.map((id, index) => [id, artifacts[index]]));
         for (const row of readable) {
             const artifact = byId.get(row.contentArtifactId);
+            // It may use this secret too, so the unnamed line stays beside the named ones.
+            if (artifact?.status === 'rejected') unread = true;
             const opened = readDeploymentEnvironmentArtifactV1(row, artifact?.status === 'fulfilled' ? artifact.value : null);
             if (opened.ok && opened.content.bindings.some(binding => binding.source.kind === 'secret' && binding.source.ref === ref)) {
                 named.set(row.id, { ...generic, referrer: { kind: 'deploymentEnvironment', id: row.id, displayName: opened.title } });
@@ -66,5 +73,5 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
         cursor = page.data.nextCursor ?? undefined;
     } while (cursor);
 
-    return named.size ? references.flatMap(row => row === generic ? [...named.values()] : [row]) : references;
+    return named.size ? references.flatMap(row => row === generic ? [...named.values(), ...(unread ? [row] : [])] : [row]) : references;
 }

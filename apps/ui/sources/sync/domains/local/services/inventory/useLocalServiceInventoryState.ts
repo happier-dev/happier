@@ -50,6 +50,7 @@ export type UseLocalServiceInventoryStateInput = Readonly<{
     enabled?: boolean;
     /** A closed detail view can keep its last held state without observing it. */
     observe?: boolean;
+    resumeFromSnapshot?: boolean;
     nowMs?: () => number;
     snapshotClient?: LocalServiceInventorySnapshotClient;
     watchClient?: LocalServiceInventoryWatchClient;
@@ -73,6 +74,7 @@ export function useLocalServiceInventoryStateController(
     const snapshotClient = input.snapshotClient;
     const watchClient = input.watchClient;
     const nowMs = input.nowMs ?? Date.now;
+    const resumeFromSnapshot = input.resumeFromSnapshot;
     const snapshotClientRef = React.useRef(snapshotClient);
     const watchClientRef = React.useRef(watchClient);
     const nowMsRef = React.useRef(nowMs);
@@ -93,10 +95,11 @@ export function useLocalServiceInventoryStateController(
                 ...(snapshotClientRef.current ? { snapshotClient: (request) => snapshotClientRef.current!(request) } : {}),
                 ...(watchClientRef.current ? { watchClient: (request) => watchClientRef.current!(request) } : {}),
                 nowMs: () => nowMsRef.current(),
+                resumeFromSnapshot,
         });
         const retirement = binding.onRetire(() => { release(); listener(); });
         return () => { retirement.dispose(); release(); };
-    }, [binding, enabled, storeKey]);
+    }, [binding, enabled, resumeFromSnapshot, storeKey]);
 
     const getSnapshot = React.useCallback(() => (
         storeKey && binding?.isCurrent() ? getLocalServiceInventoryState(storeKey) : EMPTY_LOCAL_SERVICE_INVENTORY_STATE
@@ -123,10 +126,10 @@ export function useLocalServiceInventoryStateController(
     useHostActivelyViewedEffect((activelyViewed) => {
         const returnedToView = activelyViewed && !wasActivelyViewedRef.current;
         wasActivelyViewedRef.current = activelyViewed;
-        if (returnedToView && enabled && storeKey && binding?.isCurrent()) {
+        if (returnedToView && !resumeFromSnapshot && enabled && storeKey && binding?.isCurrent()) {
             revalidateLocalServiceInventoryStore(storeKey);
         }
-    }, [binding, enabled, storeKey]);
+    }, [binding, enabled, resumeFromSnapshot, storeKey]);
 
     return React.useMemo(
         () => ({ state, applySnapshot, refresh }),

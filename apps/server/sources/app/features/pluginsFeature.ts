@@ -1,6 +1,5 @@
 import type { FeaturesPayloadDelta } from "./types";
 import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 import { PluginUiArtifactHostingCapabilityV1Schema, type PluginUiArtifactHostingCapabilityV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
 import { readHomeDiscordAppConfiguration } from "@/app/plugins/webhooks/homeDiscordApp";
@@ -29,12 +28,6 @@ function resolvePluginUiArtifactHostingCapabilityFromConfig(
         maxArtifactBytes,
         maxAccountBytes,
     });
-}
-
-function resolvePluginDataCollectionsCapabilityFromConfig(
-    config: PluginsFeatureEnv,
-): PluginDataCollectionsCapabilities {
-    return PluginDataCollectionsCapabilitiesSchema.parse(config.collectionLimits);
 }
 
 /**
@@ -76,7 +69,7 @@ export function resolvePluginsFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDe
             },
         },
         capabilities: {
-            pluginDataCollections: resolvePluginDataCollectionsCapabilityFromConfig(config),
+            pluginDataCollections: config.collectionLimits,
             plugins: {
                 uiArtifactHosting: resolvePluginUiArtifactHostingCapabilityFromConfig(config),
                 ...(homeChannelApps.length > 0 ? { homeChannelApps } : {}),

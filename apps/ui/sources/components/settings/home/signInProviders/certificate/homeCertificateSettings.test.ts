@@ -17,11 +17,12 @@ const {
     homeCertificateDirtySections,
     homeCertificateSetupKey,
     readHomeCertificateMethod,
-    resolveHomeCertificateState,
+    resolveHomeCertificateStatus,
     selectHomeCertificateEntries,
     stageHomeCertificateAutomatic,
     stageTrustedProxies,
 } = await import('./homeCertificateSettings');
+const { buildHomeSettingWrite } = await import('../../governance/homeSettingDraft');
 const { homeCertificateHeaderTemplate, homeCertificateIdentityOptions, homeCertificateSectionValue, homeCertificateStateLine } = await import('./homeCertificatePresentation');
 
 const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
@@ -64,7 +65,7 @@ function projectionWithMethod(method?: Readonly<{ on: boolean; fixedBy?: string 
 describe('Certificate state line', () => {
     it('is not set up until the Home holds a certificate choice of its own, whatever the proxy list says', () => {
         const { entries } = certificateSettings({ HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home' } });
-        expect(resolveHomeCertificateState(entries, readHomeCertificateMethod(projectionWithMethod()))).toEqual({ kind: 'not_set_up' });
+        expect(resolveHomeCertificateStatus(entries, readHomeCertificateMethod(projectionWithMethod())).state).toEqual({ kind: 'not_set_up' });
     });
 
     it('never calls a configured certificate ready while the server trusts every address or none is listed', () => {
@@ -73,15 +74,15 @@ describe('Certificate state line', () => {
             [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: 'true', source: 'home' },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(trustsAll.entries, method))).toBe('homeGovernance.certificate.stateTrustsEveryAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(trustsAll.entries, method).state)).toBe('homeGovernance.certificate.stateTrustsEveryAddress');
         const none = certificateSettings({ [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home' } });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(none.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(none.entries, method).state)).toBe('homeGovernance.certificate.stateNeedsAddress');
         // A network range is a proxy list the server refuses for certificates: "off, turn it on" would never work.
         const range = certificateSettings({
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.0/16', source: 'home', applied: { value: '10.20.0.0/16', pending: false } },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(range.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(range.entries, method).state)).toBe('homeGovernance.certificate.stateNeedsAddress');
         expect(homeCertificateSectionValue('gateway', { entries: range.entries, draft: {}, projection: projectionWithMethod(), dirty: false }))
             .toBe('homeGovernance.certificate.needsSetup');
     });
@@ -91,29 +92,65 @@ describe('Certificate state line', () => {
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home', applied: { value: null, pending: true } },
         });
-        expect(resolveHomeCertificateState(pending.entries, readHomeCertificateMethod(projectionWithMethod({ on: true })))).toEqual({ kind: 'restart_needed' });
+        expect(resolveHomeCertificateStatus(pending.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))).state).toEqual({ kind: 'restart_needed' });
         const running = certificateSettings({
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
             HAPPIER_SERVER_TRUST_PROXY: { value: '10.0.0.4', source: 'home', applied: { value: '10.0.0.4', pending: false } },
         });
-        expect(homeCertificateStateLine(resolveHomeCertificateState(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))))).toBe('homeGovernance.certificate.stateOn');
-        expect(homeCertificateStateLine(resolveHomeCertificateState(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: false }))))).toBe('homeGovernance.certificate.stateOff');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: true }))).state)).toBe('homeGovernance.certificate.stateOn');
+        expect(homeCertificateStateLine(resolveHomeCertificateStatus(running.entries, readHomeCertificateMethod(projectionWithMethod({ on: false }))).state)).toBe('homeGovernance.certificate.stateOff');
     });
 
     it('says the deployment decides when it fixes the method, before any readiness fact', () => {
         const { entries } = certificateSettings();
-        const state = resolveHomeCertificateState(entries, readHomeCertificateMethod(projectionWithMethod({ on: true, fixedBy: 'HAPPIER_FEATURE_AUTH_MTLS__ENABLED' })));
+        const state = resolveHomeCertificateStatus(entries, readHomeCertificateMethod(projectionWithMethod({ on: true, fixedBy: 'HAPPIER_FEATURE_AUTH_MTLS__ENABLED' }))).state;
         expect(homeCertificateStateLine(state)).toBe('homeGovernance.certificate.stateLockedOn');
     });
 });
 
 describe('Certificate Save', () => {
+    const CHOICES = [
+        { key: `${MTLS}IDENTITY_SOURCE`, byDefault: 'san_email', other: 'san_upn' },
+        { key: `${MTLS}FORWARDED_FORMAT`, byDefault: 'legacy_headers', other: 'nginx_escaped_pem' },
+    ] as const;
+    const choice = (key: string, byDefault: string, overrides: Partial<HomeSettingEntryV1>) => entry(key, {
+        declaration: { type: 'enum', section: 'features', group: 'mtls', default: byDefault }, ...overrides,
+    });
+
+    it.each(CHOICES)('keeps $key recorded when it goes back to the default', ({ key, byDefault, other }) => {
+        const saved = choice(key, byDefault, { value: other, source: 'home' });
+        expect(buildHomeSettingWrite([saved], { [key]: { kind: 'value', value: byDefault } })).toEqual({ ok: true, values: { [key]: byDefault }, changed: true });
+    });
+
+    it.each(CHOICES)('records $key as it is, once, also under a deployment lock', ({ key, byDefault, other }) => {
+        const write = (overrides: Partial<HomeSettingEntryV1>, value: string) =>
+            buildHomeSettingWrite([choice(key, byDefault, overrides)], { [key]: { kind: 'value', value } });
+        const nothing = { ok: true, values: {}, changed: false };
+        const locked = { value: other, source: 'deployment', fixed: true } as const;
+        expect(write({ value: byDefault }, byDefault)).toEqual({ ok: true, values: { [key]: byDefault }, changed: true });
+        expect(write(locked, other)).toEqual({ ok: true, values: { [key]: other }, changed: true });
+        // The lock still refuses another value, and a recorded choice has nothing left to write.
+        expect(write(locked, byDefault)).toEqual(nothing);
+        expect(write({ ...locked, recordedMappingValue: other }, other)).toEqual(nothing);
+        expect(write({ value: byDefault, source: 'home' }, byDefault)).toEqual(nothing);
+    });
+
     it('counts the forwarded format as a gateway edit and as part of the setup a Test checked', () => {
         const key = `${MTLS}FORWARDED_FORMAT`;
         const { entries: headers } = certificateSettings({ [key]: { value: 'legacy_headers' } });
         const { entries: whole } = certificateSettings({ [key]: { value: 'rfc9440_client_cert' } });
         expect(homeCertificateSetupKey(whole)).not.toBe(homeCertificateSetupKey(headers));
         expect(homeCertificateDirtySections(headers, { [key]: { kind: 'value', value: 'rfc9440_client_cert' } })).toEqual(new Set(['gateway']));
+    });
+
+    it('records an unrecorded gateway format with a new identity field, and leaves a recorded one alone', () => {
+        const [source, format] = CHOICES;
+        const write = (overrides: Partial<HomeSettingEntryV1>) => buildHomeSettingWrite([
+            choice(source.key, source.byDefault, { value: source.byDefault }),
+            choice(format.key, format.byDefault, { value: format.other, source: 'deployment', fixed: true, ...overrides }),
+        ], { [source.key]: { kind: 'value', value: source.other } });
+        expect(write({})).toMatchObject({ values: { [source.key]: source.other, [format.key]: format.other } });
+        expect(write({ recordedMappingValue: format.other })).toEqual({ ok: true, values: { [source.key]: source.other }, changed: true });
     });
 
     it('stages nothing when the edited proxy list equals the saved one', () => {

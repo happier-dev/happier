@@ -17,7 +17,7 @@ it('resolves current entity titles through real Actions and projects folders wit
   const definitionId = '11111111-1111-4111-8111-111111111111';
   const deletedId = '22222222-2222-4222-8222-222222222222';
   const unused = (): never => { throw new Error('unexpected_operation'); };
-  const definitions = createWorkflowDefinitionActions({ artifactStore: { ...transport,
+  const definitions = createWorkflowDefinitionActions({ artifactStore: {
     read: async (id, options) => {
       const row = await transport.read(id, options);
       if (!row) return null;
@@ -64,7 +64,7 @@ it('resolves current entity titles through real Actions and projects folders wit
     reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
     sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
     sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-    sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+    sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
   });
   expect(await executor.execute('workflow.definition.get', { definitionId }, { surface: 'cli' })).toMatchObject({ ok: true,

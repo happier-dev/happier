@@ -1,33 +1,50 @@
-import type { SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import type { SessionCrewRosterV1, SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import type { WorkItem, WorkStateGroups } from './workProjection';
 
 export type SessionCrewTreeStart = Readonly<{
     item: WorkItem;
-    statusOnly: boolean;
+    /** It needs the person: pressing it leads to what it asks. */
+    waiting: boolean;
     runHelpers?: readonly WorkItem[];
+    /** A started Session's own list, once it is read: its branch is drawn from it and edited in it. */
+    roster?: SessionCrewRosterV1;
+    /** What stands under this start. */
+    children: readonly SessionCrewTreeRow[];
 }>;
 
 export type SessionCrewTreeRow = Readonly<{
     row: SessionCrewRowV1;
     starts: readonly SessionCrewTreeStart[];
+    /** What stands under a row nobody started; a start has its own. */
     children: readonly SessionCrewTreeRow[];
 }>;
 
-/** Place starts using their admitted row ID and existing Work relation. Titles and Roles can repeat. */
+type RowsByParent = ReadonlyMap<string | undefined, readonly SessionCrewRowV1[]>;
+
+function groupRowsByParent(rows: readonly SessionCrewRowV1[]): RowsByParent {
+    const byParent = new Map<string | undefined, SessionCrewRowV1[]>();
+    for (const row of rows) {
+        const siblings = byParent.get(row.parentRowId);
+        if (siblings) siblings.push(row);
+        else byParent.set(row.parentRowId, [row]);
+    }
+    return byParent;
+}
+
+/**
+ * Place starts using their admitted row ID and existing Work relation. Titles and Roles can repeat. A started Session
+ * decides its own branch: its rows can be edited there, or come from the Crew it leads. Until its list is read, this
+ * list's own rows stand in for it.
+ */
 export function projectSessionCrewTree(input: Readonly<{
     rows: readonly SessionCrewRowV1[];
     branchRowId?: string;
     groups: WorkStateGroups;
     rowIdByItemKey: ReadonlyMap<string, string>;
+    rosterByItemKey?: ReadonlyMap<string, SessionCrewRosterV1>;
 }>): Readonly<{ roots: readonly SessionCrewTreeRow[]; groups: WorkStateGroups }> {
-    const { rows, groups, rowIdByItemKey } = input;
-    const childrenByParent = new Map<string | undefined, SessionCrewRowV1[]>();
-    for (const row of rows) {
-        const siblings = childrenByParent.get(row.parentRowId);
-        if (siblings) siblings.push(row);
-        else childrenByParent.set(row.parentRowId, [row]);
-    }
+    const { groups, rowIdByItemKey, rosterByItemKey } = input;
     const runHelpersByParent = new Map<string, WorkItem[]>();
     for (const items of [groups.needsYou, groups.working, groups.recent]) {
         for (const item of items) {
@@ -37,14 +54,14 @@ export function projectSessionCrewTree(input: Readonly<{
             else runHelpersByParent.set(item.parentKey, [item]);
         }
     }
-    const startsByRow = new Map<string, SessionCrewTreeStart[]>();
-    function groupStarts(items: readonly WorkItem[], statusOnly: boolean): void {
+    const startsByRow = new Map<string, Omit<SessionCrewTreeStart, 'children'>[]>();
+    function groupStarts(items: readonly WorkItem[], waiting: boolean): void {
         for (const item of items) {
             const rowId = rowIdByItemKey.get(item.key);
             if (rowId === undefined) continue;
             const starts = startsByRow.get(rowId);
             const runHelpers = item.kind === 'background_run' ? runHelpersByParent.get(item.key) : undefined;
-            const start = { item, statusOnly, ...(runHelpers ? { runHelpers } : {}) };
+            const start = { item, waiting, ...(runHelpers ? { runHelpers } : {}) };
             if (starts) starts.push(start);
             else startsByRow.set(rowId, [start]);
         }
@@ -55,35 +72,37 @@ export function projectSessionCrewTree(input: Readonly<{
     groupStarts(groups.archived, false);
 
     const claimed = new Set<string>();
-    const claimedHelpers = new Set<string>();
-    function buildRows(parentRowId: string | undefined, parentKeys: ReadonlySet<string | null>): readonly SessionCrewTreeRow[] {
-        return (childrenByParent.get(parentRowId) ?? []).map(row => {
+    /** `parentKey` is the start these rows stand under: null is the open Session, undefined a row nobody started. */
+    function buildRows(rows: RowsByParent, parentRowId: string | undefined, parentKey: string | null | undefined): readonly SessionCrewTreeRow[] {
+        return (rows.get(parentRowId) ?? []).map(row => {
             const starts = (startsByRow.get(row.rowId) ?? []).filter(({ item }) => {
-                if (!parentKeys.has(item.parentKey)) return false;
+                if (item.parentKey !== parentKey) return false;
                 // On a computer shared with this person, a Session row runs inside its lead.
                 return row.as === 'session' || item.kind === 'background_run';
+            }).map((start): SessionCrewTreeStart => {
+                const { key } = start.item;
+                const roster = rosterByItemKey?.get(key);
+                return roster ? { ...start, roster, children: buildRows(groupRowsByParent(roster.rows), roster.branchRowId, key) }
+                    : { ...start, children: buildRows(rows, row.rowId, key) };
             });
             for (const { item, runHelpers } of starts) {
                 claimed.add(item.key);
-                for (const helper of runHelpers ?? []) {
-                    claimed.add(helper.key);
-                    claimedHelpers.add(helper.key);
-                }
+                for (const helper of runHelpers ?? []) claimed.add(helper.key);
             }
             return {
                 row,
                 starts,
-                children: buildRows(row.rowId, new Set(starts.map(start => start.item.key))),
+                children: starts.length > 0 ? [] : buildRows(rows, row.rowId, undefined),
             };
         });
     }
-    const roots = buildRows(input.branchRowId, new Set([null]));
+    const roots = buildRows(groupRowsByParent(input.rows), input.branchRowId, null);
     if (claimed.size === 0) return { roots, groups };
     const excludeRoster = (items: readonly WorkItem[]) => items.filter(item => !claimed.has(item.key));
     return {
         roots,
         groups: {
-            needsYou: claimedHelpers.size === 0 ? groups.needsYou : groups.needsYou.filter(item => !claimedHelpers.has(item.key)),
+            needsYou: excludeRoster(groups.needsYou),
             working: excludeRoster(groups.working),
             recent: excludeRoster(groups.recent),
             archived: excludeRoster(groups.archived),

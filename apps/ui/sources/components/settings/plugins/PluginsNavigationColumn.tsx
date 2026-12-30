@@ -27,7 +27,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { listPluginsDeveloperLinks } from './model/pluginsDeveloperLinks';
 import { buildPluginsHomeRoute, PLUGINS_APP_ROUTE } from './model/pluginsSurfaceRoutes';
-import { useStoreChosenMachine } from './model/useStoreMachineScope';
+import { useStoreColumnChosenMachine } from './model/useStoreMachineScope';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { useStoreProjectScope } from './model/useStoreProjectScope';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -42,7 +42,7 @@ type StoreColumnView = 'discover' | 'installed' | 'updates' | 'mine' | ComposedK
 function storeColumnRoute(entry: StoreColumnView, project: QualifiedProjectKeyV1 | null, machine: QualifiedMachineV1 | null) {
     if (entry === 'discover') return buildPluginsHomeRoute('app', { view: 'discover', project, machine });
     if (entry === 'installed') return buildPluginsHomeRoute('app', { view: 'installed', project, machine });
-    if (entry === 'updates') return buildPluginsHomeRoute('app', { view: 'updates', project, machine });
+    if (entry === 'updates') return buildPluginsHomeRoute('app', { view: 'updates', project });
     if (entry === 'mine') return buildPluginsHomeRoute('app', { view: 'mine' });
     if (entry === 'plugin') return buildPluginsHomeRoute('app', { view: 'browse', project, machine });
     return buildPluginsHomeRoute('app', { view: 'kind', kind: entry, project, machine });
@@ -78,7 +78,7 @@ export const PluginsNavigationColumn = React.memo(function PluginsNavigationColu
     // A Store search rewrites `q` per keystroke; the column reads only the view facts it selects.
     const params = useDestinationGlobalParamsSelector(selectStoreColumnParams);
     const { project } = useStoreProjectScope();
-    const machine = useStoreChosenMachine();
+    const machine = useStoreColumnChosenMachine();
     // Typing in a Store search rewrites the route's `q`; the rows below depend on this one fact, not on the params.
     const current = pathname === PLUGINS_APP_ROUTE ? currentStoreColumnView(params) : null;
     // Route readers live here, where the params already re-render: the router and the destination activation owner
@@ -178,8 +178,7 @@ const PluginsDeveloperMenu = React.memo(function PluginsDeveloperMenu() {
                     setOpen(false);
                     const link = links.find((candidate) => candidate.testID === id);
                     if (!link) return;
-                    const result = runGuardedNavigation(() => router.push(link.route as never));
-                    if (result !== true) fireAndForget(result, { tag: 'PluginsNavigationColumn.developers' });
+                    router.push(link.route as never);
                 }}
                 placement="top"
                 variant="slim"

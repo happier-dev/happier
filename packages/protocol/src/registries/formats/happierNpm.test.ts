@@ -33,6 +33,8 @@ describe('happier npm real registry wiring', () => {
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0]?.items).toMatchObject([{ kind: 'plugin', itemId: packageName, title: 'Community', version }]);
     expect(result.pages[0]?.nextCursor).not.toBeNull();
+    // npm counts every package it found, also those that are no plugin for Happier.
+    expect(result.pages[0]).not.toHaveProperty('total');
     expect(urls).toHaveLength(2);
     expect(new URL(urls[0]!).searchParams.get('text')).toBe('keywords:happier-plugin themes');
     await host.execute('registries.items.list', { kind: 'plugin', sourceIds: [COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1],
@@ -46,5 +48,21 @@ describe('happier npm real registry wiring', () => {
     expect(consumed.item.payload.listing.pluginId).toBe('acme.community');
     expect(consumed.item.summary.version).toBe(consumed.item.payload.listing.distribution.version);
     expect(RegistryItemV1Schema.safeParse({ ...consumed.item, summary: { ...consumed.item.summary, itemId: 'another-package' } }).success).toBe(false);
+  });
+
+  it('reports the npm limit instead of moving past packages it could not read', async () => {
+    const source = '@acme/one', limited = '@acme/two';
+    const http: RegistryHttpV1 = {
+      async getJson(url) { return url.includes('/-/v1/search')
+        ? { ok: true, fetchedAt: 1, value: { total: 201, objects: [source, limited].map(name => ({ package: { name, version: '1.0.0', publisher: { username: 'acme' } } })) } }
+        : url.endsWith(encodeURIComponent(limited)) ? { ok: false, status: { state: 'rate_limited', retryAt: 5 } }
+          : { ok: false, status: { state: 'invalid_source' } }; },
+      getText: async () => { throw new Error('Unexpected text fetch'); }, getBytes: async () => { throw new Error('Unexpected bytes fetch'); },
+    };
+    const host = createRegistryHostV1({ host: 'web', http,
+      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }) });
+    const { pages } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',
+      { kind: 'plugin', sourceIds: [COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1], cursor: '20' }));
+    expect(pages).toMatchObject([{ status: { state: 'rate_limited', retryAt: 5 }, items: [], nextCursor: null }]);
   });
 });

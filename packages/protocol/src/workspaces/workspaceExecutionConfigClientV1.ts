@@ -1,3 +1,4 @@
+import { isActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import type { z } from '../zodRuntimePolicy.js';
 import {
   AccountScopedContentRootRequiredError, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
@@ -127,11 +128,14 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
     return { preference, revision, provenance: workspaceWorkerPreferencesEqualV1(preference, createDefaultWorkspaceWorkerPreferenceV1())
       ? 'default' as const : 'saved' as const };
   };
-  async function observe(workspace: WorkspaceExecutionConfigAddressV1): Promise<Observation> {
+  async function observe(workspace: WorkspaceExecutionConfigAddressV1, recoveringWrite = false): Promise<Observation> {
     if (!await current()) return { status: 'cancelled' };
     let raw: unknown;
     try { raw = await options.transport.read({ address: workspace }); }
-    catch { return { status: await current() ? 'unavailable' : 'cancelled' }; }
+    catch (error) {
+      if (!recoveringWrite && isActionExecuteFailure(error)) throw error;
+      return { status: await current() ? 'unavailable' : 'cancelled' };
+    }
     if (!await current()) return { status: 'cancelled' };
     const response = WorkspaceExecutionConfigReadResponseV1Schema.safeParse(raw);
     if (!response.success) return { status: 'invalid' };
@@ -165,7 +169,7 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
   }>): Promise<(TObservation & { status: 'applied' | 'satisfied' | 'unchanged' | 'conflict' })
     | { status: 'outcomeUnknown' | 'cancelled' | 'locked' | 'invalid' | 'unavailable' }> {
     const observeUnknown = async () => {
-      const after = await observe(workspace);
+      const after = await observe(workspace, true);
       // This observation follows an issued write. Losing its captured lifetime
       // cannot prove nonacceptance, and cannot authorize a replacement read.
       if (after.status === 'cancelled') return { status: 'outcomeUnknown' as const };
@@ -192,7 +196,8 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
       let raw: unknown;
       try {
         raw = await options.transport.mutate(WorkspaceExecutionConfigMutationRequestV1Schema.parse({ address: workspace, expectedRevision: observed.revision, content }));
-      } catch {
+      } catch (error) {
+        if (isActionExecuteFailure(error)) throw error;
         return await observeUnknown();
       }
       const response = WorkspaceExecutionConfigMutationResponseV1Schema.safeParse(raw);

@@ -2,6 +2,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion,
     growthPlacementHasCloudHistory, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
+import { collectPages, readJsonPage } from './database.js';
 import { listCloudHistory, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { httpUrl, readHistoryPlacement, readSite, text, type Site } from './sites.js';
@@ -89,33 +91,47 @@ export async function readCloudLabHistory(service: CloudHistoryReader, siteId: s
     }
 }
 
-async function readCloudCwv(input: ReturnType<typeof cwvInput.parse>, site: Site, service: CloudHistoryReader, signal: AbortSignal) {
-    const { url, factor, scope, location, lab: labSelection } = cwvTarget(input, site);
-    const [fieldRows, lab] = await Promise.all([
-        listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('cwv_crux_weekly', site.id, scope, location, factor)),
-        labSelection ? readCloudLabHistory(service, site.id, signal, row =>
-            row.url === url.href && (labSelection.allStrategies || row.strategy === labSelection.strategy)) : [],
-    ]);
+type FieldTarget = Pick<ReturnType<typeof cwvTarget>, 'scope' | 'location' | 'factor'>;
+
+export function readMachineCruxPeriods(db: DaemonDatabase, siteId: string, { scope, location, factor }: FieldTarget, signal: AbortSignal) {
+    return collectPages<CwvPeriod>(last => readJsonPage(db, `
+        SELECT period_end,json_object('start',period_start,'end',period_end,'lcp',lcp,'inp',inp,'cls',cls,'ttfb',ttfb) AS value
+        FROM cwv_crux_weekly WHERE site_id=? AND scope=? AND location=? AND form_factor=? AND (? IS NULL OR period_end<?)
+    `, [siteId, scope, location, factor, last?.end ?? null, last?.end ?? null], 'period_end DESC', signal));
+}
+
+export async function readCloudCruxPeriods(service: CloudHistoryReader, siteId: string, { scope, location, factor }: FieldTarget,
+    signal: AbortSignal) {
+    const fieldRows = await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('cwv_crux_weekly', siteId, scope, location, factor));
     try {
         const field: CwvPeriod[] = fieldRows.map(item => {
-            const row = transferredRow(item, 'cwv_crux_weekly', site.id, fieldRow);
+            const row = transferredRow(item, 'cwv_crux_weekly', siteId, fieldRow);
             if (row.scope !== scope || row.location !== location || row.form_factor !== factor) {
                 throw new PluginError({ code: 'seo_history_row_invalid' });
             }
             return { start: row.period_start, end: row.period_end, lcp: row.lcp, inp: row.inp, cls: row.cls, ttfb: row.ttfb };
         });
         field.sort((a, b) => descending(a.end, b.end));
-        return { scope, formFactor: factor, field, lab };
+        return field;
     } catch {
         throw new PluginError({ code: 'seo_history_row_invalid' });
     }
+}
+
+async function readCloudCwv(input: ReturnType<typeof cwvInput.parse>, site: Site, service: CloudHistoryReader, signal: AbortSignal) {
+    const { url, factor, scope, location, lab: labSelection } = cwvTarget(input, site);
+    const [field, lab] = await Promise.all([
+        readCloudCruxPeriods(service, site.id, { factor, scope, location }, signal),
+        labSelection ? readCloudLabHistory(service, site.id, signal, row =>
+            row.url === url.href && (labSelection.allStrategies || row.strategy === labSelection.strategy)) : [],
+    ]);
+    return { scope, formFactor: factor, field, lab };
 }
 
 export async function readPlacedCwv(input: ReturnType<typeof cwvInput.parse>, context: PluginAccountActionContext) {
     const { value: site } = await readSite(input.siteId, context);
     const { service, placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return readCloudCwv(input, site, service, context.signal);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.cwvReadLocal }, input, {
         signal: context.signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
     });

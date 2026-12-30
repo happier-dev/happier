@@ -7,7 +7,7 @@ import { normalizeScmBranchSourceRef } from '@happier-dev/plugin-sdk/scm';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
-import { vercelGitGrantUrl, supportsVercelGitRepository, readVercelGitLink, vercelEndpoint, vercelRequest } from './operations.js';
+import { vercelGitGrantUrl, supportsVercelGitRepository, readVercelGitLink, vercelProjectPreviewsAutoDeploy, vercelEndpoint, vercelRequest } from './operations.js';
 import { productionEnvironment, targetInputHints } from './options.js';
 import { pluginIdentity } from '../identity.js';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
@@ -115,6 +115,7 @@ export const projectCreateAction: AccountAction = {
     // Vercel links `gitRepository` only through an integration that can read it and refuses
     // Create otherwise, so the acknowledged link is the same deployable fact Inspect observes.
     const gitLink = sourceMethod === 'gitIntegration' ? readVercelGitLink(body.link, input.repository!) : null;
+    const previewsAutoDeploy = vercelProjectPreviewsAutoDeploy(body, gitLink);
     return projectNativeJsonValueForTransport({ credentialPrincipal: input.credentialPrincipal,
       providerIdentity: { providerAccountId: body.accountId, providerResourceId: body.id, providerEnvironment: 'production' },
       providerEnvironment: productionEnvironment, sourceMethod,
@@ -122,6 +123,7 @@ export const projectCreateAction: AccountAction = {
         ? { status: 'ready', repository: input.repository! }
         : { status: 'needsGitAccess', repository: input.repository!, grantUrl: vercelGitGrantUrl(input.repository!.kind) } } : {}),
       preparedNative: { projectName: body.name, ...(productionBranchOutcome ? { productionBranchOutcome } : {}),
-        ...(gitLink ? { gitSource: gitLink.gitSource } : {}) } });
+        ...(gitLink ? { gitSource: gitLink.gitSource } : {}),
+        ...(previewsAutoDeploy === undefined ? {} : { previewsAutoDeploy }) } });
   },
 };

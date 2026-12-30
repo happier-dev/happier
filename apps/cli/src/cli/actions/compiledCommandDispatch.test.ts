@@ -1,6 +1,14 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getActionSpec } from '@happier-dev/protocol';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createCliArtifactActions } from '@/session/actions/artifactActions';
+import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import Fastify from 'fastify';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { encodeTerminalStreamBytes, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
@@ -140,6 +148,35 @@ describe('compiled Action CLI command dispatch', () => {
         }
       }
     } finally { output.restore(); }
+  });
+  it.each(['skills', 'mcp'])('refuses scoped %s replacement before dispatch', async family => {
+    for (const path of [[family, 'rules', 'set'], [family, 'rules']]) {
+      const command = commandFor(path);
+      const completion = resolveCompiledActionCliCompletionCandidates({ committed: path, prefix: '--' });
+      const help = renderActionCliCommandHelp(command);
+      for (const scope of [
+        ['--project', 'project-1'], ['--machine', 'machine-1'], ['--folder', '/work'],
+        ['--agent', 'codex'], ['--everywhere'], ['--all-machines'],
+      ] as const) {
+        const output = captureConsoleJsonOutput();
+        try {
+          const { deps, executions } = harness();
+          await runCompiledActionCliCommand({
+            command,
+            argv: [...path, '--item-ids', 'item-1', '--rules-json', '[]', ...scope, '--json'],
+            deps: deps as never,
+          });
+          expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+          expect(executions).toEqual([]);
+          expect(help).not.toMatch(new RegExp(`(?:^|\\s)${scope[0]}(?=\\s|[=,]|$)`, 'm'));
+          expect(completion).not.toContain(scope[0]);
+        } finally {
+          output.restore();
+          process.exitCode = undefined;
+        }
+      }
+      expect(completion).toContain('--rules-json');
+    }
   });
   it('dispatches session capability changes through compiled Actions', async () => {
     const output = captureConsoleText();
@@ -899,4 +936,82 @@ describe('compiled Action CLI command dispatch', () => {
       }
     });
   });
+});
+
+it.each(['get', 'update'] as const)('explains a Supporter profile %s refusal and preserves its JSON code', async operation => {
+  const origin = 'http://supporter-profile.test';
+  const home = Fastify();
+  home.route({ method: ['GET', 'PATCH'], url: SUPPORTER_PROFILE_PATH_V1,
+    handler: async (_request, reply) => reply.code(403).send({ error: 'not_a_supporter' }) });
+  const restore = installAxiosFastifyAdapter({ app: home, origin });
+  const credentials = { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' } as const;
+  const { homeDomainAction } = createAccountServerActionDeps({ token: credentials.token, serverId: 'fixture', serverHttpBaseUrl: origin });
+  const executor = createActionExecutor({ homeDomainAction });
+  const commandPath = ['supporter', 'profile', operation];
+  const command = commandFor(commandPath);
+  const argv = operation === 'get' ? commandPath : [...commandPath, '--public-name', 'Test'];
+  const deps = {
+    hasSessionMcpContextFn: () => false,
+    readCredentialsFn: async () => credentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }) }),
+  };
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const out = captureConsoleJsonOutput();
+  const exitCode = process.exitCode;
+  try {
+    await runCompiledActionCliCommand({ argv: [...argv, '--json'], command, deps });
+    expect(out.json()).toMatchObject({ ok: false, error: { code: 'not_a_supporter' } });
+    await runCompiledActionCliCommand({ argv, command, deps });
+    expect(error.mock.calls.flat().join(' ')).toContain('You need to be a Supporter to use the Supporter profile.');
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = exitCode;
+    out.restore();
+    error.mockRestore();
+    restore();
+    await home.close();
+  }
+});
+
+it('exits unsuccessfully when an exact Artifact read is refused', async () => {
+  const origin = 'http://artifact-exact-read.test';
+  const home = Fastify();
+  home.get('/v1/artifacts/missing', async (_request, reply) =>
+    reply.code(404).send({ error: 'artifact_not_found' }));
+  const restore = installAxiosFastifyAdapter({ app: home, origin });
+  const credentials = { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' } as const;
+  const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+  const artifactAction = createCliArtifactActions({ store, beforeDelete: async () => {
+    throw new Error('Unexpected delete during Artifact get');
+  }, resolvePublishCaller: async () => null });
+  const executor = createActionExecutor({ artifactAction });
+  const path = ['artifact', 'get'];
+  const command = commandFor(path);
+  const deps = {
+    hasSessionMcpContextFn: () => false,
+    readCredentialsFn: async () => credentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }) }),
+  };
+  const exitCode = process.exitCode;
+  const get = async (id: string, version?: number) => {
+    process.exitCode = undefined;
+    const out = captureConsoleJsonOutput();
+    try {
+      await runWithServerHttpBaseUrl(origin, () => runCompiledActionCliCommand({ command, deps, argv: [
+        ...path, '--artifact-id', id, '--json',
+        ...(version === undefined ? [] : ['--revision-json', JSON.stringify({ bodyVersion: version })]),
+      ] }));
+      return { status: process.exitCode ?? 0, output: out.json() };
+    } finally { out.restore(); }
+  };
+  try {
+    expect(await get('missing')).toMatchObject({ status: 0, output: { ok: true, data: { artifact: null } } });
+    expect(await get('missing', 1)).toMatchObject({
+      status: 1, output: { ok: false, error: { code: 'not_found', message: 'No document with this id was found.' } },
+    });
+  } finally {
+    process.exitCode = exitCode;
+    restore();
+    await home.close();
+  }
 });

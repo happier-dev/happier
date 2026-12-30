@@ -18,8 +18,10 @@ import { resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatal
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { createDeferred } from '@/dev/testkit';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createExistingSessionDirectoryPreflightResult } from '@/dev/testkit/fixtures/sessionFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { readLocalConversationVoiceSettings, voiceSettingsDefaults, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ensureVoiceConversationSessionForVoiceHome } from '@/voice/persistence/voiceConversationSession';
@@ -127,8 +129,11 @@ beforeEach(async () => {
   clearDaemonMergedProjectionCacheForTests();
   machineRpc.mockReset();
   machineRpc.mockResolvedValue({ error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' });
+  const purposes = createConnectedPurposeCatalogHttpBoundary();
   account = await restoreServerAccountForTest({ serverUrl: 'https://voice-resolver.example.test', accountId: 'voice-resolver-account', credentialScope: 'restored-home',
     request: async (url, init) => {
+      const purposeResponse = await purposes.handle(url, init);
+      if (purposeResponse) return purposeResponse;
       const path = new URL(String(url)).pathname;
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(
         JSON.parse(String(init.body)), id => id === 'machine-1'
@@ -138,6 +143,7 @@ beforeEach(async () => {
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/account/settings') return Response.json({ version: 4, content: { t: 'plain', v: {} } });
       if (path === '/v1/artifacts') return Response.json([]);
+      if (path === '/v2/sessions') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
       if (path === '/v1/machines') return Response.json([
         createPlainMachineRowFixture({ id: 'machine-1', accountId: 'voice-resolver-account' }),
       ]);
@@ -182,17 +188,21 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
     } })).resolves.toMatchObject({ ok: false, errorCode: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE });
   });
 
-  it('accepts the configured ACP catalog choice through the public setting binding and runtime resolver', async () => {
-    rowDefinitions = [AcpBackendDefinitionV1Schema.parse({ id: 'qa-foldseed-acp', name: 'opencode', title: 'OpenCode ACP',
-      launch: { kind: 'command', command: 'opencode', args: ['acp'] }, createdAt: 1, updatedAt: 1 })];
+  it('reports the saved custom command unavailable on restart after it is deleted', async () => {
+    const [selected, other] = ['review', 'format'].map(name => AcpBackendDefinitionV1Schema.parse({
+      id: name, name, title: name, launch: { kind: 'command', command: name, args: [] }, createdAt: 1, updatedAt: 1,
+    }));
+    rowDefinitions = [selected, other];
     resetAcpCatalogSnapshotsForTests();
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createVoiceAgentSettingsCatalogReader } = await import('@/sync/ops/actions/voiceAgentSettingsCatalog');
     const { voiceAgentSelectionBinding } = await import('@/voice/settings/voiceSettingBinding');
-    const targetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:qa-foldseed-acp';
+    const targetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:review';
     const captured = await captureLazyActionAccountContext(account!.home.id);
     try {
-      const settings = settingsParse({ voice: writeLocalConversationVoiceSettings(voiceSettingsDefaults, {
+      const settings = settingsParse({ voice: writeLocalConversationVoiceSettings({
+        ...voiceSettingsDefaults, executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+      }, {
         ...readLocalConversationVoiceSettings(voiceSettingsDefaults), conversationMode: 'agent',
       }) });
       if (voiceAgentSelectionBinding.kind !== 'owner') throw new Error('Expected the canonical Voice selection owner');
@@ -204,11 +214,35 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
       const next = prepared!(settings);
       expect(next).not.toBeNull();
       const selection = readLocalConversationVoiceSettings(next!.voice).agent;
-      expect(selection).toMatchObject({ agentId: 'custom-acp', agentTargetKey: targetKey });
+      expect(selection).toMatchObject({ agentId: 'custom-acp', agentTargetKey: targetKey,
+        agentIdentity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' } });
       await expect(resolveVoiceConfiguredAgentTarget({ machineId: null, selection })).resolves.toMatchObject({
-        ok: true, targetKey, backendTarget: { kind: 'backend', backendId: 'qa-foldseed-acp',
-          configuredBackendId: 'qa-foldseed-acp', sourceKind: 'configured' },
+        ok: true, targetKey, backendTarget: { kind: 'backend', backendId: 'review',
+          configuredBackendId: 'review', sourceKind: 'configured' },
       });
+
+      const saved = settingsParse({ ...settings, ...normalizeVoiceSettingsLocalDelta(next!, settings) });
+      expect(readLocalConversationVoiceSettings(saved.voice).agent).toMatchObject(selection);
+      storage.setState({ settings: saved });
+      rowDefinitions = [other];
+      resetAcpCatalogSnapshotsForTests();
+      await refreshAcpCatalog({ serverId: account!.home.id, accountId: 'voice-resolver-account' });
+      const launchedDefinitions: Array<string | undefined> = [];
+      machineRpc.mockImplementation(async request => {
+        if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+          return createExistingSessionDirectoryPreflightResult(request.payload);
+        }
+        if (request.method === RPC_METHODS.SESSION_SPAWN_NEW) {
+          const { agentTarget } = SessionSpawnNewInputV2Schema.parse(request.payload);
+          launchedDefinitions.push(agentTarget.definitionId);
+          return { type: 'error', code: 'incompatible_target', retryable: false };
+        }
+        return { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
+      });
+      await expect.soft(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({
+        code: 'VOICE_AGENT_SELECTION_UNAVAILABLE',
+      });
+      expect(launchedDefinitions).toEqual([]);
     } finally { captured.dispose(); }
   });
 
@@ -229,7 +263,7 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
     expect(acpRequests).toBe(0);
   });
 
-  it('restores the original R40 bundled OpenCode selection through the real Account catalog binding', async () => {
+  it('uses a chosen bundled Agent instead of the Session Agent through the real Account catalog binding', async () => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createVoiceAgentSettingsCatalogReader } = await import('@/sync/ops/actions/voiceAgentSettingsCatalog');
     const { voiceAgentSelectionBinding } = await import('@/voice/settings/voiceSettingBinding');
@@ -248,7 +282,7 @@ describe('resolveVoiceConfiguredAgentTarget', () => {
       expect(prepared).not.toBeNull();
       const restored = prepared!(settings);
       expect(restored).not.toBeNull();
-      expect(readLocalConversationVoiceSettings(restored!.voice).agent).toMatchObject({ agentSource: 'session', agentId: 'opencode',
+      expect(readLocalConversationVoiceSettings(restored!.voice).agent).toMatchObject({ agentSource: 'agent', agentId: 'opencode',
         agentTargetKey: 'agent:happier.agent.opencode/opencode', agentIdentity: null,
         chatModelId: 'default', chatModelSelection: null });
     } finally { captured.dispose(); }

@@ -211,7 +211,8 @@ export function teamCredentialDisplayNameFixture(displayName: string): PrivateLa
     return PrivateLabelReadV1Schema.parse({ content: { t: 'plain', v: displayName }, recipientEnvelope: null });
 }
 
-export type TeamCredentialResourceFixtureOverrides = Omit<Partial<TeamCredentialResourceSummaryV1>, 'capabilities' | 'displayName'> & Readonly<{
+export type TeamCredentialResourceFixtureOverrides = Omit<Partial<TeamCredentialResourceSummaryV1>, 'capabilities' | 'displayName' | 'teamId'> & Readonly<{
+    teamId?: string;
     /** Text remains convenient test input; production rows carry a recipient projection. */
     displayName?: string | PrivateLabelReadV1;
     capabilities?: Partial<TeamCredentialResourceSummaryV1['capabilities']>;
@@ -219,11 +220,11 @@ export type TeamCredentialResourceFixtureOverrides = Omit<Partial<TeamCredential
 
 export function teamCredentialResourceFixture(
     overrides?: TeamCredentialResourceFixtureOverrides,
-): TeamCredentialResourceSummaryV1 {
-    const { displayName: displayNameOverride, capabilities: capabilityOverrides, ...rest } = overrides ?? {};
-    return TeamCredentialResourceSummaryV1Schema.parse({
+): TeamCredentialResourceSummaryV1 & Readonly<{ teamId: string }> {
+    const { displayName: displayNameOverride, capabilities: capabilityOverrides, teamId = 'team-1', ...rest } = overrides ?? {};
+    const resource = TeamCredentialResourceSummaryV1Schema.parse({
         id: 'resource-1',
-        teamId: 'team-1',
+        teamId,
         custodianAccountId: 'account-ada',
         sourceOwnerDisplayName: 'Ada Lovelace',
         displayName: typeof displayNameOverride === 'string'
@@ -280,6 +281,7 @@ export function teamCredentialResourceFixture(
             ...capabilityOverrides,
         },
     });
+    return { ...resource, teamId };
 }
 
 export type TeamCredentialSourceResourceFixtureOverrides = Omit<Partial<TeamCredentialSourceResourceAdministrationV1>, 'capabilities' | 'displayName'> & Readonly<{

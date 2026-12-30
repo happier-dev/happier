@@ -44,14 +44,16 @@ function flowRef(input: Readonly<{
     routeKind?: PeerRouteKindV1;
     routeGrantId?: string;
     previewId?: string;
+    tunnelId?: string;
     substreamId?: string;
 }>): PeerMediationObservabilityFlowRefV1 {
     const flowId = peerMediationObservabilityFlowId(input.flowId);
+    const tunnelId = input.tunnelId === undefined ? flowId : peerMediationObservabilityFlowId(input.tunnelId);
     return {
         flowId,
         flowKind: input.flowKind,
         ...(input.routeKind ? { routeKind: input.routeKind } : {}),
-        ...(input.flowKind === "tcp_tunnel" ? { tunnelId: flowId } : {}),
+        ...(input.flowKind === "tcp_tunnel" ? { tunnelId } : {}),
         ...(input.substreamId ? { substreamId: input.substreamId } : {}),
         ...(input.flowKind === "live_stream" ? { streamId: flowId } : {}),
         ...(input.routeGrantId ? { routeGrantId: redactedPeerMediationReference("grant", input.routeGrantId) } : {}),
@@ -90,6 +92,7 @@ function buildEvent(input: Readonly<{
     routeKind?: PeerRouteKindV1;
     routeGrantId?: string;
     previewId?: string;
+    tunnelId?: string;
     substreamId?: string;
     data?: Readonly<Record<string, unknown>>;
 }>): PeerMediationObservabilityEventV1 {
@@ -160,7 +163,8 @@ export function createPeerMediationHttpRequestStartedEvent(input: Readonly<{
         accountId: input.accountId,
         machineId: input.machineId,
         flowKind: "tcp_tunnel",
-        flowId: input.tunnelId,
+        flowId: input.substreamId,
+        tunnelId: input.tunnelId,
         kind: "http.request.started",
         nowMs: input.nowMs,
         routeKind: "server_relay",
@@ -196,7 +200,8 @@ export function createPeerMediationHttpRequestFinishedEvent(input: Readonly<{
         accountId: input.accountId,
         machineId: input.machineId,
         flowKind: "tcp_tunnel",
-        flowId: input.tunnelId,
+        flowId: input.substreamId,
+        tunnelId: input.tunnelId,
         kind: "http.request.finished",
         nowMs: input.nowMs,
         routeKind: "server_relay",
@@ -235,7 +240,8 @@ export function createPeerMediationHttpRequestAbortedEvent(input: Readonly<{
         accountId: input.accountId,
         machineId: input.machineId,
         flowKind: "tcp_tunnel",
-        flowId: input.tunnelId,
+        flowId: input.substreamId,
+        tunnelId: input.tunnelId,
         kind: "http.request.aborted",
         nowMs: input.nowMs,
         routeKind: "server_relay",
@@ -278,7 +284,8 @@ export function createPeerMediationWebSocketEvent(input: Readonly<{
         accountId: input.accountId,
         machineId: input.machineId,
         flowKind: "tcp_tunnel",
-        flowId: input.tunnelId,
+        flowId: input.substreamId,
+        tunnelId: input.tunnelId,
         kind: input.kind,
         nowMs: input.nowMs,
         routeKind: "server_relay",

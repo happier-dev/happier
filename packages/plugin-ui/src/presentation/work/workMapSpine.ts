@@ -27,15 +27,26 @@ export const WORK_MAP_SPINE = Object.freeze({
   frameLead: 30,
   /** After a list's last item: the connection that holds the slot to add at its end. */
   trail: 34,
+  /** The same inside a frame, whose own padding follows, and where its slot sits: the line stops there. */
+  frameTrail: 24,
+  frameTrailSlot: 20,
   /** After the map's last step, down to what ends it (lab `tail + 52`). */
   rootTrail: 52,
   /** From a step's right edge to its own handler, and that handler's padding (lab `EG`, `EPAD`). */
   besideGap: 44,
   besidePadding: 14,
+  /** A handler's heading, on the line from the step's middle, and the rest under its last item (lab `.eh`). */
+  besideHead: 40,
+  besideTrail: 25,
   /** An empty list's one place to add (lab `SLOT_H`). */
   emptyHeight: 46,
   /** Where a connector turns a corner (lab `R`). */
   elbow: 10,
+  /** From a line to the words beside it (lab `.wc-lbl`). */
+  labelGap: 16,
+  /** Around the rule that says what runs after the run. */
+  afterRunLead: 27,
+  afterRunGap: 26,
   /** A frame that runs after the run, at least the Starts card's width (lab `.wc-end`, `SW`). */
   runFrame: 360,
 });
@@ -67,7 +78,7 @@ export type WorkMapSpineMeasure = Readonly<{
    * them, each at its frame's width; `half` is how far the whole drawing reaches either side of the spine.
    */
   roots: (nodeIds: readonly string[]) => Readonly<{
-    steps: readonly string[];
+    steps: readonly Readonly<{ nodeId: string; index: number }>[];
     afterRun: readonly Readonly<{ nodeId: string; width: number }>[];
     afterRunTotal: number;
     half: number;
@@ -161,15 +172,20 @@ export function createWorkMapSpineMeasure<TNode extends HappierWorkMapNode>(
     return extent;
   }
   const roots = (nodeIds: readonly string[]) => {
-    const steps = nodeIds.filter((nodeId) => presentationOf(nodeId).afterRun === undefined);
-    const afterRun = nodeIds.filter((nodeId) => presentationOf(nodeId).afterRun !== undefined).map((nodeId) => {
-      const extent = node(nodeId);
-      return { nodeId, width: Math.max(S.runFrame, extent.l + extent.r) };
+    const steps: { nodeId: string; index: number }[] = [];
+    const afterRun: { nodeId: string; width: number }[] = [];
+    nodeIds.forEach((nodeId, index) => {
+      if (presentationOf(nodeId).afterRun === undefined) {
+        steps.push({ nodeId, index });
+      } else {
+        const extent = node(nodeId);
+        afterRun.push({ nodeId, width: Math.max(S.runFrame, extent.l + extent.r) });
+      }
     });
     const afterRunTotal =
       afterRun.reduce((sum, frame) => sum + frame.width, 0) +
       S.laneGap * Math.max(0, afterRun.length - 1);
-    const body = column(steps);
+    const body = column(steps.map(({ nodeId }) => nodeId));
     return { steps, afterRun, afterRunTotal, half: Math.max(body.l, body.r, afterRunTotal / 2) };
   };
   return { node, column, lane, lanes, besideWidth, roots };

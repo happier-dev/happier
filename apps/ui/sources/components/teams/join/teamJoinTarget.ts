@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { parseHomeTargetInput, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
@@ -136,7 +138,8 @@ export function resolvePortableHomeLinkTarget(
             portableTarget.descriptor.homeServerIdentityId,
         );
         if (resolution.kind === 'ambiguous') return AMBIGUOUS;
-        if (resolution.kind === 'resolved' && !saysOtherwise(resolution.profile, portableTarget.descriptor)) {
+        if (resolution.kind === 'resolved' && !saysOtherwise(resolution.profile, portableTarget.descriptor)
+            && !readUnconfirmedPrivateHttpDescriptor(resolution.profile)) {
             return {
                 kind: 'resolved',
                 serverId: resolution.profile.id,
@@ -169,6 +172,10 @@ export function resolvePortableHomeLinkTarget(
             ? UNRESOLVED
             : { kind: 'unknown_home', homeServerIdentityId: resolution.serverIdentityId };
     }
+    const privateLink = readUnconfirmedPrivateHttpDescriptor(resolution.profile);
+    if (privateLink) {
+        return { kind: 'acquisition_required', homeServerIdentityId: resolution.serverIdentityId, descriptor: privateLink };
+    }
     return {
         kind: 'resolved',
         serverId: resolution.profile.id,
@@ -176,6 +183,12 @@ export function resolvePortableHomeLinkTarget(
         ...(resolution.profile.source !== 'account-directory' && resolveLinkOnlyHomeDescriptor(resolution.profile)
             ? { addressFromEarlierLink: true as const } : {}),
     };
+}
+
+function readUnconfirmedPrivateHttpDescriptor(profile: ServerProfile): HomeConnectionDescriptorV1 | null {
+    const link = profile.source === 'account-directory' ? null : resolveLinkOnlyHomeDescriptor(profile);
+    const route = link && resolveDescriptorApplicationOrigin(link);
+    return route && isPrivateHttpHomeApplicationUrl(route) ? link : null;
 }
 
 /** Whether this Home is known only from an earlier link that leads elsewhere than this one. */
@@ -218,7 +231,7 @@ export type PortableHomeAcquisitionOutcome =
      */
     | Readonly<{
         kind: 'rejected';
-        reason: 'identity_mismatch' | 'unreachable' | 'not_adopted';
+        reason: 'identity_mismatch' | 'unreachable' | 'relays_missing' | 'not_adopted';
         certificateRepair?: HomeClientCertificateRepair;
     }>;
 
@@ -262,7 +275,7 @@ export async function acquirePortableHomeLinkTarget(
         // nothing was recorded. That is the retryable state, not a verdict about
         // which Home answers there.
         return {
-            kind: 'rejected', reason: 'unreachable',
+            kind: 'rejected', reason: resolution.reason === 'relays_missing' ? 'relays_missing' : 'unreachable',
             ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
         };
     }
@@ -277,7 +290,6 @@ export async function acquirePortableHomeLinkTarget(
                 advisoryDescriptor: request.descriptor,
                 signal: options?.signal,
                 certificateAttempt: options?.certificateAttempt,
-                confirmInsecureHttp: async () => false,
                 confirmCanonicalUrl: async () => false,
             });
             if (result.kind !== 'connected') {

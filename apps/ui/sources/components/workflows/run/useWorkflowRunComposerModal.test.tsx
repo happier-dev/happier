@@ -6,6 +6,8 @@ import { renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/test
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
+import { findExperimentStarter } from '@/components/experiments/experimentStarter';
+import { localizeWorkflowBuiltinDefinition } from '../presentation/workflowBuiltinInputPresentation';
 import type { WorkflowRunComposerModalProps } from './useWorkflowRunComposerModal';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
@@ -184,6 +186,23 @@ describe('useWorkflowRunComposerModal', () => {
         expect(await opened({}, { directory: null })).toBe(0);
         expect(await opened({}, { machineId: null })).toBe(0);
         expect(await opened({}, { notice: 'This repeats what it did' })).toBe(0);
+    });
+
+    it('asks for an experiment only when its starter is unchanged; a copy with its own steps or inputs asks for those', async () => {
+        const starter = findExperimentStarter()!;
+        const read = async (definition: typeof starter.definition, testRun = false) => {
+            const presented = await present({ open: true, props: sheetProps({ definition, testRun }) });
+            const shown = presented.visible();
+            expect(shown).toHaveLength(1);
+            const { chrome } = shown[0] as Readonly<{ chrome?: Readonly<{ testID?: string }> }>;
+            await presented.unmountPresenter();
+            return chrome?.testID;
+        };
+        expect(await read(starter.definition)).toBe('experiment-start-window');
+        expect(await read(localizeWorkflowBuiltinDefinition(starter.id, starter.definition))).toBe('experiment-start-window');
+        expect(await read({ ...starter.definition, blocks: starter.definition.blocks.slice(1) })).toBe('workflow-run-inputs-modal');
+        expect(await read({ ...starter.definition, inputs: [...starter.definition.inputs!, { name: 'shop', valueType: 'string', required: true }] })).toBe('workflow-run-inputs-modal');
+        expect(await read(starter.definition, true)).toBe('workflow-run-inputs-modal');
     });
 
     it('presents nothing until the caller has both intent and a read definition', async () => {

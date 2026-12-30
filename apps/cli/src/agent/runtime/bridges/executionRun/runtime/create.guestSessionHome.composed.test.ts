@@ -23,11 +23,15 @@ import { configuration } from '@/configuration';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
-import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
 import type { ExecutionRunProviderLaunchRequest } from './providerLaunch';
@@ -63,7 +67,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-type RunInput = Readonly<{ agentId: string; computerOwner: string; encryptionMode?: 'plain' | 'e2ee'; lent?: true; ownProvider?: true; ownAgent?: true }>;
+type RunInput = Readonly<{
+  agentId: string;
+  computerOwner: string;
+  encryptionMode?: 'plain' | 'e2ee';
+  lent?: true;
+  ownProvider?: true;
+  ownAgent?: true;
+  reviewRequesterAccountId?: string;
+}>;
 
 async function provisionRun(input: RunInput) {
   const { agentId } = input;
@@ -73,6 +85,15 @@ async function provisionRun(input: RunInput) {
     credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`, encryption: null },
     homeServerIdentityId: 'srv_home',
     machineAdmission: { custodianAccountId: input.computerOwner, role: 'use', encryptionMode: input.encryptionMode ?? 'plain' } });
+  const environment = { ...process.env,
+    ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
+    [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path };
+  const credentials = input.ownAgent ? await runInHostedSessionScope({ environment },
+    () => readRequesterSessionCredentialsForChild(custody.path)) : null;
+  if (input.ownAgent && !credentials) throw new Error('Requester custody was not opened');
+  const catalogAccount = credentials ? createInvocationSavedSecretOperationContextV1({
+    credentials, snapshot: null, serverHttpBaseUrl: configuration.serverUrl, isCurrent: async () => true,
+  }) : undefined;
   const stopped = new Error('Stopped at the Agent boundary');
   let launch: ReturnType<typeof buildLaunchEnvironment> | undefined;
   let chosenProvider: ExecutionRunProviderLaunchRequest | undefined;
@@ -83,24 +104,51 @@ async function provisionRun(input: RunInput) {
       launch = buildLaunchEnvironment(options);
       throw stopped;
     } } }, executionSurfaces: {}, diagnostics: [] };
-  const run = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: configuration.happyHomeDir, scope: 'session_owned',
+  const options = { cwd: configuration.happyHomeDir,
     runId: `run-${sessionId}`, backendId: agentId, permissionMode: 'default',
-    ...(input.ownAgent ? { backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' } } : {}),
-    ...(input.ownProvider ? { backendTarget: { kind: 'builtInAgent', agentId }, modelSelection: ProviderBoundModelRefSchema.parse({
+    ...(catalogAccount ? {
+      backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' },
+      resolveAccountSettingsSnapshot: Object.assign(async () => null, { readOperationContext: () => catalogAccount }),
+    } : {}),
+    ...(input.ownProvider ? { backendTarget: { kind: 'builtInAgent' as const, agentId }, modelSelection: ProviderBoundModelRefSchema.parse({
       agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: 'pc_own', modelId: 'own-model' }),
-      resolveAccountSettingsSnapshot: Object.assign(async () => null, { admittedAccountScopeKey: 'account:guest' }),
-      // The daemon opens the chosen Provider.
-      providerLaunch: { prepareLaunch: async request => { chosenProvider = request; throw stopped; } } }
+      resolveAccountSettingsSnapshot: Object.assign(async () => null, { admittedAccountScopeKey: resolveAccountSettingsScopeKeyForAccount('guest') }),
+      // The daemon has the guest's connection and opens it for this Session.
+      providerLaunch: { prepareLaunch: async (request: ExecutionRunProviderLaunchRequest) => {
+        chosenProvider = request;
+        if (request.expectedAccountSettingsScopeKey !== resolveAccountSettingsScopeKeyForAccount('guest')) {
+          throw Object.assign(new Error('Provider Account changed'), { code: 'provider_authorization_changed' });
+        }
+        if (request.selection?.modelId !== 'own-model') throw new Error('No matching Provider model in the Session Account');
+        throw stopped;
+      } } }
       : { connectedServices: input.lent ? lentBindings : null }),
-    start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
+    start: { intent: input.reviewRequesterAccountId ? 'review' as const : 'delegate' as const, retentionPolicy: 'ephemeral' as const },
     engineRegistry: { resolveForBackendId: async () => resolution,
       resolveForAgentTarget: async (...[, , supplied]: Parameters<ResolvedCliEngineRegistry['resolveForAgentTarget']>) => { suppliedAgents.push(supplied); return resolution; },
       contributions: input.ownProvider ? runtime.registry.contributes
-        : { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
-  const failure: unknown = await runInHostedSessionScope({ environment: { ...process.env,
-    ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
-    [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path } },
-  async () => await run.provisionRuntime().then(() => null, (error: unknown) => error));
+        : { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry };
+  const run = (() => {
+    const accountId = input.reviewRequesterAccountId;
+    if (!accountId) return createExecutionRunRuntime({ ...options, launchAuthority: 'installed_account', scope: 'session_owned' });
+    const manager = new ExecutionRunHostBridge({ cwd: options.cwd, machineId: 'machine', parentProvider: 'codex', sendAcp: async () => {} });
+    onTestFinished(() => manager.dispose());
+    const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-admission', binding: {
+      accountId, custodianAccountId: input.computerOwner, actionId: 'review.start',
+      accountEncryptionMode: input.encryptionMode, authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'srv_home', machineId: 'machine', installationId: 'installation', requestId: 'review-request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      ...(input.encryptionMode === 'e2ee' ? { restrictedReviewStartCodec: true } : {}),
+    } });
+    // The attached start has already been accepted. Exercise its host-owned runtime factory and the real Provider preparation.
+    manager['runs'].set(options.runId, { runId: options.runId, callId: 'call', sidechainId: 'sidechain', sessionId,
+      backendId: agentId, backendTarget: { kind: 'builtInAgent', agentId }, depth: 0, instructions: '',
+      intent: 'review', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      status: 'running', startedAtMs: 1, executionAuthorization, admittedAccountId: accountId, resumeHandle: null });
+    return manager['createExecutionRunRuntime'](options);
+  })();
+  const failure: unknown = await runInHostedSessionScope({ environment },
+    () => run.provisionRuntime().then(() => null, (error: unknown) => error));
   return { failure, stopped, launch, chosenProvider, suppliedAgents };
 }
 
@@ -188,4 +236,16 @@ it('keeps the default accounts a plain guest has for other purposes beside the P
   const { failure, stopped, chosenProvider } = await provisionRun({ agentId: 'codex', computerOwner: 'computer-owner', ownProvider: true });
   expect(failure).toBe(stopped);
   expect(chosenProvider?.connectedServices?.bindingsByServiceId).toMatchObject(defaults);
+});
+
+it.each(['plain', 'e2ee'] as const)("opens the chosen Provider for an attached Review in the guest's own Session (%s)", async encryptionMode => {
+  answerAsHome(encryptionMode);
+  const base = { agentId: 'codex', computerOwner: 'computer-owner', encryptionMode, ownProvider: true } as const;
+  const { failure, stopped, chosenProvider } = await provisionRun({ ...base, reviewRequesterAccountId: 'guest' });
+  expect(failure).toBe(stopped);
+  expect(chosenProvider?.selection).toMatchObject({ providerConnectionId: 'pc_own', modelId: 'own-model' });
+
+  const otherGuest = await provisionRun({ ...base, reviewRequesterAccountId: 'another-guest' });
+  expect(otherGuest.failure).toMatchObject({ code: 'provider_authorization_changed' });
+  expect(otherGuest.chosenProvider?.expectedAccountSettingsScopeKey).toBe(resolveAccountSettingsScopeKeyForAccount('another-guest'));
 });

@@ -97,13 +97,15 @@ export function registerMachineInferenceModelRpcHandlers(params: Readonly<{
     }
   });
 
-  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE, async (raw: unknown) => {
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE, async (raw: unknown, context) => {
     const parsed = DaemonVoiceInferenceModelsRemoveRequestSchema.safeParse(raw);
     if (!parsed.success) {
       return toVoiceInferenceError(new Error('invalid_parameters'));
     }
     try {
-      await worker.removeModel(parsed.data.packId);
+      await worker.removeModel(parsed.data.packId, {
+        signal: context?.signal ?? null,
+      });
       return parseVoiceInferenceResponse(DaemonVoiceInferenceModelsRemoveResponseSchema, { ok: true });
     } catch (error) {
       return toVoiceInferenceError(error);

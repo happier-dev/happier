@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
   MessageReactionChangeV1,
   MessageReactionV1,
@@ -20,12 +21,13 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { findUnicodeEmoji } from '@/components/expressions/unicodeEmojiCatalog';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
-import { MediaPicture } from '@/components/ui/media/MediaPicture';
+import { PackEmojiGlyph } from '@/components/expressions/PackEmojiGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 import {
@@ -40,6 +42,7 @@ export type MessageReactionChange = MessageReactionChangeV1;
 export type MessageReactionMutateOutcome = Readonly<{
   kind: string;
   errorCode?: string;
+  failureCause?: ActionFailureCauseV1;
   message?: string;
   wakeStatus?: 'fact_only' | 'queued' | 'removed' | 'already_delivered' | 'delivery_unknown';
 }>;
@@ -51,7 +54,7 @@ function presentReactionFailureNotice(
   messageId: string,
   outcome: MessageReactionMutateOutcome,
 ): Readonly<{ key: string; severity: 'warning' | 'error'; code?: string; message: string }> | null {
-  const code = outcome.errorCode;
+  const { errorCode: code, failureCause } = outcome;
   if (code === 'canceled') return null;
   if (code === 'outcome_unknown') {
     return {
@@ -63,6 +66,7 @@ function presentReactionFailureNotice(
   }
   const admissionLabel = getSessionInputFailureLabelKey({ code });
   const message = outcome.message
+    ?? resolveMachineAccessWithdrawalCopy(failureCause?.errorCode)
     ?? (admissionLabel ? t(admissionLabel)
       : code === 'discussion_content_unavailable' ? discussionFailureLabel(code)
       : code === 'session_content_unavailable' ? t('session.access.unavailable')
@@ -180,8 +184,6 @@ export function formatMessageReactionLabel(reaction: MessageReactionV1): string 
     : formatExpressionFallbackV1(reaction);
 }
 
-const packGlyphSize = { width: 18, height: 18 };
-
 /** A reaction's face: Unicode as itself; an authorized pack emoji as its image, falling back to `:label:` (Owner Q1). */
 export function MessageReactionGlyph(
   props: Readonly<{ reaction: MessageReactionV1; assetUri?: string | null }>,
@@ -193,21 +195,7 @@ export function MessageReactionGlyph(
       </Text>
     );
   }
-  if (props.assetUri) {
-    return (
-      <MediaPicture
-        kind="image"
-        uri={props.assetUri}
-        size={packGlyphSize}
-        accessibilityLabel={formatExpressionFallbackV1(props.reaction)}
-      />
-    );
-  }
-  return (
-    <Text variant="meta" style={styles.packLabel} numberOfLines={1}>
-      {formatExpressionFallbackV1(props.reaction)}
-    </Text>
-  );
+  return <PackEmojiGlyph expression={props.reaction} assetUri={props.assetUri} />;
 }
 
 /** One reaction pill: the transcript's shared chip, the small control's height, pressed while it is yours. */
@@ -355,6 +343,5 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: StyleSheet.hairlineWidth,
   },
   emoji: { color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
-  packLabel: { color: theme.colors.text.secondary, flexShrink: 1 },
   count: { fontVariant: ['tabular-nums'] },
 }));

@@ -20,6 +20,7 @@ import { useGithubCiBindingV1 } from '../../actions/useGithubCiBinding.js';
 import { activate, GITHUB_CI_MOUNTED_ACTION_ID_V1 } from '../../../actions/mounted.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from '../../../actions/actionIds.js';
 import { LOCAL_ACT_ACTION_IDS, LocalActRunFormInputV1Schema } from '../../../actions/local/contracts.js';
+import { mapGithubRun } from '../../../actions/mapping.js';
 import { GithubActionsPage } from './ActionsPage.js';
 import { GithubSessionCiPanel } from '../session/SessionCiPanel.js';
 import { GithubChecksRunDrilldown } from '../../detail/checksRunDrilldown.js';
@@ -46,9 +47,10 @@ function scope(): PluginEphemeralSharedScope {
 }
 
 describe('the mounted Actions page through public Action transport', () => {
-  it.each(['same-source', 'changed-source'] as const)('opens receipt CI against the %s Project binding', async kind => {
+  it.each(['same-source', 'changed-source', 'unscoped'] as const)('opens receipt CI against the %s Project binding', async kind => {
     const sha = '1'.repeat(40);
-    const subPath = `commits/${sha}/source/2`;
+    const subPath = kind === 'unscoped' ? '' : `commits/${sha}/source/2`;
+    const locations: string[] = [];
     const reads: unknown[] = [];
     const source = { serverId: 'home', source: { id: 'source', revision: kind === 'changed-source' ? 3 : 2,
       name: 'App', owner: { kind: 'account' as const, accountId: 'owner' }, audience: [], createdByAccountId: 'owner' } };
@@ -57,34 +59,59 @@ describe('the mounted Actions page through public Action transport', () => {
       fixture = await createPluginUiTestkit({
         identity: { instanceId: kind, mountNonce: kind },
         authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
-        surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath }} />),
+        surface: defineUiSurface(context => <GithubActionsPage context={context} />), subPath,
         surfaceContext: createSurfaceContextFixture({ mountId: kind, target: { kind: 'project', projectKey: 'project', repository, source } }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
         handlers: {
           watchResource: async () => ({}),
+          replacePageLocation: async ({ subPath: next }) => { locations.push(next); return next; },
           executeAction: async ({ action, input }): Promise<JsonValue> => {
             const id = typeof action === 'string' ? action : action.localId;
+            if (id === GITHUB_CI_ACTION_IDS_V1.listWorkflows) {
+              return { kind: 'value', value: { ...page, rows: [{ id: '90', name: 'Release CI', nativeState: 'active' }] } };
+            }
             if (id !== GITHUB_CI_ACTION_IDS_V1.listRuns) return { kind: 'value', value: page };
             const operands = ForgeCiActionInputSchemasV1.listRuns.parse(input);
             reads.push(operands.filters);
-            const rows = operands.filters.headSha === sha ? ['42', '43'].map((runId, index) => {
+            const rows = ['42', '43'].map((runId, index) => {
               const ref = { ...native.run.ref, runId };
-              const title = index === 0 ? 'Build for deployed commit' : 'Checks for deployed commit';
-              return { ...native.run, ref, title, headSha: sha, currentAttempt: { run: ref, attemptId: '1' } };
-            }) : [];
+              const title = index === 0 ? 'Build for deployed commit' : 'Build for newer commit';
+              return { ...native.run, ref, title, workflow: { id: '90' }, headSha: index === 0 ? sha : '2'.repeat(40),
+                currentAttempt: { run: ref, attemptId: '1' } };
+            }).filter(run => operands.filters.headSha === undefined || operands.filters.headSha === run.headSha);
             return { kind: 'value', value: { ...page, rows } } as JsonValue;
           },
         },
       });
     });
     mounted.push(fixture);
-    if (kind === 'same-source') {
-      expect(reads).toEqual([{ headSha: sha }]);
-      await fixture.getByText('Build for deployed commit');
-      await fixture.getByText('Checks for deployed commit');
-    } else {
+    if (kind === 'changed-source') {
       await fixture.getByText('GitHub Actions unavailable for this commit');
       expect(reads).toEqual([]);
+      return;
+    }
+    const filters = kind === 'same-source' ? { headSha: sha } : {};
+    expect(reads).toEqual([filters]);
+    await fixture.getByText('Build for deployed commit');
+    await act(async () => { await fixture.press(await fixture.getByRole('radio', { name: 'Workflows' })); });
+    await fixture.getByText('Release CI');
+    await act(async () => {
+      const row = document.querySelector<HTMLElement>('[data-testid="github.actions.workflow.90"]');
+      expect(row).not.toBeNull();
+      row!.click();
+    });
+    await fixture.getByText('Build for deployed commit');
+    expect(reads.at(-1)).toEqual(filters);
+    if (kind === 'same-source') {
+      expect(await fixture.queryByText('Build for newer commit')).toBeUndefined();
+      await act(async () => {
+        const row = document.querySelector<HTMLElement>('[data-testid="forge-ci.run.42"]');
+        expect(row).not.toBeNull();
+        row!.click();
+      });
+      expect(locations.at(-1)).toBe(`${subPath}/runs/42/attempts/1`);
+    } else {
+      await fixture.getByText('Build for newer commit');
     }
   });
 
@@ -480,13 +507,61 @@ describe('the mounted Actions page through public Action transport', () => {
     expect(controls.presentation('Re-run failed jobs')).toBeDefined();
     const fix = await fixture.getByRole('button', { name: 'Fix in a session' });
     expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.readFailureContext);
-    expect(calls).not.toContain('actions/read-v1');
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
     await act(async () => { await fixture.press(fix); });
     expect(calls.filter(id => id === 'actions/read-v1' || id === GITHUB_CI_ACTION_IDS_V1.readFailureContext || id === 'sessions/run-configured-v1')).toEqual(['actions/read-v1', GITHUB_CI_ACTION_IDS_V1.readFailureContext, 'sessions/run-configured-v1']);
   });
 
+  it('reads the Fix agent once when a run fails on the open page', async () => {
+    const attempt = native.run.currentAttempt?.attemptId ?? '1';
+    const initial = createSurfaceContextFixture({ mountId: 'live-run-fix',
+      target: { kind: 'project', projectKey: 'project', repository } });
+    const running = { ...native.run, title: 'Run still in progress',
+      state: { phase: 'running', outcome: null, outcomeBucket: 'pending', nativeLabel: 'in_progress' } };
+    const calls: string[] = [];
+    let failed = false;
+    let fixture!: PluginUiTestkit;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fixture = await createPluginUiTestkit({
+          identity: { instanceId: 'live-run-fix', mountNonce: 'live-run-fix' },
+          authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+          surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath: `runs/${native.run.ref.runId}/attempts/${attempt}/page` }} />),
+          surfaceContext: initial,
+          adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
+          handlers: { executeAction: async ({ action, input }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            calls.push(id);
+            if (id === GITHUB_CI_ACTION_IDS_V1.readRun) return failed ? { kind: 'value', value: native.run }
+              : { kind: 'value', value: running, refreshAfterMs: 1_000 };
+            if (id === 'actions/read-v1') {
+              expect(input).toMatchObject({ button: true });
+              return { v: 1, kind: 'choices', defaultActionId: 'repair-ci', actions: [{ label: 'Repair CI',
+                agentLabel: 'Claude', selection: { configuredActionId: 'repair-ci', sessionChoice: { kind: 'configured' },
+                  agentChoice: { kind: 'configured' }, delivery: 'send' } }] };
+            }
+            return { kind: 'value', value: page };
+          } },
+        });
+      });
+      mounted.push(fixture);
+      await fixture.getByText(running.title);
+      expect(await fixture.queryByRole('button', { name: 'Fix in a session' })).toBeUndefined();
+      expect(calls).not.toContain('actions/read-v1');
+
+      failed = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await fixture.getByRole('button', { name: 'Fix with Claude' });
+      await act(async () => { await fixture.updateSurface({ ...initial, textScale: 1.1 }); });
+      expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
+      expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.readFailureContext);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('reads back the workflow itself after enable/disable and updates the selected workflow state', async () => {
     let enabled = true;
+    let writable = false;
     const calls: string[] = [];
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -500,6 +575,7 @@ describe('the mounted Actions page through public Action transport', () => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push(id);
           if (id === GITHUB_CI_ACTION_IDS_V1.disableWorkflow || id === GITHUB_CI_ACTION_IDS_V1.enableWorkflow) {
+            if (!writable) return { kind: 'rejected', failure: { class: 'permission', code: 'github_forbidden' } };
             enabled = id === GITHUB_CI_ACTION_IDS_V1.enableWorkflow;
             return { kind: 'confirmed', affected: { repository }, receipt: { id: '42' } };
           }
@@ -511,7 +587,13 @@ describe('the mounted Actions page through public Action transport', () => {
     const toggle = await fixture.getByRole('switch', { name: 'Status' });
     expect(toggle.state?.checked).toBe(true);
     await act(async () => { await fixture.press(toggle); });
+    expect((await fixture.getByRole('switch', { name: 'Status' })).state?.checked).toBe(true);
+    const denial = 'The sign-in for GitHub has no access to CI here. Add access to it on GitHub, or use another sign-in.';
+    await fixture.getByText(denial);
+    writable = true;
+    await act(async () => { await fixture.press(await fixture.getByRole('switch', { name: 'Status' })); });
     expect((await fixture.getByRole('switch', { name: 'Status' })).state?.checked).toBe(false);
+    expect(await fixture.queryByText(denial)).toBeUndefined();
     await act(async () => { await fixture.press(await fixture.getByRole('switch', { name: 'Status' })); });
     expect((await fixture.getByRole('switch', { name: 'Status' })).state?.checked).toBe(true);
     expect(calls.filter(id => id === GITHUB_CI_ACTION_IDS_V1.listWorkflows)).toHaveLength(3);
@@ -542,6 +624,41 @@ describe('the mounted Actions page through public Action transport', () => {
     expect(calls.filter(id => id === GITHUB_CI_ACTION_IDS_V1.listDeployments)).toHaveLength(1);
     expect(calls.every(id => id === GITHUB_CI_ACTION_IDS_V1.listRuns || id === GITHUB_CI_ACTION_IDS_V1.listWorkflows
       || id === GITHUB_CI_ACTION_IDS_V1.listDeployments)).toBe(true);
+  });
+
+  it('keeps fork approval in Active without requesting deployment review', async () => {
+    const fork = mapGithubRun({ id: 81, name: 'Build from fork', display_title: 'Build from fork', run_attempt: 1,
+      event: 'pull_request', status: 'action_required', repository: { full_name: repository.repository },
+      head_repository: { full_name: 'contributor/example' } }, repository);
+    const calls: string[] = [];
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fork-approval', mountNonce: 'fork-approval' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(context => <GithubActionsPage context={context} />),
+        surfaceContext: createSurfaceContextFixture({ mountId: 'fork-approval', target: { kind: 'project', projectKey: 'project', repository } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
+        handlers: { watchResource: async () => ({}), replacePageLocation: async ({ subPath }) => subPath,
+          executeAction: async ({ action }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            calls.push(id);
+            if (id === GITHUB_CI_ACTION_IDS_V1.readRun) return { kind: 'value', value: fork } as JsonValue;
+            return { kind: 'value', value: { ...page, rows: id === GITHUB_CI_ACTION_IDS_V1.listRuns ? [fork] : [] } } as JsonValue;
+          } },
+      });
+    });
+    mounted.push(fixture);
+    await fixture.getByText('Build from fork');
+    await act(async () => { await fixture.press(await fixture.getByRole('radio', { name: 'Active' })); });
+    await fixture.getByText('Build from fork');
+    await act(async () => {
+      const row = document.querySelector<HTMLElement>('[data-testid="forge-ci.run.81"]');
+      expect(row).not.toBeNull();
+      row!.click();
+    });
+    expect(calls).toContain(GITHUB_CI_ACTION_IDS_V1.readRun);
+    expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.listDeployments);
   });
 
   it('raises the pending-environment banner only for an environment GitHub says the person may answer', async () => {

@@ -8,14 +8,20 @@ import { TransferSessionStore, createTransferSessionLifecycle, finalizeUploadTra
 
 const faults = vi.hoisted(() => ({ crossDevice: false, cleanupPath: '', publishPath: '', raceCopy: false }));
 // Filesystem operations are the real external boundary; the transfer and writer owners remain real.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+    if (String(args[1]) === faults.publishPath) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return actual.renameSync(...args);
+  } };
+});
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
   return { ...actual,
     rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
-      if (faults.crossDevice || String(args[1]) === faults.publishPath) {
-        const code = faults.crossDevice ? 'EXDEV' : 'EPERM';
+      if (faults.crossDevice) {
         faults.crossDevice = false;
-        throw Object.assign(new Error(code), { code });
+        throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
       }
       return actual.rename(...args);
     }),

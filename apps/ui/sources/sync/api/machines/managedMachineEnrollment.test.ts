@@ -5,6 +5,11 @@ import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev
 import { ManagedAcquireInputV1Schema, ManagedEnrollmentFullCorrelationV1Schema,
     projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
+import { checkMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
+import { MachineEffectInternalRequestSchema, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import type { NativeSshModule } from '@happier-dev/ssh-native';
+import * as optionalSshNative from '@/platform/optionalSshNative';
+import { createNativeSshHomePayload, readNativeSshPayloadProcessResult } from '@/components/systemTasks/remoteSshBootstrap/nativeSshHomePayload.testkit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -19,8 +24,8 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { runUiManagedMachineEnrollment } from './managedMachineEnrollment';
 
-// Use the real Browser entry for the platform-resolved SSH adapter.
-vi.mock('@/components/systemTasks/remoteSshBootstrap/nativeTask', () => import('@/components/systemTasks/remoteSshBootstrap/nativeTask.web'));
+// Exercise the real native SSH task with a recorded native command boundary.
+vi.mock('@/components/systemTasks/remoteSshBootstrap/nativeTask', () => import('@/components/systemTasks/remoteSshBootstrap/nativeTask.ts'));
 
 installApprovalCommonModuleMocks();
 afterEach(() => { resetRuntimeFetch(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -31,9 +36,11 @@ describe('app managed enrollment', () => {
         { mode: 'plain', review: 'forged', snapshot: 'full' },
         { mode: 'plain', review: 'mismatched', snapshot: 'full' },
         { mode: 'e2ee', review: 'matching', snapshot: 'opaque' },
+        { mode: 'plain', review: 'matching', snapshot: 'full', declineAdministrator: true },
         { mode: 'plain', review: 'matching', snapshot: 'full', supplier: 'public-invalid-signature' },
-    ] as const)('uses ordinary $mode Account pairing for the $snapshot snapshot only under the $review creation review ($supplier)', async scenario => {
+    ] as const)('uses ordinary $mode Account pairing for the $snapshot snapshot only under the $review creation review ($supplier, decline administrator: $declineAdministrator)', async scenario => {
         const { mode, review, snapshot } = scenario;
+        const declineAdministrator = 'declineAdministrator' in scenario;
         const publicSupplier = 'supplier' in scenario;
         if (publicSupplier) vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_TOKEN', 'synthetic-test-credential');
         const homeId = `srv_app_native_${mode}`;
@@ -52,10 +59,15 @@ describe('app managed enrollment', () => {
         const target = { ...resolveHomeTargetFromDescriptor({ descriptor, authority: 'trusted_enrollment' }),
             profileId: profile.id, authority: 'saved_profile' as const };
         const launch = { provider: { pluginId: 'test.compute', localId: 'sandbox' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        const credentialRef = { kind: 'shared_resource', resourceId: 'ssh-credential' } as const;
         const machine = ManagedMachineFullV1Schema.parse({ id: 'paid-resource', homeId, custodianAccountId: 'creator', launch,
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
-            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+            enrollmentIdentity: declineAdministrator
+                ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server',
+                    adminAccessAtCreation: 'ask', administrator: { username: 'operator' } }
+                : { kind: 'guestProcess', role: 'sandbox' },
+            ...(declineAdministrator ? { bootstrapCredentialRef: credentialRef } : {}),
             resource: { contributionRef: launch.provider, schemaVersion: 1, value: { nativeId: 'retained' } } });
         const input = ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: machine.enrollmentIdentity,
             selection: { kind: 'one-off', homeId, launch, retention: machine.retention, wakeOnAcceptedMessage: true } });
@@ -76,6 +88,7 @@ describe('app managed enrollment', () => {
         const approvalKinds: unknown[] = [];
         const releaseRequests: string[] = [];
         let integrityReads = 0;
+        const homePayload = createNativeSshHomePayload(serverUrl);
         setRuntimeFetch(async (url, init) => {
             if (String(url).startsWith('https://api.github.com/')) {
                 releaseRequests.push(String(url));
@@ -96,7 +109,7 @@ describe('app managed enrollment', () => {
                 capabilities: { serverIdentity: { serverIdentityId: homeId } },
                 });
                 return Response.json({ ...features, capabilities: { ...features.capabilities,
-                    guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
+                    guestCli: declineAdministrator ? homePayload.guestCli : { source: 'public-release', line: '0.3', channel: 'stable' } } });
             }
             if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
             if (path === '/v1/auth/response') {
@@ -104,10 +117,57 @@ describe('app managed enrollment', () => {
                 approvalKinds.push(response.responseKind);
                 return Response.json({ success: true });
             }
+            if (declineAdministrator) return homePayload.fetch(url);
             throw new Error(`Unexpected Home path: ${path}`);
         });
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const administratorPrompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(null);
+        const remotePhases: string[] = [];
+        if (declineAdministrator) {
+            const backend: MachineSetupBackend = {
+                observe: async step => {
+                    const facts: Awaited<ReturnType<MachineSetupBackend['observe']>>['facts'] =
+                        step.kind === 'user' ? { present: false } : {};
+                    return { stepId: step.id, status: 'drifted', facts };
+                },
+                apply: async () => { throw new Error('Declined setup must not apply changes'); },
+            };
+            const availability = { available: true, platform: 'android', engine: 'russh', moduleVersion: '0.0.0',
+                supportsLoopbackTunnel: true, supportsPersistentHostKeyStorage: false } as const;
+            const stdoutListeners = new Set<Parameters<NonNullable<NativeSshModule['addListener']>>[1]>();
+            const nativeModule = {
+                addListener: (event, listener) => {
+                    if (event === 'stdout') stdoutListeners.add(listener);
+                    return { remove: () => { stdoutListeners.delete(listener); } };
+                },
+                getAvailability: () => availability,
+                cancelRequest: async () => {},
+                exec: async request => {
+                    const { command } = request;
+                    const payload = readNativeSshPayloadProcessResult(command);
+                    if (payload) return { exitCode: payload.status, stdout: payload.stdout, stderr: payload.stderr };
+                    let stdout;
+                    if (request.input) {
+                        const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(request.input.trim()));
+                        remotePhases.push(frame.mode);
+                        if (frame.mode !== 'check' || !('steps' in frame)) throw new Error('Expected setup Check');
+                        const plan = await checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend });
+                        stdout = JSON.stringify({ type: 'result', result: { status: 'checked', plan } }) + '\n';
+                        for (const listener of stdoutListeners) listener({ requestId: request.requestId, chunk: stdout });
+                    } else if (command === 'uname -s') stdout = 'Linux\n';
+                    else if (command.includes('/etc/os-release')) stdout = 'ubuntu\nnoble\namd64\n';
+                    else if (command === 'id -u happier') stdout = '1001\n';
+                    else if (command.includes('uname -s')) stdout = JSON.stringify({ platform: 'linux', arch: 'x86_64' });
+                    else if (command.includes('useradd --create-home')) stdout = '';
+                    else if (command.startsWith('mkdir ') || command.startsWith('chmod ') || command.startsWith('rm ')) stdout = '';
+                    else throw new Error(`Unexpected SSH command: ${command}`);
+                    return { exitCode: 0, stdout, stderr: '' };
+                },
+            } satisfies NativeSshModule;
+            vi.spyOn(optionalSshNative, 'getOptionalNativeSshAvailability').mockReturnValue(availability);
+            vi.spyOn(optionalSshNative, 'getOptionalHappierSshNativeModuleSafe').mockReturnValue(nativeModule);
+        }
         let running = false;
         let rowReads = 0;
         const progress: unknown[] = [];
@@ -115,13 +175,16 @@ describe('app managed enrollment', () => {
         const installationResources: unknown[] = [];
         let guestEnrollment: unknown;
         let recipeEntered = false;
+        let enrollmentFailure: unknown;
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             managedMachineAction: async call => {
                 recipeEntered = true;
                 const enrolled = await runUiManagedMachineEnrollment({
                     correlation, homeCorrelation,
-                    target, carrier: { kind: 'native', transport: { contributionRef: launch.provider, schemaVersion: 1 } },
-                    channel: 'stable', signal: lifetime.signal, credentials,
+                    target, carrier: declineAdministrator
+                        ? { kind: 'ssh', address: 'guest.example.test', user: 'root', credentialRef }
+                        : { kind: 'native', transport: { contributionRef: launch.provider, schemaVersion: 1 } },
+                    channel: 'stable', signal: declineAdministrator ? undefined : lifetime.signal, credentials,
                     reviewedAction: review === 'mismatched'
                         ? ManagedAcquireInputV1Schema.parse({ ...input, selection: {
                             ...input.selection, launch: { ...launch, name: 'Another Guest' },
@@ -134,6 +197,7 @@ describe('app managed enrollment', () => {
                     onProgress: event => progress.push(event), onPrompt: prompt => prompts.push(prompt),
                 }, {
                     readCurrentManagedRow: async () => { rowReads++; return machine; },
+                    ...(declineAdministrator ? { readBootstrapCredential: async () => 'fixture-private-key' } : {}),
                     // Source-payload transfer is a host IO strategy, replacing only external guest installation bytes.
                     ...(!publicSupplier ? { installNativePayload: async (installation: import('@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap').ManagedNativePayloadInstallation) => {
                         installationResources.push(installation.resource);
@@ -161,7 +225,7 @@ describe('app managed enrollment', () => {
                             server: { activeServerId: 'guest-home' } };
                         return { status: 0, stdout: JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status }), stderr: '' };
                     } },
-                });
+                }).catch((error: unknown) => { enrollmentFailure = error; throw error; });
                 expect(enrolled.machineId).toBe('joined');
                 return { managedId: machine.id };
             },
@@ -169,7 +233,24 @@ describe('app managed enrollment', () => {
         const context = bindPresentUserActionConfirmation('machines.managed.acquire', input,
             { surface: 'ui', authority: 'present_user', runtimeAccountId: 'creator', serverIdentityId: homeId, actionRequestId: 'create',
                 actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) });
-        const result = await executor.execute('machines.managed.acquire', input, context);
+        const pending = executor.execute('machines.managed.acquire', input, context);
+        if (declineAdministrator) {
+            let settled = false;
+            void pending.then(() => { settled = true; });
+            await vi.waitFor(() => {
+                if (enrollmentFailure && prompts.length === 0) throw enrollmentFailure;
+                expect(prompts).toEqual([expect.objectContaining({ kind: 'administrator.establish' }), null]);
+            });
+            expect(administratorPrompt).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(settled).toBe(true));
+            expect(enrollmentFailure).toBeInstanceOf(SystemTaskExecutionError);
+            expect(enrollmentFailure).toMatchObject({ code: 'cancelled' });
+            await expect(pending).resolves.toMatchObject({ ok: false });
+            expect(remotePhases).toEqual(['check']);
+            expect(approvalKinds).toEqual([]);
+            return;
+        }
+        const result = await pending;
         expect(recipeEntered).toBe(true);
         if (publicSupplier) {
             expect(result).toMatchObject({ ok: false, errorCode: 'action_failed', error: expect.stringContaining('signature verification failed') });

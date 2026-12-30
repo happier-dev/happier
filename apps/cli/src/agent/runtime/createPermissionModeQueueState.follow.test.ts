@@ -118,14 +118,83 @@ describe('protected Follow queue intake', () => {
   });
 });
 
+describe('a worker that reports and then finishes', () => {
+  // Seen live on 2026-12-30: the finish woke the lead alone. Its report was the next Pending row, was taken
+  // after that turn, and reached the Agent only when somebody wrote to the lead again.
+  it.each(['already taken', 'still waiting at Home', 'behind an older Home'] as const)('gives the turn it wakes the report that is %s', async report => {
+    const oldHome = report === 'behind an older Home';
+    let waiting = report !== 'already taken';
+    let retainedClaimRejected = false;
+    const harness = createFollowHarness({
+      getPendingQueueState: () => ({ known: true, pendingCount: waiting ? 1 : 0, pendingBlockedCount: 0, pendingVersion: 1 }),
+      materializeNextPendingMessageSafely: async options => {
+        if (!waiting) return { type: 'no_pending' };
+        if (oldHome && options?.retainedFollowWakeLocalIds?.includes('finished-input')) {
+          retainedClaimRejected = true;
+          throw new Error('Pending queue materialize failed: invalid-params');
+        }
+        waiting = false;
+        harness.emitFollow('important', true, 'report-input');
+        return { type: 'materialized', localId: 'report-input', seq: null, content: null };
+      },
+      enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
+      reconcileSessionInputForProviderDispatch: async () => 'admitted',
+    });
+    if (!waiting) harness.emitFollow('important', true, 'report-input');
+    harness.emitDelivery(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'finished' },
+      original: { sourceSessionId: 'source', sourceTurn: { id: 'worker-turn', status: 'completed' } } }), true, 'finished-input');
+    const abort = new AbortController();
+    const turns: (readonly string[])[] = [];
+    try {
+      await runPermissionModePromptLoop({
+        providerName: 'Test Agent', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+        session: harness.session, messageQueue: harness.messageQueue,
+        permissionHandler: { setPermissionMode: () => undefined, reset: () => undefined },
+        runtime: {
+          beginTurnLifecycle: () => undefined, sendTurnPrompt: async () => undefined,
+          steerInFlightTurn: async () => undefined, waitForTurnCompletion: async () => undefined,
+          subscribeRuntimeEvents: () => () => undefined, cancelTurn: async () => undefined,
+          readSessionIdentity: () => ({ sessionId: 'native-session' }), updateSessionRuntimeConfig: async () => undefined,
+          resetOrDisposeRuntime: async () => undefined,
+          prepareHostContext: async ({ followDeliveries }) => {
+            turns.push((followDeliveries ?? []).map(follow => follow.localInputId));
+            abort.abort();
+            return null;
+          },
+        },
+        createOverrideSynchronizer: () => ({ syncFromMetadata: () => undefined, flushPendingAfterStart: async () => undefined }),
+        messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+        keepAlive: () => undefined, setThinking: () => undefined, sendReady: () => abort.abort(),
+        currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => undefined, setCurrentPermissionModeUpdatedAt: () => undefined,
+        registerProviderAcceptedEffect: () => undefined, formatPromptErrorMessage: String,
+      });
+      expect(turns).toHaveLength(1);
+      expect([...turns[0]!].sort()).toEqual(oldHome ? ['finished-input'] : ['finished-input', 'report-input']);
+      if (oldHome) {
+        expect(retainedClaimRejected).toBe(true);
+        expect(await harness.session.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+          .toMatchObject({ type: 'materialized', localId: 'report-input' });
+        harness.emit({ role: 'user', localId: 'person-input', content: { type: 'text', text: 'continue' }, meta: {} });
+        expect((await harness.messageQueue.waitForMessagesAndGetAsString())?.message)
+          .toMatchObject({ localId: 'person-input', followDeliveries: [{ localInputId: 'report-input' }] });
+        expect(harness.messageQueue.size()).toBe(0);
+      }
+    } finally {
+      abort.abort();
+      harness.messageQueue.close();
+    }
+  });
+});
+
 describe('protected Follow queue to host context', () => {
-  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'stopped-before-receipt', 'withdrawn', 'local-command',
+  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'stopped-before-receipt',
+    'run-execution-stopped-before-receipt', 'run-workflow-stopped-before-receipt', 'withdrawn', 'local-command',
     'request-live-after-version-change', 'request-live-encrypted', 'request-answered', 'request-replaced',
     'request-other-turn', 'request-withdrawn', 'request-sidechain', 'request-answered-at-dispatch', 'run-execution', 'run-workflow',
     'run-execution-quiet', 'run-workflow-quiet', 'run-execution-withdrawn', 'run-execution-permission',
     'run-execution-permission-withdrawn', 'run-execution-permission-withdrawn-at-dispatch',
     'run-execution-permission-withdrawn-quiet'] as const)('keeps exact accepted-input custody when Follow is %s', async (scenario) => {
-    const stoppedBeforeReceipt = scenario === 'stopped-before-receipt';
+    const stoppedBeforeReceipt = scenario.endsWith('stopped-before-receipt');
     let followAcknowledged = false;
     let publisherGeneration = '1';
     const observePendingSessionFollow = vi.fn<ApiSessionClient['observePendingSessionFollow']>(async () => ({
@@ -314,13 +383,14 @@ describe('protected Follow queue to host context', () => {
       });
       if (stoppedBeforeReceipt) {
         expect(sends.map(({ meta }) => meta?.localIds)).toEqual([['follow-input'], ['human-input']]);
-        expect(sends[0].prompt).toContain('retained source update 4');
-        expect(sends[1].prompt).not.toContain('retained source update 4');
+        const originalText = runScenario ? 'run-original' : 'retained source update 4';
+        expect(sends[0].prompt).toContain(originalText);
+        expect(sends[1].prompt).not.toContain(originalText);
         expect(harness.messageQueue.queue).toEqual([]);
         expect(acknowledgeSessionFollow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           localInputId: 'follow-input',
           expectedPublisherGeneration: '2',
-          consumed: expect.objectContaining({ transcriptSeq: 4 }),
+          ...(runScenario ? { original: follow.original } : { consumed: expect.objectContaining({ transcriptSeq: 4 }) }),
           acceptance: expect.objectContaining({ localInputId: 'follow-input', userMessageSeq: 17 }),
         }));
         await vi.waitFor(() => expect(settlements).toEqual([

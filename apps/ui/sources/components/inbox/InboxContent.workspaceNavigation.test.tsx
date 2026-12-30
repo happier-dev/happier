@@ -8,8 +8,8 @@ import { Text } from '@/components/ui/text/Text';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createInboxAttentionFixture, createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
-import { UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildInboxItems } from './inboxItems';
 import type { InboxView } from './InboxContent';
@@ -36,9 +36,10 @@ function createModel(includeApproval = true): InboxModel {
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
     const sessionPresentation = { sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [] };
     return {
+        confirmMachineSignIn: async () => ({ ok: false, errorCode: 'auth_request_expired', error: 'auth_request_expired' }),
         invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
         source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
-            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {}, audienceScopes: new Map() },
         openApprovals,
         friendRequests: [], sessionPresentation,
         targetBySessionAddress: new Map(), actionOperationEntries: [], pendingReadKeys: new Set(),
@@ -76,9 +77,13 @@ it('opens Usage in the Inbox workspace and dismisses a notice without opening an
     const artifact = createUsageNoticeArtifactFixture();
     const dismiss = vi.fn(async (_entry: InboxModel['openUsageNotices'][number]) => {});
     const model = { ...createModel(false),
-        openUsageNotices: [{ artifact, header: UsageNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }], dismissUsageNotice: dismiss,
+        openUsageNotices: [readInboxArtifactEntry(artifact)!.usageNotice!], dismissUsageNotice: dismiss,
+        setAccountNoticeReminder: vi.fn(async () => {}),
     };
     const screen = await renderHostedInbox(model, 'updates');
+    // The same reminder every other notice row offers.
+    await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'attention-reminder:3600000');
+    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], expect.any(Number), undefined);
     await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'inbox.dismiss');
     expect(dismiss.mock.calls[0]?.[0]).toEqual(model.openUsageNotices[0]);
     expect(screen.findByTestId(`inbox.usage-notice.${artifact.id}`)).not.toBeNull();
@@ -103,14 +108,19 @@ it('files a machine alert under Machines, opens the tab its push would, and dism
         at: 2_000_000, since: 1_700_000, guardEnabled: false,
         evidence: { level: 'critical', sustainMs: 300_000, swapUsedBytes: 1.8 * 2 ** 30, swapTotalBytes: 2 * 2 ** 30 },
     } as const;
-    const header = { v: 1, kind: 'usage_notice.v1', title: 'edge-1 is short on memory', status: 'open', notice } as const;
-    const artifact = createUsageNoticeArtifactFixture({ id: 'notice-machine', header, rawHeader: header,
-        body: JSON.stringify({ v: 1, notice }) });
+    const artifact = createAccountNoticeArtifactFixture({ id: 'notice-machine', header: {
+        source: { kind: 'host', topic: 'resource_limit' }, page: undefined,
+        title: 'edge-1 is short on memory', notice, remindAt: Date.now() + 60_000,
+    } });
     const dismiss = vi.fn(async (_entry: InboxModel['openUsageNotices'][number]) => {});
     const model = { ...createModel(false),
-        openUsageNotices: [{ artifact, header: UsageNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }], dismissUsageNotice: dismiss,
+        openUsageNotices: [readInboxArtifactEntry(artifact)!.usageNotice!],
+        dismissUsageNotice: dismiss, setAccountNoticeReminder: vi.fn(async () => {}),
     };
     const screen = await renderHostedInbox(model, 'updates');
+    // A reminder already set can be taken back from the row.
+    await chooseDropdownMenuItem(screen, 'inbox.machine-notice.dismiss.notice-machine', 'attention-reminder:remove');
+    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], null, undefined);
     expect(screen.findByTestId('inbox.section.machines')).not.toBeNull();
     expect(screen.findByTestId('inbox.section.usage')).toBeNull();
     expect(screen.getTextContent()).toContain('edge-1 is short on memory');
@@ -152,7 +162,7 @@ it('reports the sustained CPU threshold rather than the latest qualifying minute
     const artifact = createUsageNoticeArtifactFixture({ id: 'notice-cpu', header, rawHeader: header,
         body: JSON.stringify({ v: 1, notice }) });
     const model = { ...createModel(false),
-        openUsageNotices: [{ artifact, header: UsageNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }],
+        openUsageNotices: [readInboxArtifactEntry(artifact)!.usageNotice!],
     };
     const screen = await renderHostedInbox(model, 'updates');
     expect(screen.getTextContent()).toContain(t('machineVitals.alerts.cpu.when', {

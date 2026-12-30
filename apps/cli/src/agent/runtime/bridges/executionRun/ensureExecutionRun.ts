@@ -21,12 +21,13 @@ import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
+import { logger } from '@/ui/logger';
 
 /** Why a stopped Run did not start again: the startup diagnostic, or the reason a failed Run's own error carries. */
 export type ExecutionRunEnsureFailureDetails = AgentStartupFailureDetails
@@ -53,6 +54,7 @@ export async function ensureExecutionRun(args: Readonly<{
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
     inputFollowsResume?: boolean;
+    continuationAfterRestart?: 'resume' | 'restart_input';
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   }>;
@@ -117,10 +119,10 @@ export async function ensureExecutionRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_input_required',
       error: run.sessionId === null
         ? 'Use execution.run.send with sessionId=null, resume=true, a fresh localInputId and a message to resume this bounded Run'
-        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this failed bounded Run',
+        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this bounded Run',
       resumeFailureKind: 'permanent' };
   }
-  if (lifecycle.projection.state === 'unavailable') {
+  if (lifecycle.projection.state === 'unavailable' && !args.params.continuationAfterRestart) {
     if (lifecycle.unavailableReason === 'explicit_resume_required') {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit resume required', resumeFailureKind: 'permanent' };
     }
@@ -218,7 +220,7 @@ export async function ensureExecutionRun(args: Readonly<{
         controllers: args.controllers,
       });
       if (owned) {
-        voiceCtrl.cancelled = true;
+        cancelExecutionRunController(voiceCtrl);
         if (needsBudget) args.budgetRegistry?.releaseExecutionRun(args.runId);
       }
       await settleExecutionRunController({
@@ -230,6 +232,7 @@ export async function ensureExecutionRun(args: Readonly<{
     };
 
     let startedVoice: Awaited<ReturnType<VoiceAgentManager['start']>> | null = null;
+    let resumedRun: ExecutionRunState;
     try {
       startedVoice = await args.voiceAgentManager.start({
         voiceAgentId: args.runId,
@@ -302,7 +305,7 @@ export async function ensureExecutionRun(args: Readonly<{
               ...resumeBackendOptions.start,
               ...(start ?? {}),
             },
-            ...(connectedServices !== undefined ? { connectedServices } : {}),
+            connectedServices,
             ...materialization.hooks,
           }),
       });
@@ -315,7 +318,7 @@ export async function ensureExecutionRun(args: Readonly<{
       const nextResumeHandle = args.voiceAgentManager.getResumeHandle(startedVoice.voiceAgentId) ?? resumeHandle;
       const current = args.runs.get(args.runId)!;
       const preparedRegistration = materialization.readRegistration();
-      const resumedRun: ExecutionRunState = {
+      resumedRun = {
         ...current,
         status: 'running',
         finishedAtMs: undefined,
@@ -339,14 +342,26 @@ export async function ensureExecutionRun(args: Readonly<{
       ) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
       }
-      args.onPublicStateUpdated?.(args.runId);
-      return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
     } catch (error: unknown) {
-      const superseded = !isCurrentResumeOccurrence();
-      if (!startedVoice) materialization.rollback();
+      const restored = materialization.rollback();
+      if (startedVoice && restored) {
+        const registration = materialization.readRegistration();
+        args.runs.set(args.runId, {
+          ...restored,
+          finishedAtMs: voiceRun.finishedAtMs,
+          error: voiceRun.error,
+          resumeHandle: voiceRun.resumeHandle,
+          ...(registration && restored.launch?.connectedServicesRegistration === registration
+            ? { launch: { ...restored.launch, connectedServicesRegistration: voiceRun.launch?.connectedServicesRegistration } }
+            : {}),
+        });
+        await args.voiceAgentManager.stop({ voiceAgentId: startedVoice.voiceAgentId }).catch(() => {
+          logger.warnLocalFile('[Voice] Could not stop Voice after a failed resume', { runId: args.runId });
+        });
+      }
       await retireVoiceResumeOccurrence();
       // Stop also cancels the pending Voice start; that cancellation is not a failed start.
-      if (superseded) {
+      if (!restored) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
       }
       return {
@@ -358,6 +373,8 @@ export async function ensureExecutionRun(args: Readonly<{
     } finally {
       delete voiceCtrl.resumeMaterialization;
     }
+    args.onPublicStateUpdated?.(args.runId);
+    return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
   }
 
   run = holdRequesterAdmission(run);
@@ -368,7 +385,8 @@ export async function ensureExecutionRun(args: Readonly<{
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,
     finishRun: args.finishRun,
-    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration }) =>
+    continuationAfterRestart: args.params.continuationAfterRestart,
+    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration, start }) =>
       args.createRuntime({
         runId: args.runId,
         controllerOccurrenceId,
@@ -380,6 +398,7 @@ export async function ensureExecutionRun(args: Readonly<{
         accountSettings,
         onConnectedServicesSelection,
         onConnectedServicesRegistration,
+        ...(start ? { start } : {}),
       }),
     sendAcp: args.sendAcp,
     parentProvider: args.parentProvider,

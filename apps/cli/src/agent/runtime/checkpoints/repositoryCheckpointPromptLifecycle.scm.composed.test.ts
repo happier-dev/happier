@@ -207,10 +207,14 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                     } }));
                     // A new Session's first turn also pins its initial evidence (once per Session).
                     if (availability !== 'unavailable' && turnId === 'turn-2') {
-                        // [p03.CHECKPOINT-OP-2] One daemon operation per checkpoint phase; the daemon runs the Git commands.
-                        expect({ send: roundTrips[`send-${turnId}`], start: roundTrips[`start-${turnId}`], end: roundTrips[`end-${turnId}`] }).toEqual({
-                            // The service was replaced after the first Turn: its first request finds the old one gone and is repeated.
-                            send: ['host_scm.checkpoint_v1', 'host_scm.checkpoint_v1'],
+                        // [p03.CHECKPOINT-OP-2] The replacement daemon receives the retried checkpoint and opening reflog commands.
+                        expect({
+                            send: roundTrips[`send-${turnId}`].sort(),
+                            start: roundTrips[`start-${turnId}`],
+                            end: roundTrips[`end-${turnId}`],
+                        }).toEqual({
+                            send: ['host_scm.checkpoint_v1', 'host_scm.checkpoint_v1',
+                                'host_scm.run_v1', 'host_scm.run_v1', 'host_scm.run_v1', 'host_scm.run_v1'],
                             start: ['host_scm.run_v1'], end: ['host_scm.checkpoint_v1'],
                         });
                     }

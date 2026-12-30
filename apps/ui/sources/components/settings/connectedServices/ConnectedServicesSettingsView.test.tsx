@@ -5,7 +5,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AccountProfileSchema, type AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { createMachineFixture, createRootLayoutFeaturesResponse, measureMountedCollections, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, measureMountedCollections, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
 import type { IModal } from '@/modal';
 import {
     connectedServicesModuleState,
@@ -802,6 +802,64 @@ describe('ConnectedServicesSettingsView', () => {
             .find(candidate => candidate.props.testID === 'settings-connected-services-default-auth-codex');
         expect(otherHomeRow?.props.detail).not.toBe(selectedDetail);
         expect(modalHideSpy).toHaveBeenCalledWith('screen-default-modal');
+    });
+
+    it('keeps the saved Agent sign-in default when an older refresh finishes', async () => {
+        profileState.activeAccountScope = { serverId: 'server-1', accountId: 'purpose-refresh-account' };
+        serverFeaturesState.qualifiedAccounts = { protocolVersion: 4 };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        profileState.connectedAccountsV4 = ['old', 'new'].map(accountId => ({
+            revisionSemantics: 'legacy_unfenced',
+            credentialRevision: null, scopes: [], ref: { service, accountId },
+            status: 'connected', authenticationModeId: null, configurationReady: true, configurationRevision: null,
+            kind: 'oauth', expiresAt: null, lastUsedAt: null, providerIdentity: {}, displayName: accountId,
+        }));
+        const purposeValue = (accountId: string): QualifiedConnectedAccountPurposeBindingsV1 => ({ v: 1, bindings: [{
+            purpose: { consumer: { pluginId: service.pluginId, localId: 'codex' }, purpose: 'primary' },
+            target: { kind: 'account', account: { service, accountId } },
+        }] });
+        await prepareAccountFixture();
+        const scope = storage.getState().profileScope;
+        const boundary = purposeBoundary;
+        if (!scope || !boundary) throw new Error('Expected the purpose catalog Home');
+        boundary.replace(purposeValue('old'));
+        const original = await boundary.hydrate(scope);
+        const expectedRevision = original.revision;
+        if (typeof expectedRevision !== 'number') throw new Error('Expected a stored purpose revision');
+        const { tree } = await renderScreen(<ConnectedServicesAgentSignInView />);
+        const row = () => tree.findAllByType(Item)
+            .find(candidate => candidate.props.testID === 'settings-connected-services-default-auth-codex');
+        await vi.waitFor(() => expect(row()?.props.disabled).toBe(false));
+        const oldDetail = row()?.props.detail;
+
+        const staleRead = createDeferred<void>();
+        const release = createDeferred<void>();
+        homes.answer(account.serverId, 'GET ' + boundary.path, { select: async (_input, request) => {
+            const response = await boundary.handle(request.url, request.init);
+            if (!response) throw new Error('Expected a catalog response');
+            const body = await response.json();
+            staleRead.resolve();
+            return { status: 200, body, respondAfter: release.promise };
+        } });
+        const { refreshConnectedAccountCatalog } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
+        const { writeConnectedAccountCatalogRecord } = await import('@/sync/api/account/apiConnectedAccountCatalog');
+        const reading = refreshConnectedAccountCatalog(scope, 'purposes');
+        try {
+            await staleRead.promise;
+            await act(async () => {
+                const receipt = await writeConnectedAccountCatalogRecord(scope, {
+                    record: { key: 'purposes', value: purposeValue('new') }, expectedRevision,
+                });
+                expect(receipt).toMatchObject({ status: 'updated', revision: expectedRevision + 1 });
+            });
+            expect(row()?.props.detail).not.toBe(oldDetail);
+            const savedDetail = row()?.props.detail;
+            await act(async () => { release.resolve(); await reading; });
+            expect(row()?.props.detail).toBe(savedDetail);
+        } finally {
+            release.resolve();
+            await reading;
+        }
     });
 
     it('marks the destination Account default in the collection with the retired Settings root absent', async () => {

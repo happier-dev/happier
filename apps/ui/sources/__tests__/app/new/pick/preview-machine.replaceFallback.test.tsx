@@ -1,4 +1,3 @@
-import { applyPickerFixtureSettings } from './testHarness';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -9,51 +8,20 @@ vi.mock('socket.io-client', async importOriginal =>
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { settingsParse } from '@/sync/domains/settings/settings';
-import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
-import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
-import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
-import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
-import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import {
-    BUNDLED_AGENT_ROUTE_PARAMS,
-    createConfiguredAcpBackendCatalogSettings,
-    createConfiguredBackendRouteParams,
-    createConfiguredAgentRouteParams,
-    createDiscoveredPluginBackendDescribeResult,
     createNavigationMock,
     createProjectionDescribeMock,
     createRouterMock,
     enableReactActEnvironment,
     installPickerCommonModuleMocks,
-    parseJsonRouteParam,
 } from './testHarness';
 
 enableReactActEnvironment();
 
 const routerMock = createRouterMock();
 const navigationMock = createNavigationMock();
-const routeParamsState = vi.hoisted(() => ({
-    value: {
-        agentType: 'claude',
-        dataId: 'draft-1',
-        machineId: 'machine-2',
-        spawnServerId: 'srv_picker_2',
-    } as Record<string, string>,
-}));
-const settingsState = vi.hoisted(() => ({
-    current: {
-        lastUsedAgent: 'claude',
-        lastUsedBackendTarget: null as BackendTargetRefV2 | null,
-        backendEnabledByTargetKey: null as Record<string, boolean> | null,
-    },
-}));
-let acpDefinitions: Array<ReturnType<typeof AcpBackendDefinitionV1Schema.parse>> = [];
+const routeParamsState = { value: {} as Record<string, string> };
 const machineContributionRegistryProjectionDescribe = createProjectionDescribeMock();
 
 const previewMachine = createMachineFixture({
@@ -62,7 +30,7 @@ const previewMachine = createMachineFixture({
     activeAt: Date.now(),
 });
 
-const picker = await installPickerCommonModuleMocks({
+await installPickerCommonModuleMocks({
     reactNative: async () =>
         (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }),
     reactNavigationNative: async () => ({
@@ -91,20 +59,9 @@ const picker = await installPickerCommonModuleMocks({
     projectionSeam: { describe: machineContributionRegistryProjectionDescribe },
 });
 
-describe('PreviewMachinePickerScreen replace fallback', () => {
+describe('PreviewMachinePickerScreen', () => {
     beforeEach(() => {
-        routeParamsState.value = {
-            agentType: 'claude',
-            dataId: 'draft-1',
-            machineId: 'machine-2',
-            spawnServerId: 'srv_picker_2',
-        };
-        settingsState.current = {
-            lastUsedAgent: 'claude',
-            lastUsedBackendTarget: null,
-            backendEnabledByTargetKey: null,
-        };
-        acpDefinitions = [];
+        routeParamsState.value = {};
         routerMock.push.mockClear();
         routerMock.back.mockClear();
         routerMock.replace.mockClear();
@@ -130,27 +87,10 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
         standardCleanup();
     });
 
-    async function prepareAcpCatalog() {
-        const scope = picker.accountScope;
-        picker.homeBoundary.answer(scope.serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
-            status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, definitions: acpDefinitions } },
-        }) });
-    }
-
-    async function awaitRenderedCatalog() {
-        const scope = picker.accountScope;
-        await act(async () => { await refreshAcpCatalog(scope); });
-        await waitForHomeGovernance(() => expect(getAcpCatalogSnapshot(scope)).toMatchObject({
-            scope, stale: false, catalog: { status: 'ready', revision: 3 },
-        }));
-    }
-
     it('opens resolved shared Machine names beneath one offline fold per ownership section', async () => {
-        await prepareAcpCatalog();
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         const serverId = getActiveServerId();
         const named = ['owned-1', 'owned-2', 'shared-1', 'shared-2'].map((id, index) => createMachineFixture({
             id, active: false, activeAt: 0, storageMode: 'plain',
@@ -165,7 +105,6 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
         const { SelectionList } = await import('@/components/ui/selectionList');
         const screen = await renderScreen(<PreviewMachinePickerScreen />);
-        await awaitRenderedCatalog();
         const coldSections = screen.findByType(SelectionList).props.rootStep.sections as readonly import('@/components/ui/selectionList').SelectionListSectionDescriptor[];
         const coldMachineRows = coldSections.flatMap(section => section.kind === 'static' ? section.options : [])
             .filter(option => named.some(machine => machine.id === option.id));
@@ -185,227 +124,32 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
         await screen.unmount();
     });
 
-    it('preserves the new-session context when the preview machine picker has to replace back to /new', async () => {
-        await prepareAcpCatalog();
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
-        storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
+    it('sends the preview selection to the New Session editor above the draft', async () => {
+        const olderDraft = {
+            key: 'older-draft',
+            name: 'new',
+            path: '/new',
+            params: { dataId: 'draft-1', machineId: 'launch-machine' },
+        };
+        const editor = { key: 'profile-editor', name: 'new/pick/profile-edit', params: { profileId: 'my-profile' } };
+        const preview = { key: 'preview-machine-route', name: 'new/pick/preview-machine' };
+        const routes = [olderDraft, editor, preview];
+        routeParamsState.value = { editorRouteKey: editor.key };
+        navigationMock.getState = () => ({ index: routes.length - 1, routes });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
-
-        const screen = await renderScreen(React.createElement(PreviewMachinePickerScreen));
-        await awaitRenderedCatalog();
-
         const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const props = screen.findByType(MachineSelector).props;
-        expect(typeof props?.onSelect).toBe('function');
+        const screen = await renderScreen(<PreviewMachinePickerScreen />);
 
-        await act(async () => {
-            await props?.onSelect?.(previewMachine);
+        await act(async () => screen.findByType(MachineSelector).props.onSelect(previewMachine));
+
+        expect(navigationMock.dispatch).toHaveBeenCalledTimes(1);
+        expect(navigationMock.dispatch).toHaveBeenCalledWith({
+            type: 'SET_PARAMS',
+            payload: { params: { previewMachineId: previewMachine.id } },
+            source: editor.key,
         });
-
-        expect(routerMock.replace).toHaveBeenCalledWith({
-            pathname: '/new',
-            params: {
-                // A real bundled `agentType` already on the route survives as
-                // the UI placeholder next to the qualified V2 target.
-                agentType: 'claude',
-                ...BUNDLED_AGENT_ROUTE_PARAMS.claude,
-                dataId: 'draft-1',
-                machineId: 'machine-2',
-                previewMachineId: 'machine-picked',
-                spawnServerId: 'srv_picker_2',
-            },
-        });
-        expect(routerMock.setParams).not.toHaveBeenCalled();
-        expect(routerMock.back).not.toHaveBeenCalled();
-    });
-
-    it('preserves configured backend route params when replace fallback is needed without reserializing the legacy customAcp agentType', async () => {
-        await prepareAcpCatalog();
-        routeParamsState.value = {
-            agentType: 'customAcp',
-            ...createConfiguredBackendRouteParams('review-bot'),
-            dataId: 'draft-1',
-            machineId: 'machine-2',
-            spawnServerId: 'srv_picker_2',
-        };
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
-        storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
-        const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
-
-        const screen = await renderScreen(React.createElement(PreviewMachinePickerScreen));
-        await awaitRenderedCatalog();
-
-        const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const props = screen.findByType(MachineSelector).props;
-        expect(typeof props?.onSelect).toBe('function');
-
-        await act(async () => {
-            await props?.onSelect?.(previewMachine);
-        });
-
-        expect(routerMock.replace).toHaveBeenCalledTimes(1);
-        const [call] = routerMock.replace.mock.calls;
-        const args = call?.[0];
-
-        expect(args).toEqual(expect.objectContaining({
-            pathname: '/new',
-            params: expect.objectContaining({
-                backendTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot',
-                dataId: 'draft-1',
-                machineId: 'machine-2',
-                previewMachineId: 'machine-picked',
-                spawnServerId: 'srv_picker_2',
-            }),
-        }));
-        if (!args || typeof args !== 'object' || !('params' in args) || !args.params || typeof args.params !== 'object') {
-            throw new Error('Expected a configured Agent return route');
-        }
-        expect(args.params).not.toHaveProperty('agentType');
-        const backendTarget = AgentExecutionTargetV1Schema.parse(parseJsonRouteParam(Reflect.get(args.params, 'backendTarget')));
-        expect(backendTarget).toMatchObject({
-            kind: 'agent',
-            identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
-            definitionId: 'review-bot',
-        });
-    });
-
-    it('rehydrates canonical configured backend params from settings when route params only carry legacy customAcp', async () => {
-        settingsState.current = {
-            lastUsedAgent: 'customAcp',
-            lastUsedBackendTarget: { kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' },
-            backendEnabledByTargetKey: null,
-        };
-        acpDefinitions = createConfiguredAcpBackendCatalogSettings('review-bot').backends.map(definition => AcpBackendDefinitionV1Schema.parse(definition));
-        await prepareAcpCatalog();
-        routeParamsState.value = {
-            agentType: 'customAcp',
-            dataId: 'draft-1',
-            machineId: 'machine-2',
-            spawnServerId: 'srv_picker_2',
-        };
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
-        storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
-        const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
-
-        const screen = await renderScreen(React.createElement(PreviewMachinePickerScreen));
-        await awaitRenderedCatalog();
-
-        const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const props = screen.findByType(MachineSelector).props;
-        expect(typeof props?.onSelect).toBe('function');
-
-        await act(async () => {
-            await props?.onSelect?.(previewMachine);
-        });
-
-        expect(routerMock.replace).toHaveBeenCalledWith({
-            pathname: '/new',
-            params: {
-                ...createConfiguredAgentRouteParams('review-bot'),
-                dataId: 'draft-1',
-                machineId: 'machine-2',
-                previewMachineId: 'machine-picked',
-                spawnServerId: 'srv_picker_2',
-            },
-        });
-    });
-
-    it('retains explicit configured intent for repair when its definition is missing', async () => {
-        settingsState.current = {
-            lastUsedAgent: 'codex',
-            lastUsedBackendTarget: { kind: 'backend', backendId: 'stale-review-bot', configuredBackendId: 'stale-review-bot', sourceKind: 'configured' },
-            backendEnabledByTargetKey: { 'agent:codex': true },
-        };
-        acpDefinitions = createConfiguredAcpBackendCatalogSettings('review-bot').backends.map(definition => AcpBackendDefinitionV1Schema.parse(definition));
-        await prepareAcpCatalog();
-        routeParamsState.value = {
-            agentType: 'customAcp',
-            dataId: 'draft-1',
-            machineId: 'machine-2',
-            spawnServerId: 'srv_picker_2',
-        };
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
-        storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
-        const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
-
-        const screen = await renderScreen(React.createElement(PreviewMachinePickerScreen));
-        await awaitRenderedCatalog();
-
-        const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const props = screen.findByType(MachineSelector).props;
-        expect(typeof props?.onSelect).toBe('function');
-
-        await act(async () => {
-            await props?.onSelect?.(previewMachine);
-        });
-
-        expect(routerMock.replace).toHaveBeenCalledWith({
-            pathname: '/new',
-            params: {
-                ...createConfiguredAgentRouteParams('stale-review-bot'),
-                dataId: 'draft-1',
-                machineId: 'machine-2',
-                previewMachineId: 'machine-picked',
-                spawnServerId: 'srv_picker_2',
-            },
-        });
-    });
-
-    it('falls back to the preferred built-in target when route params only carry legacy customAcp even when merged projection lists discovered plugin backends', async () => {
-        settingsState.current = {
-            lastUsedAgent: 'customAcp',
-            lastUsedBackendTarget: null,
-            backendEnabledByTargetKey: null,
-        };
-        await prepareAcpCatalog();
-        routeParamsState.value = {
-            agentType: 'customAcp',
-            dataId: 'draft-1',
-            machineId: 'machine-2',
-            spawnServerId: 'srv_picker_2',
-        };
-        machineContributionRegistryProjectionDescribe.mockResolvedValue(createDiscoveredPluginBackendDescribeResult());
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await applyPickerFixtureSettings(settingsParse(settingsState.current));
-        storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
-        const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
-
-        const screen = await renderScreen(React.createElement(PreviewMachinePickerScreen));
-        await awaitRenderedCatalog();
-
-        await waitForHomeGovernance(async () => {
-            await flushHookEffects();
-            expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-2', serverId: 'srv_picker_2' }))
-                .not.toBeNull();
-        });
-        const projection = readCachedDaemonMergedProjectionCacheEntry({ machineId: 'machine-2', serverId: 'srv_picker_2' });
-        expect(projection?.kind === 'error' ? projection.reason : projection?.kind).toBe('ready');
-
-        const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
-        const props = screen.findByType(MachineSelector).props;
-        expect(typeof props?.onSelect).toBe('function');
-
-        await act(async () => {
-            await props?.onSelect?.(previewMachine);
-        });
-
-        expect(machineContributionRegistryProjectionDescribe).toHaveBeenCalledWith('machine-2', expect.objectContaining({
-            serverId: 'srv_picker_2',
-            accountId: 'account:srv_picker_2',
-        }));
-        expect(routerMock.replace).toHaveBeenCalledWith({
-            pathname: '/new',
-            params: {
-                ...BUNDLED_AGENT_ROUTE_PARAMS.claude,
-                dataId: 'draft-1',
-                machineId: 'machine-2',
-                previewMachineId: 'machine-picked',
-                spawnServerId: 'srv_picker_2',
-            },
-        });
+        expect(routerMock.back).toHaveBeenCalledTimes(1);
+        expect(routerMock.replace).not.toHaveBeenCalled();
+        await screen.unmount();
     });
 });

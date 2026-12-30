@@ -15,6 +15,7 @@ Active public installer lanes:
 
 - `stable`: `curl -fsSL https://happier.dev/install | bash` → `happier`
 - `dev`: `curl -fsSL https://happier.dev/install-dev | bash` → `hdev`
+- `alpha`: a preview of 0.3 with its own command, see [Try the alpha](#try-the-alpha) → `halpha`
 
 The installer installs or refreshes the CLI payload and command shims for that lane. On a capable terminal, it introduces Happier with a static Braille planet and continues into `happier setup` without repeating the welcome; unattended installs and already-configured computers skip that handoff. Run `happier setup` yourself to resume an incomplete first setup.
 
@@ -44,6 +45,24 @@ Important:
 In 0.3 development builds, the CLI downloads Difftastic, ripgrep, Zellij, and the CLIProxyAPI gateway when you first need them and a local copy is unavailable. The per-system installer includes ripgrep and Zellij. First downloads need internet access. You can install tools ahead of time or turn off automatic installation in machine settings. Local memory and native voice downloads also require Account settings that allow automatic installation.
 
 In 0.3 development builds, an npm install includes the Session holders needed to launch agents. When a local Iroh addon is unavailable, the CLI downloads the signed addon for its own version. The daemon starts on HTTPS and can use direct connections after a restart. Session runners, terminal sign-in, finite file transfers, and temporary computers wait for the addon when they select Iroh. Managed Home HTTPS with a system-store certificate also waits for the addon. If the download fails, retry when online or install the addon in machine settings ahead of time. The per-system installer includes the addon.
+
+### Try the alpha
+
+The alpha is a preview of Happier 0.3. It installs as `halpha`, with its own data and its own background service, beside the Happier you already have.
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://next.happier.dev/install-alpha | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1)))
+```
+
+Running `happier doctor clean` from Happier 0.2 also ends the alpha's background service and its Sessions.
 
 ## Updates
 
@@ -76,9 +95,9 @@ naming that CLI's version and path:
 
 - **Let Happier manage it** — the app installs its own CLI, puts it first on your `PATH` for new
   terminals, and moves its service to it. Your old copy is left in place; **This computer → Command line** in Settings shows the command that removes it (for example
-  `npm uninstall -g @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
+  `npm uninstall -g --prefix /path/to/npm-prefix @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
 - **Keep my own** — the app installs nothing and adds nothing to your `PATH`; the app, its service and your terminal all use your CLI. Updating it stays with you (for example
-  `npm install -g @happier-dev/cli@latest`). If it is too old for desktop setup, the app says so and
+  `npm install -g --prefix /path/to/npm-prefix @happier-dev/cli@latest`). If it is too old for desktop setup, the app says so and
   names that command instead of replacing it.
 
 The answer applies to every Happier app on this computer. Change it any time in Settings › This
@@ -243,6 +262,13 @@ present-user credential and an explicit confirmation. An authenticated API Token
 may run `auth security get`, which returns only the safe projection, but it cannot
 perform these mutations.
 
+When your Home offers automatic GitHub or OpenID sign-in, the CLI opens its
+browser sign-in. If the browser cannot open, the CLI prints the link. In 0.3
+development builds, if the Home allows you to create an Account without encryption,
+the CLI asks you to confirm before creating it. If the Home needs a username,
+finish signing up in the Happier app or in a browser. An encrypted Account still
+needs approval from an existing device or sign-in with its recovery key.
+
 ### Manage your Account certificate (0.3 development)
 
 On a Home configured for certificate sign-in, use a terminal already signed in
@@ -396,11 +422,10 @@ successful cleanup. Enabling All processes uses the machine's resources policy,
 not a separate `processes all` command.
 
 In this development implementation, `hdev doctor` uses the same admitted process
-view when the daemon answers. `hdev doctor clean` first stops a stale daemon of
-the selected local Home, then offers the confirmed Left behind selection for
-review in an interactive terminal. It does not kill every Happier-related
-process. Without an answering daemon, it cannot infer ownership or offer that
-cleanup; noninteractive use does not silently consent.
+view when the daemon answers. `hdev doctor clean` offers the confirmed Left
+behind selection for review in an interactive terminal. If the daemon is still
+starting, wait until it is ready and run the command again. Cleanup requires an
+answering daemon and an interactive confirmation.
 
 See [Processes](/accounts/processes) for ownership, privacy and platform limits,
 and the [generated Host Actions reference](/plugins/api/host-actions) for the
@@ -751,7 +776,7 @@ happier home link-account [--home PROFILE] [--relink]
 happier home unlink-account [--home PROFILE]
 ```
 
-`pair-device` requires the Home's current `bound-qr-v2` capability and starts a new short-lived QR/link session; expired or cancelled sessions are not resumable. `link-account` publishes the Home to the sign-in service you are signed in to, so your other devices can discover it. Linking is optional and never puts the sign-in service in the Home traffic path.
+`pair-device` requires the Home's current `bound-qr-v2` capability and starts a new short-lived QR/link session; expired or cancelled sessions are not resumable. In 0.3 development builds, `--home PROFILE` uses that profile's client certificate when configured and keeps your current Home selected after pairing. `link-account` publishes the Home to the sign-in service you are signed in to, so your other devices can discover it. Linking is optional and never puts the sign-in service in the Home traffic path.
 
 `unlink-account` is the reverse: it stops the selected sign-in service from signing in to this Home. The Home refuses future delegated sign-ins from that service, but it does **not** revoke Home credentials the service already issued — devices that are signed in keep their access until you sign them out on the Home itself. The same action is available in the app under **Settings → Account → Homes** as **Stop delegated sign-in to this Home**.
 
@@ -763,7 +788,9 @@ happier auth service use <endpoint>
 happier auth service logout
 ```
 
-`status` verifies the selected service's current identity and sign-in role before naming it. `use` selects a service and signs in to it: in a terminal it asks how you want to sign in, and a still-valid stored sign-in is reused without asking. It only signs in; it never enters or switches your active Home (run `happier setup` for that). Without a terminal, `use` succeeds only when a valid sign-in is already stored; otherwise it exits with an error and names the command to run in a terminal. `logout` drops only this CLI's sign-in credential; Homes you already entered keep their own credentials.
+`status` verifies the selected service's current identity and sign-in role before naming it. `use` selects a service and signs in to it: in a terminal it starts the sign-in method the service publishes for automatic use, or lets you choose. A still-valid stored sign-in is reused without asking. It only signs in; it never enters or switches your active Home (run `happier setup` for that). Without a terminal, `use` succeeds only when a valid sign-in is already stored; otherwise it exits with an error and names the command to run in a terminal. `logout` drops only this CLI's sign-in credential; Homes you already entered keep their own credentials. After you sign out, you choose how to sign back in to that service.
+
+If your sign-in service offers certificate sign-in, you can use the certificate configured for that service's HTTPS address. A linked Account can list its Homes without unlocking encrypted content. Creating an Account for a new certificate asks for your approval.
 
 ### Repair an existing setup
 
@@ -932,9 +959,13 @@ happier home recover-restore --ssh user@host [--yes]
 
 Restore verifies the archive and inspects the destination before touching anything. A backup whose Home identity mismatches the current Home is refused, as is an archive whose schema is newer than the installed runtime can handle. Restoring over a Home that already contains data requires an explicit confirmation — the interactive prompt, or `--yes` in non-interactive runs.
 
+On a replacement computer with only the CLI installed, run `happier home restore PATH` to install the Home runtime and restore the identity and address from the backup. Make that address reachable on the replacement computer so your devices can reconnect.
+
 The restore itself is staged: the new data is extracted and validated beside the Home, migrated forward using only the migrations shipped with the installed runtime (never a downgrade), then swapped in and health-checked with its Home identity verified before success is reported. If a step after the swap fails, Happier attempts to restore the previous data; if rollback itself cannot finish, the Home stays stopped with recovery material retained instead of silently running mixed data.
 
-`recover-restore` inspects the canonical restore journal and, when a rollback is available, requires explicit confirmation before restoring the retained previous destination. It is a no-op when no interrupted restore exists. Ambiguous recovery state fails closed and leaves the Home stopped for manual repair instead of guessing which bytes are authoritative. The SSH forms run the same owner-controlled workflow remotely; destructive approval is bound to the reported SSH host, Home identity, paths, and estimated size.
+When `status` reports an interrupted restore, run the `recover-restore` command it prints. If the interruption happened before the Home data changed, recovery clears the staged restore. After data replacement begins, recovery rolls back to the previous data. If the restore already completed, recovery keeps the restored data and finishes cleanup once the Home is running and healthy. Where recovery rolls back, it restarts the previous Home if it was running before the restore.
+
+`recover-restore` requires confirmation and is a no-op when no interrupted restore exists. Ambiguous recovery state leaves the Home stopped for manual repair. The SSH forms run the same workflow remotely, with approval bound to the reported SSH host, Home identity, paths, and estimated size.
 
 ### Erase
 
@@ -1025,6 +1056,11 @@ link private.
 
 `auth request`, `auth approve`, and `auth wait` remain JSON protocol primitives for operator tooling and released compatibility. They are not the routine onboarding recipe: use `happier setup` for this computer and `happier auth pair-remote --ssh user@host` for a remote machine. If you build custom transport around the primitives, treat the complete request envelope as a short-lived secret and keep every step bound to the same selected Home.
 
+In 0.3 development builds, `auth approve --request-json-file` opens the private
+connection when it can't use the saved Home's own address and the Home is also
+reachable over Iroh. Select the Home with
+`--server PROFILE` or use the currently selected Home.
+
 Current approvals produce one authenticated terminal-v3 result. Plain Homes persist a token-only
 credential without synthesizing a secret; E2EE data-key Homes persist their data-key fields without
 converting them to legacy secret material. Previously issued legacy responses remain a bounded
@@ -1086,9 +1122,10 @@ its own operating-system account. Give that account read access to the files
 and restrict access to the private key.
 
 Run `happier auth login` from an interactive terminal and choose the
-certificate option offered by the Home. The CLI saves the terminal sign-in
+certificate option offered by the Home. The CLI saves an Account sign-in
 and registers the computer as a Machine. If the certificate creates a new
-encrypted Account, save the recovery key shown in the terminal.
+encrypted Account, save the recovery key shown in the terminal. Use that key
+to restore the encrypted Account on another computer.
 
 To replace or remove the file association on a saved profile, use its ID from
 `server list`.
@@ -1465,6 +1502,21 @@ For the full guide, see [Features → Profiles](/agents/profiles).
 
 ## Start with a first message
 
+```bash
+happier --prompt "Explain how to run the tests"
+```
+
+This starts the default Agent in the current folder and sends the text as the
+first message. Both `--prompt "text"` and `--prompt="text"` work. Provide the
+flag once with nonempty text. You can add `--launch-profile <preset>` to choose
+a Preset, or `--tmux` to open the Session in a tmux window.
+
+For text beginning with a dash, pass it as positional text after `--` in a
+terminal, for example `happier -- "--verbose appears in the logs"`.
+The root command starts a long-running Session and also accepts `--prompt`
+without a TTY. For scripts that need a JSON creation result, use
+`happier session create --prompt "text" --json`.
+
 Text typed after the Agent's name becomes the first message of the new Session:
 
 ```bash
@@ -1473,9 +1525,21 @@ happier codex --model <model-id> "Add a changelog entry"
 ```
 
 `--resume <id>`, `--model`, `--permission-mode` and Happier's other options work
-beside the text. An option Happier can't use, such as Claude Code's
-`--system-prompt`, is refused by name and nothing starts. Put `--` before text
-that begins with a dash.
+beside the text. On the 0.3 development line, you can also supply startup options
+to [Claude Code](/agents/claude), or configuration overrides to
+[Codex App Server](/agents/codex):
+
+```bash
+happier claude --max-turns 3 --append-system-prompt "Use short replies" "Review this change"
+happier codex -c project_doc_max_bytes=4000 "Review this change"
+```
+
+Agent startup options survive mode switches while the Session runner is alive and must be supplied again for a new runner, including after a daemon restart or cold resume.
+
+Put `--` before message text that begins with a dash. For a newer Claude Code
+option that takes a value, use `--option=value` so its value stays with the
+option. Happier subcommands such as `happier session create` accept their own
+documented options.
 
 ## Happier tools
 
@@ -1503,6 +1567,10 @@ This lists:
 
 - built-in Happier tools
 - custom MCP tools that resolve for the selected directory and machine
+
+The list reports sources it skipped, including those with missing configuration values. Calling a skipped source reports why it was skipped.
+
+In 0.3 development, use a remote MCP server configured for OAuth from a Happier Session with that server enabled. If prompted, [sign in to the server](/extending/mcp-servers#sign-in-to-a-remote-server) in Happier.
 
 `list` does **not** require a session id.
 

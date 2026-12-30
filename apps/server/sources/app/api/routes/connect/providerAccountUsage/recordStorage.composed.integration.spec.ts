@@ -24,7 +24,7 @@ import {
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import {
     createProviderAccountUsageRecordKey,
     createUsageSnapshot,
@@ -887,7 +887,18 @@ describe("provider account usage record storage (integration)", () => {
         await expect(write(subscription, 'first-seal')).resolves.toBe('written');
         const witness = (await history()).entries[0]!;
         const refreshed = { ...subscription, observedAtMs: subscription.observedAtMs + 1000 };
-        await expect(write(refreshed, 'new-seal-same-material')).resolves.toBe('written');
+        let historyPayloadReads = 0;
+        const stop = observeSqliteRequests({ before(request) {
+            if (request.model === 'ProviderAccountUsageHistory' && request.action === 'findFirst' && selectsField(request, 'payload')) {
+                historyPayloadReads++;
+            }
+        } });
+        try {
+            await expect(write(refreshed, 'new-seal-same-material')).resolves.toBe('written');
+        } finally {
+            stop();
+        }
+        expect(historyPayloadReads).toBe(0);
         const current = await readProviderAccountUsageRecord(key);
         expect((current?.snapshot?.subscription ?? current?.sealedPayload?.subscription)?.observedAtMs)
             .toBe(refreshed.observedAtMs);
@@ -905,6 +916,10 @@ describe("provider account usage record storage (integration)", () => {
         expect((afterReseal?.snapshot?.subscription ?? afterReseal?.sealedPayload?.subscription)?.observedAtMs)
             .toBe(resealed.observedAtMs);
         expect((await history()).entries.map(entry => entry.id)).toEqual(changedHistory.entries.map(entry => entry.id));
+        await db.providerAccountUsageHistory.deleteMany({ where: key });
+        const restored = { ...resealed, observedAtMs: resealed.observedAtMs + 500 };
+        await expect(write(restored, 'restored-subscription')).resolves.toBe('written');
+        expect((await history()).entries).toHaveLength(1);
     });
 
     it('publishes changed sealed subscription material at the same quota clock for an inclusive reread', async () => {

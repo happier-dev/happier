@@ -4,7 +4,7 @@
  * Studio opening is one `openSurface` to the hosted `design-studio` page with its route and, from a Project, its facts.
  */
 import { act, cloneElement, useState, type ReactElement } from 'react';
-import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginAccountActionContext, ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -24,6 +24,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { designBlockActions, DESIGN_BLOCK_ACTION_IDS } from '../../actions/designBlockActions.js';
 import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints.js';
 import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
@@ -39,6 +40,7 @@ import * as designCatalog from './designCatalog.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 import { renderSurface as renderProject } from './ProjectDesignSurface.js';
 import german from '../../i18n/de.json';
+import french from '../../i18n/fr.json';
 import { renderSurface as renderSettings } from './DesignSettingsSurface.js';
 
 (
@@ -545,13 +547,12 @@ describe('Design Home (native)', () => {
     // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.
     expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
     expect(view.text()).toContain('landing · 4 frames');
-    // The system: every colour token as a swatch (not two role dots), its face, the "Aa" and its source.
+    // The system: every colour token as a swatch (not two role dots), the "Aa", and its face in the line under its name.
     expect(testIds('design.home.cover.northstar.swatch.')).toHaveLength(5);
-    expect(document.querySelector('[data-testid="design.home.cover.northstar.face"]')?.textContent).toBe('Instrument Sans');
     expect(view.text()).toContain('Aa');
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     // A Work this page cannot draw keeps its card, named as before.
-    expect(view.text()).toContain('No Project');
+    expect(view.text()).toContain('Not linked to a Project');
     const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId).sort();
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
     await view.pressStarting('Design systems', 'radio');
@@ -590,7 +591,7 @@ describe('Design Home (native)', () => {
     });
     expect(view.text()).toContain(title);
     expect(view.text()).toContain('landing · 4 frames');
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     expect(view.calls.filter((call) => call.id === 'artifact.get')
       .map((call) => (call.input as { artifactId: string }).artifactId).sort())
       .toEqual(['northstar', 'pricing', 'scratch']);
@@ -621,7 +622,7 @@ describe('Design Home (native)', () => {
     }
     expect(waiting).toBe(true);
     // Another design's slow read holds no cover back.
-    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
     expect(view.text()).not.toContain('4 frames');
     // A card paints its cover from its record's modes and a list row writes its record's date each time it is drawn, so
     // what they are asked for names the designs drawn again.
@@ -1017,30 +1018,32 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('chooses the folder in the same sheet, keeps it on Back and files the new Work before Studio', async () => {
+  it('chooses a nested folder in the shared picker and keeps the choice when reopening and cancelling', async () => {
+    const choose = vi.fn<NonNullable<Parameters<typeof mount>[4]>>()
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: 'social' })
+      .mockResolvedValueOnce({ kind: 'cancelled' });
     const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null], ['social', 'Social', 'launches']], [], 5);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
-    });
+    }, {}, undefined, choose);
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Open Graph', 'radio');
     await view.pressStarting('Folder');
-    expect(view.text()).toContain('Choose a folder');
-    expect(await view.page.queryByRole('button', { name: 'Create design' })).toBeUndefined();
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
-    expect(view.text()).toContain('FolderLaunches');
+    expect(choose).toHaveBeenNthCalledWith(1, expect.objectContaining({ request: {
+      hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' }, folderId: null,
+    } }));
+    expect(view.text()).toContain('Launches / Social');
     await view.pressStarting('Folder');
-    await view.press('Back');
-    expect(view.text()).toContain('FolderLaunches');
+    expect(choose).toHaveBeenNthCalledWith(2, expect.objectContaining({ request: expect.objectContaining({ folderId: 'social' }) }));
+    expect(view.text()).toContain('Launches / Social');
     expect((await view.page.getAllByRole('radio')).find(radio => radio.name?.startsWith('Open Graph'))).toMatchObject({ state: { checked: true } });
     expect(view.calls.some(call => call.id === DESIGN_ACTION_IDS.create)).toBe(false);
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create || call.id === 'artifact.folder.set')).toMatchObject([
       { id: DESIGN_ACTION_IDS.create, input: { title: 'Untitled design' } },
-      { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' } },
+      { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'social' } },
     ]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
@@ -1062,25 +1065,24 @@ describe('Design Home (native)', () => {
   });
 
   it('leaves the new design unfiled when None is chosen again', async () => {
+    const choose = vi.fn<NonNullable<Parameters<typeof mount>[4]>>()
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: 'launches' })
+      .mockResolvedValueOnce({ kind: 'artifactFolder', folderId: null });
     const view = await mount(renderHome, (id, input) => {
       if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
-    });
+    }, {}, undefined, choose);
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
     await view.pressStarting('Folder');
-    await view.pressStarting('None', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === 'artifact.folder.set')).toEqual([]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('goes back from the folder steps on a phone, where the footer drops its cancel', async () => {
+  it('keeps the phone create sheet when the shared picker is cancelled', async () => {
     const presentationHost = {
       renderMarkdown: () => null,
       renderCodeBlock: () => null,
@@ -1093,57 +1095,46 @@ describe('Design Home (native)', () => {
       <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={presentationHost}>
         {renderHome(context)}
       </PluginUiHostPresentationScope>
-    ), (id, input) => id === 'artifact.folders.list' ? folderList([['launches', 'Launches', null]], [], 5) : catalog(id, input));
+    ), catalog, {}, undefined, () => ({ kind: 'cancelled' }));
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.press('New folder');
-    await view.press('Back');
-    expect(view.text()).toContain('Choose a folder');
-    await view.press('Back');
     expect(view.text()).toContain('Create a design');
-  });
-
-  it('makes a new folder in the same sheet and files the new design there', async () => {
-    let created: { id: string; name: string } | undefined;
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list') return folderList(created ? [[created.id, created.name, null]] : [], [], created ? 6 : 5);
-      if (id === 'artifact.folders.create') {
-        expect(input).toMatchObject({ name: 'Launches', parentId: null, expectedRevision: 5 });
-        created = { id: String(input.id), name: String(input.name) };
-        return { status: 'updated', revision: 6 };
-      }
-      if (id === 'artifact.folder.set') return { status: 'updated', revision: 7 };
-      return catalog(id, input);
-    });
-    await view.press('New design');
-    await view.pressStarting('Blank', 'menuitem');
-    await view.pressStarting('Folder');
-    await view.press('New folder');
-    await view.type('design.create.folder.new.name', ' Launches ');
-    await view.press('Create folder');
-    expect(view.text()).toContain('FolderLaunches');
-    await view.press('Create design');
-    expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual(
-      { artifactId: 'untitled', expectedRevision: 6, folderId: created!.id });
-  });
-
-  it('says why the folders could not be read and still creates the design', async () => {
-    let choosing = false;
-    const view = await mount(renderHome, (id, input) => {
-      if (id === 'artifact.folders.list' && choosing) return { status: 'unavailable', reason: 'catalog_unavailable' };
-      return catalog(id, input);
-    });
-    await view.press('New design');
-    await view.pressStarting('Blank', 'menuitem');
-    choosing = true;
-    await view.pressStarting('Folder');
-    expect(view.text()).toContain('Your folders could not be read.');
-    await view.press('Back');
     await view.press('Create design');
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
+  it('files in a folder returned by the picker even if its display name could not be read', async () => {
+    let listUnavailable = false;
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return listUnavailable ? { status: 'unavailable', reason: 'catalog_unavailable' } : folderList([], [], 6);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 7 };
+      return catalog(id, input);
+    }, {}, undefined, () => {
+      listUnavailable = true;
+      return { kind: 'artifactFolder', folderId: 'new-folder' };
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('Chosen');
+    listUnavailable = false;
+    await view.press('Create design');
+    expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual(
+      { artifactId: 'untitled', expectedRevision: 6, folderId: 'new-folder' });
+  });
+
+  it('preserves the create sheet when the shared folder picker fails', async () => {
+    const view = await mount(renderHome, catalog, {}, undefined, () => {
+      throw new PluginError({ code: 'catalog_unavailable', message: 'Your folders could not be read.' });
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('Your folders could not be read.');
+    await view.press('Create design');
+    expect(view.opened).toEqual([studio('work/untitled')]);
+  });
 
   it('keeps a failed New design on screen with its cause and creates the Work on Retry', async () => {
     let failures = 1;
@@ -1167,15 +1158,13 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 9);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
       return catalog(id, input);
-    }, {}, undefined, undefined, undefined, subPath => {
+    }, {}, undefined, () => ({ kind: 'artifactFolder', folderId: 'launches' }), undefined, subPath => {
       attempts.push(subPath);
       if (attempts.length === 1) throw new Error('Studio is unavailable.');
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
-    await view.pressStarting('Launches', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     await view.press('Retry');
     expect(view.opened).toEqual([studio('work/untitled')]);
@@ -1188,10 +1177,11 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog);
     // The Grid | List switch is a radio group of its own.
     expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => name !== 'Grid' && name !== 'List')).toEqual([
-      'All',
-      'Design systems',
-      'Shared with Team',
-      'Linked to a Project',
+      // Each says what a press brings.
+      'All, 3',
+      'Design systems, 1',
+      'Shared with Team, 1',
+      'Linked to a Project, 1',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
     for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
@@ -1199,7 +1189,7 @@ describe('Design Home (native)', () => {
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
     await view.settle();
-    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team');
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team, 1');
     await view.pressStarting('Shared with Team', 'radio');
     expect(view.text()).toContain('Northstar');
     expect(view.text()).not.toContain('Scratch');
@@ -1775,7 +1765,24 @@ describe('Project Design tab (native)', () => {
       throw new Error(id);
     };
 
-  it('shows the published files and the current component library until the Project republishes', async () => {
+  /** Re-extract waits in the attached system's own "…" menu. */
+  async function reExtract(view: Awaited<ReturnType<typeof mount>>) {
+    const row = document.querySelector('[data-testid="design.project.system"]')!;
+    const more = [...row.querySelectorAll<HTMLElement>('[aria-haspopup]')].at(-1)!;
+    await act(async () => more.click());
+    await view.settle();
+    await view.pressStarting('Re-extract', 'menuitem');
+  }
+
+  it('reads from the system through widths, components and linked designs to the shared folders', async () => {
+    const view = await mount(renderProject, respond(), { target });
+    const places = ['Design system', 'Default breakpoints', 'Component library', 'Linked design works', 'In repository', 'Account Works', 'Shared folders']
+      .map(title => view.text().indexOf(title));
+    expect(places).not.toContain(-1);
+    expect(places).toEqual([...places].sort((left, right) => left - right));
+  });
+
+  it('shows the published tokens and the current component library until the Project republishes', async () => {
     const base = respond();
     const library = {
       ...system,
@@ -1796,11 +1803,10 @@ describe('Project Design tab (native)', () => {
         return { artifact: { ...artifact, revision: { headerVersion: 1, bodyVersion: 3 } } };
       },
     }), { target });
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 1 section');
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 3 tokens');
+    expect(document.querySelector('[data-testid="design.project.system"]')?.textContent).toContain('3 tokens');
     expect(document.querySelector('[data-testid="design.project.components"]')?.textContent).toContain('Release notice');
     await view.press('Open preview');
-    await view.press('Open component library in Studio');
+    await view.press('Open in Studio');
     expect(view.opened).toEqual([
       studio('system/northstar/landing-source/2', LAUNCH),
       studio('system/northstar', { ...LAUNCH, systemTab: 'components' }),
@@ -1816,8 +1822,7 @@ describe('Project Design tab (native)', () => {
       target: { ...target, source: { serverId: 'home', source: republished } },
     })));
     await view.settle();
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 4 tokens');
+    expect(document.querySelector('[data-testid="design.project.system"]')?.textContent).toContain('4 tokens');
     await view.press('Open preview');
     expect(view.opened.at(-1)).toEqual(studio('system/northstar/landing-source/3', LAUNCH));
   });
@@ -1923,7 +1928,7 @@ describe('Project Design tab (native)', () => {
     expect(testIds('design.project.components.hero.cover.frame')).toHaveLength(1);
     expect(view.calls.filter(call => call.id === 'artifact.get'
       && (call.input as { artifactId: string }).artifactId === 'northstar')).toHaveLength(1);
-    await view.press('Open component library in Studio');
+    await view.press('Open in Studio');
     expect(view.opened).toEqual([studio('system/northstar', { ...LAUNCH, systemTab: 'components' })]);
   });
 
@@ -1992,6 +1997,21 @@ describe('Project Design tab (native)', () => {
     expect(testIds('design.project.work.hero.cover.frame')).toHaveLength(3);
     expect(view.text()).toContain('Canvas · 4 frames');
     expect(view.calls.filter((call) => call.id === 'artifact.get' && (call.input as { artifactId: string }).artifactId === 'hero')).toHaveLength(1);
+  });
+
+  it('draws distinct breakpoint glyphs next to French device labels', async () => {
+    const view = await mount(renderProject, respond({
+      'projects.sources.read': () => ({ ok: true, source: { ...source, designBreakpoints: [1440, 768, 390] }, canManage: false }),
+    }), { target, locale: 'fr', translations: french });
+    for (const label of ['Ordinateur', 'Tablette', 'Téléphone']) expect(view.text()).toContain(label);
+    const [desktop, tablet, phone] = [1440, 768, 390].map(width => {
+      const glyph = document.querySelector(`[data-testid^="design.project.breakpoint.${width}."]`);
+      const box = getComputedStyle(glyph!.firstElementChild!);
+      return { width: Number.parseFloat(box.width), height: Number.parseFloat(box.height) };
+    });
+    expect.soft(desktop!.width).toBeGreaterThan(desktop!.height);
+    expect.soft(tablet!.height).toBeGreaterThan(tablet!.width);
+    expect.soft(phone!.width).toBeLessThan(tablet!.width);
   });
 
   it('starts the attached System read while Project metadata is still in flight', async () => {
@@ -2089,7 +2109,7 @@ describe('Project Design tab (native)', () => {
     const view = await mount(renderProject, respond(), { target });
     await view.press('Open preview');
     await view.press('Change');
-    await view.press('Re-extract');
+    await reExtract(view);
     await view.pressStarting('Hero');
     expect(view.opened).toEqual([
       studio('system/northstar/landing-source/2', LAUNCH),
@@ -2111,7 +2131,6 @@ describe('Project Design tab (native)', () => {
       return { artifact: { ...artifact, access: 'view', revision: { headerVersion: 3, bodyVersion: isPublished ? 2 : 3 } } };
     };
     const view = await mount(renderProject, respond({ 'artifact.get': readSystem }), { target });
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
     await view.press('Open preview');
     const opened = view.opened.at(-1);
     expect(opened?.view).toBe(DESIGN_STUDIO_ID);
@@ -2134,6 +2153,51 @@ describe('Project Design tab (native)', () => {
     }));
     await vi.waitFor(() => expect(studioRoot.textContent).toContain('Use the approved spacing.'));
     expect(studioRoot.textContent).not.toContain('Use draft spacing.');
+  });
+
+  it('refreshes the saved component library in a retained Project tab', async () => {
+    const tab = keptTab(renderProject);
+    const published = artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', system, 2).artifact;
+    let head = published;
+    const read = (input: Record<string, unknown>) => ({ artifact: input.revision ? published : head });
+    const mutationContext = {
+      accountScope: { serverId: 'home', accountId: 'person' },
+      signal: new AbortController().signal,
+      services: { actions: { async execute(id: string, value: Record<string, unknown>) {
+        if (id === 'artifact.get') return read(value);
+        expect(id).toBe('artifact.update');
+        const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+        expect(update.expectedRevision).toEqual(head.revision);
+        if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected inline System content.');
+        head = { ...head, body: update.body, revision: { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 } };
+        return { artifactId: head.artifactId, revision: head.revision };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const view = await mount(tab.surface, respond({ 'artifact.get': read }), { target });
+    const componentCover = () => testIds('design.project.components.notice.cover.frame');
+    const files = () => document.querySelector('[data-testid="design.project.system"]')?.textContent;
+    const publishedFiles = files();
+    expect(publishedFiles).toBeTruthy();
+    expect(componentCover()).toHaveLength(0);
+
+    const ref = { serverId: 'home', artifactId: 'northstar' };
+    act(() => tab.present(false));
+    await designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run({
+      ref, expectedRevision: head.revision, blockId: 'notice', title: 'Release notice',
+      layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Ready' } } },
+    }, mutationContext);
+    act(() => tab.present(true));
+    await view.settle();
+    expect(componentCover()).toHaveLength(1);
+    expect(files()).toBe(publishedFiles);
+
+    act(() => tab.present(false));
+    await designBlockActions[DESIGN_BLOCK_ACTION_IDS.delete].run({
+      ref, expectedRevision: head.revision, blockId: 'notice',
+    }, mutationContext);
+    act(() => tab.present(true));
+    await view.settle();
+    expect(componentCover()).toHaveLength(0);
   });
 
   it('keeps an unavailable Project attachment intact with Retry and Change', async () => {
@@ -2184,7 +2248,7 @@ describe('Project Design tab (native)', () => {
     }), { target });
 
     expect(view.text()).toContain('Account Works');
-    expect(view.text()).toContain('In repository (.happier/designs)');
+    expect(view.text()).toContain('In repository');
     expect(view.text()).toContain('Hero');
     const repoRow = [...document.querySelectorAll('button, [role="button"]')].find(row => row.textContent?.includes('Launch checkout'));
     expect(repoRow?.querySelector('[data-glyph="edit"]')).toBeTruthy();
@@ -2212,6 +2276,26 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).toContain('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(2);
     expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
+  });
+
+  it.each([
+    { machineId: 'machine', name: 'North laptop' },
+    { machineId: 'machine-b', name: 'Blue workstation' },
+  ])('names the checkout on $name in the Project row and its Studio launch', async ({ machineId, name }) => {
+    const checkout = { ...target.checkout, machineId };
+    const namedTarget = { ...target, checkout, checkoutMachineName: name };
+    const ref = { kind: 'repo', workspaceId: checkout.id, machineId, path: '.happier/designs/launch/work.json' };
+    const view = await mount(renderProject, respond({
+      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' }] }),
+    }), { target: namedTarget });
+
+    expect.soft(view.text()).toContain(ref.path);
+    expect.soft(view.text()).toContain(name);
+    await view.pressStarting('Launch checkout');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
+      { id: DESIGN_ACTION_IDS.listRepo, input: { workspaceId: checkout.id, machineId } },
+    ]);
+    expect(view.opened[0]?.input).toMatchObject({ project: { checkout: { machineId, machineName: name } } });
   });
 
   it('lists a design made in another tab when the person comes back to the Project', async () => {
@@ -2258,15 +2342,21 @@ describe('Project Design tab (native)', () => {
   });
 
   it('keeps Account Works usable when the selected checkout is offline', async () => {
+    const namedTarget = { ...target, checkoutMachineName: 'North laptop' };
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
-        throw new PluginError({ code: 'source_unavailable', message: 'This design’s repository can’t be reached. Its computer may be off, or the folder has moved.' });
+        throw new PluginError({
+          code: 'source_unavailable',
+          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+        });
       },
-    }), { target });
+    }), { target: namedTarget });
 
-    expect(view.text()).toContain('This design’s repository can’t be reached. Its computer may be off, or the folder has moved.');
+    expect.soft(view.text()).toContain('North laptop is offline.');
     await view.pressStarting('Hero');
-    expect(view.opened).toEqual([studio('work/hero', LAUNCH)]);
+    expect(view.opened).toEqual([studio('work/hero', {
+      ...LAUNCH, project: { ...LAUNCH.project, checkout: { ...LAUNCH.project.checkout, machineName: 'North laptop' } },
+    })]);
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(1);
   });
 
@@ -2393,8 +2483,7 @@ describe('Project Design tab (native)', () => {
     );
 
     expect(await view.page.getByRole('button', { name: 'Refresh from repo' })).toBeDefined();
-    expect(await view.page.queryByRole('button', { name: 'Re-extract' })).toBeDefined();
-    await view.press('Re-extract');
+    await reExtract(view);
     expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toEqual([]);
   });
@@ -2460,11 +2549,9 @@ describe('Project Design tab (native)', () => {
       if (id === 'artifact.folders.list') return folderList([['project-folder', 'Project designs', null]], [], 9);
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
       return base(id, input);
-    }, { target });
+    }, { target }, undefined, () => ({ kind: 'artifactFolder', folderId: 'project-folder' }));
     await view.press('New work');
     await view.pressStarting('Folder');
-    await view.pressStarting('Project designs', 'radio');
-    await view.press('Done');
     await view.press('Create design');
     expect(
       view.calls.find((call) => call.id === DESIGN_ACTION_IDS.create)?.input,
@@ -2519,8 +2606,9 @@ describe('Project Design tab (native)', () => {
       { target },
     );
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(view.text()).toContain('Undo');
     await view.press('Undo');
 
@@ -2547,8 +2635,9 @@ describe('Project Design tab (native)', () => {
       { target },
     );
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(view.text()).toContain('Undo');
     const systemReads = view.calls.filter((call) => call.id === 'artifact.get');
     await view.press('Undo');
@@ -2601,8 +2690,9 @@ describe('Project Design tab (native)', () => {
     }, { target });
 
     expect(view.text()).toContain(initial === 'settled' ? 'Northstar' : 'Loading the design system');
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
 
     expect(view.text()).toContain('Loading the design system');
     expect(view.text()).not.toContain('Northstar');
@@ -2644,8 +2734,9 @@ describe('Project Design tab (native)', () => {
       'projects.sources.update': () => new Promise<JsonValue>(resolve => { finishUpdate = resolve; }),
     }), { target });
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect((await view.page.getByRole('button', { name: 'Remove 390' })).state?.disabled).toBe(true);
     expect(view.calls.filter((call) => call.id === 'projects.sources.update')).toHaveLength(1);
 
@@ -2680,8 +2771,9 @@ describe('Project Design tab (native)', () => {
       }),
       { target },
     );
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(
       view.calls.find((call) => call.id === 'projects.sources.update')?.input,
     ).toEqual({

@@ -699,6 +699,28 @@ describe('createBundledActivationSourceResolver', () => {
     expect(importModule).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [true, 'src/daemon.ts'],
+    [false, 'dist/daemon.js'],
+  ] as const)('loads the dedicated daemon entry when present (source support: %s)', async (canImportSource, entry) => {
+    const importModule = vi.fn(async (_specifier: string) => pluginModuleFixture);
+    const root = '/repo/packages/plugins/scm-git';
+    const resolveActivationSource = createBundledActivationSourceResolver({
+      bundledPackageNames: ['@happier-dev/plugins-scm-git'],
+      canImportFirstPartyPluginSource: () => canImportSource,
+      existsSync: (path) => [root + '/src/index.ts', root + '/dist/index.js', root + '/' + entry].includes(path),
+      importModule,
+      repoRoot: '/repo',
+    });
+
+    await resolveActivationSource({
+      pluginId: 'happier.scm.backend.git',
+      daemonEntryPath: '@happier-dev/plugins-scm-git',
+    })?.load();
+
+    expect(importModule.mock.calls.map(([specifier]) => specifier)).toEqual([expect.stringContaining(root + '/' + entry)]);
+  });
+
   it('uses first-party plugin dist when source exists but the current host cannot import plugin source', async () => {
     const imported: string[] = [];
     const importModule = vi.fn(async (specifier: string) => {

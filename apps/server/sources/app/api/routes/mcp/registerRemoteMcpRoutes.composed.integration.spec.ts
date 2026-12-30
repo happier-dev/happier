@@ -8,13 +8,16 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
-import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ApiTokenGrantV1Schema, isActionWithheldFromApiTokensV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { normalizeAccountFollowNotificationChoiceV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
-import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
+import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
-import { ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { createWorkflowDefinitionActions, ExternalActionDaemonDispatchRequestSchema, normalizeWorkflowActionThrownError, prepareExternalActionResponseEnvelopeV1, type WorkflowDefinitionArtifactOperations } from "@happier-dev/protocol/actions";
+import { WorkflowDefinitionCreateRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
@@ -36,6 +39,8 @@ import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerS
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
+import { registerSessionFollowSourceRoutes } from "@/app/api/routes/session/registerSessionFollowSourceRoutes";
+import { registerSessionFollowRoutes } from "@/app/api/routes/session/registerSessionFollowRoutes";
 import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
@@ -195,6 +200,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         let app: AppFastify;
         let token: string;
         let io: Server;
+        let dispatch: ReturnType<typeof vi.fn<ExternalActionDaemonDispatcher>>;
         let accountId: string;
 
         beforeEach(async () => {
@@ -207,9 +213,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             token = pat.token;
             io = new Server();
-            app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+            dispatch = vi.fn(createExternalActionDaemonDispatcher({ io }));
+            app = createTestApp(dispatch);
             io.attach(app.server);
             registerSessionDeleteRoute(app);
+            registerSessionFollowRoutes(app);
+            registerSessionFollowSourceRoutes(app);
             registerSessionListingRoutes(app);
             registerDiscussionRoutes(app);
             artifactsRoutes(app);
@@ -276,7 +285,105 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(result.value.sessions).not.toContainEqual(expect.objectContaining({ id: foreign!.id }));
         });
 
-        it("opens authorized plain Discussions without a Machine", async () => {
+        it("paginates Sessions in activity order even when an older Session is pinned", async () => {
+            const [older, newer] = await Promise.all([1000, 2000].map(activity => db.session.create({
+                data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+                    meaningfulActivityAt: new Date(activity) },
+            })));
+            await db.sessionPin.create({ data: { accountId, sessionId: older!.id } });
+
+            const first = await call("session.list", { limit: 1 });
+            expect(first).toMatchObject({ value: {
+                sessions: [expect.objectContaining({ id: newer!.id })], hasNext: true, nextCursor: expect.any(String),
+            } });
+            expect(await call("session.list", { limit: 1, cursor: first.value.nextCursor })).toMatchObject({ value: {
+                sessions: [expect.objectContaining({ id: older!.id })], hasNext: false,
+            } });
+        });
+
+        it("lists exactly the Sessions a limited connection was given", async () => {
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "own", platform: "linux", happyCliVersion: "test", homeDir: "/home/own", happyHomeDir: "/home/own/.happier" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"), metadataVersion: 1 } });
+            // Newest first. The one that was not given is the newest, is pinned and waits for its person.
+            const [withheld, second, first, held] = await Promise.all([4000, 3000, 2000, 1000].map((activity, index) => db.session.create({
+                data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain", meaningfulActivityAt: new Date(activity),
+                    ...(index === 0 ? { pendingPermissionRequestCount: 1, pendingRequestObservedAt: new Date() } : {}) } })));
+            await db.sessionPin.create({ data: { accountId, sessionId: withheld!.id } });
+            await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId: held!.id, data: "opaque" } });
+            await db.session.update({ where: { id: held!.id }, data: { runtimeMachineTarget: { homeId: "srv_mcp_test", accountId,
+                sessionId: held!.id, machineId: machine.id, installationId: machine.installationId! } } });
+            const targets = { sessions: [first!.id, second!.id], machines: [machine.id] };
+            const connect = async (actionIds: string[], limits: object = targets) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "Limited"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: actionIds }, targets: limits }) })).token;
+            };
+            const list = async () => {
+                const seen: string[] = [];
+                for (let cursor: string | undefined; ;) {
+                    const page = await call("session.list", { limit: 1, ...(cursor ? { cursor } : {}) });
+                    expect(page.isError, JSON.stringify(page.value)).toBeUndefined();
+                    seen.push(...page.value.sessions.map((session: { id: string }) => session.id));
+                    if (!page.value.hasNext) return seen;
+                    cursor = page.value.nextCursor;
+                }
+            };
+            await connect(["session.list", "artifact.list"]);
+            expect(await list()).toEqual([second!.id, first!.id, held!.id]);
+            // Other collections keep their rule.
+            expect(await call("artifact.list", {})).toMatchObject({ isError: true, value: { reason: "target_required" } });
+            await db.session.delete({ where: { id: second!.id } });
+            await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+            expect(await list()).toEqual([first!.id]);
+            await connect(["session.list"], { sessions: [first!.id], machines: [] });
+            expect(await list()).toEqual([first!.id]);
+            await connect(["machines.list"]);
+            expect(await call("session.list", {})).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", reason: "action_not_granted" } });
+            expect(dispatch).not.toHaveBeenCalled();
+            await db.accessKey.deleteMany();
+        });
+
+        it("says why a list that needs a computer wasn't read", async () => {
+            const connect = async (targets: object | null) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Lists"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["secrets.list", "workflow.trigger.list"] }, targets }) })).token;
+            };
+            dispatch.mockResolvedValue({ kind: "placement_error", code: "target_required" });
+            // Nothing is out of its reach: it only has to say which computer.
+            await connect(null);
+            expect(await call("secrets.list", {})).toMatchObject({ isError: true, value: { errorCode: "target_required", retryWith: "machineId" } });
+            for (const targets of [{ sessions: [], machines: ["given", "second"] }, { sessions: ["any"], machines: [] }]) {
+                await connect(targets);
+                for (const [actionId, input] of [["secrets.list", {}], ["workflow.trigger.list", { scope: "account_all" }]] as const) {
+                    expect.soft(await call(actionId, input), actionId).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied",
+                        message: "This connection is not allowed to use that Action. You can change its access in Settings, API tokens." } });
+                }
+            }
+        });
+
+        it("asks one of the given computers for a limited connection's List machines", async () => {
+            const [given, second, other] = await Promise.all([1000, 2000, 3000].map(at => db.machine.create({ data: { id: crypto.randomUUID(), accountId,
+                installationId: crypto.randomUUID(), metadata: "opaque", active: true, lastActiveAt: new Date(at),
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } })));
+            const connect = async (targets: object | null) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Limited"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["machines.list"] }, targets }) })).token;
+            };
+            dispatch.mockResolvedValue({ kind: "placement_error", code: "target_unavailable" });
+            await connect({ sessions: [], machines: [given!.id, second!.id] });
+            await call("machines.list", {});
+            expect(dispatch.mock.calls.map(([request]) => request.envelope.target)).toEqual([{ kind: "machine", machineId: second!.id }]);
+            await db.machine.updateMany({ where: { id: { in: [given!.id, second!.id] } }, data: { active: false } });
+            expect(await call("machines.list", {})).toMatchObject({ isError: true, value: { errorCode: "target_unavailable" } });
+            await connect({ sessions: ["any"], machines: [] });
+            expect(await call("machines.list", {})).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", reason: "target_required",
+                message: "This connection is not allowed to use that Action. You can change its access in Settings, API tokens." } });
+            expect(dispatch).toHaveBeenCalledOnce();
+            expect(other!.active).toBe(true);
+        });
+
+        it("lists plain Discussions over HTTP and MCP when Conversations are available", async () => {
             const created = await createDiscussion({
                 actorAccountId: accountId, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: "present_user" }),
                 request: {
@@ -286,9 +393,104 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 },
             });
             if (!created.ok) throw new Error(created.error);
+            const listDirectly = () => app.inject({ method: "GET", url: DISCUSSION_HTTP_PATHS_V1.collection,
+                headers: { authorization: `Bearer ${token}` } });
+            const listed = await listDirectly();
+            expect(listed.statusCode).toBe(200);
+            expect(listed.json()).toMatchObject({ discussions: [{ id: created.value.discussion.id }] });
             expect(await call("discussion.list", {})).toMatchObject({
                 value: { incomplete: false, discussions: [{ id: created.value.discussion.id, title: "Test Discussion" }] },
             });
+
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED", "0");
+            try {
+                const unavailable = await listDirectly();
+                expect(unavailable.statusCode).toBe(404);
+                expect(unavailable.json()).toEqual({ error: "discussions_unavailable" });
+                expect(await call("discussion.list", {})).toMatchObject({
+                    isError: true, value: { errorCode: "discussions_unavailable" },
+                });
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it("reads and changes Follow defaults on the admitted Account with no Machine", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const defaults = { assigned: true, direct: false, team: false, group: false };
+                const updated = { ...defaults, direct: true };
+                expect(await call("follow.preferences.get", {})).toMatchObject({ isError: undefined, value: defaults });
+                expect(await call("follow.preferences.set", updated)).toMatchObject({ isError: undefined, value: updated });
+                expect(await call("follow.preferences.get", {})).toMatchObject({ isError: undefined, value: updated });
+                expect(dispatch).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it("serves personal Follow lists and delivery mutes to a token limited to them", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const session = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                token = (await auth.createApiToken({
+                    accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "Personal Follow"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, followsApprovalSettings: true, actions: {
+                        families: [], ids: ["follow.list", "session.delivery.mute.list", "session.delivery.mute.set", "session.delivery.mute.remove"],
+                    } }),
+                })).token;
+                const receiver = { kind: "account" };
+                const scope = { kind: "sender_session", sessionId: session.id };
+                expect(await call("follow.list", { direction: "following", receiver, source: { kind: "session", sessionId: session.id } }))
+                    .toMatchObject({ isError: undefined, value: { follows: [], coverage: "complete" } });
+                expect(await call("session.delivery.mute.set", { receiver, scope })).toMatchObject({ isError: undefined, value: { changed: true } });
+                expect(await call("session.delivery.mute.list", { receiver })).toMatchObject({ isError: undefined, value: { scopes: [scope] } });
+                expect(await call("session.delivery.mute.remove", { receiver, scope })).toMatchObject({ isError: undefined, value: { changed: true } });
+                expect(await call("follow.get", { receiver, source: { kind: "session", sessionId: session.id } })).toMatchObject({ isError: true });
+                expect(dispatch).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it("reads Follow and delivery mutes only for the PAT's granted Session", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const session = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                const other = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                token = (await auth.createApiToken({
+                    accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "One Session Follow"),
+                    grant: ApiTokenGrantV1Schema.parse({
+                        ...API_TOKEN_FULL_GRANT_V1,
+                        targets: { sessions: [session.id], machines: [] },
+                        actions: { families: [], ids: ["follow.list", "session.delivery.mute.list"] },
+                    }),
+                })).token;
+                const receiver = (sessionId: string) => ({ kind: "session", sessionId });
+                expect.soft(await call("follow.list", { direction: "following", receiver: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { follows: [], sources: [], rules: [], coverage: "partial" } });
+                expect.soft(await call("follow.list", { direction: "followers", source: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { peopleCount: 0 } });
+                expect.soft(await call("session.delivery.mute.list", { receiver: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { scopes: [] } });
+                const denied = (reason: string) => ({ isError: true, value: { errorCode: "credential_scope_denied", reason } });
+                expect.soft(await call("follow.list", { direction: "following", receiver: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("follow.list", { direction: "followers", source: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("session.delivery.mute.list", { receiver: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("follow.list", { direction: "following", receiver: { kind: "account" } })).toMatchObject(denied("target_required"));
+                expect.soft(await call("session.delivery.mute.list", { receiver: { kind: "account" } })).toMatchObject(denied("target_required"));
+                expect(dispatch).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
         });
 
         it("keeps private approval artifacts behind their Action admission", async () => {
@@ -395,6 +597,248 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
+    describe("Home MCP tool discovery", () => {
+        async function createCatalogProbe(encryptionMode: "plain" | "e2ee" = "plain") {
+            const account = await db.account.create({ data: { encryptionMode } });
+            const app = createTestApp();
+            registerSessionOrganizationRoutes(app);
+            const authorization = `Bearer ${await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" })}`;
+            const request = async (method: string, params = {}, bearer = authorization) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST", url: "/mcp",
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: bearer },
+                    payload: { jsonrpc: "2.0", id: 1, method, params },
+                }));
+                expect(response.statusCode).toBe(200);
+                expect(response.json().error).toBeUndefined();
+                return response.json().result;
+            };
+            return { account, app, request };
+        }
+
+        it("lists the shared defaults, honors current plain settings and keeps query discovery", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const first = await request("tools/list");
+                const directNames = listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId);
+                expect.soft(first.tools.map((tool: { name: string }) => tool.name).sort())
+                    .toEqual(["action_execute", ...directNames].sort());
+                for (const name of ["session_status_get", "session_transcript_get", "session_wait_idle", "machines_list", "projects_list"]) {
+                    expect.soft(first.tools).toContainEqual(expect.objectContaining({ name,
+                        annotations: expect.objectContaining({ readOnlyHint: true }) }));
+                }
+
+                const promotedName = findMcpToolNameForActionId("session.folders.list");
+                await db.account.update({ where: { id: account.id }, data: { settings: JSON.stringify({ t: "plain",
+                    v: { actionsSettingsV1: { v: 1, actions: {
+                        "session.folders.list": { toolExposureModes: { mcp: "direct" } },
+                        "session.list": { toolExposureModes: { mcp: "discoverable_only" } },
+                    } } } }) } });
+                const changed = await request("tools/list");
+                expect.soft(changed.tools).toContainEqual(expect.objectContaining({ name: promotedName }));
+                expect.soft(changed.tools).not.toContainEqual(expect.objectContaining({ name: "session_list" }));
+                const searched = await request("tools/list", { query: "session_list", compact: true });
+                expect(searched.tools).toContainEqual(expect.objectContaining({ name: "session_list" }));
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("uses the defaults when Account settings are encrypted", async () => {
+            const { account, app, request } = await createCatalogProbe("e2ee");
+            try {
+                await db.account.update({ where: { id: account.id }, data: { settings: "opaque-encrypted-settings" } });
+                const listed = await request("tools/list");
+                expect(listed.tools.map((tool: { name: string }) => tool.name).sort())
+                    .toEqual(["action_execute", ...listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId)].sort());
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("finds deployment Actions on a token bound to an Environment", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Environment catalog"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                        actions: { families: [], ids: ["deployments.deploy"] },
+                        targets: { sessions: [], machines: [], environments: ["staging"] } }),
+                });
+                const bearer = `Bearer ${pat.token}`;
+                const name = findMcpToolNameForActionId("deployments.deploy");
+                const queried = await request("tools/list", { query: name, compact: true }, bearer);
+                expect(queried.tools).toContainEqual(expect.objectContaining({ name }));
+                const described = await request("tools/call", {
+                    name: "action_spec_get", arguments: { id: "deployments.deploy" },
+                }, bearer);
+                expect(JSON.parse(described.content[0].text).actionSpec.id).toBe("deployments.deploy");
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("keeps a granted Session read that needs its target and hides ungranted Actions in discovery", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const pat = await auth.createApiToken({
+                    accountId: account.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Session catalog"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                        actions: { families: [], ids: ["session.status.get"] },
+                        targets: { sessions: [session.id], machines: [] } }),
+                });
+                const bearer = `Bearer ${pat.token}`;
+                const listed = await request("tools/list", {}, bearer);
+                expect.soft(listed.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(listed.tools).not.toContainEqual(expect.objectContaining({ name: "session_message_send" }));
+                const queried = await request("tools/list", { query: "session" }, bearer);
+                expect.soft(queried.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(queried.tools).not.toContainEqual(expect.objectContaining({ name: "session_message_send" }));
+                const call = async (name: string, args: object) => {
+                    const result = await request("tools/call", { name, arguments: args }, bearer);
+                    return { ...result, value: JSON.parse(result.content[0].text) };
+                };
+                expect((await call("action_spec_search", { query: "session.status.get" })).value.actionSpecs)
+                    .toContainEqual(expect.objectContaining({ id: "session.status.get" }));
+                expect((await call("action_spec_search", { query: "session.message.send" })).value.actionSpecs)
+                    .not.toContainEqual(expect.objectContaining({ id: "session.message.send" }));
+                expect(await call("action_spec_get", { id: "session.status.get" })).not.toHaveProperty("isError", true);
+                expect(await call("action_spec_get", { id: "session.message.send" }))
+                    .toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied" } });
+            } finally {
+                await app.close();
+            }
+        });
+
+        it.each(["Home MCP", "stdio MCP Action HTTP", "API Action HTTP"])("uses the same Session grant for tools, Action search and specs through %s", async (entry) => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                if (entry !== "Home MCP") registerExternalActionRoutes(app, { dispatch: async () => { throw new Error("Unexpected Machine dispatch for a Home catalog read"); } });
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const mint = async (grant: Parameters<typeof auth.createApiToken>[0]["grant"]) => {
+                    const { token } = await auth.createApiToken({
+                        accountId: account.id, tokenId: crypto.randomUUID(),
+                        label: await preparePlainAccountApiTokenLabel(account.id, "Scoped Action discovery"),
+                        grant,
+                    });
+                    return `Bearer ${token}`;
+                };
+                const limits = ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1,
+                    approve: true,
+                    actions: { families: [], ids: ["projects.list", "account.apiTokens.list", "follow.list", "session.status.get"] },
+                    targets: { sessions: [session.id], machines: [] },
+                });
+                const scoped = await mint(limits);
+                const cannotDecide = await mint({ ...limits, approve: false });
+                const full = await mint(API_TOKEN_FULL_GRANT_V1);
+                const call = async (bearer: string, method: "search" | "get", args: object) => {
+                    if (entry === "Home MCP") {
+                        const result = await request("tools/call", { name: `action_spec_${method}`, arguments: args }, bearer);
+                        return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
+                    }
+                    // The saved-token stdio client dispatches this Action envelope with the MCP surface claim.
+                    const response = await app.inject({
+                        method: "POST", url: `/v1/actions/action.spec.${method}`,
+                        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: bearer },
+                        payload: { v: 1, ...(entry === "stdio MCP Action HTTP" ? { surface: "mcp" } : {}), requestId: crypto.randomUUID(), input: args },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    const { execution } = response.json();
+                    return { isError: !execution.ok, value: execution.ok ? execution.result : execution };
+                };
+
+                if (entry === "Home MCP") {
+                    const listed = await request("tools/list", {}, scoped);
+                    expect(listed.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                    expect(listed.tools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                }
+                for (const id of ["session.status.get", "follow.list"]) {
+                    expect((await call(scoped, "search", { query: id })).value.actionSpecs)
+                        .toContainEqual(expect.objectContaining({ id }));
+                    expect((await call(scoped, "get", { id })).value.actionSpec).toMatchObject({ id });
+                }
+                const decide = "approval.request.decide";
+                const searchIds = async (bearer: string) => (await call(bearer, "search", { query: decide })).value.actionSpecs
+                    .map((spec: { id: string }) => spec.id);
+                expect.soft(await searchIds(scoped)).toContain(decide);
+                expect.soft((await call(scoped, "get", { id: decide })).value.actionSpec).toMatchObject({ id: decide });
+                expect.soft(await searchIds(cannotDecide)).not.toContain(decide);
+                expect.soft(await call(cannotDecide, "get", { id: decide }))
+                    .toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", details: { reason: "action_not_granted" } } });
+                expect((await call(full, "search", { query: "projects.list" })).value.actionSpecs)
+                    .toContainEqual(expect.objectContaining({ id: "projects.list" }));
+                expect((await call(full, "get", { id: "projects.list" })).value.actionSpec)
+                    .toMatchObject({ id: "projects.list" });
+
+                for (const id of ["projects.list", "account.apiTokens.list"]) {
+                    const { value: { actionSpecs } } = await call(scoped, "search", { query: id });
+                    expect.soft(actionSpecs.map((spec: { id: string }) => spec.id), id).not.toContain(id);
+                    const { isError, value: { errorCode, details } } = await call(scoped, "get", { id });
+                    expect.soft({ isError, errorCode, reason: details?.reason }, id)
+                        .toEqual({ isError: true, errorCode: "credential_scope_denied", reason: "target_not_granted" });
+                }
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("lists only Actions whose effect fits a granted Session or Machine target", async () => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const machine = await db.machine.create({ data: {
+                    id: crypto.randomUUID(), accountId: account.id, installationId: crypto.randomUUID(), metadata: "opaque",
+                } });
+                const makeBearer = async (targets: { sessions: string[]; machines: string[] }) => {
+                    const pat = await auth.createApiToken({
+                        accountId: account.id, tokenId: crypto.randomUUID(),
+                        label: await preparePlainAccountApiTokenLabel(account.id, "Targeted catalog"),
+                        grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                            actions: { families: [], ids: ["projects.list", "session.status.get", "machines.provisioners.list"] },
+                            targets }),
+                    });
+                    return `Bearer ${pat.token}`;
+                };
+                const sessionBearer = await makeBearer({ sessions: [session.id], machines: [] });
+                const sessionTools = (await request("tools/list", {}, sessionBearer)).tools;
+                expect.soft(sessionTools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(sessionTools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                const query = { query: "machines_provisioners_list", compact: true };
+                expect.soft((await request("tools/list", query, sessionBearer)).tools).toEqual([]);
+
+                const machineBearer = await makeBearer({ sessions: [], machines: [machine.id] });
+                const machineTools = (await request("tools/list", {}, machineBearer)).tools;
+                expect.soft(machineTools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                expect.soft(machineTools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                expect((await request("tools/list", query, machineBearer)).tools)
+                    .toContainEqual(expect.objectContaining({ name: "machines_provisioners_list" }));
+            } finally {
+                await app.close();
+            }
+        });
+
+        it("serves a named Folder read from an older tool list", async () => {
+            const { app, request } = await createCatalogProbe();
+            try {
+                const result = await request("tools/call", { name: findMcpToolNameForActionId("session.folders.list"), arguments: {} });
+                expect(result).not.toHaveProperty("isError", true);
+                expect(JSON.parse(result.content[0].text)).toMatchObject({ folders: [] });
+            } finally {
+                await app.close();
+            }
+        });
+    });
+
     it("lists only standalone-eligible MCP actions with canonical safety annotations", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const pat = await auth.createApiToken({
@@ -440,6 +884,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(isActionExecutableFromStandaloneMcp(spec), spec.id).toBe(true);
                 expect(spec.surfaces.mcp, spec.id).toBe(true);
                 expect(PublicActionIdSchema.safeParse(spec.id).success, spec.id).toBe(true);
+                expect(isActionWithheldFromApiTokensV1(spec.id), spec.id).toBe(false);
                 expect(tool.inputSchema).toMatchObject({ type: "object" });
                 expect(tool.annotations).toMatchObject({
                     readOnlyHint: spec.sideEffectClass === "none" || spec.sideEffectClass === "read",
@@ -884,7 +1329,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("preserves the native Home route's PAT authority decision for an E2EE Account", async () => {
+    it("says that only a Machine can answer a Folder Action for an E2EE Account", async () => {
         const { accountId } = await createRotatedE2eeAccount({ seed: 37 });
         const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
@@ -894,25 +1339,25 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         });
         const app = createTestApp();
         registerSessionOrganizationRoutes(app);
-        try {
+        const call = async (params: object) => {
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: `Bearer ${pat.token}` },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 31,
-                    method: "tools/call",
-                    params: { name: findMcpToolNameForActionId("session.folders.list"), arguments: {} },
-                },
+                payload: { jsonrpc: "2.0", id: 31, method: "tools/call", params },
             }));
             expect(response.statusCode).toBe(200);
             const { result } = response.json();
             expect(result.isError).toBe(true);
-            expect(JSON.parse(result.content[0].text)).toMatchObject({
-                errorCode: "present_user_required",
-                message: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
-            });
+            return JSON.parse(result.content[0].text);
+        };
+        try {
+            const named = await call({ name: findMcpToolNameForActionId("session.folders.list"), arguments: {} });
+            expect(named).toMatchObject({ errorCode: "e2ee_machine_required" });
+            expect(named).not.toHaveProperty("retryWith");
+            // action_execute has a field for the Machine, so it says so.
+            expect(await call({ name: "action_execute", arguments: { actionId: "session.folders.list", input: {} } }))
+                .toMatchObject({ errorCode: "e2ee_machine_required", retryWith: "machineId" });
         } finally {
             await app.close();
         }
@@ -997,10 +1442,10 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(token.statusCode).toBe(200);
                 return token.json().access_token as string;
             };
-            const listArtifacts = async (bearer: string) => {
+            const callUntargeted = async (bearer: string, actionId = "artifact.list", input: object = {}) => {
                 const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
                     headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                        params: { name: "action_execute", arguments: { actionId: "artifact.list", input: {} } } } }));
+                        params: { name: "action_execute", arguments: { actionId, input } } } }));
                 expect(response.statusCode, response.body).toBe(200);
                 const { result } = response.json();
                 return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
@@ -1062,18 +1507,20 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
             expect(received).toHaveLength(7);
 
-            // `token` is limited to this one Machine, so the list runs there, as if it named it (act464).
-            expect(await listArtifacts(token)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // `token` is limited to this one Machine, so one document opens there, as if it named it (act464). The list of
+            // all documents isn't in its limits.
+            expect(await callUntargeted(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(await callUntargeted(token, "artifact.get", { artifactId: "document" })).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             expect(received).toHaveLength(8);
             // Without the person's consent and without one granted Machine, Home still refuses their encrypted
             // list and no Machine is asked.
-            expect(await listArtifacts(await oauthToken(accountId))).toMatchObject({ isError: true,
+            expect(await callUntargeted(await oauthToken(accountId))).toMatchObject({ isError: true,
                 payload: { errorCode: "e2ee_machine_required" } });
-            expect(await listArtifacts(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(received).toHaveLength(8);
             // With it, one of their own online Machines answers a call that names none, once.
             const consented = await oauthToken(accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
-            expect(await listArtifacts(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(await callUntargeted(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             expect(received).toHaveLength(9);
             expect(received.at(-1)).toMatchObject({ actionId: "artifact.list", executionAuthorization: { binding: {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
@@ -1082,20 +1529,65 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             // A connection limited to another Machine doesn't widen to this one.
             const elsewhere = await oauthToken(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                 targets: { machines: [crypto.randomUUID()], sessions: [] } }), "via_home");
-            expect(await listArtifacts(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             // The consent of someone this Machine is shared with never picks it for a call that names no Machine.
             const guest = await createRotatedE2eeAccount({ seed: 42 });
             await db.machineGrant.create({ data: { principalKind: "account", machineId: machine.id, accountId: guest.accountId,
                 accessLevel: "admin", createdByAccountId: accountId } });
             const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
-            expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(received).toHaveLength(9);
+            // Home answers a Follow change itself, but can't read in these saved settings whether the person wants to be
+            // asked: their own Machine takes it.
+            await db.account.updateMany({ where: { id: { in: [accountId, guest.accountId] } }, data: { settings: "opaque-encrypted-settings" } });
+            const followed = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), metadata: "opaque", encryptionMode: "e2ee" } });
+            const follow = (bearer: string) => call(bearer, false, { actionId: "follow.set", input: {
+                receiver: { kind: "account" }, source: { kind: "session", sessionId: followed.id },
+                policy: normalizeAccountFollowNotificationChoiceV1({ notificationLevel: "important", includeInVoice: false }),
+            } });
+            expect(await follow(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(received).toHaveLength(10);
+            expect(received.at(-1)).toMatchObject({ actionId: "follow.set", executionAuthorization: { binding: {
+                accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
+            } } });
+            // So do Follow defaults and a Session's tags, on the first call.
+            const defaultsAction = { actionId: "follow.preferences.set",
+                input: { assigned: true, direct: true, team: false, group: false } } as const;
+            const defaults = (bearer: string) => call(bearer, false, defaultsAction);
+            const tag = (bearer: string) => call(bearer, false, { actionId: "session.tags.set", input: { sessionIds: [followed.id], tagIds: [] } });
+            for (const change of [defaults, tag]) expect.soft(await change(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // Folder names and a new tag's name are encrypted, so their computer handles those too.
+            const folders = (bearer: string) => call(bearer, false, { actionId: "session.folders.list", input: {} });
+            const newTag = (bearer: string) => call(bearer, false, { actionId: "session.tags.create",
+                input: { tagKey: "repairs", sortKey: null, display: { t: "plain", v: { name: "Repairs" } } } });
+            for (const act of [folders, newTag]) expect.soft(await act(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // The computer can't carry this one to Home, so it isn't sent there.
+            const homeOnly = await callUntargeted(consented, "account.machineDriveReach.set", { rule: null });
+            expect.soft(homeOnly).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect.soft(homeOnly.payload).not.toHaveProperty("retryWith");
+            expect.soft(received.slice(10).map(({ actionId: sent }) => sent))
+                .toEqual(["follow.preferences.set", "session.tags.set", "session.folders.list", "session.tags.create"]);
+            // A connection limited to another Machine doesn't reach Home either.
+            expect.soft(await follow(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            for (const bearer of [guestConsented, await oauthToken(accountId)]) for (const act of [follow, folders, newTag]) {
+                expect.soft(await act(bearer)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            }
+            expect(received).toHaveLength(14);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(9);
+            expect(await callUntargeted(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            for (const change of [follow, tag, folders, newTag]) {
+                expect(await change(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            }
+            const namedDefaults = await defaults(consented);
+            expect(namedDefaults).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(namedDefaults.payload).not.toHaveProperty("retryWith");
+            expect(await callUntargeted(consented, defaultsAction.actionId, defaultsAction.input)).toMatchObject({
+                isError: true, payload: { errorCode: "e2ee_machine_required", retryWith: "machineId" },
+            });
+            expect(received).toHaveLength(14);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));
@@ -1275,18 +1767,41 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
             const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
             const contributedId = "acme.design/actions/freeze";
-            // The daemon process is the transport boundary. Home admission and delivery are real.
-            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+            const createAction = WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1;
+            const storedWorkflow: { artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations["read"]>> } = { artifact: null };
+            const workflowDefinitions = createWorkflowDefinitionActions({
+                artifactStore: {
+                    list: async () => ({ items: [] }),
+                    read: async id => storedWorkflow.artifact?.artifactId === id ? storedWorkflow.artifact : null,
+                    create: async request => {
+                        storedWorkflow.artifact = { ...request, ownerAccountId: plain.id, access: "owner",
+                            updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } };
+                    },
+                    update: async () => { throw new Error("Unexpected Artifact update"); },
+                    delete: async () => { throw new Error("Unexpected Artifact deletion"); },
+                },
+                encodeListCursor: row => row.artifactId,
+                saveWorkflowSchedule: async () => {
+                    throw Object.assign(new Error("Schedule already exists"), { code: "automation_create_conflict", status: 409 });
+                },
+            });
+            // The socket stands in for the daemon, using the real Workflow owner for the save.
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
                 const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
                 received.push(dispatch);
                 const definition = { id: contributedId };
-                const result = dispatch.actionId === "action.spec.search" ? { actionSpecs: [definition] }
-                    : dispatch.actionId === "action.spec.get" ? { actionSpec: definition }
-                    : { admittedTargetConfirmed: true };
-                const prepared = prepareExternalActionResponseEnvelopeV1({
-                    v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
-                    execution: { ok: true, result },
-                });
+                const requestId = dispatch.envelope.requestId;
+                const execution = dispatch.actionId === createAction
+                    ? await workflowDefinitions.create(WorkflowDefinitionCreateRequestV1Schema.parse(dispatch.envelope.input), undefined, {
+                        surface: "ui", authority: "present_user", runtimeAccountId: plain.id, actionCaller: { kind: "host" },
+                    }).then(result => ({ ok: true as const, result }), (error: unknown) => ({
+                        ...normalizeWorkflowActionThrownError(error, undefined, false, createAction),
+                        requestId,
+                    }))
+                    : { ok: true as const, result: dispatch.actionId === "action.spec.search" ? { actionSpecs: [definition] }
+                        : dispatch.actionId === "action.spec.get" ? { actionSpec: definition }
+                        : { admittedTargetConfirmed: true } };
+                const prepared = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: dispatch.actionId, requestId, execution });
                 acknowledge({ kind: "response", body: new TextEncoder().encode(prepared.body) });
             });
             const connected = once(daemon, "connect");
@@ -1373,7 +1888,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 { actionId: "action.spec.get", executionAuthorization: { binding: { homeMcp: true } } },
             ]);
 
-            const workflowActionId = WORKFLOW_DEFINITION_LIST_ACTION_ID_V1;
+            const workflowActionId = WORKFLOW_DEFINITION_GET_ACTION_ID_V1;
             const otherMachine = await db.machine.create({ data: {
                 id: crypto.randomUUID(), accountId: plain.id, installationId: crypto.randomUUID(),
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
@@ -1389,7 +1904,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 }),
             });
             const callBoth = async (machineId?: string) => {
-                const input = { limit: 1 };
+                const input = { definitionId: crypto.randomUUID() };
                 const http = await app.inject({
                     method: "POST", url: `/v1/actions/${workflowActionId}`,
                     headers: { authorization: `Bearer ${workflowPat.token}` },
@@ -1460,6 +1975,39 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             })).toMatchObject({ isError: true, payload: { errorCode: "invalid_parameters" } });
             expect(received).toHaveLength(beforeRejected);
 
+            const createPat = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Workflow author"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [createAction] },
+                }),
+            });
+            const definitionId = crypto.randomUUID();
+            const failure = await call(createPat.token, "action_execute", {
+                actionId: createAction, machineId: machine.id, input: {
+                    definitionId, metadata: { title: "Review" },
+                    definition: { version: 1,
+                        defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.claude", localId: "claude" } } },
+                        blocks: [{ kind: "step", id: "prompt", document: { text: "Review", references: [], attachments: [] },
+                            input: [], result: { kind: "text" } }],
+                    },
+                    schedule: { project: { machineId: machine.id, directory: "/workspace" }, triggers: [{
+                        triggerId: crypto.randomUUID(),
+                        trigger: { kind: "schedule", enabled: true,
+                            schedule: { kind: "interval", scheduleExpr: null, everyMs: 60_000, timezone: null } },
+                    }] },
+                },
+            });
+            expect.soft(failure).toMatchObject({ isError: true, payload: {
+                errorCode: "currentness_conflict", effectAttempted: true,
+                requestId: received.at(-1)?.envelope.requestId,
+                workflowScheduleRecovery: { definitionId },
+                failureCause: { phase: createAction, errorClass: "Error", errorCode: "automation_create_conflict", httpStatus: 409 },
+            } });
+
+            expect(storedWorkflow.artifact?.artifactId).toBe(definitionId);
+            expect(received).toHaveLength(beforeRejected + 1);
+
             const socket = [...io.sockets.sockets.values()][0]!;
             const disconnected = once(socket, "disconnect");
             daemon.disconnect();
@@ -1470,7 +2018,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(await call(foreignPat.token)).toMatchObject({
                 isError: true, payload: { errorCode: "target_not_local" },
             });
-            expect(received).toHaveLength(beforeRejected);
+            expect(received).toHaveLength(beforeRejected + 1);
         } finally {
             daemon?.disconnect();
             await io.close();

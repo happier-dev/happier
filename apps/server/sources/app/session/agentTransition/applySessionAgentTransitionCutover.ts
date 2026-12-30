@@ -11,7 +11,6 @@ import {
 
 import {
     commitSessionAgentCurrentView,
-    type CommitSessionAgentCurrentViewError,
     type CommitSessionAgentCurrentViewParams,
     type CommitSessionAgentCurrentViewResult,
 } from "./commitSessionAgentCurrentView";
@@ -130,11 +129,7 @@ export type ApplySessionAgentTransitionCutoverResult =
          */
         dividerWrite: SuccessfulCreateSessionMessageResult | null;
       }
-    | {
-        ok: false;
-        effect: "none";
-        error: CommitSessionAgentCurrentViewError;
-      }
+    | (Extract<CommitSessionAgentCurrentViewResult, { ok: false }> & { effect: "none" })
     | {
         ok: false;
         effect: "current_view_committed";
@@ -162,7 +157,7 @@ export async function applySessionAgentTransitionCutover(
 
     const committed = await commitSessionAgentCurrentView(params);
     if (!committed.ok) {
-        return { ok: false, effect: "none", error: committed.error };
+        return { ...committed, effect: "none" };
     }
 
     // Built BEFORE the divider work so every committed-effect return — success

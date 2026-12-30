@@ -204,6 +204,73 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(getActiveServerSnapshot()).toEqual(focused);
     });
 
+    it('offers certificate repair at the saved gateway for a Home with a different canonical address', async () => {
+        const { fixture, focused } = await createRecoveryHome();
+        const home = fixture.home.connectionDescriptor;
+        const gateway = 'https://saved-gateway.example.test';
+        const selected = await adoptHomeProfile({
+            descriptor: { ...home, revision: home.revision + 1, endpoints: [{ kind: 'https', url: gateway }] },
+            source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: home.homeServerIdentityId, enteredUrl: gateway,
+                canonicalServerUrl: home.canonicalServerUrl, useCanonical: false,
+            },
+        });
+        certificateStore.expiredOrigin = gateway;
+
+        const catalog = await renderHook(() => useExactSavedHomeAuthenticationCatalog(selected));
+
+        await vi.waitFor(() => expect(catalog.getCurrent()).toMatchObject({
+            state: 'unavailable',
+            certificateFailure: {
+                failure: { code: 'client_certificate_expired' },
+                repairTarget: { profileId: selected.id, address: gateway },
+            },
+        }));
+        expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
+    it('offers certificate repair at the gateway when it refuses the auth-entry request after acquisition', async () => {
+        const { fixture, focused } = await createRecoveryHome();
+        const home = fixture.home.connectionDescriptor;
+        const gateway = 'https://saved-gateway.example.test';
+        const selected = await adoptHomeProfile({
+            descriptor: { ...home, revision: home.revision + 1, endpoints: [{ kind: 'https', url: gateway }] },
+            source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: home.homeServerIdentityId, enteredUrl: gateway,
+                canonicalServerUrl: home.canonicalServerUrl, useCanonical: false,
+            },
+        });
+        certificateStore.repairedOrigin = gateway;
+
+        const refusedAt: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health' && url.origin === gateway) return Response.json({ status: 'ok' });
+            if (url.pathname === '/v1/auth/entry') {
+                refusedAt.push(url.origin);
+                return new Response('No required SSL certificate was sent', { status: 400, headers: { 'Content-Type': 'text/html' } });
+            }
+            if (url.pathname === '/v1/features' && url.origin === gateway) {
+                return fixture.request(home.canonicalServerUrl, url.pathname, init);
+            }
+            return new Response('{}', { status: 404 });
+        });
+
+        const catalog = await renderHook(() => useExactSavedHomeAuthenticationCatalog(selected));
+
+        await vi.waitFor(() => expect(catalog.getCurrent().state).toBe('unavailable'));
+        expect(refusedAt).toEqual([gateway]);
+        expect(catalog.getCurrent().certificateFailure).toMatchObject({
+            failure: { code: 'client_certificate_rejected' },
+            repairTarget: { profileId: selected.id, address: gateway },
+        });
+        expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
     it('fails closed when the saved Home has no established identity', async () => {
         const selected = await upsertServerProfile({ serverUrl: 'https://identity-missing.example.test', name: 'Unverified Home' });
         const screen = await renderRecovery(selected.id);

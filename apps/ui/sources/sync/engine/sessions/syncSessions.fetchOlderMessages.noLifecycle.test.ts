@@ -4,7 +4,7 @@ import type { NormalizedMessage, RawRecord } from '@happier-dev/session-core/raw
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
-import { fetchAndApplyOlderMessages } from './syncSessions';
+import { fetchAndApplyMessages, fetchAndApplyOlderMessages } from './syncSessions';
 
 function buildApiMessage(id: string, seq: number, raw: RawRecord): SessionMessageV1 {
   return {
@@ -45,6 +45,62 @@ describe('fetchAndApplyOlderMessages', () => {
   function observeAppliedMessages() {
     return vi.fn((id: string, messages: NormalizedMessage[]) => storage.getState().applyMessages(id, messages));
   }
+
+  describe.each(['getter', 'getItem'] as const)('when browser storage denies %s access', (access) => {
+    function denyStorageAccess(): () => void {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+      const denied = () => { throw new DOMException('Storage access denied', 'SecurityError'); };
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        ...(access === 'getter' ? { get: denied } : { value: { getItem: denied } }),
+      });
+      return () => {
+        if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+        else Reflect.deleteProperty(globalThis, 'localStorage');
+      };
+    }
+
+    function transcriptPage() {
+      return {
+        sessionId: 's_plain',
+        sessionEncryptionMode: 'plain' as const,
+        getSessionEncryption: () => null,
+        request: async () => Response.json({
+          messages: [buildPlainApiMessage('message', 2)],
+          hasMore: true,
+          nextBeforeSeq: 2,
+        }),
+        sessionReceivedMessages: new Map<string, Map<string, number>>(),
+        applyMessages: storage.getState().applyMessages,
+        log: { log: vi.fn() },
+      };
+    }
+
+    it('completes initial transcript loading with messages ready', async () => {
+      const params = transcriptPage();
+      const markMessagesLoaded = vi.fn();
+      const restore = denyStorageAccess();
+      try {
+        await fetchAndApplyMessages({ ...params, markMessagesLoaded });
+      } finally {
+        restore();
+      }
+      expect(markMessagesLoaded).toHaveBeenCalledWith(params.sessionId);
+      const messages = storage.getState().sessionMessages[params.sessionId]?.messagesById ?? {};
+      expect(Object.values(messages)).toMatchObject([{ kind: 'user-text', text: 'plain-message' }]);
+    });
+
+    it('returns the cursor for the next older page', async () => {
+      const restore = denyStorageAccess();
+      try {
+        const result = await fetchAndApplyOlderMessages({ ...transcriptPage(), beforeSeq: 10, limit: 150 });
+        expect(result.applied).toBe(1);
+        expect(result.page.nextBeforeSeq).toBe(2);
+      } finally {
+        restore();
+      }
+    });
+  });
 
   it('does not emit lifecycle events from older pages', async () => {
     const applyMessages = observeAppliedMessages();

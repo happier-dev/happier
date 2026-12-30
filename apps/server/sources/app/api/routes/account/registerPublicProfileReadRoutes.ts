@@ -27,6 +27,11 @@ export { publicProfileRepresentationEtag };
 
 export { matchesPublicProfileEtag } from '@/app/account/profile/publicProfileRead';
 
+function publicProfileContentSecurityPolicy(avatarUrl?: string): string {
+    const avatarSource = avatarUrl ? ` ${new URL(avatarUrl).origin}` : '';
+    return `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:${avatarSource}; font-src 'self'; base-uri 'none'; frame-ancestors 'none'`;
+}
+
 /** Anonymous output is independent of optional UI mounting and caller credentials. */
 export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfileServerDependencies = publicProfileServerDependencies): void {
     app.get('/v1/public/profiles/assets/fonts/:filename', { schema: { params: z.strictObject({ filename: z.string() }) } }, async (request, reply) => {
@@ -125,8 +130,7 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
         } catch { return reply.header('Cache-Control', 'no-store').code(503).send({ kind: 'unavailable' }); }
     });
     app.get('/@:handle', { schema: { params: z.strictObject({ handle: z.string() }) } }, async (request, reply) => {
-        reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
-            .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+        reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer');
         let service: string | undefined;
         try {
             const env = await readRequestHomeEnv(request);
@@ -138,6 +142,8 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
                 return renderPublicProfileHtml(result, hero, { service, nowMs, ...(storePublished ? { storePublished } : {}) });
             }, { ifNoneMatch: request.headers['if-none-match'], variant: { kind: 'html', service, nowMs } });
             const { result } = rendered;
+            const identity = result.kind === 'published' ? result.view.identity : result.kind === 'paused' ? result.identity : undefined;
+            reply.header('Content-Security-Policy', publicProfileContentSecurityPolicy(identity?.avatarUrl));
             reply.header('X-Robots-Tag', result.kind === 'published' && result.view.indexable ? 'index, follow' : 'noindex, nofollow');
             reply.header('Cache-Control', 'public, no-cache, must-revalidate').type('text/html; charset=utf-8');
             if (rendered.etag) reply.header('ETag', rendered.etag);
@@ -146,6 +152,7 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
         } catch {
             const { renderPublicProfileHtml } = await loadPublicProfileHtml();
             return reply.header('Cache-Control', 'no-store').header('X-Robots-Tag', 'noindex, nofollow')
+                .header('Content-Security-Policy', publicProfileContentSecurityPolicy())
                 .type('text/html; charset=utf-8').code(503).send(renderPublicProfileHtml({ kind: 'unavailable' }, undefined, { service }));
         }
     });

@@ -97,22 +97,18 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       const run = presentNewSessionManagedRun(
         draft({ progress: { kind: 'failed', code: errorCode, operation } }),
       );
-      expect(run?.kind === 'run' && run.failure?.cause).toContain(
-        t(
-          errorCode === 'native_install_failed'
-            ? 'approvals.failureUnworded'
-            : 'managedMachines.creation.homeNotGuestReachable',
-        ),
-      );
-      if (errorCode === 'native_install_failed') expect(run?.kind === 'run' && run.failure?.cause).not.toContain(raw);
+      // Its step strip names the failed step, so a failure without a known cause adds no words to it.
+      expect(run?.kind === 'run' && run.failure?.cause).toBe(
+        errorCode === 'native_install_failed' ? '' : t('managedMachines.creation.homeNotGuestReachable'));
+      expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
     },
   );
 
   it.each([
     ['preset_limit_reached', 'machinePresets.limitWaits', {}],
-    ['some_unknown_code', 'approvals.failureUnworded', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessRequired', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessAfterCreation', { startsWithoutAccountKey: true }],
+    ['saved_content_authorship_required', 'errors.presetAuthorshipRequired', { details: { savedContentKind: 'preset' } }],
   ] as const)(
     'says what stopped an acquire refused before any operation exists (%s)',
     (code, expected, facts) => {
@@ -123,6 +119,12 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
     },
   );
+
+  it('leaves it to the step strip when a refusal before any operation has no words', () => {
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'some_unknown_code' } }));
+    expect(run?.kind === 'run' && run.failure).toEqual({ cause: '', details: 'some_unknown_code' });
+    expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
+  });
 
   it('asks to keep this device open only while it does the work itself', () => {
     const here = presentNewSessionManagedRun(
@@ -237,6 +239,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     const progress = { kind: 'failed', code: 'installation_failed', managedId: row.id, retryInstallationAvailable: true } as const;
     const mayBill = t('managedMachines.creation.interruptedMayBill');
     expect(failedWith(progress, row)?.failure?.cause).toContain(mayBill);
+    expect(failedWith({ ...progress, code: 'some_unknown_code' }, row)?.failure?.cause).toBe(mayBill);
     // Nothing was made, or nobody knows of a computer: no such claim.
     expect(failedWith(progress, { ...row, allocation: 'unsubmitted', resource: undefined })?.failure?.cause).not.toContain(mayBill);
     expect(failedWith({ kind: 'failed', code: 'home_not_guest_reachable' })?.failure?.cause).not.toContain(mayBill);
@@ -339,6 +342,21 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(presentNewSessionManagedRun(draft({ cancel: vi.fn(), retryCreation: 'send', progress, retainedMachine: deleted }))).toBeNull();
   });
 
+  it('still says why this app refused the computer the Home returned, once that computer is gone', () => {
+    const run = presentNewSessionManagedRun(draft({ cancel: vi.fn(), retryCreation: 'send',
+      progress: { kind: 'failed', code: 'resource_mismatch', removed: true },
+      retainedMachine: { machine: { ...row, enrolledMachineId: 'guest', desired: 'delete', allocation: 'confirmed-absent' } } }));
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.failure.cause).toBe(t('session.startFailure.cause.resource_mismatch'));
+    expect(run.onCancel).toBeUndefined();
+  });
+
+  it('names the saved secret a refused start needs', () => {
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'saved_secret_unavailable',
+      details: { name: 'SETUP_LOGIN', reason: 'unavailable' } } }));
+    expect(run?.kind === 'run' && run.failure?.cause).toBe(t('newSession.startSecretUnavailable', { name: 'SETUP_LOGIN' }));
+  });
+
   it('keeps the card of a Delete that failed: it names what failed and Retry deletes again', () => {
     const cancel = vi.fn();
     const run = presentNewSessionManagedRun(draft({ cancel, retryCreation: 'send',
@@ -394,6 +412,16 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(show('insufficient_credits', retry)).toEqual({ retries: false, other: changeMachine, cancel });
       expect(show('spend_limit_reached', retry)).toEqual({ retries: true, other: changeMachine, cancel });
     }
+  });
+
+  it('offers Change machine when a preset acquire refuses the exact request', () => {
+    const changeMachine = vi.fn();
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'request_conflict' },
+      retryCreation: 'send', changeMachine }));
+    if (run?.kind !== 'run') throw new Error('Expected a failed run');
+    expect(run.retrySends).toBeUndefined();
+    expect(run.onRetry).toBeUndefined();
+    expect(run.onChooseAnother).toBe(changeMachine);
   });
 
   it('says the cause once as a sentence; its code shows only under Technical details', () => {

@@ -6,6 +6,7 @@ import { RoundButton, RoundButtonSizeScope, type RoundButtonDisplay } from '@/co
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { readActionControlKeyboardCommandId } from '@/keyboard/commands';
+import { usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { resolvePluginUiIconName } from './iconToken/resolvePluginUiIconToken';
 import {
@@ -39,7 +40,8 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
     // The mount owns the binding. Temporary pressability changes must not publish
     // new keyboard labels or editor bindings throughout the app.
     const shortcutCommandId = contributedActionId === undefined ? undefined : readActionControlKeyboardCommandId(contributedActionId);
-    useKeyboardShortcutHandlers(shortcutCommandId === undefined || id === undefined ? {} : { [shortcutCommandId]: onPress });
+    const focusEligibility = usePluginSurfaceFocusEligibilitySignal();
+    useKeyboardShortcutHandlers(shortcutCommandId === undefined || id === undefined ? {} : { [shortcutCommandId]: onPress }, focusEligibility);
     // A described control is a row (glyph, title over its line, the disclosure when it leads somewhere): the list
     // row's own anatomy, so it reads like every other row that opens something.
     // The host's button for an author's Action.Control stands at the plugin Button's own default size (`normal`, the page

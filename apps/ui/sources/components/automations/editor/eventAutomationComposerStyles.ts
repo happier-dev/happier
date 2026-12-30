@@ -11,6 +11,27 @@ export const eventAutomationComposerStyles = StyleSheet.create((theme) => ({
         minWidth: 0,
         width: '100%',
     },
+    labelledTaskQueueRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        columnGap: theme.space.s12,
+    },
+    labelledTaskQueueGroup: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        columnGap: theme.space.s8,
+    },
+    labelledTaskQueueLink: {
+        justifyContent: 'center',
+        minHeight: minimumInteractiveTargetSize,
+    },
+    labelledTaskQueueLinkText: {
+        ...Typography.variant('label'),
+        color: theme.colors.accent.blue,
+    },
     eventFields: {
         minWidth: 0,
         gap: theme.space.s8,

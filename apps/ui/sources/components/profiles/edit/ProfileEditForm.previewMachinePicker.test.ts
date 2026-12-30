@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { NavigationRouteContext } from 'expo-router/build/react-navigation/native/index';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -135,19 +135,19 @@ function buildProfile(): AIBackendProfile {
 }
 
 describe('ProfileEditForm (native preview machine picker)', () => {
-    it('opens a picker screen instead of a modal overlay on native', async () => {
+    it('opens the picker screen for a native New Session editor', async () => {
         capture.reset();
         boundarySpies.push.mockClear();
         boundarySpies.show.mockClear();
         boundarySpies.alert.mockClear();
 
 
-        await renderScreen(React.createElement(ProfileEditForm, {
+        await renderScreen(React.createElement(NavigationRouteContext.Provider, { value: { key: 'profile-editor', name: 'new/pick/profile-edit' } }, React.createElement(ProfileEditForm, {
             profile: buildProfile(),
             machineId: null,
             onSave: () => true,
             onCancel: vi.fn(),
-        }));
+        })));
 
         expect(capture.previewMachinePress).toBeTruthy();
 
@@ -157,12 +157,9 @@ describe('ProfileEditForm (native preview machine picker)', () => {
 
         expect(boundarySpies.show).not.toHaveBeenCalled();
         expect(boundarySpies.push).toHaveBeenCalledTimes(1);
-        expect(boundarySpies.push).toHaveBeenCalledWith(expect.objectContaining({
+        expect(boundarySpies.push).toHaveBeenCalledWith({
             pathname: '/new/pick/preview-machine',
-            params: expect.objectContaining({
-                backendTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' }),
-                backendTarget: JSON.stringify(parseBackendTargetKeyV2(buildBackendTargetKeyV2({ kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' }))),
-            }),
-        }));
+            params: { editorRouteKey: 'profile-editor' },
+        });
     });
 });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/protocol/actions/externalActionLimits';
+import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import type { ScmFileAtRevisionRequest, ScmFileAtRevisionResponse, ScmFileReadResponse } from '@happier-dev/protocol/scm';
 import type { FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { FilesystemPreparedExportSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -56,7 +56,7 @@ export async function deliverScmFileAtRevision(params: Readonly<{
     signal?: AbortSignal;
 }>): Promise<ScmFileReadResponse> {
     const response = params.response;
-    if (!response.success || isExternalActionResultWithinResponseEnvelopeLimitV1(response)) return response;
+    if (!response.success || Buffer.byteLength(JSON.stringify(response), 'utf8') <= WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) return response;
     if (!params.lifecycle) return { success: false, errorCode: 'unsupported', error: 'Prepared file delivery is unavailable' };
     const prepared = await prepareScmFileBytesExport({ bytes: Buffer.from(response.contentBase64, 'base64'),
         name: params.request.path.split(/[\\/]/).at(-1) || 'content', lifecycle: params.lifecycle, signal: params.signal });

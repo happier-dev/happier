@@ -181,6 +181,65 @@ describe('SourceControlPublishRepositorySection', () => {
         expect(visibilityDropdown()!.props.selectedId).toBe('public');
     });
 
+    it.each(['same repository', 'another repository'])('settles pending Azure discovery after a rerender for %s', async (scope) => {
+        const first = createDeferred<void>();
+        const second = createDeferred<void>();
+        const adapter = createAzureDevopsOperationsAdapter();
+        const discover = vi.fn(async (name: string, ready: Promise<void>) =>
+            ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
+                success: true,
+                defaultRepositoryName: name,
+                ...await adapter.describePublishTargets({
+                    provider: {
+                        id: 'happier.scm.forge.azure-devops/azure-devops',
+                        kind: 'azure-devops',
+                        displayName: 'Azure DevOps',
+                        baseUrl: 'https://dev.azure.com/acme',
+                        nameWithOwner: `acme/platform/${name}`,
+                        urlSafety: { allowedSchemes: ['https:'] },
+                    },
+                    defaultRepositoryName: name,
+                    runtimeServices: {
+                        executeCommand: async ({ args }) => {
+                            await ready;
+                            const payload = args.includes('project')
+                                ? { value: [{ id: '11111111-1111-4111-8111-111111111111', name: 'platform', visibility: 'private' }] }
+                                : { user: { name: 'user@example.com' } };
+                            return { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify(payload) };
+                        },
+                    },
+                }),
+            }));
+        const section = (name: string, ready: Promise<void>, disabled = false) => {
+            const snapshot = createSnapshot({ projectKey: `machine:/${name}` });
+            return <SourceControlPublishRepositorySection
+                theme={createSourceControlUpdateThemeFixture()}
+                snapshot={{ ...snapshot, repo: { ...snapshot.repo, rootPath: `/${name}` } }}
+                writeEnabled disabled={disabled} publishTargets={null}
+                onDescribePublishTargets={() => discover(name, ready)}
+                onPublishRepository={vi.fn()} onRefresh={vi.fn()}
+            />;
+        };
+        const screen = await renderScreen(section('first', first.promise));
+        expect(discover).toHaveBeenCalledTimes(1);
+
+        const switchesRepository = scope === 'another repository';
+        const name = switchesRepository ? 'second' : 'first';
+        const pending = switchesRepository ? second : first;
+        await screen.update(section(name, pending.promise, true));
+        await screen.update(section(name, pending.promise));
+        expect(discover).toHaveBeenCalledTimes(switchesRepository ? 2 : 1);
+
+        await act(async () => { pending.resolve(); });
+        expect(screen.findByTestId('scm-publish-repository-name-input')?.props.value).toBe(name);
+        expect(screen.findByTestId('scm-publish-repository-submit')?.props.disabled).toBe(false);
+
+        if (switchesRepository) {
+            await act(async () => { first.resolve(); });
+            expect(screen.findByTestId('scm-publish-repository-name-input')?.props.value).toBe('second');
+        }
+    });
+
     it('suppresses publish when any remote already points at a GitHub-family host', async () => {
         const screen = await renderScreen(
             <SourceControlPublishRepositorySection
@@ -745,6 +804,7 @@ describe('SourceControlPublishRepositorySection', () => {
             remoteConflictStrategy: 'fail',
         });
 
+        expect(screen.getTextContent()).not.toContain('Remote already exists');
         const conflictDropdown = screen.findAll((node) => (
             node.props?.testID === 'scm-publish-existing-origin-dropdown'
             && typeof node.props?.onSelect === 'function'
@@ -802,6 +862,61 @@ describe('SourceControlPublishRepositorySection', () => {
         await screen.pressByTestIdAsync('scm-publish-repository-submit');
 
         expect(screen.findByTestId('scm-publish-remediation-commit-required')).toBeTruthy();
+    });
+
+    it('shows a publish refusal, clears it on a corrected retry, and leaves pending approval to the Action', async () => {
+        const mismatch = 'The existing repository visibility does not match the requested visibility.';
+        const onRefresh = vi.fn();
+        const onPublishRepository = vi.fn()
+            .mockResolvedValueOnce({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: mismatch })
+            .mockResolvedValueOnce({ success: false, awaitingApproval: true, error: 'The Action awaits approval.' })
+            .mockResolvedValueOnce({ success: true });
+        const screen = await renderScreen(
+            <SourceControlPublishRepositorySection
+                theme={createSourceControlUpdateThemeFixture()}
+                snapshot={createSnapshot()}
+                writeEnabled
+                disabled={false}
+                publishTargets={{
+                    success: true,
+                    auth: { state: 'authenticated', profileKind: 'connected_account' },
+                    defaultRepositoryName: 'repo',
+                    targets: [{
+                        provider: {
+                            id: 'scm.github',
+                            kind: 'github',
+                            displayName: 'GitHub',
+                            baseUrl: 'https://github.com',
+                            urlSafety: { allowedSchemes: ['https:'] },
+                        },
+                        owner: 'acme',
+                        ownerKind: 'org',
+                        label: 'acme',
+                        isDefault: true,
+                        supportedVisibilities: ['private', 'public'],
+                        supportedRemoteUrlKinds: ['https'],
+                    }],
+                }}
+                onDescribePublishTargets={vi.fn()}
+                onPublishRepository={onPublishRepository}
+                onRefresh={onRefresh}
+            />,
+        );
+
+        await screen.pressByTestIdAsync('scm-publish-repository-submit');
+        expect(screen.getTextContent()).toContain(mismatch);
+
+        const visibility = screen.findAll((node) => node.props.testID === 'scm-publish-visibility-dropdown'
+            && typeof node.props.onSelect === 'function')[0];
+        await act(async () => visibility!.props.onSelect('public'));
+        await screen.pressByTestIdAsync('scm-publish-repository-submit');
+        expect(screen.getTextContent()).not.toContain(mismatch);
+        expect(screen.getTextContent()).not.toContain('The Action awaits approval.');
+        expect(onRefresh).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('scm-publish-repository-submit');
+        expect(onPublishRepository).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'public' }));
+        expect(onRefresh).toHaveBeenCalledOnce();
     });
 
     it('clears stale publish targets when the repository root changes', async () => {

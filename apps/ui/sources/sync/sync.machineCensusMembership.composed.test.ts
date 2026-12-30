@@ -40,6 +40,55 @@ afterEach(async () => {
 });
 
 describe('Machine census membership through public Sync and real stores', () => {
+    it('opens exact Project rows while the focused Home census is unavailable', async () => {
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const accountId = 'exact-project-rows-account';
+        const serverId = 'srv_exact_project_rows';
+        const workspace = { id: 'checkout-1', serverId, machineId: 'machine-1', rootPath: '/project', createdAtMs: 1 };
+        const checkoutKey = { kind: 'workspace-ref', serverId, id: workspace.id } as const;
+        const defaultsKey = { kind: 'project-session-defaults', serverId, projectKey: 'project-1' } as const;
+        const cipher = createProjectAccountRowCipherV1({ mode: 'plain' });
+        const rows = [
+            { key: checkoutKey, revision: 1, content: cipher.seal({ key: checkoutKey, value: workspace }) },
+            { key: defaultsKey, revision: 2, content: cipher.seal({ key: defaultsKey, value: {} }) },
+        ];
+        const paths: string[] = [];
+        const fixture = await restoreServerAccountForTest({
+            serverUrl: 'https://exact-project-rows.example.test', serverIdentityId: serverId, accountId,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 0, updatedAt: 1 }));
+                if (path === '/v1/account/profile') return Response.json({ id: accountId });
+                if (path === '/v1/account/project-rows/list') {
+                    paths.push('list');
+                    return Response.json({}, { status: 503 });
+                }
+                if (path === '/v1/account/project-rows/read') {
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    paths.push(key.kind);
+                    const row = rows.find(row => row.key.kind === key.kind);
+                    return Response.json(row ? { status: 'present', row } : { status: 'absent' });
+                }
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? null;
+            },
+        });
+        disposeHome = fixture.dispose;
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createUiProjectAccountRowsClient } = await import('@/sync/api/projects/projectAccountRowsClient');
+        const account = await captureLazyActionAccountContext(fixture.home.id);
+        try {
+            const client = createUiProjectAccountRowsClient(account);
+            await expect(client.readSessionDefaults({ serverId, projectKey: defaultsKey.projectKey })).resolves.toEqual({ revision: 2, defaults: {} });
+            await expect(client.readWorkspaceRef({ serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, workspaceId: workspace.id })).resolves.toEqual(workspace);
+            await vi.waitFor(() => expect(paths).toContain('list'));
+            expect(paths.filter(path => path !== 'list')).toEqual(['project-session-defaults', 'workspace-ref']);
+        } finally {
+            account.dispose();
+        }
+    });
+
     describe('cold UI restore across the real per-test device reset', () => {
         const accountId = 'cold-ui-census-account';
         const serverUrl = 'https://cold-ui-census.example.test';
@@ -184,9 +233,11 @@ describe('Machine census membership through public Sync and real stores', () => 
         const encryption = await createEmbedEncryption();
         const sessionDataKey = new Uint8Array(32).fill(61);
         const [{ sealEncryptedDataKeyEnvelopeV1}, { sealSessionOwnerMetadataEnvelopeV1}, { SessionOwnerMetadataV1Schema}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1')]);
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session',
-            suite: 'legacy',
+            suite: 'other',
+            kem: await loadXWingDraft11(),
             dataKey: sessionDataKey, recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'),
             randomBytes: length => new Uint8Array(length).fill(62),
         }), 'base64') : undefined;

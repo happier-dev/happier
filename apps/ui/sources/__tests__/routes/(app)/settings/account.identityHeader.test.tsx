@@ -27,6 +27,7 @@ const boundary = vi.hoisted(() => ({
     profile: null as unknown as Profile,
     encryptionMode: 'plain' as 'plain' | 'e2ee',
     holdSecurityRead: false,
+    failSecurityRead: false,
     securityRequests: [] as string[],
 }));
 
@@ -58,6 +59,7 @@ async function renderAccount(onRender?: React.ProfilerOnRenderCallback) {
     account.request.mockImplementation(async (input, init) => {
         if (new URL(String(input)).pathname === '/v1/account/security') {
             boundary.securityRequests.push('/v1/account/security');
+            if (boundary.failSecurityRead) return new Response('{}', { status: 500 });
             if (boundary.holdSecurityRead) return await new Promise<Response>(() => {});
             return Response.json({ v: 1, encryptionMode: boundary.encryptionMode, 
                 nativeEmail: 'lee@example.test', password: { status: 'enrolled', revision: 1 } });
@@ -107,6 +109,7 @@ describe('Settings → Account identity header', () => {
     afterEach(async () => {
         boundary.securityRequests = [];
         boundary.holdSecurityRead = false;
+        boundary.failSecurityRead = false;
         boundary.encryptionMode = 'plain';
         standardCleanup();
         await account?.dispose();
@@ -182,6 +185,21 @@ describe('Settings → Account identity header', () => {
         expect(screen.findHostByTestId('settings-account-recovery-key-loading')?.props.accessibilityState).toEqual({ busy: true });
         expect(screen.getTextContent()).not.toContain('common.loading');
         expect(identityHeader(screen).facts).not.toContain('ndToEndEncrypted');
+    });
+
+    it('offers one Retry when the Account facts could not be read, and shows them once they answer', async () => {
+        boundary.profile = { ...profileDefaults, id: 'prof_1', name: 'Lee', username: null };
+        boundary.encryptionMode = 'e2ee';
+        boundary.failSecurityRead = true;
+        const screen = await renderAccount();
+        await vi.waitFor(() => expect(identityHeader(screen).facts).toContain('settingsAccount.encryptionFactUnread'));
+
+        boundary.failSecurityRead = false;
+        await screen.pressByTestIdAsync('settings-account-security-unavailable-retry');
+
+        await vi.waitFor(() => expect(identityHeader(screen).facts).toContain('settingsAccount.endToEndEncrypted'));
+        expect(screen.findByTestId('settings-account-signin-recovery-key')).not.toBeNull();
+        expect(screen.findByTestId('settings-account-security-unavailable')).toBeNull();
     });
 
     it('puts the encryption fact, with its lock, directly under the Account ID', async () => {

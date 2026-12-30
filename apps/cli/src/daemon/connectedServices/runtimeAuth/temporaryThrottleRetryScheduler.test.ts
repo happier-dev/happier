@@ -9,6 +9,9 @@ import { routeSessionUsageLimitRecoveryWaitResumeCancel } from '@/session/usageL
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
+import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
+import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
 
 function createMemoryStore() {
   const persisted = new Map<string, unknown>();
@@ -77,7 +80,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(scheduler.read('never-throttled')).toBeNull();
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -103,7 +106,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       await expect(resumed).resolves.toEqual({ status: 'resumed' });
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
-  it('waits longer each time a Run is refused again until a turn completes, and keeps a time the provider named', async () => {
+  it.each(['temporary_throttle', 'capacity'] as const)('backs off after repeated %s until the Run completes, and keeps a time the provider named', async recoveryKind => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => Date.now(),
@@ -113,8 +116,8 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       const startedAtMs = Date.now();
       let resumedAtMs: number | null = null;
       const wait = scheduler.waitForRecovery({ scope: { kind: 'run', runId: 'child' }, serviceId: 'service',
-        profileId: timing.profileId ?? 'member', groupId: 'pool', issueFingerprint: 'temporary-throttle', retryAfterMs: timing.retryAfterMs ?? null,
-        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'temporary_throttle' },
+        profileId: timing.profileId ?? 'member', groupId: 'pool', issueFingerprint: recoveryKind, retryAfterMs: timing.retryAfterMs ?? null,
+        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind },
       }, new AbortController().signal).then(result => { resumedAtMs = Date.now(); return result; });
       await vi.advanceTimersByTimeAsync(120_000);
       await expect(wait).resolves.toEqual({ status: 'resumed' });
@@ -129,15 +132,19 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(await refused({ profileId: 'other-member' })).toBe(1_000);
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
-  it('waits longer each time a Session is refused again until a turn completes or the person ends the wait', async () => {
+  it.each(['temporary_throttle', 'rate_limit'] as const)('backs off after repeated %s until the Session completes or stops', async recoveryKind => {
     let nowMs = 1_000;
     const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs,
       store: createMemoryStore().store, jitterMs: () => 0, resume: async () => ({ status: 'continued' }) });
     let turn = 0;
-    const refused = async () => {
-      const { nextRetryAtMs } = await scheduler.enable({ sessionId: 'sess-1', serviceId: 'service', profileId: 'member', groupId: null,
-        issueFingerprint: 'temporary-throttle',
-        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'temporary_throttle' } });
+    const refused = async ({ profileId = 'member', retryAfterMs, resetAtMs }: {
+      profileId?: string;
+      retryAfterMs?: number;
+      resetAtMs?: number;
+    } = {}) => {
+      const { nextRetryAtMs } = await scheduler.enable({ sessionId: 'sess-1', serviceId: 'service', profileId, groupId: 'pool',
+        issueFingerprint: recoveryKind, retryAfterMs, resetAtMs,
+        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind } });
       const waitedMs = nextRetryAtMs! - nowMs;
       nowMs = nextRetryAtMs!;
       return waitedMs;
@@ -147,12 +154,21 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       const waits: number[] = [];
       for (let attempt = 0; attempt < 4; attempt += 1) { waits.push(await refused()); await retry(); }
       expect(waits).toEqual([1_000, 2_000, 4_000, 8_000]);
-      await scheduler.recordTurnLifecycle({ sessionId: 'sess-1', event: 'assistant_message_end', terminalStatus: 'completed', observedAtMs: nowMs });
-      expect(await refused()).toBe(1_000);
+      expect(await refused({ retryAfterMs: 400, resetAtMs: nowMs + 600 })).toBe(600);
       await retry();
-      expect(await refused()).toBe(2_000);
+      expect(await refused({ retryAfterMs: 90_000, resetAtMs: nowMs + 60_000 })).toBe(90_000);
+      await retry();
+      expect(await refused({ profileId: 'other-member' })).toBe(1_000);
+      await retry();
+      expect(await refused({ profileId: 'other-member' })).toBe(2_000);
+      await retry();
+      await scheduler.recordTurnLifecycle({ sessionId: 'sess-1', event: 'assistant_message_end', terminalStatus: 'completed', observedAtMs: nowMs });
+      expect(await refused({ profileId: 'other-member' })).toBe(1_000);
+      await retry();
+      expect(await refused({ profileId: 'other-member' })).toBe(2_000);
       await scheduler.cancel({ sessionId: 'sess-1' });
-      expect(await refused()).toBe(1_000);
+      await expect(retry()).resolves.toEqual({ status: 'inactive' });
+      expect(await refused({ profileId: 'other-member' })).toBe(1_000);
     } finally { scheduler.dispose(); }
   });
   it('publishes a Run continuation only after the shared scheduler settles its awaiting-outcome state', async () => {
@@ -180,6 +196,42 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(memory.persisted.size).toBe(0);
     } finally { release(); scheduler.dispose(); vi.useRealTimers(); }
   });
+  it('restores a released detached Run input after restart and removes its release on Stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'released-run-wait-'));
+    let nowMs = Date.now();
+    const start = () => new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs,
+      store: createRecoveryIntentFileStore(join(directory, 'intents.json')), resume: async () => ({ status: 'continued' }) });
+    const scope = { kind: 'run' as const, runId: 'detached' };
+    const continuation = { interruptedOriginId: 'turn', resumePromptMode: 'standard' as const,
+      customResumePrompt: null, recoveryKind: 'usage_limit' as const };
+    const request = { runId: scope.runId, signal: new AbortController().signal, retainedDetachedInput: true };
+    let scheduler = start();
+    try {
+      const sessionId = connectedServiceRecoveryScopeKey(scope);
+      const waiting = Promise.withResolvers<number>();
+      const release = scheduler.waitForRecovery({ scope, serviceId: 'happier.agent.claude/anthropic', profileId: 'member',
+        groupId: null, issueFingerprint: 'capacity', continuation }, request.signal,
+      recovery => {
+        expect(recovery.nextCheckAtMs).not.toBeNull();
+        waiting.resolve(recovery.nextCheckAtMs!);
+      });
+      nowMs = await waiting.promise;
+      await scheduler.wake({ sessionId, reason: 'manual' });
+      await expect(release).resolves.toEqual({ status: 'resumed' });
+      scheduler.dispose();
+      scheduler = start();
+      await expect(scheduler.restoreRunWait(request)).resolves.toEqual({
+        status: 'resumed', input: GENERIC_CONTINUATION_RESUME_PROMPT,
+      });
+      await scheduler.finishRun(scope.runId);
+      scheduler.dispose();
+      scheduler = start();
+      await expect(scheduler.restoreRunWait(request)).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      scheduler.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   it('rejects cancellation of a replaced occurrence inside the durable owner transaction', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'capacity-recovery-'));
     const changes: unknown[] = [];
@@ -199,13 +251,13 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(changes).toEqual([expect.objectContaining({ status: 'cancelled' })]);
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
   it('routes Stop retrying to the temporary recovery owner without quota mutation', async () => {
     let nowMs = 1_000;
     const directory = await mkdtemp(join(tmpdir(), 'throttle-cancel-'));
-    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     let entered!: () => void;
     let finish!: () => void;
     const enteredResume = new Promise<void>(resolve => { entered = resolve; });
@@ -676,12 +728,63 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       const resume = vi.fn(async () => ({ status: 'continued' as const }));
       const second = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 2_000, store: createStore(), resume });
       second.hydrate({ schedule: false });
-      second.resumeUsageLimitWaits();
+      await second.resumeUsageLimitWaits();
       await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce(), { timeout: 3_000 });
       second.dispose();
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
+  });
+
+  it.each([
+    { recoveryKind: 'capacity', interruptedDispatch: true },
+    { recoveryKind: 'capacity', interruptedDispatch: false },
+    { recoveryKind: 'temporary_throttle', interruptedDispatch: false },
+  ] as const)('leaves a restored $recoveryKind retry manual-only (dispatch interrupted: $interruptedDispatch)', async ({ recoveryKind, interruptedDispatch }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'temporary-throttle-restored-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const createStore = () => createRecoveryIntentFileStore<ConnectedServiceTemporaryThrottleRetryIntent>(join(directory, 'intents.json'));
+    let nowMs = 1_000;
+    let metadata: Record<string, unknown> = {};
+    const onStateChange = (_: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null, previous: ConnectedServiceTemporaryThrottleRetryIntent | null) => {
+      metadata = projectTemporaryThrottleRecoveryMetadata(metadata, intent, previous);
+    };
+    const interrupted = vi.fn(async () => await new Promise<never>(() => {}));
+    const first = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs, store: createStore(), resume: interrupted, onStateChange });
+    onTestFinished(() => first.dispose());
+    const sessionId = 'sess-1';
+    const retryAtMs = 61_000;
+    await first.enable({
+      sessionId, serviceId: 'openai-codex', profileId: 'primary', groupId: null,
+      issueFingerprint: 'temporary-throttle:openai-codex:primary', retryAfterMs: 60_000,
+      continuation: { interruptedOriginId: 'turn-1', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind },
+    });
+    if (interruptedDispatch) {
+      nowMs = retryAtMs;
+      void first.wake({ sessionId, reason: 'manual' });
+      await expect.poll(() => interrupted).toHaveBeenCalledOnce();
+    }
+    expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject(interruptedDispatch
+      ? { status: 'checking', nextCheckAtMs: null }
+      : { status: 'waiting', nextCheckAtMs: retryAtMs });
+    first.dispose();
+
+    const resume = vi.fn(async () => ({ status: 'continued' as const }));
+    const second = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs, store: createStore(), resume, onStateChange });
+    onTestFinished(() => second.dispose());
+    second.hydrate({ schedule: false });
+    await second.resumeUsageLimitWaits();
+    expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
+    expect(resume).not.toHaveBeenCalled();
+
+    if (nowMs < retryAtMs) {
+      await expect(second.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'waiting' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', nextCheckAtMs: retryAtMs });
+      expect(resume).not.toHaveBeenCalled();
+      nowMs = retryAtMs;
+    }
+    await expect(second.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'resumed' });
+    expect(resume).toHaveBeenCalledOnce();
   });
 
   it('keeps duplicate reports for one interrupted turn deduplicated but rearms a later turn', async () => {

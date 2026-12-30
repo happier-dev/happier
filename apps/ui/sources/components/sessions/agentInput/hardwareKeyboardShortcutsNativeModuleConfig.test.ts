@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const hardwareKeyboardShortcutsPlugin = require('../../../../modules/happier-hardware-keyboard-shortcuts/app.plugin.js') as {
     addKotlinDispatchKeyEvent: (contents: string) => string;
     addJavaDispatchKeyEvent: (contents: string) => string;
+    addSwiftPressesBegan: (contents: string) => string;
 };
 
 function countOccurrences(contents: string, needle: string): number {
@@ -49,7 +50,7 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         expect(swift).toMatch(/UIKeyboardHIDUsage.keyboardDownArrow:[\s\S]*?return "ArrowDown"/);
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"');
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"');
-        expect(android).toContain('val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt)');
+        expect(android).toContain('val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt, isEditableTarget)');
         expect(android).toMatch(/!shouldEmit\([^)]*\) && !consumed\) return false/);
     });
     it('leaves marked iOS text to the original responder before emitting or consuming any shortcut', () => {
@@ -217,6 +218,15 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         expect(androidBridgeSource).toContain('focusedView?.onCheckIsTextEditor() == true');
         expect(pluginSource).toContain('withMainActivity');
         expect(appConfigSource).toContain('happier-hardware-keyboard-shortcuts');
+    });
+
+    it('installs the responder once in the Expo Swift AppDelegate and forwards the press', () => {
+        const fixture = readFileSync(join(process.cwd(), 'tools/plugins/fixtures/expo55/AppDelegate.swift'), 'utf8');
+        const transformed = hardwareKeyboardShortcutsPlugin.addSwiftPressesBegan(fixture);
+
+        expect(transformed).toContain('import HappierHardwareKeyboardShortcuts');
+        expect(transformed).toMatch(/class AppDelegate: ExpoAppDelegate \{\s+override func pressesBegan[^\n]*\n\s+HappierHardwareKeyboardShortcutsModule.observeUnhandledPresses\(presses\)\s+super.pressesBegan\(presses, with: event\)/);
+        expect(hardwareKeyboardShortcutsPlugin.addSwiftPressesBegan(transformed)).toBe(transformed);
     });
 
     describe('Android MainActivity config plugin transforms', () => {

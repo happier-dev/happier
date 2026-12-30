@@ -5,7 +5,7 @@ import type { Redis } from "ioredis";
 import type { Server, Socket } from "socket.io";
 
 import { getMachineSocketRoom, getSocketRooms } from "@/app/api/socketRooms";
-import { readLocalSocketRoom, readSocketRoomSnapshot } from '@/app/api/socket/socketRoomDiscovery';
+import { readLocalSocketRoom } from '@/app/api/socket/socketRoomDiscovery';
 import type { MachineSocketOwnerSnapshot } from '@/app/api/socket/machineSocketOwnershipRegistry';
 
 const ATTACH_EVENT = "happier:peer-tunnel:attach:v2";
@@ -142,7 +142,8 @@ function consumedGrantKey(grantId: string): string {
     return `${REDIS_GRANT_KEY_PREFIX}${digest}`;
 }
 
-function isExactMachineSocket(socket: Socket, request: AttachRequest): boolean {
+function isExactMachineSocket(socket: Socket, request: Pick<AttachRequest,
+    'accountId' | 'machineId' | 'machineSocketId' | 'expectedInstallationId'>): boolean {
     return socket.connected === true
         && socket.id === request.machineSocketId
         && socket.data.userId === request.accountId
@@ -160,7 +161,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         ? input.config.createRelayAdmissionRedis()
         : null;
     const ignoreHandledRedisAdmissionError = (): void => {
-        // Admission commands surface their failure through `consumeGrant`; avoid
+        // Admission commands already surface their failures. Avoid
         // ioredis' duplicate "unhandled error event" diagnostic for this client.
     };
     relayAdmissionRedis?.on("error", ignoreHandledRedisAdmissionError);
@@ -420,25 +421,17 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         }
     }
 
-    async function consumeGrant(params: Readonly<{
+    function consumeMemoryGrant(params: Readonly<{
         grantId: string;
         expiresAt: number;
         nowMs: number;
-    }>): Promise<"consumed" | "duplicate" | "unavailable"> {
+    }>): "consumed" | "duplicate" | "unavailable" {
         if (closed || params.expiresAt <= params.nowMs) return "unavailable";
-        if (input.config.mode === "memory") {
-            cleanupMemoryGrants(params.nowMs);
-            if (consumedGrantExpById.has(params.grantId)) return "duplicate";
-            consumedGrantExpById.set(params.grantId, params.expiresAt);
-            pushMemoryGrantExpiry(params.grantId, params.expiresAt);
-            return "consumed";
-        }
-        const reservation = await reserveRedisGrant(params);
-        if (reservation.status !== "reserved") return reservation.status;
-        const committed = await commitRedisGrantClaim(reservation.claim);
-        if (committed === "committed") return "consumed";
-        await releaseRedisGrantClaim(reservation.claim);
-        return committed === "not_owner" ? "duplicate" : "unavailable";
+        cleanupMemoryGrants(params.nowMs);
+        if (consumedGrantExpById.has(params.grantId)) return "duplicate";
+        consumedGrantExpById.set(params.grantId, params.expiresAt);
+        pushMemoryGrantExpiry(params.grantId, params.expiresAt);
+        return "consumed";
     }
 
     function relayAdmissionRejectionReason(
@@ -633,10 +626,9 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
     }
 
     /**
-     * Remote discovery reserves the grant with one Redis compare-and-commit claim. The
-     * reservation prevents another replica from admitting the same grant while the Socket.IO
-     * adapter locates and attaches the exact machine, but only the successful attachment makes
-     * the single-use claim durable. Public OPEN still waits for that commit.
+     * Redis reserves the grant while the coordinator attaches the socket selected by
+     * the Machine ownership registry. A successful attachment lets the coordinator
+     * commit the single-use claim before forwarding OPEN.
      */
     async function performAdmission(params: Parameters<PeerTcpTunnelRelayCoordinator["admit"]>[0]) {
         if (closed) {
@@ -648,7 +640,6 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         let durableGrantClaimCommitted = false;
         let pendingAttachmentId: string | undefined;
         try {
-            let expectedSocketId: string | undefined;
             if (input.config.mode === 'redis') {
                 const reservation = await reserveRedisGrant({ grantId: params.grantId,
                     expiresAt: params.grantExpiresAt, nowMs: params.nowMs });
@@ -656,45 +647,14 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
                 provisionalRedisGrantClaim = reservation.claim;
                 const machineOwner = await input.config.readMachineSocketOwner(params);
                 if (!machineOwner) return { status: 'rejected', reason: 'machine_unavailable' } as const;
-                expectedSocketId = machineOwner.socketId;
-            }
-            // The adapter's `local.fetchSockets()` still calls its Redis-backed
-            // `serverCount()` in Socket.IO 0.3.1. Admission must reserve the
-            // single-use grant while that adapter is recovering, so inspect the
-            // canonical local socket map directly for this local-only branch.
-            const localCandidates = expectedSocketId === undefined
-                ? readLocalSocketRoom(input.io, getMachineSocketRoom(params.accountId, params.machineId))
-                : [input.io.sockets.sockets.get(expectedSocketId)].filter((socket): socket is Socket => socket !== undefined);
-            const localExactSockets = localCandidates.filter((socket) =>
-                socket.connected === true
-                && (expectedSocketId === undefined || socket.id === expectedSocketId)
-                && socket.data.userId === params.accountId
-                && socket.data.clientType === "machine-scoped"
-                && socket.data.machineId === params.machineId
-                && (params.expectedInstallationId === undefined || socket.data.verifiedMachineInstallationId === params.expectedInstallationId),
-            );
-            if (localExactSockets.length > 1) {
-                return { status: "rejected", reason: "machine_unavailable" } as const;
-            }
-            if (localExactSockets.length === 1) {
-                exactMachineSocketId = localExactSockets[0]!.id;
+                exactMachineSocketId = machineOwner.socketId;
             } else {
-                if (input.config.mode !== "redis") {
+                const localExactSockets = readLocalSocketRoom(input.io, getMachineSocketRoom(params.accountId, params.machineId))
+                    .filter(socket => isExactMachineSocket(socket, { ...params, machineSocketId: socket.id }));
+                if (localExactSockets.length !== 1) {
                     return { status: "rejected", reason: "machine_unavailable" } as const;
                 }
-                exactMachineSocketId = expectedSocketId!;
-                const matches = (socket: { readonly data?: unknown; readonly id?: unknown }) => {
-                    const data = readRecord(socket.data);
-                    return socket.id === exactMachineSocketId && data?.userId === params.accountId
-                        && data.clientType === 'machine-scoped' && data.machineId === params.machineId
-                        && (params.expectedInstallationId === undefined || data.verifiedMachineInstallationId === params.expectedInstallationId);
-                };
-                const snapshot = await readSocketRoomSnapshot({ io: input.io,
-                    room: exactMachineSocketId, timeoutMs: FETCH_SOCKETS_TIMEOUT_MS,
-                    acceptPartial: async sockets => sockets.some(matches) });
-                if (!snapshot.sockets.some(matches)) {
-                    return { status: "rejected", reason: "machine_unavailable" } as const;
-                }
+                exactMachineSocketId = localExactSockets[0]!.id;
             }
             // The user-socket replica is the one lifecycle owner for a tunnel. Once an
             // admission has reached exact-machine attachment, a concurrent OPEN for the
@@ -755,7 +715,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
                 }
                 durableGrantClaimCommitted = true;
             } else {
-                const consumed = await consumeGrant({
+                const consumed = consumeMemoryGrant({
                     grantId: params.grantId,
                     expiresAt: params.grantExpiresAt,
                     nowMs: params.nowMs,
@@ -833,7 +793,13 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
     ): boolean {
         const owner = ownerAttachmentsByTunnelKey.get(params.tunnelKey);
         if (!owner) return false;
-        input.io.to(owner.machineSocketId).emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, params.envelope);
+        if (owner.local) {
+            const socket = machineAttachmentsById.get(owner.attachmentId)?.socket;
+            if (!socket?.connected) return false;
+            socket.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, params.envelope);
+        } else {
+            input.io.to(owner.machineSocketId).emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, params.envelope);
+        }
         return true;
     }
 

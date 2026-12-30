@@ -13,10 +13,13 @@ import { TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/
 import { HomeHubLayoutResultSchema } from '@happier-dev/protocol/actions/specs/homeHub';
 import { ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -318,9 +321,11 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     const manifest = ProjectManifestV1Schema.parse({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
     // These are the author's protected executable command bytes. The member's
     // Machine runs neither version until that member accepts and consents.
-    const publication = await author.execute('artifact.create', { artifactId: randomUUID(),
-      header: { title: 'Changed setup', kind: 'project_setup.v1' }, body: JSON.stringify({ kind: 'project_setup.v1', manifest }) },
-    { presentUserConfirmation: { actionId: 'artifact.create' } });
+    const header = nameArtifactProjectSourceV1({ title: 'Changed setup', kind: PROJECT_SETUP_ARTIFACT_KIND_V1 },
+      created.source.id, created.source.owner, authorAccountId);
+    const body = JSON.stringify(ProjectSharedSetupV1Schema.parse({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest }));
+    const publication = await author.execute('artifact.create', { artifactId: randomUUID(), header, body },
+      { presentUserConfirmation: { actionId: 'artifact.create' } });
     if (!publication.ok) throw new Error(publication.errorCode);
     const artifact = ArtifactActionOutputSchemasV1['artifact.create'].parse(publication.result);
     const updated = await author.execute('projects.sources.update', { serverId: ui!.serverId,
@@ -351,7 +356,7 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
   expect(await ui.executeConfirmed('actions.policy.set', {
     actionId: 'projects.prepare', audience: 'ui', mode: 'ask_first',
   }, context)).toMatchObject({ ok: true, result: { mode: 'ask_first' } });
-  const observe = async (operationId: string, options?: { waitForTerminal?: true; refreshSetupReview?: true }) => {
+  const observe = async (operationId: string, options?: { waitForTerminal?: true; includeSetupReview?: true; refreshSetupReview?: true }) => {
     const result = await ui!.execute('action.operations.get', {
       serverId: ui!.serverId, machineId, operationId, ...options,
     }, context);
@@ -364,14 +369,7 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     const prepared = await ui!.executeConfirmed('projects.prepare', { workspace: opened.workspace, phase: 'setup' }, context);
     if (!prepared.ok) throw new Error(prepared.errorCode);
     const { operationId } = ProjectCommandActionOutputV1Schema.parse(prepared.result).operation;
-    await waitFor(async () => {
-      const operation = await observe(operationId);
-      if (operation.state === 'succeeded' || operation.state === 'failed' || operation.state === 'cancelled') {
-        throw new Error(`Setup settled before native review (${operation.state}, ${operation.error?.errorCode ?? 'no error'})`);
-      }
-      return Boolean(operation.setupReview);
-    }, { context: 'changed Project setup review', failFast: true });
-    const operation = await observe(operationId, { refreshSetupReview: true });
+    const operation = await observe(operationId, { waitForTerminal: true, includeSetupReview: true });
     if (!operation.setupReview) {
       throw new Error(`Setup did not offer native review (${operation.state}${operation.error ? `: ${operation.error.errorCode}` : ''})`);
     }
@@ -402,7 +400,9 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     if (census.kind !== 'ready') throw new Error(`Team preset census refused (${census.code})`);
     return sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: { v: 1, name: 'Changed Machine setup',
       setup: { scripts: [{ body: `printf ${marker} >> '${presetMarker}'`, affects: 'none' }] } },
-    recipientCensus: census.recipients, randomBytes });
+    teamId: team.id, homeId, recipientCensus: census.recipients, randomBytes,
+    actor: { accountId: readAccountIdFromToken(author.credentials.token)!,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) } });
   };
   const readSavedPreset = (result: Awaited<ReturnType<typeof author.executeAsPerson>>) => {
     if (!result.ok) throw new Error(`Preset publication refused (${result.errorCode})`);
@@ -515,11 +515,12 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     expect(await accept(accepted.revision)).toMatchObject({ ok: true });
     const changedReview = await hold();
     expect(changedReview.digest).not.toBe(initialReview.digest);
-    expect(await ui.executeConfirmed('projects.prepare', { workspace: opened.workspace, phase: 'setup',
-      heldOperationId: changedReview.operationId, expectedEffectDigest: initialReview.digest, consentScope: 'thisTime' },
-    context)).toMatchObject({ ok: true });
-    await waitFor(async () => (await observe(changedReview.operationId)).setupReview?.code === 'project_setup_effect_changed',
-      { context: 'stale Project setup approval' });
+    const stale = await ui.executeConfirmed('projects.prepare', { workspace: opened.workspace, phase: 'setup',
+      heldOperationId: changedReview.operationId, expectedEffectDigest: initialReview.digest, consentScope: 'thisTime' }, context);
+    if (!stale.ok) throw new Error(`Stale Project Apply refused (${stale.errorCode})`);
+    expect(ProjectCommandActionOutputV1Schema.parse(stale.result).operation).toMatchObject({
+      operationId: changedReview.operationId, setupReview: { code: 'project_setup_effect_changed' },
+    });
     expect(await readFile(join(folder, 'accepted-version'), 'utf8')).toBe('original');
     const rereviewed = await observe(changedReview.operationId, { refreshSetupReview: true });
     expect(rereviewed.setupReview?.reviewedEffectDigest).toBe(changedReview.digest);

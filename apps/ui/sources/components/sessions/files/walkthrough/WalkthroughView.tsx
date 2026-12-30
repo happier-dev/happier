@@ -89,11 +89,12 @@ export type WalkthroughReviewSlots = Readonly<{
 
 export type WalkthroughViewProps = Readonly<{
   reading: WalkthroughReading;
-  presentFileEvidence?: (path: string) => void;
+  presentFileEvidence?: (path: string) => Promise<void> | undefined;
   restoreState?: ScmDiffSummaryRestoreState;
   onRetryRestore?: () => void;
   /** Unknown Start observation, separate from the still-admissible pending output. UI recovery must reread before an explicit new attempt. */
   admission?: ScmDiffSummaryViewModel['admission'];
+  admissionCheckError?: string | null;
   onCheckAdmission?: () => void | Promise<void>;
   scopeLabel: string;
   scopeDetail?: string | null;
@@ -128,7 +129,7 @@ export type WalkthroughViewProps = Readonly<{
   offline?: Readonly<{ machine: string; time: string }> | null;
   /** A visible update to the saved result (a structured refinement), with Undo when the owner offers it. */
   /** What a refinement changed: its lead ("Merged stops 2 and 3") and, when it says more, the rest of the sentence. */
-  update?: Readonly<{ title: string; description?: string; onUndo?: () => void }> | null;
+  update?: Readonly<{ title: string; description?: string; undo?: Readonly<{ onPress: () => void; disabled: boolean }> }> | null;
   onRetry?: () => void;
   onChooseModel?: () => void;
   /** The typed refusal or failure of the last generation, drawn as a notice over whatever reading is shown. */
@@ -323,7 +324,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     if (target && isWalkthroughOtherFindKey(target.filePath))
       setRevealedOthers((previous) => previous.has(target.filePath) ? previous : new Set([...previous, target.filePath]));
   }, []);
-  const find = useWalkthroughFind(reading, revealFindTarget);
+  const find = useWalkthroughFind(reading, revealFindTarget, evidencePresentation?.present);
   const findOpen = React.useSyncExternalStore(find.subscribe, () => find.getSnapshot().open, () => find.getSnapshot().open);
   React.useEffect(() => { if (!findOpen) setRevealedOthers(EMPTY_KEYS); }, [findOpen]);
   const fallbackFindSurfaceId = React.useId();
@@ -623,7 +624,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         tone="warning"
         iconName="question"
         title={t('walkthrough.notice.unknownStart')}
-        description={t('walkthrough.notice.unknownStartReason')}
+        description={props.admissionCheckError ?? t('walkthrough.notice.unknownStartReason')}
         secondaryAction={
           props.onCheckAdmission
             ? {
@@ -687,11 +688,11 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         title={props.update.title}
         description={props.update.description}
         secondaryAction={
-          props.update.onUndo
+          props.update.undo
             ? {
                 testID: 'walkthrough-undo',
                 label: t('walkthrough.notice.undo'),
-                onPress: props.update.onUndo,
+                ...props.update.undo,
               }
             : null
         }

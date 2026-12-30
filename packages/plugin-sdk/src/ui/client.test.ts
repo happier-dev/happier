@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { PLUGIN_UI_HOST_API_BASE_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_BASE_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -42,7 +42,7 @@ describe('hosted-web plugin UI public client factory', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') listener?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.13.0',
                         methods: ['context'],
                     });
                     if (message.kind === 'request' && message.method === 'context') listener?.({
@@ -78,7 +78,7 @@ describe('hosted-web plugin UI public client factory', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                            apiVersion: '1.13.0',
                             methods: ['context'],
                         } });
                 }
@@ -158,7 +158,7 @@ describe('hosted-web plugin UI public client factory', () => {
                 subscribe(next) { listener = next; return { dispose: () => { listener = undefined; } }; },
                 send(message) {
                     if (message.kind === 'negotiate') listener?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.13.0',
                         methods: ['context', 'notify'],
                     });
                     if (message.kind === 'request' && message.method === 'context') listener?.({
@@ -207,7 +207,7 @@ describe('hosted-web plugin UI public client factory', () => {
                 subscribe(next: (message: unknown) => void) { listener = next; return { dispose: () => { listener = undefined; } }; },
                 send(message: PluginUiHostApiWireEnvelopeV1) {
                     if (message.kind === 'negotiate') listener?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.13.0',
                         methods: ['context'],
                     });
                     if (message.kind === 'request' && message.method === 'context') listener?.({
@@ -239,7 +239,7 @@ describe('hosted-web plugin UI public client factory', () => {
                 subscribe(next: (message: unknown) => void) { listener = next; return { dispose: () => { listener = undefined; } }; },
                 send(message: PluginUiHostApiWireEnvelopeV1) {
                     if (message.kind === 'negotiate') listener?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.13.0',
                         methods: ['context'],
                     });
                     if (message.kind === 'request' && message.method === 'context') listener?.({

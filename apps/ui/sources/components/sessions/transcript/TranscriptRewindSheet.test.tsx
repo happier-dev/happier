@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resolveRewindScopePlan } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 
 vi.mock('@/text', async () => {
@@ -43,6 +44,83 @@ async function renderSheet(
 
 describe('TranscriptRewindSheet', () => {
   afterEach(() => standardCleanup());
+
+  it('keeps the registered sheet open until the checkpoint conflict can be read', async () => {
+    const { ModalProvider } = await import('@/modal/ModalProvider');
+    const { showTranscriptRewindSheet } = await import('./TranscriptRewindSheet');
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    const checkpoint = {
+      conversationRollbackSupported: true,
+      turnId: 'turn-1',
+      cwd: '/repo',
+      expectedStartRef: 'refs/happier/start',
+      expectedFinalRef: 'refs/happier/final',
+    };
+    const started = createDeferred<void>();
+    const conflict = { ok: true, result: { status: 'conflict' } };
+    const pending = createDeferred<typeof conflict>();
+    const execute = vi.fn().mockResolvedValueOnce({ ok: true, result: {
+      ok: true, target: { type: 'before_user_message', userMessageSeq: 7 }, threadId: 'thread-1',
+    } }).mockImplementationOnce(() => { started.resolve(); return pending.promise; });
+    let closed = false;
+    await act(async () => {
+      void showTranscriptRewindSheet({
+        choices: choicesFor({ checkpoint }),
+        targetKind: 'before_user_message',
+        run: selection => runTranscriptRewind({ sessionId: 'session-1', serverId: undefined,
+          selection, executor: { execute }, checkpointCodeRollback: checkpoint }),
+      }).then(() => { closed = true; });
+    });
+    try {
+      await screen.pressByTestIdAsync('rewind-scope-choice:conversation_and_code_with_stash');
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+      await started.promise;
+      await screen.pressByTestIdAsync('modal-card-close');
+      expect(closed).toBe(false);
+      await screen.pressByTestIdAsync('modal-scrim-target');
+      expect(closed).toBe(false);
+      await act(async () => pending.resolve(conflict));
+      expect(screen.getTextContent()).toContain('session.rollback.rewind.checkpointConflict');
+      expect(execute).toHaveBeenCalledTimes(2);
+      await screen.pressByTestIdAsync('modal-card-close');
+      expect(closed).toBe(true);
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows the saved Git backup after a successful file rewind', async () => {
+    const checkpoint = {
+      conversationRollbackSupported: false,
+      turnId: 'turn-1',
+      cwd: '/repo',
+      expectedStartRef: 'refs/happier/start',
+      expectedFinalRef: 'refs/happier/final',
+    };
+    const backupCheckpointRef = 'refs/happier/checkpoints/session/rollback-backup/rewind-1';
+    const execute = vi.fn().mockResolvedValue({
+      ok: true,
+      result: { status: 'applied', backupCheckpointRef, changedPaths: ['x', 'y'],
+        skippedPaths: [], receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'], diagnostics: [] },
+    });
+    const { screen, onFinish } = await renderSheet({
+      choices: choicesFor({ checkpoint }),
+      run: selection => runTranscriptRewind({ sessionId: 'session-1', serverId: undefined,
+        selection, executor: { execute }, checkpointCodeRollback: checkpoint }),
+    });
+
+    try {
+      await screen.pressByTestIdAsync('rewind-scope-show-advanced');
+      await screen.pressByTestIdAsync('rewind-scope-choice:code_only_without_stash');
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+      expect(execute).toHaveBeenCalledOnce();
+      expect(screen.getTextContent()).toContain('session.rollback.rewind.backupKept');
+      await screen.pressByTestIdAsync('rewind-scope-backup-outcome-details-toggle');
+      expect(screen.getTextContent()).toContain(backupCheckpointRef);
+      expect(onFinish).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+      expect(onFinish).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
 
   it('offers only the published scopes and runs the one chosen', async () => {
     const { screen, run, onFinish } = await renderSheet({
@@ -208,7 +286,9 @@ describe('TranscriptRewindSheet', () => {
         name: 'the Git checkpoint put the files back',
         offer: { checkpoint },
         pick: 'conversation_and_code_with_stash',
-        results: [notRecorded(), { ok: true, result: { status: 'applied' } }],
+        results: [notRecorded(), { ok: true, result: {
+          status: 'applied', backupCheckpointRef: 'refs/happier/checkpoints/session/rollback-backup/combined',
+        } }],
         filesRestored: true,
         files: null,
       },
@@ -265,6 +345,7 @@ describe('TranscriptRewindSheet', () => {
         const text = screen.getTextContent();
         expect(text).toContain('session.rollback.rewind.notRecordedTitle');
         expect(text.includes('notRecordedFilesRestored')).toBe(filesRestored);
+        expect(text.includes('session.rollback.rewind.backupKept')).toBe('checkpoint' in offer && filesRestored);
         if (files || filesCard) {
           expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
           expect(text).toContain('session.rollback.rewind.partialTitle');

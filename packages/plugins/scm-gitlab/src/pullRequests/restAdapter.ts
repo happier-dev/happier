@@ -1,4 +1,6 @@
-import { SCM_OPERATION_ERROR_CODES, type ScmPullRequestSummary } from '@happier-dev/plugin-sdk/scm';
+import {
+  SCM_OPERATION_ERROR_CODES, normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmPullRequestSummary,
+} from '@happier-dev/plugin-sdk/scm';
 import type {
   HostingProviderPullRequestCreateInput, HostingProviderPullRequestGetInput,
   HostingProviderPullRequestListInput, HostingProviderPullRequestsCapability,
@@ -43,7 +45,7 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
         for (const value of response.body) {
           const row = mapGitlabMergeRequest(input.provider, value);
           if (!row) throw new GitlabPullRequestError('GitLab returned an unreadable merge request row.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
-          rows.push(row);
+          if (input.state !== 'draft' || row.state === 'draft') rows.push(row);
         }
         const next = selectGitlabNextPageUrl(response.headers, auth.origin.origin);
         if (next.kind === 'end') return rows;
@@ -65,7 +67,11 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
       let number = typeof input.reference.number === 'number' ? input.reference.number : undefined;
       if (number == null && typeof input.reference.url === 'string') {
         const route = readGitlabMergeRequestUrl(auth.origin, input.reference.url);
-        if (route === null || route.repositoryPath !== auth.name) {
+        const scope = { kind: 'gitlab' as const, deployment: auth.origin.normalized };
+        if (route === null || !sameScmHostingRepositoryIdentity(
+          normalizeScmHostingRepositoryIdentity({ ...scope, repository: route.repositoryPath }),
+          normalizeScmHostingRepositoryIdentity({ ...scope, repository: auth.name }),
+        )) {
           throw new GitlabPullRequestError('GitLab merge request URL does not identify this repository.', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, true);
         }
         number = Number(route.iid);

@@ -17,7 +17,7 @@ import { inspectDesignParameterBindings } from '../artifacts/designParameters.js
 import { serializeDesignAttributes } from '../artifacts/designCode.js';
 import type { DesignMarkupStroke } from '../ui/editor/designEditorParts.js';
 import { compileDesignRenderSvg } from './compileDesignRenderDocument.js';
-import { attachDesignFrameRenderer, type DesignFontFace } from './renderDesignFrame.js';
+import { attachDesignFrameRenderer, type DesignFontFace, type DesignFrameRendererOptions, type DesignRenderInput } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const stale = { v: 1, status: 'unavailable', reason: 'stale_renderer' } as const;
@@ -153,7 +153,8 @@ async function observeMountedDesign(
     const scene = resolveDesignRenderScene(sceneWork, request.target, projection);
     if (!scene.ok) return stale;
     const { frame, viewport, tokens } = scene;
-    if (request.operation.kind === 'screenshot') {
+    const operation = request.operation;
+    if (operation.kind === 'screenshot') {
         const bitmap = await rasterizeMountedDesignFrame(document, { frame, viewport, tokens: tokens ?? {},
             ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) }, { scale: 1, mime: 'image/png', signal });
         const pngBase64 = encodeBase64(new Uint8Array(await bitmap.arrayBuffer()));
@@ -161,30 +162,41 @@ async function observeMountedDesign(
             engine, viewport, observation: { kind: 'screenshot', pngBase64 } };
     }
     if (!document.fonts || (media?.fonts.length && typeof FontFace !== 'function')) return unavailable;
-    const holder = document.createElement('div');
-    holder.setAttribute('aria-hidden', 'true');
-    holder.inert = true;
-    Object.assign(holder.style, { position: 'fixed', inset: '0 auto auto -100000px', width: `${viewport.width}px`, height: `${viewport.height}px` });
-    const host = document.createElement('div');
-    host.style.width = '100%';
-    host.style.height = '100%';
-    holder.append(host);
-    document.body.append(holder);
-    const renderer = attachDesignFrameRenderer(host, media ? { resolveAsset: media.resolveAsset } : {});
-    try {
-        renderer.render({ frame, ...viewport, ...(tokens ? { tokens } : {}), ...(media ? { fonts: media.fonts } : {}) });
-        const root = renderer.frameRoot();
-        await renderer.whenStylesReady(signal);
+    return withMountedDesignFrame(document, {
+        frame, ...viewport, ...(tokens ? { tokens } : {}), ...(media ? { fonts: media.fonts } : {}),
+    }, signal, async root => {
         await renderResourcesReady(root, document.fonts, signal);
         if (signal.aborted) return stale;
         return {
             v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
-            engine, viewport, observation: request.operation.kind === 'lint/geometry' ? {
+            engine, viewport, observation: operation.kind === 'lint/geometry' ? {
                 ...collectDesignGeometry(root), parameterBindings: inspectDesignParameterBindings(work, frame),
             } : {
-                kind: 'styles', observation: collectFixedRenderStyles(document, root, root, request.operation, document.location.pathname),
+                kind: 'styles', observation: collectFixedRenderStyles(document, root, root, operation, document.location.pathname),
             },
         };
+    }, media ? { resolveAsset: media.resolveAsset } : undefined);
+}
+
+/** Read the frame at its capture size, once its shadow stylesheets are ready. */
+export async function withMountedDesignFrame<T>(document: Document, input: DesignRenderInput, signal: AbortSignal,
+    read: (root: HTMLElement) => T | Promise<T>, options?: DesignFrameRendererOptions): Promise<T> {
+    signal.throwIfAborted();
+    const { width, height } = input;
+    const holder = document.createElement('div');
+    holder.setAttribute('aria-hidden', 'true');
+    holder.inert = true;
+    Object.assign(holder.style, { position: 'fixed', inset: '0 auto auto -100000px', width: `${width}px`, height: `${height}px` });
+    const host = document.createElement('div');
+    host.style.width = '100%';
+    host.style.height = '100%';
+    holder.append(host);
+    const renderer = attachDesignFrameRenderer(host, options);
+    try {
+        document.body.append(holder);
+        renderer.render(input);
+        await renderer.whenStylesReady(signal);
+        return await read(renderer.frameRoot());
     } finally {
         renderer.dispose();
         holder.remove();

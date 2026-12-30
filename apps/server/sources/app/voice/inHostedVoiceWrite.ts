@@ -101,6 +101,7 @@ function readLeaseForWrite(tx: Tx, leaseId: string, heartbeat: boolean) {
         select: {
             providerId: true, providerConversationId: true, claimedAt: true, endedAt: true, expiresAt: true,
             lastHeartbeatAt: true, reservedSeconds: true, attestedDurationSeconds: true, providerUsage: true,
+            accountId: true, purpose: true,
         },
     });
 }
@@ -128,7 +129,7 @@ export async function inHostedVoiceLeaseWrite(
         const [locked] = await tx.$queryRaw<LeaseWriteRow[]>`
             SELECT lease."providerId", lease."providerConversationId", lease."claimedAt", lease."endedAt",
                 lease."expiresAt", lease."lastHeartbeatAt", lease."reservedSeconds",
-                lease."attestedDurationSeconds", lease."providerUsage"
+                lease."attestedDurationSeconds", lease."providerUsage", lease."accountId", lease."purpose"
             FROM "VoiceSessionLease" AS lease WHERE lease."id" = ${leaseId}
                 AND (NOT ${heartbeat} OR NOT EXISTS (
                     SELECT 1 FROM "VoiceConversation" AS conversation WHERE conversation."leaseId" = lease."id"

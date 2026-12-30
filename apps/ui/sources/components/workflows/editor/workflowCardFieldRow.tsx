@@ -24,11 +24,11 @@ function CardFieldControl(props: Readonly<{ children: React.ReactNode }>): React
     return <View style={stacked ? styles.fieldStacked : styles.field}>{props.children}</View>;
 }
 
-function CardFieldRow(props: Readonly<{ trackKey: string; label: string; control: React.ReactNode }>): React.ReactElement {
+function CardFieldRow(props: Readonly<{ trackKey: string; label: string; control: React.ReactNode; labelLines?: number }>): React.ReactElement {
     const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
     return (
         <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
-            <WorkflowFieldPair label={props.label} trackKey={props.trackKey} labelAlign="control">
+            <WorkflowFieldPair label={props.label} trackKey={props.trackKey} labelAlign="control" labelLines={props.labelLines}>
                 <CardFieldControl>{props.control}</CardFieldControl>
             </WorkflowFieldPair>
         </View>
@@ -39,6 +39,6 @@ function CardFieldRow(props: Readonly<{ trackKey: string; label: string; control
  * One labelled row on a first card's label track (How and where it runs: Machine, Folder, Workspace and
  * More settings' fields), its control at the shared field width.
  */
-export function renderWorkflowCardFieldRow(key: string, label: string, control: React.ReactNode): React.ReactElement {
-    return <CardFieldRow key={key} trackKey={key} label={label} control={control} />;
+export function renderWorkflowCardFieldRow(key: string, label: string, control: React.ReactNode, labelLines?: number): React.ReactElement {
+    return <CardFieldRow key={key} trackKey={key} label={label} control={control} labelLines={labelLines} />;
 }

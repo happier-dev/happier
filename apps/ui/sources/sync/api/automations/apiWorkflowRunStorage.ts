@@ -16,7 +16,7 @@ import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals'
 const storageReads = createScopedResolutionSingleFlight<unknown>();
 // Admission and private opening remain at the Action owner. These operations
 // acquire observations; acknowledgements, controls and review writes never share.
-const READ_OPERATIONS = new Set(['get', 'list', 'summaries', 'invocations.list', 'invocations.get', 'invocations.current', 'run-key.census']);
+const READ_OPERATIONS = new Set(['get', 'list', 'summaries', 'readings', 'invocations.list', 'invocations.get', 'invocations.current', 'run-key.census']);
 const UNSHARED_OBSERVATIONS = new Set(['wait', 'delivery.pull']);
 
 async function readWorkflowStorageJsonOrThrow(response: Response): Promise<unknown> {
@@ -101,6 +101,12 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
                     );
                     params.assertCurrent();
                     return result;
+                } catch (error) {
+                    if (operationName === 'readings' && error instanceof AutomationApiError
+                        && error.status === 400 && error.code === 'invalid-params') {
+                        return { readingsByTriggerId: {} };
+                    }
+                    throw error;
                 } finally { cancellation.dispose(); retirement?.dispose(); }
             }
             const mutation = !read && !UNSHARED_OBSERVATIONS.has(operationName);
@@ -132,14 +138,11 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
                 return await storage.execute(operation, options);
             } catch (error) {
                 if (!(error instanceof AutomationApiError) || error.status !== 400 || error.code !== 'invalid-params') throw error;
-                if (operation.operation === 'invocations.list' && operation.knownProgressRevisions !== undefined) {
-                    // An older Home can read the same window with its original projection.
-                    const { knownProgressRevisions: _known, ...legacy } = operation;
-                    return storage.execute(legacy, options);
-                }
-                if (operation.operation === 'get' && operation.includeUsage !== undefined) {
-                    // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
-                    const { includeUsage: _includeUsage, ...legacy } = operation;
+                if (operation.retainedHistory === true
+                    || (operation.operation === 'invocations.list' && operation.knownProgressRevisions !== undefined)
+                    || (operation.operation === 'get' && operation.includeUsage !== undefined)) {
+                    // A mixed-version Home can still serve the original read projection.
+                    const { retainedHistory: _history, knownProgressRevisions: _known, includeUsage: _usage, ...legacy } = operation;
                     return storage.execute(legacy, options);
                 }
                 throw error;

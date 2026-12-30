@@ -51,14 +51,13 @@ vi.mock('@/utils/system/runtimeFetch', async () => {
         return boundary.fetch(request.url.toString(), { method: request.method, headers: request.headers,
             signal: request.signal, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
     });
-    return { runtimeFetch: async (url: string, init?: RequestInit) => {
+    const runtimeFetch = async (url: string, init?: RequestInit) => {
         if (new URL(url).pathname !== '/v2/sessions/read-batch') return boundary.fetch(url, init);
         return batch.handle({ home: new URL(url).origin, url: new URL(url), path: '/v2/sessions/read-batch',
             method: init?.method ?? 'GET', headers: new Headers(init?.headers), accountId: 'account-b',
             body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, signal: init?.signal });
-    } ,
-        get runtimeFetchManualResponse() { return this.runtimeFetch; },
     };
+    return { runtimeFetch, runtimeFetchManualResponse: runtimeFetch };
 });
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
     const { createPartialServerProfilesModuleMock } = await import('@/dev/testkit/mocks/serverProfiles');
@@ -144,8 +143,9 @@ function pendingInbox(source: ActivityAttentionSource, nowMs: number) {
 }
 
 async function selectNext(source: ActivityAttentionSource, nowMs = 1_000) {
-    const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
-    return nextPendingRequest({ source, inbox: pendingInbox(source, nowMs), nowMs });
+    const { nextPendingRequest, selectNextPendingInboxItems } = await import('@/activity/source/nextPendingRequest');
+    const inbox = pendingInbox(source, nowMs);
+    return nextPendingRequest({ source, inbox: { ...inbox, items: selectNextPendingInboxItems(inbox.items, {}) }, nowMs });
 }
 
 describe('exact-Home pending navigation details', () => {

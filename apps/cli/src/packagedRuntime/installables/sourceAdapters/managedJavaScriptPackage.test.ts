@@ -3,7 +3,16 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer/manifest';
 import { LANG_WEB_PLUGIN } from '@happier-dev/plugins-lang-web/manifest';
-import { projectManagedJavaScriptPackageInstallableDescriptor } from '@/plugins/projection/registry/managedDependencyExecutables';
+import {
+    projectManagedJavaScriptPackageInstallableDescriptor, resolveExecutableManagedDependenciesRegistry,
+} from '@/plugins/projection/registry/managedDependencyExecutables';
+import type { ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
+import { createV2ManagedDependencySourceModel } from '@/plugins/runtime/invocation/services/managedDependencySourceModel';
+import { createStablePluginManagedDependenciesHost } from '@/plugins/runtime/invocation/services/managedDependencies';
+import { createProductionManagedDependencySourceAdapter } from '@/plugins/runtime/invocation/services/managedDependencySourceAdapters';
+import { createInstallableCapabilitiesFromContributions } from '@/capabilities/registry/installables';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables';
 import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { getRuntimeInstallableAdapterForDescriptor } from '../registry';
@@ -45,37 +54,109 @@ describe('managed JavaScript package executable', () => {
         } finally { vi.unstubAllGlobals(); }
     });
 
-    it('launches an existing stable-channel package and reports installed and available versions separately', async () => {
+    it('reports the JSON language server update from one registry lookup per requested check', async () => {
         await withTempDir('happier-managed-js-stable-', async home => {
-            const stable = InstallableDependencyDescriptorSchema.parse({
-                ...descriptor, source: { ...descriptor.source, version: 'latest' },
-            });
-            const adapter = await getRuntimeInstallableAdapterForDescriptor(stable, { ownerId: 'acme.language' });
+            const manifest = LANG_WEB_PLUGIN.manifest;
+            const declaration = manifest.contributes.managedDependencies?.find(entry => entry.id === 'json-executable');
+            const definition = PluginManagedDependencyContributionV2Schema.parse(declaration);
+            const [source] = definition.sources;
+            if (source?.kind !== 'managedJavaScriptPackage') throw new Error('Expected the managed JSON language server');
+            const contribution: ResolvedInstallableContribution = {
+                provenance: 'first_party', source: { kind: 'bundled' },
+                pluginId: manifest.id, manifestPath: '/bundled/lang-web/plugin.json', daemonEntryPath: null,
+                sourceSpec: { kind: 'bundled', locator: '@happier-dev/plugins-lang-web', trustPolicy: 'local_trusted', installPolicy: 'copy' },
+                definition,
+            };
+            const contributions = [contribution];
             const env = { HAPPIER_HOME_DIR: home, HAPPIER_JS_RUNTIME_PATH: process.execPath, PATH: '' };
-            const packageRoot = join(home, 'tools', 'providers', descriptor.key, 'current', 'workspace', 'node_modules', '@acme', 'language');
+            const platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
+            const host = createStablePluginManagedDependenciesHost({
+                installablesRegistry: resolveExecutableManagedDependenciesRegistry(contributions),
+                sourceModel: createV2ManagedDependencySourceModel({ platform, architecture: process.arch, contributions }),
+                getSettings: () => ({}), env,
+                resolveAdapter: async () => { throw new Error('Expected a declared managed dependency source'); },
+                resolveSourceAdapter: input => createProductionManagedDependencySourceAdapter({ ...input, env }),
+                removeManagedInstall: async () => {},
+            });
+            const capabilities = await createInstallableCapabilitiesFromContributions({
+                installables: contributions,
+                readManagedDependencyStatus: (dependency, _context, includeLatestVersion) =>
+                    host.bind(dependency.pluginId).status(dependency.localId, { includeLatestVersion }),
+            });
+            const service = createCapabilitiesService({ capabilities,
+                checklists: { [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [] },
+                buildContext: async () => ({ cliSnapshot: null }),
+            });
+            const descriptor = projectManagedJavaScriptPackageInstallableDescriptor({
+                definition, source, pluginId: manifest.id, manifestPath: contribution.manifestPath,
+            });
+            const executable = descriptor?.binary.commands[0];
+            if (!descriptor || !executable) throw new Error('Expected the managed package executable');
+            const id = descriptor.capabilityId;
+            const detect = async (includeLatestVersion: boolean) => (await service.detect({
+                requests: [{ id, params: { includeLatestVersion, onlyIfInstalled: true } }],
+            })).results[id];
+            const packageRoot = join(home, 'tools', 'providers', id, 'current', 'workspace', 'node_modules', source.packageName);
             await mkdir(packageRoot, { recursive: true });
             await writeFile(join(packageRoot, 'package.json'), JSON.stringify({
-                name: '@acme/language', version: '1.2.3', bin: { 'language-server': 'server.cjs' },
+                name: source.packageName, version: '1.2.3', bin: { [executable]: 'server.cjs' },
             }));
-            const entry = join(packageRoot, 'server.cjs');
-            await writeFile(entry, 'process.exit(0);');
+            await writeFile(join(packageRoot, 'server.cjs'), 'process.exit(0);');
             const registry = vi.fn(async () => Response.json({ version: '1.3.0' }));
             vi.stubGlobal('fetch', registry);
             try {
-                expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({
-                    ok: true, command: process.execPath, args: [await realpath(entry)],
-                });
-                expect(await adapter.detectCapabilityStatus?.({ env })).toMatchObject({
-                    installed: true, installedVersion: '1.2.3',
-                });
+                const unchecked = await detect(false);
+                expect(unchecked).toMatchObject({ ok: true, data: { state: 'ready', installed: true, installedVersion: '1.2.3' } });
+                expect(unchecked).not.toHaveProperty('data.latestVersionCheck');
                 expect(registry).not.toHaveBeenCalled();
-                expect(await adapter.detectCapabilityStatus?.({ env, includeLatestVersion: true })).toMatchObject({
-                    installed: true, installedVersion: '1.2.3', availableVersion: '1.3.0',
-                });
-                expect(registry).toHaveBeenCalledWith(
-                    'https://registry.npmjs.org/@acme%2Flanguage/latest', expect.anything(),
+                expect(await detect(true)).toMatchObject({ ok: true, data: {
+                    state: 'updateAvailable', installedVersion: '1.2.3', availableVersion: '1.3.0',
+                    latestVersionCheck: { ok: true, latestVersion: '1.3.0' },
+                } });
+                expect(registry).toHaveBeenCalledExactlyOnceWith(
+                    'https://registry.npmjs.org/vscode-langservers-extracted/latest', expect.anything(),
                 );
+                registry.mockResolvedValueOnce(new Response(null, { status: 503 }));
+                const failed = await detect(true);
+                expect(failed).toMatchObject({ ok: true, data: {
+                    state: 'ready', installedVersion: '1.2.3', latestVersionCheck: { ok: false, errorMessage: expect.any(String) },
+                } });
+                expect(failed).not.toHaveProperty('data.availableVersion');
+                registry.mockResolvedValueOnce(Response.json({}));
+                expect(await detect(true)).toMatchObject({ ok: true, data: {
+                    state: 'ready', installedVersion: '1.2.3', latestVersionCheck: { ok: false, errorMessage: expect.any(String) },
+                } });
+                expect(registry).toHaveBeenCalledTimes(3);
             } finally { vi.unstubAllGlobals(); }
+        });
+    });
+
+    it('carries an exact dependency pin from the declaration and rejects a different installed dependency', async () => {
+        const definition = PluginManagedDependencyContributionV2Schema.parse({
+            id: 'tool', title: 'Pinned tool', executable: 'tool',
+            sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.pin-test', packageName: '@fixture/tool',
+                version: '1.2.3', dependencyPins: { '@fixture/engine': '0.6.0' } }],
+        });
+        const [source] = definition.sources;
+        if (source?.kind !== 'managedJavaScriptPackage') throw new Error('Expected the managed source');
+        const projected = projectManagedJavaScriptPackageInstallableDescriptor({
+            definition, source, pluginId: 'fixture.tool', manifestPath: '/fixture/plugin.json',
+        });
+        if (!projected) throw new Error('Expected an installable');
+        const adapter = await getRuntimeInstallableAdapterForDescriptor(projected, { ownerId: 'fixture.tool' });
+        await withTempDir('happier-managed-js-pin-', async home => {
+            const env = { HAPPIER_HOME_DIR: home, HAPPIER_JS_RUNTIME_PATH: process.execPath, PATH: '' };
+            const workspace = join(home, 'tools', 'providers', projected.key, 'current', 'workspace');
+            const tool = join(workspace, 'node_modules', '@fixture', 'tool');
+            const engine = join(tool, 'node_modules', '@fixture', 'engine');
+            await mkdir(engine, { recursive: true });
+            await writeFile(join(tool, 'tool.cjs'), '');
+            await writeFile(join(tool, 'package.json'), JSON.stringify({ name: '@fixture/tool', version: '1.2.3', bin: 'tool.cjs' }));
+            const installEngine = (version: string) => writeFile(join(engine, 'package.json'), JSON.stringify({ name: '@fixture/engine', version }));
+            await installEngine('0.6.1');
+            expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({ ok: false });
+            await installEngine('0.6.0');
+            expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({ ok: true, args: [await realpath(join(tool, 'tool.cjs'))] });
         });
     });
 

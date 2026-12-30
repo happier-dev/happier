@@ -18,7 +18,7 @@ import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, HEALTH_CHECK_DOMAIN_REMOVE
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readSavedHealthCheckSourceForHost, type SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue } from '@happier-dev/plugin-sdk';
+import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue, ReadEnvironmentHealthLastCheckedAt } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/mini';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -116,7 +116,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
     readKinds?(): HealthCheckKindCatalogV1;
     readSavedSource?(sourceInstanceId: string, signal: AbortSignal): Promise<SavedHealthCheckSourceRead>;
     readEnvironmentSavedResults?(request: EnvironmentSavedHealthReadInputV1 & Readonly<{ machineId: string; installationId: string }>,
-        seed: PluginInvocationServicesSeed, signal: AbortSignal): Promise<unknown>;
+        seed: PluginInvocationServicesSeed, signal: AbortSignal, readLastCheckedAt?: ReadEnvironmentHealthLastCheckedAt): Promise<unknown>;
     readAccountSettings?(signal: AbortSignal): Promise<Readonly<{ accountId: string; settings: Pick<AccountSettings, 'deploymentDefaultsV1'> }>>;
     resolveSourceOwner?(): Readonly<{ caller: PluginMachineMaterializationRefV1; occurrenceId: string }> | null;
     readCollectorTelemetry?(request: Readonly<{ accountId: string; serverId: string; machineId: string;
@@ -132,7 +132,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
     readPrivateOrigin?: HealthCheckFiniteLeafContextV1['readPrivateOrigin'];
     onDomainRemoved?(request: Readonly<{ serverId: string; environmentId: string; domainId: string; accountId: string;
         requester?: ExternalActionExecutionAuthorizationV1; signal: AbortSignal }>): Promise<boolean>;
-    onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; requesterAccountId?: string;
+    onDomainResult?(input: Readonly<{ sourceInstanceId: string; requesterAccountId?: string;
         caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
         checkId: string; kind: 'http' | 'certificate';
         subject: Readonly<{ kind: 'environment'; environmentId: string }>;
@@ -333,15 +333,16 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const sourceConfig = { ...retained?.source, ...draft, alerts };
                     signal.throwIfAborted();
                     const usesControllerProbe = sourceConfig.checks === undefined || sourceConfig.checks.some(builtin);
-                    const machineId = environment && usesControllerProbe ? environment.environment.controllerMachineId
+                    const selectionMachineId = environment && usesControllerProbe ? environment.environment.controllerMachineId
                         : retained?.observer?.machineId ?? caller.machineId;
-                    const testContext = retained && machineId && retained.source.alerts !== undefined
+                    const testMachineId = environment ? environment.environment.controllerMachineId : selectionMachineId;
+                    const testContext = retained && testMachineId && retained.source.alerts !== undefined
                         && createCanonicalJsonSigningInput(sourceConfig.alerts) === createCanonicalJsonSigningInput(retained.source.alerts)
-                        ? { serverId: input.serverId, machineId, sourceInstanceId: retained.sourceInstanceId,
+                        ? { serverId: input.serverId, machineId: testMachineId, sourceInstanceId: retained.sourceInstanceId,
                             expectedSourceRevision: retained.revision,
                             ...(retained.templateVersion === undefined ? {} : { templateVersion: retained.templateVersion }) } : undefined;
                     return HealthCheckSetupPreviewResultV1Schema.parse({ mode, sourceConfig,
-                        ...(machineId ? { destinationSelectionContext: { serverId: input.homeServerIdentityId ?? input.serverId, machineId } } : {}),
+                        ...(selectionMachineId ? { destinationSelectionContext: { serverId: input.homeServerIdentityId ?? input.serverId, machineId: selectionMachineId } } : {}),
                         ...(testContext ? { testContext } : {}) });
                 }
                 return saveSetup(request, options);
@@ -442,7 +443,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     return batch.kind === 'available' ? batch.source : unavailable(batch.reason);
                 },
                 ...(input.readEnvironmentSavedResults ? {
-                    async readEnvironmentSavedResults(request: EnvironmentSavedHealthReadInputV1, options?: { signal?: AbortSignal }) {
+                    async readEnvironmentSavedResults(request: EnvironmentSavedHealthReadInputV1,
+                        options?: Parameters<NonNullable<HealthChecksService['readEnvironmentSavedResults']>>[1]) {
                         const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
                         signal.throwIfAborted();
                         const authorization = seed.approvalContext?.externalActionExecutionAuthorization
@@ -458,7 +460,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             || createCanonicalJsonSigningInput(scope.savedHealthWatcher) !== createCanonicalJsonSigningInput({
                                 ...request, triggerIds: [...new Set(request.triggerIds)],
                             })) return unavailable('source_access_denied');
-                        return input.readEnvironmentSavedResults!({ ...scope.savedHealthWatcher, ...observer }, seed, signal);
+                        const readLastCheckedAt = options?.readLastCheckedAt;
+                        return input.readEnvironmentSavedResults!({ ...scope.savedHealthWatcher, ...observer }, seed, signal,
+                            readLastCheckedAt && (check => readLastCheckedAt(check, binding.custodianAccountId)));
                     },
                 } : {}),
                 ...(input.readCollectorTelemetry ? {
@@ -606,12 +610,15 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             requesterAccountId ?? null, request.sourceInstanceId, checkId]);
                         for (const check of checks) unfinishedObservations.get(observationKey(check.checkId))?.();
                         const environment = await readEnvironment(subject.environmentId, signal);
-                        // Built-in endpoint/Domain probes run from the Environment controller.
-                        // Contributed checks own their saved observer placement (for example a
-                        // collector); the adopted source already admits that observer.
-                        if (environment.environment.controllerMachineId !== observer.machineId
-                            && checks.some(check => !contributions.has(check.checkId))) {
-                            return unavailable('health_check_subject_mismatch');
+                        // Unbound built-in endpoints still run from the controller. A Domain
+                        // probe uses the saved source's admitted watcher and the Domain's vantage.
+                        if (environment.environment.controllerMachineId !== observer.machineId) {
+                            for (const check of checks) {
+                                if (check.binding.kind === 'healthCheck' && !contributions.has(check.checkId)) {
+                                    leaveUnread(check, 'health_check_subject_mismatch');
+                                }
+                            }
+                            if (checks.every(check => unread.has(check.checkId))) return unavailable('health_check_subject_mismatch');
                         }
                         const domainBindings: Readonly<{ domainId: string; targetLinkId: string }>[] = [];
                         for (const check of checks) {
@@ -662,6 +669,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             const memberTargets = service && check.kind.localId === 'http' && check.binding.kind === 'environmentHealth'
                                 && current.targetLink.targetKind === 'ownServer'
                                 && current.targetLink.id === environment.environment.runtimeTargetLinkId
+                                && (observer.machineId === environment.environment.controllerMachineId
+                                    || current.targetLink.members.some(member => member.state === 'active'
+                                        && member.machineId === observer.machineId && member.installationId === observer.installationId))
                                 && (current.domain.state === 'active' || current.domain.state === 'warning')
                                 ? current.targetLink.members.flatMap(member => {
                                     if (member.state !== 'active') return [];
@@ -733,7 +743,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                     return { kind: 'unknown' };
                                 }
                             };
-                            const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision, requesterAccountId,
+                            const observation = { sourceInstanceId: request.sourceInstanceId, requesterAccountId,
                                 caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
                                 kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
                                 domain: item.current.domain, observer, tlsKind: item.current.content.tls?.kind };

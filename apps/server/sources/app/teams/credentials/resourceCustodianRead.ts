@@ -9,12 +9,14 @@ export async function readTeamCredentialCustodianResourcePageInTx(tx: Tx, input:
     authentication: TeamOperationAuthenticationContext;
     cursor?: string;
     limit?: number;
-    projection?: 'sources';
+    includeAccountShares?: true;
+    projection?: 'sources' | 'broker-permissions';
 }>) {
     const result = await readTeamCredentialSourceResourceAdministrationInTx(tx, { ...input, scope: 'custodian' });
     return result.ok ? { ...result, page: {
         resources: result.readinessResources,
         ...(result.directSources === undefined ? {} : { directSources: result.directSources }),
+        ...(result.brokerPermissionSources === undefined ? {} : { brokerPermissionSources: result.brokerPermissionSources }),
         nextCursor: result.page.nextCursor,
         viewer: { manageCredentials: false, offerOwnCredential: true },
     } } : result;

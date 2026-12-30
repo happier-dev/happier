@@ -33,8 +33,8 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
     const nowMs = input.nowMs ?? Date.now;
     const activeSubstreams = new Map<string, ActivePeerTcpTunnelSubstream>();
     const pendingSubstreams = new Map<string, {
-        ready: Promise<void>;
-        finish: () => void;
+        ready: Promise<ActivePeerTcpTunnelSubstream | undefined>;
+        finish: (active?: ActivePeerTcpTunnelSubstream) => void;
         bytes: number;
     }>();
     let totalOpenedSubstreams = 0;
@@ -138,11 +138,7 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
         return { ok: true };
     }
 
-    function recordBytes(substreamId: string, bytes: number): void {
-        const active = activeSubstreams.get(substreamId);
-        if (!active) return;
-        active.bytes += bytes;
-        aggregateBytes += bytes;
+    function recordActivity(substreamId: string, active: ActivePeerTcpTunnelSubstream): void {
         active.lastActivityMs = nowMs();
         recordSessionActivity();
         scheduleSubstreamIdleTimer(substreamId, active);
@@ -167,8 +163,9 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
             return { ok: false, reasonCode: 'substream_cap_exceeded', substreamId };
         }
 
-        let finish!: () => void;
-        const pending = { ready: new Promise<void>((resolve) => { finish = resolve; }), finish: () => finish(), bytes: 0 };
+        let finish!: (active?: ActivePeerTcpTunnelSubstream) => void;
+        const ready = new Promise<ActivePeerTcpTunnelSubstream | undefined>((resolve) => { finish = resolve; });
+        const pending = { ready, finish, bytes: 0 };
         pendingSubstreams.set(substreamId, pending);
         try {
             let connection: PeerTcpTunnelStreamConnection;
@@ -193,7 +190,6 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
                 maxDecodedPayloadBytes: input.maxRawPayloadBytes,
                 maxSendChunkBytes: input.maxRawPayloadBytes,
                 maxIdleMs: input.caps.maxSubstreamIdleMs,
-                maxTotalBytes: input.caps.maxBytesPerSubstream,
                 nowMs,
                 connection,
                 onClosed: () => {
@@ -209,22 +205,14 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
                             await abortAndCloseSubstream(substreamId, accepted.reasonCode);
                             return;
                         }
-                        recordBytes(substreamId, bytes);
-                    } else {
-                        active.lastActivityMs = nowMs();
-                        recordSessionActivity();
-                        scheduleSubstreamIdleTimer(substreamId, active);
+                        active.bytes += bytes;
+                        aggregateBytes += bytes;
                     }
+                    if (activeSubstreams.get(substreamId) === active) recordActivity(substreamId, active);
                     await input.sendBinaryFrame(encodePeerTcpTunnelBinaryFrameForSubstream({
                         frame,
                         substreamId,
                     }));
-                    if (frame.kind === 'close' && !frame.halfClose) {
-                        await closeSubstream(substreamId);
-                    }
-                    if (frame.kind === 'abort') {
-                        await closeSubstream(substreamId);
-                    }
                 },
             });
 
@@ -237,6 +225,7 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
             if (input.caps.maxTotalSubstreams !== undefined) totalOpenedSubstreams += 1;
             recordSessionActivity();
             scheduleSubstreamIdleTimer(substreamId, active);
+            pending.finish(active);
             return { ok: true };
         } finally {
             if (pendingSubstreams.get(substreamId) === pending) pendingSubstreams.delete(substreamId);
@@ -283,6 +272,7 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
                 return { ok: false, reasonCode: 'frame_invalid', substreamId };
             }
             const pending = pendingSubstreams.get(substreamId);
+            let active = activeSubstreams.get(substreamId);
             if (pending) {
                 if (frame.kind === 'abort' || (frame.kind === 'close' && !frame.halfClose)) {
                     await closeSubstream(substreamId);
@@ -297,12 +287,13 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
                 }
                 // Retain early data only within the stream's existing receive window.
                 // Closing the parent or child releases this wait without waiting for TCP.
-                await pending.ready;
+                active = await pending.ready;
                 if (closed) return { ok: false, reasonCode: 'tunnel_closed', substreamId };
             }
-            const active = activeSubstreams.get(substreamId);
             if (!active) {
-                await sendSubstreamAbort(substreamId, 'substream_not_open');
+                // In-flight credit and close frames can outlive a graceful close.
+                // An abort in response would discard the peer's still-draining writes.
+                if (frame.kind === 'data') await sendSubstreamAbort(substreamId, 'substream_not_open');
                 return { ok: false, reasonCode: 'substream_not_open', substreamId };
             }
             if (input.caps.maxSubstreamIdleMs !== undefined && now - active.lastActivityMs > input.caps.maxSubstreamIdleMs) {
@@ -315,23 +306,20 @@ export function createPeerTcpTunnelSubstreamMuxSession(input: Readonly<{
                     await abortAndCloseSubstream(substreamId, accepted.reasonCode);
                     return accepted;
                 }
+                // Reserve existing byte caps before concurrent writes can run.
+                active.bytes += decoded.payload.byteLength;
+                aggregateBytes += decoded.payload.byteLength;
             }
 
             const result = await active.session.acceptFrame(frame);
-            if (!result.ok) return { ...result, substreamId };
-            if (frame.kind === 'data') {
-                recordBytes(substreamId, decoded.payload.byteLength);
-            } else {
-                active.lastActivityMs = nowMs();
-                recordSessionActivity();
-                scheduleSubstreamIdleTimer(substreamId, active);
+            if (!result.ok) {
+                if (frame.kind === 'data') {
+                    active.bytes -= decoded.payload.byteLength;
+                    aggregateBytes -= decoded.payload.byteLength;
+                }
+                return { ...result, substreamId };
             }
-            if (frame.kind === 'close' && !frame.halfClose) {
-                await closeSubstream(substreamId);
-            }
-            if (frame.kind === 'abort') {
-                await closeSubstream(substreamId);
-            }
+            if (activeSubstreams.get(substreamId) === active) recordActivity(substreamId, active);
             return { ok: true };
         },
         close: () => closeAll(),

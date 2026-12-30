@@ -16,8 +16,10 @@ export function readProjectSetupSetChildRpcEffectV1(rootActionId: string, method
 }
 
 export const PROJECT_SCRIPT_RUN_ACTION_ID_V1 = 'projects.script.run' as const;
+export const PROJECT_COMPUTE_EXEC_ACTION_ID_V1 = 'projects.compute.exec' as const;
 export const PROJECT_PREPARE_ACTION_ID_V1 = 'projects.prepare' as const;
-export const SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 = ['session.delete'] as const;
+export const SESSION_DELETE_ACTION_ID_V1 = 'session.delete' as const;
+export const SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 = [SESSION_DELETE_ACTION_ID_V1] as const;
 
 /** Destructive checkout owners retain cleanup review and Stop in their own operation. */
 export function isProjectCheckoutRemovalActionIdV1(actionId: string): actionId is
@@ -26,16 +28,21 @@ export function isProjectCheckoutRemovalActionIdV1(actionId: string): actionId i
     || actionId === 'projects.worker.copy.retire' || actionId === 'session.delete';
 }
 
+export const TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 = 'testInbox.address.create' as const;
+export const TEST_INBOX_CODE_READ_ACTION_ID_V1 = 'testInbox.code.read' as const;
+
 /** Pure vocabulary keeps Action identity admission independent of completion/catalog loading. */
 export const PROJECT_ACTION_IDS_V1 = [
+  TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1,
   'projects.pages.list',
-  'projects.trust.list', 'projects.trust.revoke', PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1, 'projects.compute.exec',
+  'projects.trust.list', 'projects.trust.revoke', PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_COMPUTE_EXEC_ACTION_ID_V1,
 ] as const;
 export type ProjectActionIdV1 = typeof PROJECT_ACTION_IDS_V1[number];
 export const PROJECT_FINITE_ACTION_RPC_METHODS_V1 = {
-  'projects.prepare': RPC_METHODS.DAEMON_PROJECTS_PREPARE,
-  'projects.script.run': RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN,
-  'projects.compute.exec': RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: RPC_METHODS.DAEMON_TEST_INBOX_CODE_READ,
+  [PROJECT_PREPARE_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_PREPARE,
+  [PROJECT_SCRIPT_RUN_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN,
+  [PROJECT_COMPUTE_EXEC_ACTION_ID_V1]: RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,
 } as const;
 export const PROJECT_FINITE_ACTION_IDS_V1 = Object.freeze(
   Object.keys(PROJECT_FINITE_ACTION_RPC_METHODS_V1) as (keyof typeof PROJECT_FINITE_ACTION_RPC_METHODS_V1)[],
@@ -45,6 +52,12 @@ export function isProjectFiniteActionIdV1(value: string): value is keyof typeof 
 }
 export function isProjectActionIdV1(value: string): value is ProjectActionIdV1 {
   return (PROJECT_ACTION_IDS_V1 as readonly string[]).includes(value);
+}
+
+/** The finite commands that run work on a Project worker. */
+export function isProjectWorkerExecutionActionIdV1(value: string | undefined): value is
+  typeof PROJECT_SCRIPT_RUN_ACTION_ID_V1 | typeof PROJECT_COMPUTE_EXEC_ACTION_ID_V1 {
+  return value === PROJECT_SCRIPT_RUN_ACTION_ID_V1 || value === PROJECT_COMPUTE_EXEC_ACTION_ID_V1;
 }
 
 /** The Open root's Sync purpose is distinct from finite preparation roots. */
@@ -57,7 +70,7 @@ export function isProjectWorkspaceSyncOpenActionV1(value: string | undefined): v
  * root, requester custody, original input and current source/target refs.
  */
 export function isProjectWorkspaceSyncPreparationActionV1(value: string | undefined): value is
-  'projects.script.run' | 'projects.compute.exec' | 'projects.service.relocate' | 'localServices.launcher.start' {
-  return value === 'projects.script.run' || value === 'projects.compute.exec'
+  typeof PROJECT_SCRIPT_RUN_ACTION_ID_V1 | typeof PROJECT_COMPUTE_EXEC_ACTION_ID_V1 | 'projects.service.relocate' | 'localServices.launcher.start' {
+  return isProjectWorkerExecutionActionIdV1(value)
     || value === 'projects.service.relocate' || value === 'localServices.launcher.start';
 }

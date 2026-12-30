@@ -23,7 +23,7 @@ export function usePromptLinkProjectCheckouts(
 
     useEffect(() => {
         if (!activeHome?.isCurrent()) return;
-        fireAndForget(getSyncSingleton().projectAccountRowsOwnerFor(activeHome.scope), { tag: 'PromptLink.projectCensus' });
+        fireAndForget(getSyncSingleton().projectAccountRowsOwnerFor(activeHome.scope)?.then(owner => owner.read()), { tag: 'PromptLink.projectCensus' });
     }, [activeHome]);
 
     useEffect(() => {

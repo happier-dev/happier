@@ -5,7 +5,7 @@ import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { constants as fsConstants, existsSync, readFileSync } from 'node:fs';
+import { constants as fsConstants, existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -88,7 +88,7 @@ import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { rebindRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { readAgentIsolationMemberRequesterForWorkspacePath, writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/memberBindings';
@@ -100,18 +100,22 @@ import { logger } from '@/ui/logger';
 import type { WorkspaceEffectServices } from '@/workspaces/activation/workspaceEffectWorker';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
+// The comparison cases below can start up to four cold source children.
+const SOURCE_CHILD_TEST_TIMEOUT_MS = 120_000;
+
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
 
 const os = vi.hoisted(() => ({
   identity: undefined as unknown as import('node:async_hooks').AsyncLocalStorage<'member'>,
   repository: '',
+  storageMount: '',
   privateRepository: '',
   secret: '',
   daemonTouches: [] as string[],
   memberReads: [] as string[],
   direct: [] as Array<{ command: string; uid: number | undefined; member: boolean }>,
-  runAs: [] as Array<{ args: readonly string[]; uid?: number }>,
+  runAs: [] as Array<{ args: readonly string[]; uid?: number; terminal: boolean }>,
   memberHomes: new Map<string, { path: string; uid: number }>(),
   subprocessWorker: false,
   subprocessPreload: undefined as string | undefined,
@@ -125,13 +129,28 @@ os.identity = new AsyncLocalStorage<'member'>();
 // OS boundaries only: the member's UID (an identity scope standing in for the kernel:
 // the member cannot read a daemon-private file) and RunAs. Ingress, requester
 // selection, Exec launch, the Workspace effect bridge, SCM and Git stay real.
-// One cold-runtime case starts the actual worker subprocess; the remaining
-// routing cases use a scoped worker so the filesystem boundary can model denial.
+// Cold-runtime cases start the actual worker subprocess. Routing cases that
+// check filesystem access use a scoped worker so this boundary can model denial.
 // The suite patches the actual builtin for both source and plugin imports. The
 // common Windows asset mock copies the methods before these UID guards are installed.
 vi.unmock('node:fs/promises');
 const fsPromises = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
 const originalFs = { ...fsPromises };
+
+// Present the worker's temp tree as /srv without changing the product's path
+// or ownership checks. Pinned Linux traversal enters the same tree from /.
+function mapStoragePath<T>(path: T): T | string {
+  if (!os.storageMount || typeof path !== 'string') return path;
+  if (path === '/srv' || path.startsWith('/srv/')) return os.storageMount + path;
+  const pinnedParent = path.match(/^(\/proc\/\d+\/fd\/\d+)\/srv$/)?.[1];
+  return pinnedParent && readlinkSync(pinnedParent) === '/' ? os.storageMount + '/srv' : path;
+}
+
+function restoreStoragePath(path: string): string {
+  const backing = os.storageMount + '/srv';
+  return os.storageMount && (path === backing || path.startsWith(backing + '/'))
+    ? path.slice(os.storageMount.length) : path;
+}
 beforeAll(() => {
   const guard = async (path: unknown) => {
     const name = typeof path === 'string' ? path : path instanceof URL ? path.pathname : '';
@@ -143,8 +162,18 @@ beforeAll(() => {
   };
   for (const name of ['readFile', 'stat', 'lstat', 'open', 'readdir', 'access'] as const) {
     const original = originalFs[name] as (...args: unknown[]) => Promise<unknown>;
-    Object.assign(fsPromises, { [name]: async (...args: unknown[]) => { await guard(args[0]); return original(...args); } });
+    Object.assign(fsPromises, { [name]: async (path: unknown, ...args: unknown[]) => {
+      await guard(path);
+      return original(mapStoragePath(path), ...args);
+    } });
   }
+  Object.assign(fsPromises, {
+    rm: (...[path, ...args]: Parameters<typeof originalFs.rm>) => originalFs.rm(mapStoragePath(path), ...args),
+    realpath: async (...[path, options]: Parameters<typeof originalFs.realpath>) => {
+      const resolved = await originalFs.realpath(mapStoragePath(path), options);
+      return typeof resolved === 'string' ? restoreStoragePath(resolved) : resolved;
+    },
+  });
   syncBuiltinESMExports();
 });
 afterAll(() => { Object.assign(fsPromises, originalFs); syncBuiltinESMExports(); });
@@ -197,7 +226,7 @@ vi.mock('node:child_process', async original => {
         if (terminal) child.stdout.write(AGENT_LAUNCH_TERMINAL_READY);
         const frame = await readAgentLaunchFrame(child.stdin as Readable, terminal ? 'terminal' : undefined);
         if (terminal) child.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED);
-        os.runAs.push({ args: frame.args, uid: frame.nativeIdentity?.agentUid });
+        os.runAs.push({ args: frame.args, uid: frame.nativeIdentity?.agentUid, terminal });
         // The native launch shim installs the selected OS user's HOME after reading the frame.
         const environment = { ...frame.environment, ...(frame.nativeIdentity ? { HOME: frame.nativeIdentity.home } : {}) };
         if (frame.args[0] === 'workspace-effect') {
@@ -241,7 +270,7 @@ vi.mock('node:child_process', async original => {
           finish(0); return;
         }
         // Any other framed command (a Git invocation) runs as the member.
-        const run = actual.spawn(frame.executable, frame.args, { cwd: frame.cwd, env: environment });
+        const run = actual.spawn(frame.executable, frame.args, { cwd: mapStoragePath(frame.cwd), env: environment });
         child.stdin.pipe(run.stdin); run.stdout.pipe(child.stdout, { end: false }); run.stderr.pipe(child.stderr, { end: false });
         run.on('close', code => finish(code ?? 1));
       } catch { finish(1); }
@@ -249,7 +278,7 @@ vi.mock('node:child_process', async original => {
     return child as unknown as ChildProcess;
   } };
 });
-afterEach(() => { os.repository = ''; os.privateRepository = ''; os.secret = ''; os.daemonTouches.length = 0; os.memberReads.length = 0;
+afterEach(() => { os.repository = ''; os.storageMount = ''; os.privateRepository = ''; os.secret = ''; os.daemonTouches.length = 0; os.memberReads.length = 0;
   os.direct.length = 0; os.runAs.length = 0; os.memberHomes.clear(); os.terminalLaunch = false; os.subprocessWorker = false; os.subprocessPreload = undefined;
   os.workerFailure = undefined; os.failNativeRetirement = false; os.failedRetirements = 0; vi.restoreAllMocks(); });
 
@@ -274,6 +303,7 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
   /** Home's answer for this person's Machine grant (false: withdrawn). */
   admissionCurrent?: boolean | ((accountId: string) => boolean);
   privateHomeRepository?: true;
+  nativeMemberWorkspace?: true;
   /** The hosting provider plugin is installed, and each person's own connected accounts by Account id. */
   hostingAccounts?: ReadonlyMap<string, NonNullable<ReturnType<typeof createConnectedAccountPurposeBindingOwner>>>;
   actionExecutor?: NonNullable<Parameters<typeof registerScmHandlers>[2]>['actionExecutor'];
@@ -284,16 +314,21 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
   const directory = await mkdtemp(join(tmpdir(), 'happier-scm-requester-'));
   onTestFinished(() => removeTempDir(directory));
   const ownerRepository = await repository(directory, 'owner-project');
-  const memberRoot = join(directory, 'member-folder');
-  const memberRepository = await repository(memberRoot, 'member-project');
+  const machineId = 'separate-users-machine';
+  const installationId = 'separate-users-installation';
+  const home = configuration.activeServerId;
+  const memberRoot = options.nativeMemberWorkspace
+    ? deriveAgentIsolationMemberIdentity({ homeServerIdentityId: home,
+      requester: { serverId: home, accountId: 'member-account', machineId, installationId } }).workspaceRoot
+    : join(directory, 'member-folder');
+  if (options.nativeMemberWorkspace) os.storageMount = directory;
+  await repository(mapStoragePath(memberRoot), 'member-project');
+  const memberRepository = join(memberRoot, 'member-project');
   // A second Can use member of this Machine, with their own member folder.
   const otherMemberRoot = join(directory, 'other-member-folder');
   const otherMemberRepository = await repository(otherMemberRoot, 'other-project');
   const memberHome = join(directory, 'member-home');
   const privateRepository = options.privateHomeRepository ? await repository(memberHome, 'private-project') : undefined;
-  const machineId = 'separate-users-machine';
-  const installationId = 'separate-users-installation';
-  const home = configuration.activeServerId;
   const ownerBinding = deriveAgentIsolationMemberIdentity({ homeServerIdentityId: home,
     requester: { serverId: home, accountId: 'owner-account', machineId, installationId } });
   if (privateRepository) await writeAgentIsolationMemberBinding(directory, { ...ownerBinding, agentUid: 2401, agentGid: 2401 });
@@ -580,11 +615,23 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     const sessionReads: unknown[] = [];
     let memberCanUse = true;
     let custodianCanManage = true;
+    const reboundCaptureRequest = 'member-rebound-capture';
+    let reboundCaptureEntries = 0;
     const f = await fixture({
       sourceRuntimeIsolation: 'disabled',
       admissionCurrent: actorAccountId => actorAccountId === accountId ? memberCanUse : custodianCanManage,
-      actionExecutor: { execute: (actionId, input, context) =>
-        (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context) },
+      actionExecutor: { execute: (actionId, input, context) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        if (actionId === 'scm.diffSummary.capture' && authorization?.binding.requestId === reboundCaptureRequest) {
+          expect(++reboundCaptureEntries).toBe(1);
+          // The daemon rebinds the admitted authorization when adding its private model reader.
+          const rebound = rebindRequesterAccountActionContext(
+            { ...authorization, binding: structuredClone(authorization.binding) }, authorization);
+          expect(rebound).not.toBe(authorization);
+          return receiver.execute(actionId, input, { ...context, externalActionExecutionAuthorization: rebound });
+        }
+        return (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context);
+      } },
     });
     const cwd = f.ownerRepository;
     const serverId = configuration.activeServerId;
@@ -816,6 +863,13 @@ it('uses the admitted Member’s own comparison through detached Review and Work
       expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: capture.comparison.id }] });
     }
 
+    const admittedReview = await admitted(reboundCaptureRequest);
+    const received = await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source, projection: { kind: 'index' } }, accountId, 'use', undefined,
+      admittedReview, undefined, admittedReview.externalActionExecutionAuthorization);
+    expect(reboundCaptureEntries).toBe(1);
+    expect(received).toMatchObject({ success: true, comparison: { id: capture.comparison.id } });
+
     const runId = globalThis.crypto.randomUUID();
     const attribution = { accountId, serverId, machineId: f.machineId, installationId: f.installationId };
     const machineAdmission = {
@@ -990,7 +1044,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     if (origin === 'native') expect(os.runAs).toEqual([]);
   });
 
-  it('reads member Git status through the real worker process with only its launch environment', async () => {
+  it('reads member Git status through the real worker process with only its launch environment', { timeout: SOURCE_CHILD_TEST_TIMEOUT_MS }, async () => {
     const f = await fixture();
     os.subprocessWorker = true;
     const response = await f.invoke(RPC_METHODS.SCM_STATUS_SNAPSHOT, { cwd: f.memberRepository }, 'member-account', 'use');
@@ -1423,7 +1477,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
       }
     }
     // Up to four of these reads each start a real worker process.
-  }), 120_000);
+  }), SOURCE_CHILD_TEST_TIMEOUT_MS);
 
   it('reads history and switches branches for a reviewed Session Agent in its private repository', async () => {
     const f = await fixture({ privateHomeRepository: true, admissionCurrent: accountId => accountId !== 'other-account' });
@@ -1561,7 +1615,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     expect(daemonGit()).toEqual([]);
   });
 
-  it('runs accepted cleanup in the member worker and publishes one removal from the original Manage operation', async () => {
+  it('runs accepted cleanup in the member worker and publishes one removal from the original Manage operation', { timeout: SOURCE_CHILD_TEST_TIMEOUT_MS }, async () => {
     let runtime: ProjectFiniteActionRuntime | null = null;
     const f = await fixture({ resolveProjectRuntime: async () => runtime });
     const worktree = join(f.memberRoot, 'cleanup-checkout');
@@ -1601,7 +1655,9 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
             v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] } }) }) }) });
     void pending.catch(() => undefined);
     await prepared.resumeCleanupReview();
-    expect(await pending).toMatchObject({ ok: true, result: { success: true } });
+    expect(await pending).toMatchObject({ ok: true, result: { success: true, removedWorkspace: {
+      serverId: f.home, workspaceId: workspace.id, machineId: f.machineId, rootPath: worktree,
+    } } });
     expect(await originalFs.readFile(marker, 'utf8')).toBe('cleanup');
     await expect(originalFs.access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect.poll(() => removals.length).toBe(1);
@@ -1618,7 +1674,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
   });
 
   it.each(['remove', 'retire'] as const)('keeps private managed allocation cleanup in the member OS scope for Storage %s', async removalKind => {
-    const f = await fixture();
+    const f = await fixture({ nativeMemberWorkspace: true });
     const activeServerDir = join(f.directory, 'private-records');
     let runtime: ProjectFiniteActionRuntime | null = null;
     const owner = createManagedSessionDirectories({ activeServerDir,
@@ -1630,10 +1686,11 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     });
     const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: `storage-${removalKind}` });
     await owner.bind({ allocationId: allocation.allocationId, sessionId: 'storage-session' });
-    await mkdir(join(allocation.directory, '.happier'));
-    await writeFile(join(allocation.directory, '.happier/project.json'), JSON.stringify({ version: 1,
+    const payload = mapStoragePath(allocation.directory);
+    await mkdir(join(payload, '.happier'));
+    await writeFile(join(payload, '.happier/project.json'), JSON.stringify({ version: 1,
       workspace: { teardown: [{ kind: 'command', command: 'true' }] } }));
-    await writeFile(join(allocation.directory, 'kept'), 'private-storage-bytes');
+    await writeFile(join(payload, 'kept'), 'private-storage-bytes');
     const workspace = { id: 'managed-storage', serverId: f.home, machineId: f.machineId,
       rootPath: allocation.directory, projectKey: 'accepted-project', createdAtMs: 1 };
     const prepared = await memberProjectRuntime(f, workspace); runtime = prepared.runtime;
@@ -1654,8 +1711,8 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     expect(item).toMatchObject({ categoryId: 'sessionFolders', sessionId: 'storage-session' });
     if (!item) throw new Error('Managed allocation missing from real Storage catalog');
     const adapter = await catalog.resolveAdapter(item);
-    expect(await originalFs.readFile(join(allocation.directory, 'kept'), 'utf8')).toBe('private-storage-bytes');
-    os.repository = f.memberRoot; os.subprocessWorker = true; os.daemonTouches = []; os.memberReads = [];
+    expect(await originalFs.readFile(join(payload, 'kept'), 'utf8')).toBe('private-storage-bytes');
+    os.repository = f.memberRoot; os.daemonTouches = []; os.memberReads = [];
     const pending = prepared.operationRuntime.observeExecution({
       actionId: removalKind === 'remove' ? 'machines.storage.deleteNow' : 'machines.storage.trash.move',
       input: { machineId: f.machineId, items: [] }, actionRequestId: 'storage-member-removal',
@@ -1673,10 +1730,15 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     void pending.catch(() => undefined);
     await prepared.resumeCleanupReview();
     expect(await pending).toMatchObject({ ok: true });
-    await expect(originalFs.access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(originalFs.access(payload)).rejects.toMatchObject({ code: 'ENOENT' });
     if (removalKind === 'retire') expect(await originalFs.readFile(join(f.directory, 'retired-payload', 'kept'), 'utf8')).toBe('private-storage-bytes');
-    expect(os.runAs.some(run => run.args[0] === 'workspace-effect')).toBe(true);
-    expect(os.daemonTouches).not.toContain(join(allocation.directory, '.happier/project.json'));
+    expect(os.runAs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ args: ['workspace-effect'], uid: 2401 }),
+      expect.objectContaining({ terminal: true, uid: 2401 }),
+    ]));
+    const definition = join(allocation.directory, '.happier/project.json');
+    expect(os.memberReads).toContain(definition);
+    expect(os.daemonTouches).not.toContain(definition);
     await expect.poll(() => removals.length).toBe(1);
     expect(removals[0]).toMatchObject({ operationId: 'member-removal', workspace: {
       workspaceId: workspace.id, rootPath: allocation.directory }, project: { serverId: f.home, projectId: 'accepted-project' },

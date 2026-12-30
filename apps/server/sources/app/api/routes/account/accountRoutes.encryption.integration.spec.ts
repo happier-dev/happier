@@ -1,11 +1,8 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
     computeAccountEncryptionMigrateKeyFingerprintV1,
-    sealAccountScopedBlobCiphertext,
-    type AutomationDefinitionCreateRequest,
 } from "@happier-dev/protocol";
 
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
@@ -24,6 +21,8 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/prot
 import { openXWingBoxV1, sealXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { eventRouter } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
@@ -42,9 +41,6 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import type { AccountPqEnrollmentMutationRequestV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
-import { registerConnectedServiceCredentialRoutesV2 } from "../connect/connectedServicesV2/registerConnectedServiceCredentialRoutesV2";
-import { registerConnectedServiceCredentialRoutesV3 } from "../connect/connectedServicesV3/registerConnectedServiceCredentialRoutesV3";
-import { registerAutomationV3Routes } from "../automations/registerAutomationV3Routes";
 import {
     createUsageSnapshot,
 } from "../connect/providerAccountUsageTestkit";
@@ -53,163 +49,6 @@ import {
 } from "../connect/providerAccountUsage/recordStorage";
 import { accountRoutes } from "./accountRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import {
-    PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX,
-    PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX,
-} from "@/app/kv/accountScopedKv";
-
-// Select the deployment's source control. The route and its transaction remain real.
-
-function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
-}
-
-function installEmptyCredentialCountBarrier(accountId: string): Readonly<{
-    countObserved: Promise<void>;
-    release: () => void;
-    restore: () => void;
-}> {
-    const countObserved = deferred();
-    const releaseCount = deferred();
-    let paused = false;
-
-    const pauseAfterTargetCount = async <T>(args: unknown, result: T): Promise<T> => {
-        const where = (args as { where?: { accountId?: string } } | undefined)?.where;
-        if (!paused && where?.accountId === accountId && result === 0) {
-            paused = true;
-            countObserved.resolve();
-            await releaseCount.promise;
-        }
-        return result;
-    };
-
-    // This test-only scheduler wraps the real Prisma boundary so the route still performs real DB work.
-    const mutableDb = db as any;
-    const directDelegate = mutableDb.serviceAccountToken;
-    const originalDirectCount = directDelegate.count;
-    const originalTransaction = mutableDb.$transaction;
-
-    directDelegate.count = async (args: unknown) => {
-        return await pauseAfterTargetCount(args, await originalDirectCount.call(directDelegate, args));
-    };
-    mutableDb.$transaction = async (operation: unknown, options: unknown) => {
-        if (typeof operation !== "function") {
-            return await originalTransaction.call(mutableDb, operation, options);
-        }
-        return await originalTransaction.call(mutableDb, async (tx: any) => {
-            const transactionDelegate = tx.serviceAccountToken;
-            const originalTransactionCount = transactionDelegate.count.bind(transactionDelegate);
-            const wrappedDelegate = new Proxy(transactionDelegate, {
-                get(target, property, receiver) {
-                    if (property === "count") {
-                        return async (args: unknown) => {
-                            return await pauseAfterTargetCount(args, await originalTransactionCount(args));
-                        };
-                    }
-                    return Reflect.get(target, property, receiver);
-                },
-            });
-            const wrappedTx = new Proxy(tx, {
-                get(target, property, receiver) {
-                    if (property === "serviceAccountToken") return wrappedDelegate;
-                    return Reflect.get(target, property, receiver);
-                },
-            });
-            return await operation(wrappedTx);
-        }, options);
-    };
-
-    return {
-        countObserved: countObserved.promise,
-        release: releaseCount.resolve,
-        restore: () => {
-            releaseCount.resolve();
-            directDelegate.count = originalDirectCount;
-            mutableDb.$transaction = originalTransaction;
-        },
-    };
-}
-
-function installAccountModeReadBarrier(accountId: string): Readonly<{
-    modeObserved: Promise<void>;
-    release: () => void;
-    restore: () => void;
-}> {
-    const modeObserved = deferred();
-    const releaseRead = deferred();
-    let paused = false;
-    const mutableDb = db as any;
-    const accountDelegate = mutableDb.account;
-    const originalFindUnique = accountDelegate.findUnique;
-
-    accountDelegate.findUnique = async (args: unknown) => {
-        const result = await originalFindUnique.call(accountDelegate, args);
-        const query = args as { where?: { id?: string }; select?: { encryptionMode?: boolean } } | undefined;
-        if (!paused && query?.where?.id === accountId && query.select?.encryptionMode === true) {
-            paused = true;
-            modeObserved.resolve();
-            await releaseRead.promise;
-        }
-        return result;
-    };
-
-    return {
-        modeObserved: modeObserved.promise,
-        release: releaseRead.resolve,
-        restore: () => {
-            releaseRead.resolve();
-            accountDelegate.findUnique = originalFindUnique;
-        },
-    };
-}
-
-function installReviewCommentInventoryFailure(): Readonly<{
-    restore: () => void;
-}> {
-    // Test-only fault injection wraps the genuine Prisma boundary; production logic remains real.
-    const mutableDb = db as any;
-    const originalTransaction = mutableDb.$transaction;
-
-    mutableDb.$transaction = async (operation: unknown, options: unknown) => {
-        if (typeof operation !== "function") {
-            return await originalTransaction.call(mutableDb, operation, options);
-        }
-        return await originalTransaction.call(mutableDb, async (tx: any) => {
-            const originalQueryRaw = tx.$queryRaw.bind(tx);
-            const wrappedTx = new Proxy(tx, {
-                get(target, property, receiver) {
-                    if (property === "$queryRaw") {
-                        return async (query: unknown) => {
-                            const sql = (
-                                query as {
-                                    strings?: readonly string[];
-                                }
-                            ).strings?.join(" ") ?? "";
-                            if (sql.includes("FROM review_comments")) {
-                                throw new Error(
-                                    "review-comment-storage-unavailable",
-                                );
-                            }
-                            return await originalQueryRaw(query);
-                        };
-                    }
-                    return Reflect.get(target, property, receiver);
-                },
-            });
-            return await operation(wrappedTx);
-        }, options);
-    };
-
-    return {
-        restore: () => {
-            mutableDb.$transaction = originalTransaction;
-        },
-    };
-}
 
 describe("accountRoutes (encryption mode integration)", () => {
     let harness: LightSqliteHarness;
@@ -234,31 +73,13 @@ describe("accountRoutes (encryption mode integration)", () => {
         eventRouter.clearIo();
         harness.resetEnv();
         await harness.resetDbTables([
-            () => db.pluginWebhookDelivery.deleteMany(),
-            () => db.pluginWebhookEndpointOperation.deleteMany(),
-            () => db.pluginWebhookEndpoint.deleteMany(),
-            () => db.pluginWebhookCredential.deleteMany(),
-            () => db.pluginWebhookRoute.deleteMany(),
-            () => db.accountPetAsset.deleteMany(),
-            () => db.accountPetPackage.deleteMany(),
-            () => db.reviewCommentEvent.deleteMany(),
-            () => db.reviewComment.deleteMany(),
-            () => db.sessionOrganizationFolder.deleteMany(),
-            () => db.artifact.deleteMany(),
-            () => db.pluginCollectionRow.deleteMany({
-                where: { pluginId: "acme.patch-transition-blocker" },
-            }),
-            () => db.pluginCollectionContract.deleteMany({
-                where: { pluginId: "acme.patch-transition-blocker" },
-            }),
             () => db.userKVStore.deleteMany(),
             () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.accountChange.deleteMany(),
-            () => db.session.deleteMany(),
             () => db.serviceAccountToken.deleteMany(),
-            () => db.automation.deleteMany(),
-            () => db.repeatKey.deleteMany(),
+            () => db.providerAccountUsageRecord.deleteMany(),
+            () => db.savedSecretResource.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -539,18 +360,6 @@ describe("accountRoutes (encryption mode integration)", () => {
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { publicKey: true } })).toEqual({ publicKey });
 
                 const readRecipient = () => inTx(tx => readAccountPqRecipientEnrollmentInTx(tx, account.id));
-                const stageAuthorization = await app.inject({
-                    method: "POST",
-                    url: "/v1/account/encryption/migrate/transition/authorize",
-                    headers: { "x-test-user-id": accountId },
-                    payload: {
-                        transitionId: "00000000-0000-4000-8000-000000000001",
-                        authorization: { kind: "present_user_confirmation" },
-                    },
-                });
-                expect(stageAuthorization.statusCode, stageAuthorization.body).toBe(400);
-                expect(stageAuthorization.json()).toEqual({ error: "migration_too_large" });
-                expect(await db.accountEncryptionTransition.count({ where: { accountId } })).toBe(0);
                 const ready = await readRecipient();
                 const checked = await verifyAccountPqEnrollmentV1(ready, { homeId, accountId, ed25519Pk });
                 expect(checked).not.toBeNull();
@@ -781,93 +590,61 @@ describe("accountRoutes (encryption mode integration)", () => {
         );
     });
 
-    it("PATCH /v1/account/encryption returns 404 when account opt-out is disabled", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "0",
-        });
-
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-            },
-            select: { id: true },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const res = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                    payload: { mode: "plain" },
-                });
-
-                expect(res.statusCode).toBe(404);
-                expect(res.json()).toEqual({ error: "not_found" });
-            },
-        );
-
-        const stored = await db.account.findUnique({
-            where: { id: account.id },
-            select: { encryptionMode: true },
-        });
-        expect(stored?.encryptionMode).toBe("e2ee");
-    });
-
-    it("PATCH /v1/account/encryption updates the account mode when account opt-out is enabled", async () => {
+    it("rejects a mode PATCH and preserves Account mode and Cloud sign-in consent", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "none",
         });
-
         const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            select: { id: true, encryptionMode: true, encryptionModeUpdatedAt: true },
+        });
+        const resourceId = "cloud-consent-fixture";
+        const copy = await db.savedSecretResource.create({
             data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                encryptionModeUpdatedAt: new Date("2026-02-17T10:00:00.000Z"),
+                id: resourceId,
+                ownerAccountId: account.id,
+                displayName: "Cloud sign-in",
+                kind: "token",
+                encryptionMode: "plain",
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: "plain",
+                    keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
+                    content: {
+                        t: "plain",
+                        v: {
+                            v: 3,
+                            name: "Cloud sign-in",
+                            kind: "token",
+                            source: {
+                                kind: "qualified-connected-account",
+                                ref: { service: { pluginId: "happier.agent.cursor", localId: "cursor-account" }, accountId: "cloud-fixture" },
+                            },
+                            hostedWorkerConsents: [{ service: "always_on", purpose: "cloud_session" }],
+                            cloudSessionCredential: { credentialRevision: "csr_test_cloud_key_revision", values: { apiKey: "fixture-value" } },
+                        },
+                    },
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                }),
             },
-            select: { id: true, seq: true },
         });
 
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const res = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                    payload: { mode: "plain" },
-                });
+        await withAuthenticatedTestApp(accountRoutes, async (app) => {
+            const response = await app.inject({
+                method: "PATCH",
+                url: "/v1/account/encryption",
+                headers: { "x-test-user-id": account.id },
+                payload: { mode: "plain" },
+            });
+            expect(response.statusCode).toBe(400);
+        });
 
-                expect(res.statusCode).toBe(200);
-                expect(res.json()).toMatchObject({ mode: "plain", updatedAt: expect.any(Number) });
-            },
-        );
-
-        const stored = await db.account.findUnique({
+        expect(await db.account.findUniqueOrThrow({
             where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                seq: true,
-            },
-        });
-        expect(stored?.encryptionMode).toBe("plain");
-        expect(stored?.encryptionModeUpdatedAt?.getTime()).toBeGreaterThan(1771322400000);
-        expect(stored?.seq).toBe(account.seq + 1);
-        await expect(db.accountChange.findUnique({
-            where: {
-                accountId_kind_entityId: {
-                    accountId: account.id,
-                    kind: "account",
-                    entityId: "self",
-                },
-            },
-            select: { cursor: true },
-        })).resolves.toEqual({ cursor: account.seq + 1 });
+            select: { id: true, encryptionMode: true, encryptionModeUpdatedAt: true },
+        })).toEqual(account);
+        expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toEqual(copy);
     });
 
     it("sends the subscribed socket the same key-free currentness as HTTP", async () => {
@@ -908,10 +685,29 @@ describe("accountRoutes (encryption mode integration)", () => {
             disconnectSockets: () => {},
         }) });
         await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const headers = { "x-test-user-id": account.id };
+            const snapshot = await app.inject({ method: "GET", url: "/v1/account/encryption/currentness", headers });
+            expect(snapshot.statusCode, snapshot.body).toBe(200);
+            const currentness = AccountEncryptionCurrentnessResponseSchema.parse(snapshot.json());
             const mutation = await app.inject({
-                method: "PATCH", url: "/v1/account/encryption",
-                headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                payload: { mode: "plain" },
+                method: "POST", url: "/v1/account/encryption/migrate", headers,
+                payload: {
+                    toMode: "plain",
+                    expectedAccountVersion: currentness.version,
+                    expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
+                    expectedContentKeyFingerprint: currentness.contentKeyFingerprint,
+                    expectedSettingsVersion: currentness.settingsVersion,
+                    settingsContent: null,
+                    connectedServices: { action: "assert_empty" },
+                    automations: { action: "assert_empty" },
+                    machines: { action: "assert_empty" },
+                    todos: { action: "assert_empty" },
+                    artifacts: { action: "assert_empty" },
+                    sessions: { action: "assert_empty" },
+                    reviewComments: { action: "assert_empty" },
+                    sessionOrganization: { action: "assert_empty" },
+                    pets: { action: "assert_empty" },
+                },
             });
             expect(mutation.statusCode, mutation.body).toBe(200);
             const current = await app.inject({
@@ -935,6 +731,48 @@ describe("accountRoutes (encryption mode integration)", () => {
                 expect(update.body).not.toHaveProperty("contentPublicKey");
                 expect(update.body).not.toHaveProperty("contentPublicKeySig");
             }
+        });
+    });
+
+    it("wakes waiting devices when a Plain Account first saves its encryption-off confirmation", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const delivered: Array<{ room: string | string[]; payload: unknown }> = [];
+        eventRouter.setIo({ to: room => ({
+            emit: (_event, payload) => { delivered.push({ room, payload }); },
+            disconnectSockets: () => {},
+        }) });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const url = "/v1/account/encryption/currentness";
+            const headers = { "x-test-user-id": account.id };
+            const initial = await app.inject({ method: "GET", url, headers });
+            expect(initial.statusCode, initial.body).toBe(200);
+            const { version } = AccountEncryptionCurrentnessResponseSchema.parse(initial.json());
+            const encryptionOffStatement = "retained-encryption-off-confirmation";
+            const save = await app.inject({ method: "PUT", url, headers, payload: { encryptionOffStatement } });
+            expect(save.statusCode, save.body).toBe(204);
+
+            const current = await app.inject({ method: "GET", url, headers });
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toMatchObject({ encryptionOffStatement });
+            const wakes = delivered.flatMap(({ room, payload }) => {
+                const { body } = UpdateContainerSchema.parse(payload);
+                return body.t === "update-account" && body.encryptionCurrentness
+                    ? [{ room, currentness: body.encryptionCurrentness }]
+                    : [];
+            });
+            expect(wakes.map(wake => wake.room)).toEqual([
+                `user-scoped:${account.id}`, `user-machines:${account.id}`,
+            ]);
+            for (const { currentness } of wakes) {
+                expect(currentness.mode).toBe("plain");
+                expect(currentness.version).toBeGreaterThan(version);
+                expect(currentness.version).toBe(current.json().version);
+            }
+
+            delivered.length = 0;
+            const repeat = await app.inject({ method: "PUT", url, headers, payload: { encryptionOffStatement } });
+            expect(repeat.statusCode, repeat.body).toBe(204);
+            expect(delivered).toEqual([]);
         });
     });
 
@@ -973,7 +811,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         }
     });
 
-    it("PATCH /v1/account/encryption clears orphaned source-mode usage through the Connected Services owner", async () => {
+    it("clears orphaned source-mode usage during Account conversion", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1009,14 +847,29 @@ describe("accountRoutes (encryption mode integration)", () => {
         await withAuthenticatedTestApp(
             (app) => accountRoutes(app as any),
             async (app) => {
+                const headers = { "x-test-user-id": account.id };
+                const snapshotResponse = await app.inject({ method: "GET", url: "/v1/account/encryption/currentness", headers });
+                expect(snapshotResponse.statusCode, snapshotResponse.body).toBe(200);
+                const currentness = AccountEncryptionCurrentnessResponseSchema.parse(snapshotResponse.json());
                 const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
+                    method: "POST", url: "/v1/account/encryption/migrate", headers,
+                    payload: {
+                        toMode: "plain",
+                        expectedAccountVersion: currentness.version,
+                        expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
+                        expectedContentKeyFingerprint: currentness.contentKeyFingerprint,
+                        expectedSettingsVersion: currentness.settingsVersion,
+                        settingsContent: null,
+                        connectedServices: { action: "clear" },
+                        automations: { action: "assert_empty" },
+                        machines: { action: "assert_empty" },
+                        todos: { action: "assert_empty" },
+                        artifacts: { action: "assert_empty" },
+                        sessions: { action: "assert_empty" },
+                        reviewComments: { action: "assert_empty" },
+                        sessionOrganization: { action: "assert_empty" },
+                        pets: { action: "assert_empty" },
                     },
-                    payload: { mode: "plain" },
                 });
 
                 expect(response.statusCode, response.body).toBe(200);
@@ -1030,1037 +883,5 @@ describe("accountRoutes (encryption mode integration)", () => {
         await expect(db.providerAccountUsageRecord.count({
             where: { accountId: account.id },
         })).resolves.toBe(0);
-    });
-
-    it("PATCH /v1/account/encryption preserves the internal response for a missing account", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const res = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: { "content-type": "application/json", "x-test-user-id": "missing-account" },
-                    payload: { mode: "plain" },
-                });
-
-                expect(res.statusCode).toBe(500);
-                expect(res.json()).toEqual({ error: "internal" });
-            },
-        );
-    });
-
-    it("PATCH /v1/account/encryption refuses proofless e2ee before inspecting stored content-key material", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const binding = createSignedAccountContentBinding();
-        const account = await db.account.create({
-            data: {
-                ...binding,
-                contentPublicKeySig: new Uint8Array(
-                    binding.contentPublicKeySig.byteLength,
-                ),
-                encryptionMode: "plain",
-            },
-            select: { id: true, updatedAt: true },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "e2ee" },
-                });
-
-                expect(response.statusCode).toBe(400);
-                expect(response.json()).toEqual({
-                    error: "migration-required",
-                });
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                updatedAt: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: "plain",
-            updatedAt: account.updatedAt,
-        });
-    });
-
-    it("PATCH /v1/account/encryption refuses plain-to-e2ee without a fresh possession proof", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const binding = createSignedAccountContentBinding();
-        const account = await db.account.create({
-            data: {
-                ...binding,
-                encryptionMode: "plain",
-            },
-            select: {
-                id: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-            },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "e2ee" },
-                });
-
-                expect(response.statusCode).toBe(400);
-                expect(response.json()).toEqual({
-                    error: "migration-required",
-                });
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: "plain",
-            encryptionModeUpdatedAt:
-                account.encryptionModeUpdatedAt,
-            updatedAt: account.updatedAt,
-        });
-    });
-
-    it("PATCH /v1/account/encryption rejects mode flips that require migration", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                encryptionModeUpdatedAt: new Date("2026-02-17T10:00:00.000Z"),
-                settings: "cipher",
-            },
-            select: { id: true },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const res = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                    payload: { mode: "plain" },
-                });
-
-                expect(res.statusCode).toBe(400);
-                expect(res.json()).toEqual({ error: "migration-required" });
-            },
-        );
-
-        const stored = await db.account.findUnique({
-            where: { id: account.id },
-            select: { encryptionMode: true, settings: true },
-        });
-        expect(stored?.encryptionMode).toBe("e2ee");
-        expect(stored?.settings).toBe("cipher");
-    });
-
-    it.each([
-        "machine",
-        "todo",
-        "artifact",
-    ] as const)("PATCH /v1/account/encryption refuses a non-empty %s inventory before Account mutation", async (domain) => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const encryptionModeUpdatedAt =
-            new Date("2026-02-17T10:00:00.000Z");
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                encryptionModeUpdatedAt,
-            },
-            select: {
-                id: true,
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-            },
-        });
-        if (domain === "machine") {
-            await db.machine.create({
-                data: {
-                    id: "machine-account-encryption-migration-required",
-                    accountId: account.id,
-                    metadata: "machine-bytes-before",
-                    metadataVersion: 7,
-                    daemonState: "daemon-bytes-before",
-                    daemonStateVersion: 8,
-                    dataEncryptionKey: new Uint8Array([1, 2, 3]),
-                },
-            });
-        } else if (domain === "todo") {
-            await db.userKVStore.create({
-                data: {
-                    accountId: account.id,
-                    key: "todo.index",
-                    value: new Uint8Array([4, 5, 6]),
-                    version: 9,
-                },
-            });
-        } else {
-            await db.artifact.create({
-                data: {
-                    id: "00000000-0000-4000-8000-000000000007",
-                    accountId: account.id,
-                    header: new Uint8Array([7, 8]),
-                    headerVersion: 10,
-                    body: new Uint8Array([9, 10]),
-                    bodyVersion: 11,
-                    dataEncryptionKey: new Uint8Array([11, 12]),
-                },
-            });
-        }
-
-        const domainBefore =
-            domain === "machine"
-                ? await db.machine.findUniqueOrThrow({
-                    where: {
-                        id:
-                            "machine-account-encryption-migration-required",
-                    },
-                })
-                : domain === "todo"
-                    ? await db.userKVStore.findUniqueOrThrow({
-                        where: {
-                            accountId_key: {
-                                accountId: account.id,
-                                key: "todo.index",
-                            },
-                        },
-                    })
-                    : await db.artifact.findUniqueOrThrow({
-                        where: {
-                            id:
-                                "00000000-0000-4000-8000-000000000007",
-                        },
-                    });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "plain" },
-                });
-
-                expect(response.statusCode).toBe(400);
-                expect(response.json()).toEqual({
-                    error: "migration-required",
-                });
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: account.encryptionMode,
-            encryptionModeUpdatedAt: account.encryptionModeUpdatedAt,
-            updatedAt: account.updatedAt,
-        });
-        const domainAfter =
-            domain === "machine"
-                ? await db.machine.findUniqueOrThrow({
-                    where: {
-                        id:
-                            "machine-account-encryption-migration-required",
-                    },
-                })
-                : domain === "todo"
-                    ? await db.userKVStore.findUniqueOrThrow({
-                        where: {
-                            accountId_key: {
-                                accountId: account.id,
-                                key: "todo.index",
-                            },
-                        },
-                    })
-                    : await db.artifact.findUniqueOrThrow({
-                        where: {
-                            id:
-                                "00000000-0000-4000-8000-000000000007",
-                        },
-                    });
-        expect(domainAfter).toEqual(domainBefore);
-    });
-
-    it.each([
-        {
-            domain: "Authoring memory",
-            populate: async (accountId: string) => {
-                await db.userKVStore.create({ data: {
-                    accountId, key: "@happier/account/authoring-memory/v1/lastUsedProfile",
-                    value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                        kind: "authoring_memory", material: { type: "legacy", secret: new Uint8Array(32).fill(31) },
-                        payload: { key: "lastUsedProfile", value: "profile-a" },
-                        randomBytes: (length) => new Uint8Array(length),
-                    }) })),
-                } });
-            },
-        },
-        {
-            domain: "Plugin Account KV",
-            populate: async (accountId: string) => {
-                await db.userKVStore.create({
-                    data: {
-                        accountId,
-                        key:
-                            `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}acme.patch-transition-blocker`,
-                        value: new TextEncoder().encode(
-                            "mode-bound-plugin-account-data",
-                        ),
-                    },
-                });
-            },
-        },
-        {
-            domain: "Plugin Collection",
-            populate: async (accountId: string) => {
-                const pluginId = "acme.patch-transition-blocker";
-                const collectionId = "private-items";
-                const contract = await db.pluginCollectionContract.create({
-                    data: {
-                        pluginId,
-                        collectionId,
-                        schemaVersion: 1,
-                        contractDigest: "a".repeat(43),
-                        normalizedSchema: {},
-                        indexes: [],
-                        relations: [],
-                        privacyProjection: {},
-                    },
-                    select: {
-                        id: true,
-                        contractDigest: true,
-                    },
-                });
-                await db.pluginCollectionRow.create({
-                    data: {
-                        accountId,
-                        pluginId,
-                        collectionId,
-                        rowId: "private-row",
-                        schemaVersion: 1,
-                        revision: 1,
-                        contractId: contract.id,
-                        contractDigest: contract.contractDigest,
-                        contentEnvelope: {
-                            t: "encrypted",
-                            c: "mode-bound-plugin-collection",
-                        },
-                    },
-                });
-            },
-        },
-        {
-            domain: "Plugin Declarative Settings",
-            populate: async (accountId: string) => {
-                await db.userKVStore.create({
-                    data: {
-                        accountId,
-                        key:
-                            `${PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX}acme.patch-transition-blocker`,
-                        value: new TextEncoder().encode(
-                            "mode-bound-plugin-declarative-settings",
-                        ),
-                    },
-                });
-            },
-        },
-        {
-            domain: "Account Settings History",
-            populate: async (accountId: string) => {
-                await db.accountSettingsSnapshot.create({
-                    data: {
-                        accountId,
-                        version: 1,
-                        settingsDbValue: "retained-settings-history",
-                        encryptionMode: "e2ee",
-                        contentKind: "encrypted",
-                    },
-                });
-            },
-        },
-        {
-            domain: "Review Comments",
-            populate: async (accountId: string) => {
-                await db.reviewComment.create({
-                    data: {
-                        id: "review-comment-patch-transition-blocker",
-                        accountId,
-                        projectId: "project-patch-transition-blocker",
-                        threadId: "thread-patch-transition-blocker",
-                        state: "open",
-                        flagsJson: "{}",
-                        anchorJson: JSON.stringify({
-                            kind: "file",
-                            filePath: "src/example.ts",
-                        }),
-                        anchorFilePath: "src/example.ts",
-                        snapshotEnvelopeJson: JSON.stringify({
-                            t: "encrypted",
-                            c: "snapshot-source",
-                        }),
-                        bodyEnvelopeJson: JSON.stringify({
-                            t: "encrypted",
-                            c: "body-source",
-                        }),
-                        bodyVersion: 1,
-                        authorJson: JSON.stringify({
-                            kind: "user",
-                            userId: "user-patch-transition-blocker",
-                        }),
-                        editsJson: "[]",
-                        dispositionsJson: "{}",
-                        transitionsJson: "[]",
-                        serverRevision: 1,
-                        createdAt: 1n,
-                        updatedAt: 1n,
-                    },
-                });
-            },
-        },
-        {
-            domain: "Session Organization",
-            populate: async (accountId: string) => {
-                await db.sessionOrganizationFolder.create({
-                    data: {
-                        id: "folder-patch-transition-blocker",
-                        accountId,
-                        folderKey: "folder-patch-transition-blocker",
-                        folderHash: "folder-patch-transition-blocker-hash",
-                        displayDbValue: JSON.stringify({
-                            t: "encrypted",
-                            c: "folder-source",
-                        }),
-                    },
-                });
-            },
-        },
-        {
-            domain: "Account Pets",
-            populate: async (accountId: string) => {
-                await db.accountPetPackage.create({
-                    data: {
-                        id: "pet-patch-transition-blocker",
-                        accountId,
-                        packageFormat: "codexAtlasV1",
-                        contentMode: "plain",
-                        manifest: { id: "pet-patch-transition-blocker" },
-                        digest: "sha256:pet-patch-transition-blocker",
-                        sizeBytes: 1,
-                        origin: { kind: "manualImport" },
-                    },
-                });
-            },
-        },
-        {
-            domain: "Plugin Webhooks",
-            populate: async (accountId: string) => {
-                const route = await db.pluginWebhookRoute.create({
-                    data: {
-                        id: "route-patch-transition-blocker",
-                        opaqueRouteId: "opaque-patch-transition-blocker",
-                        verifierKind: "github_hmac_sha256_v1",
-                        routingKind: "accountEndpoint",
-                    },
-                });
-                const endpoint = await db.pluginWebhookEndpoint.create({
-                    data: {
-                        id: "endpoint-patch-transition-blocker",
-                        accountId,
-                        routeId: route.id,
-                        routingKind: "accountEndpoint",
-                    },
-                });
-                await db.pluginWebhookDelivery.create({
-                    data: {
-                        id: "delivery-patch-transition-blocker",
-                        endpointId: endpoint.id,
-                        accountId,
-                        routeId: route.id,
-                        deliveryIdentityDigest:
-                            "a".repeat(64),
-                        verifierKind: "github_hmac_sha256_v1",
-                        targetMachineId: "machine-patch-transition-blocker",
-                        targetMachineInstallationId:
-                            "installation-patch-transition-blocker",
-                        targetMaterializationId:
-                            "materialization-patch-transition-blocker",
-                        targetPluginId: "acme.github",
-                        targetPluginVersion: "1.0.0",
-                        endpointRevision: endpoint.revision,
-                        endpointWebhookContributionId: "github-events",
-                        endpointHandlerActionId: "handle-webhook",
-                        endpointSourceInstanceId:
-                            "source-patch-transition-blocker",
-                        payloadKind: "plain",
-                        payload: { t: "plain", v: { marker: "payload-bearing" } },
-                        payloadBytes: 1n,
-                        wireVersion: 1,
-                        payloadVersion: 1,
-                        state: "dead_letter",
-                        nextAttemptAt: new Date("2026-08-10T00:00:00.000Z"),
-                        metadataDeleteAt:
-                            new Date("2026-11-10T00:00:00.000Z"),
-                        receivedAt: new Date("2026-08-10T00:00:00.000Z"),
-                    },
-                });
-            },
-        },
-    ])("PATCH /v1/account/encryption refuses non-empty $domain through the canonical transition owner", async ({
-        populate,
-    }) => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const encryptionModeUpdatedAt =
-            new Date("2026-02-17T10:00:00.000Z");
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                encryptionModeUpdatedAt,
-            },
-            select: {
-                id: true,
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-                seq: true,
-            },
-        });
-        await populate(account.id);
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "plain" },
-                });
-
-                expect(response.statusCode).toBe(400);
-                expect(response.json()).toEqual({
-                    error: "migration-required",
-                });
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-                seq: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: account.encryptionMode,
-            encryptionModeUpdatedAt: account.encryptionModeUpdatedAt,
-            updatedAt: account.updatedAt,
-            seq: account.seq,
-        });
-    });
-
-    it("PATCH /v1/account/encryption leaves an Account with an empty Settings history row to the full conversion, which keeps its recorded mode", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                settings: null,
-                settingsVersion: 0,
-            },
-            select: { id: true },
-        });
-        const history = await db.accountSettingsSnapshot.create({
-            data: {
-                accountId: account.id,
-                version: 0,
-                settingsDbValue: null,
-                encryptionMode: "e2ee",
-                contentKind: "empty",
-            },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "plain" },
-                });
-
-                expect(response.statusCode, response.body).toBe(400);
-                expect(response.json()).toEqual({ error: "migration-required" });
-            },
-        );
-
-        await expect(db.accountSettingsSnapshot.findUniqueOrThrow({
-            where: { id: history.id },
-        })).resolves.toEqual(history);
-    });
-
-    it("PATCH /v1/account/encryption preserves an unexpected Review Comment storage failure", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-            },
-            select: {
-                id: true,
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-                seq: true,
-            },
-        });
-        const failure = installReviewCommentInventoryFailure();
-
-        try {
-            await withAuthenticatedTestApp(
-                (app) => accountRoutes(app as any),
-                async (app) => {
-                    const response = await app.inject({
-                        method: "PATCH",
-                        url: "/v1/account/encryption",
-                        headers: {
-                            "content-type": "application/json",
-                            "x-test-user-id": account.id,
-                        },
-                        payload: { mode: "plain" },
-                    });
-
-                    expect(response.statusCode).toBe(500);
-                    expect(response.json()).toEqual({ error: "internal" });
-                },
-            );
-        } finally {
-            failure.restore();
-        }
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-                seq: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: account.encryptionMode,
-            encryptionModeUpdatedAt: account.encryptionModeUpdatedAt,
-            updatedAt: account.updatedAt,
-            seq: account.seq,
-        });
-    });
-
-    it("PATCH /v1/account/encryption refuses an archived owner-metadata Session with zero Account mutation", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const encryptionModeUpdatedAt = new Date("2026-02-17T10:00:00.000Z");
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-                encryptionModeUpdatedAt,
-            },
-            select: { id: true, updatedAt: true },
-        });
-        await db.session.create({
-            data: {
-                accountId: account.id,
-                tag: "archived-owner-metadata",
-                metadata: "legacy-session-metadata",
-                metadataLayoutVersion: 1,
-                ownerMetadata: "owner-only-ciphertext",
-                archivedAt: new Date("2026-02-18T10:00:00.000Z"),
-            },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => accountRoutes(app as any),
-            async (app) => {
-                const response = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: {
-                        "content-type": "application/json",
-                        "x-test-user-id": account.id,
-                    },
-                    payload: { mode: "plain" },
-                });
-
-                expect(response.statusCode).toBe(400);
-                expect(response.json()).toEqual({
-                    error: "metadata_privacy_upgrade_required",
-                });
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: {
-                encryptionMode: true,
-                encryptionModeUpdatedAt: true,
-                updatedAt: true,
-            },
-        })).resolves.toEqual({
-            encryptionMode: "e2ee",
-            encryptionModeUpdatedAt,
-            updatedAt: account.updatedAt,
-        });
-    });
-
-    it("serializes a mode PATCH against a first V2 credential write", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-            },
-            select: { id: true },
-        });
-
-        await withAuthenticatedTestApp(
-            (app) => {
-                accountRoutes(app as any);
-                registerConnectedServiceCredentialRoutesV2(app as any, { credentialMaxLen: 1024 });
-            },
-            async (app) => {
-                const barrier = installEmptyCredentialCountBarrier(account.id);
-                try {
-                    const modePatch = app.inject({
-                        method: "PATCH",
-                        url: "/v1/account/encryption",
-                        headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                        payload: { mode: "plain" },
-                    });
-                    await barrier.countObserved;
-
-                    const credentialWritePromise = app.inject({
-                        method: "POST",
-                        url: "/v2/connect/openai-codex/profiles/work/credential",
-                        headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                        payload: {
-                            sealed: { format: "account_scoped_v1", ciphertext: "c2VhbGVk" },
-                            metadata: { kind: "oauth", providerEmail: "race@example.com" },
-                        },
-                    });
-                    await Promise.race([
-                        credentialWritePromise.then(() => undefined),
-                        new Promise<void>((resolve) => setTimeout(resolve, 1_000)),
-                    ]);
-
-                    barrier.release();
-                    const [credentialWrite, modeResult] = await Promise.all([credentialWritePromise, modePatch]);
-                    expect([credentialWrite.statusCode, modeResult.statusCode].sort()).toEqual([200, 400]);
-                    if (credentialWrite.statusCode === 400) {
-                        expect(credentialWrite.json()).toEqual({ error: "connect_credential_invalid" });
-                    } else {
-                        expect(modeResult.json()).toEqual({ error: "migration-required" });
-                    }
-                } finally {
-                    barrier.restore();
-                }
-            },
-        );
-
-        const storedAccount = await db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: { encryptionMode: true },
-        });
-        const storedCredential = await db.serviceAccountToken.findUnique({
-            where: {
-                accountId_vendor_profileId: {
-                    accountId: account.id,
-                    vendor: "openai-codex",
-                    profileId: "work",
-                },
-            },
-            select: { metadata: true },
-        });
-        if (storedAccount.encryptionMode === "plain") {
-            expect(storedCredential).toBeNull();
-        } else {
-            expect(storedCredential?.metadata).toMatchObject({ v: 2, format: "account_scoped_v1" });
-        }
-    });
-
-    it("keeps a concurrent plain automation create valid when the proofless e2ee PATCH is refused", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const contentBinding = createSignedAccountContentBinding();
-        const account = await db.account.create({
-            data: {
-                ...contentBinding,
-                encryptionMode: "plain",
-            },
-            select: { id: true },
-        });
-        const automationInput = {
-            automationId: "plain-snapshot-race",
-            name: "Plain snapshot race",
-            enabled: false,
-            executionRecipe: {
-                v: 2,
-                templateVersion: 1,
-                workflow: {
-                    t: "plain",
-                    v: {
-                        workspace: { directory: "/repo" },
-                        executionTarget: { kind: "session" },
-                        inlineDefinition: {
-                            version: 1,
-                            inputs: [],
-                            defaults: {
-                                agentTarget: {
-                                    kind: "agent",
-                                    identity: { pluginId: "happier.agent.codex", localId: "codex" },
-                                },
-                            },
-                            blocks: [{
-                                kind: "step",
-                                id: "work",
-                                document: { text: "must not survive an e2ee flip", references: [], attachments: [] },
-                                input: [],
-                                result: { kind: "text" },
-                            }],
-                        },
-                    },
-                },
-                triggerEvidence: null,
-            },
-            triggers: [],
-            assignments: [],
-        } satisfies AutomationDefinitionCreateRequest;
-
-        await withAuthenticatedTestApp(
-            (app) => {
-                accountRoutes(app as any);
-                registerAutomationV3Routes(app);
-            },
-            async (app) => {
-                const barrier = installAccountModeReadBarrier(account.id);
-                try {
-                    const automationCreate = app.inject({
-                        method: "POST",
-                        url: "/v3/automations",
-                        headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                        payload: automationInput,
-                    });
-                    await barrier.modeObserved;
-
-                    const modePatch = await app.inject({
-                        method: "PATCH",
-                        url: "/v1/account/encryption",
-                        headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                        payload: { mode: "e2ee" },
-                    });
-                    expect(modePatch.statusCode).toBe(400);
-                    expect(modePatch.json()).toEqual({
-                        error: "migration-required",
-                    });
-
-                    barrier.release();
-                    const automationResult = await automationCreate;
-                    expect(automationResult.statusCode).toBe(200);
-                } finally {
-                    barrier.restore();
-                }
-            },
-        );
-
-        await expect(db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: { encryptionMode: true },
-        })).resolves.toEqual({ encryptionMode: "plain" });
-        await expect(db.automation.count({ where: { accountId: account.id } })).resolves.toBe(1);
-    });
-
-    it("rejects a mode PATCH after a first V3 credential write wins", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "none",
-        });
-
-        const account = await db.account.create({
-            data: { publicKey: "pk-account-encryption-v3-winner", encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const now = Date.now();
-
-        await withAuthenticatedTestApp(
-            (app) => {
-                accountRoutes(app as any);
-                registerConnectedServiceCredentialRoutesV3(app as any);
-            },
-            async (app) => {
-                const credentialWrite = await app.inject({
-                    method: "POST",
-                    url: "/v3/connect/openai-codex/profiles/work/credential",
-                    headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                    payload: {
-                        expectedCredentialRevision: null,
-                        content: {
-                            t: "plain",
-                            v: {
-                                v: 1,
-                                serviceId: "openai-codex",
-                                profileId: "work",
-                                kind: "token",
-                                createdAt: now,
-                                updatedAt: now,
-                                expiresAt: null,
-                                oauth: null,
-                                token: {
-                                    token: "plain-token",
-                                    providerAccountId: null,
-                                    providerEmail: "v3-race@example.com",
-                                    raw: null,
-                                },
-                            },
-                        },
-                    },
-                });
-                expect(
-                    credentialWrite.statusCode,
-                    credentialWrite.body,
-                ).toBe(200);
-                const credentialRead = await app.inject({
-                    method: "GET",
-                    url: "/v3/connect/openai-codex/profiles/work/credential",
-                    headers: { "x-test-user-id": account.id },
-                });
-                expect(
-                    credentialRead.statusCode,
-                    credentialRead.body,
-                ).toBe(200);
-                expect(credentialRead.json()).toMatchObject({
-                    content: {
-                        t: "plain",
-                        v: {
-                            serviceId: "openai-codex",
-                            profileId: "work",
-                            kind: "token",
-                        },
-                    },
-                });
-
-                const modePatch = await app.inject({
-                    method: "PATCH",
-                    url: "/v1/account/encryption",
-                    headers: { "content-type": "application/json", "x-test-user-id": account.id },
-                    payload: { mode: "e2ee" },
-                });
-                expect(modePatch.statusCode).toBe(400);
-                expect(modePatch.json()).toEqual({ error: "migration-required" });
-            },
-        );
-
-        const storedAccount = await db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: { encryptionMode: true },
-        });
-        const storedCredential = await db.serviceAccountToken.findUniqueOrThrow({
-            where: {
-                accountId_vendor_profileId: {
-                    accountId: account.id,
-                    vendor: "openai-codex",
-                    profileId: "work",
-                },
-            },
-            select: { metadata: true },
-        });
-        expect(storedAccount.encryptionMode).toBe("plain");
-        expect(storedCredential.metadata).toMatchObject({
-            v: 4,
-            storage: "stored_envelope_v1",
-        });
     });
 });

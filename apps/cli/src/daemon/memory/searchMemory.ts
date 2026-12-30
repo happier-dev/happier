@@ -62,6 +62,7 @@ function searchFailure(error: unknown): MemorySearchResultV1 {
 /** Borrowed readers belong to the daemon's qualified index occurrence. */
 export type MemorySearchIndexReaders = Readonly<{
   signal: AbortSignal;
+  isSessionWithdrawn?: (sessionId: string) => boolean;
   summary: () => ReturnType<typeof openSummaryShardIndexReader>;
   deep: () => ReturnType<typeof openDeepIndexReader>;
 }>;
@@ -110,7 +111,7 @@ export function searchTier1Memory(params: Readonly<{
           createdAtToMs: hit.createdAtToMs,
           summary: hit.summary,
           score: hit.score,
-        })).filter((hit) => hit.score >= minScore);
+        })).filter((hit) => hit.score >= minScore && !params.readers?.isSessionWithdrawn?.(hit.sessionId));
       const hits = qualified.slice(cursor.position, cursor.position + maxResults);
       const position = cursor.position + hits.length;
       const next = position < qualified.length ? { ...cursor, position }
@@ -188,6 +189,7 @@ export async function searchTier2Memory(params: Readonly<{
     let cursor: PageCursor = params.query.cursor
       ? readPageCursor(params.query.cursor, getPageKey())
       : { v: 1, key: '', offset: 0, position: 0 };
+    let queryEmbeddingRequest: Promise<MemoryQueryEmbedding<Float32Array> | null> | undefined;
     while (true) {
       params.signal?.throwIfAborted();
       const candidates = (sessionsRequested && !summaryDb) || externalRequested ? db.search({
@@ -223,7 +225,8 @@ export async function searchTier2Memory(params: Readonly<{
       if (embeddings?.enabled === true && typeof params.embedQuery === 'function' && ranked.length > 0) {
         try {
           params.signal?.throwIfAborted();
-          const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
+          queryEmbeddingRequest ??= params.embedQuery(params.query.query, params.signal);
+          const queryEmbedding = await queryEmbeddingRequest;
           params.signal?.throwIfAborted();
           if (queryEmbedding) {
             const embeddingMap = db.loadEmbeddings({
@@ -285,6 +288,7 @@ export async function searchTier2Memory(params: Readonly<{
         }
         const score = hit.finalScore ?? hit.baseScore;
         if (score < minScore) continue;
+        if (hit.source?.type !== 'external_transcript' && params.readers?.isSessionWithdrawn?.(hit.sessionId)) continue;
         if (eligible && (hit.source?.type === 'external_transcript' || !eligible.has(hit.sessionId))) continue;
         pendingHits.push({ kind: 'deep', hit, score, createdAtToMs: hit.createdAtToMs });
       }
@@ -292,7 +296,7 @@ export async function searchTier2Memory(params: Readonly<{
       for (let i = 0; i < hintedSliceEnd; i += 1) {
         const hit = hintedCandidates[i]!;
         if (hit.score < minScore) continue;
-        if (eligible && !eligible.has(hit.sessionId)) continue;
+        if (params.readers?.isSessionWithdrawn?.(hit.sessionId) || (eligible && !eligible.has(hit.sessionId))) continue;
         pendingHits.push({ kind: 'hinted', hit, score: hit.score, createdAtToMs: hit.createdAtToMs });
       }
       if (cursor.offset === 0) {
@@ -318,7 +322,7 @@ export async function searchTier2Memory(params: Readonly<{
             seqTo: hit.seqTo,
             createdAtFromMs: hit.createdAtFromMs,
             createdAtToMs: hit.createdAtToMs,
-            summary: createMemorySearchSnippet(hit.summary, hit.matchedQuery ?? params.query.query, previewChars),
+            summary: createMemorySearchSnippet(hit.summary, params.query.query, previewChars, hit.matchedQuery),
             score: entry.score,
           };
         }
@@ -326,7 +330,7 @@ export async function searchTier2Memory(params: Readonly<{
         const common = {
           createdAtFromMs: hit.createdAtFromMs,
           createdAtToMs: hit.createdAtToMs,
-          summary: createMemorySearchSnippet(hit.text, hit.matchedQuery ?? params.query.query, previewChars),
+          summary: createMemorySearchSnippet(hit.text, params.query.query, previewChars, hit.matchedQuery),
           score: entry.score,
         };
         if (hit.source?.type === 'external_transcript') {

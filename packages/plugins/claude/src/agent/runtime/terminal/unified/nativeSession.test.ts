@@ -1,5 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { AgentSessionRuntimeContext, TerminalAttachmentId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionPermissionsService } from '@happier-dev/plugin-sdk/sessions';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { join } from 'node:path';
@@ -12,6 +14,7 @@ import {
 import { createClaudeNativeAgentSdkContext } from '../../nativeServices.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import { createSessionHooksFixture, createTerminalHostFixture, withPermissionDecisionApplication } from '../../engine.testkit.js';
+import { createDeferred } from '../../../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { buildClaudePermissionChoices } from '../../../permissions/permissionChoices.js';
 
 function createContext(requestDecision?: SessionPermissionsService['requestDecision']): AgentSessionRuntimeContext {
@@ -51,6 +54,80 @@ function createContext(requestDecision?: SessionPermissionsService['requestDecis
 }
 
 describe('openClaudeNativeUnifiedTerminalSession', () => {
+  it('opens the terminal while discovery is pending and reuses the catalog when the same host is adopted', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-command-discovery-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const baseContext = createContext();
+    const host = createTerminalHostFixture();
+    const attached = { ...host.handle, attachmentId: 'claude-attachment-1' as TerminalAttachmentId };
+    vi.mocked(host.service.createOrAttachHost).mockResolvedValue(attached);
+    vi.mocked(host.service.adoptExistingHost!).mockResolvedValue(attached);
+    const resolveProbe = createDeferred<void>();
+    let saved: JsonValue = null;
+    const run = vi.fn<ExecService['run']>(async ({ stdin }) => {
+      if (!(stdin instanceof Uint8Array)) throw new Error('Expected Claude initialization on stdin.');
+      const { request_id } = JSON.parse(new TextDecoder().decode(stdin));
+      await resolveProbe.promise;
+      return {
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode(JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id, response: { commands: [{ name: 'context' }] } },
+        })),
+        stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      };
+    });
+    const context: AgentSessionRuntimeContext = {
+      ...baseContext,
+      services: { ...baseContext.services,
+        storage: { ...baseContext.services.storage, daemonSession: {
+          ...baseContext.services.storage.daemonSession,
+          get: vi.fn(async () => saved) as typeof baseContext.services.storage.daemonSession.get,
+          set: vi.fn(async (_key, value) => { saved = value; }),
+        } },
+        exec: { ...baseContext.services.exec, run,
+          systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
+        },
+      },
+      session: { ...baseContext.session, services: {
+        ...baseContext.session.services, terminalHost: host.service, sessionHooks: createSessionHooksFixture().service,
+      } },
+    };
+    const request = { sessionId: 'session', cwd: directory,
+      launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: directory } } };
+    const initial = await openClaudeNativeUnifiedTerminalSession({ context, request: { kind: 'create', ...request } });
+    const events = vi.fn();
+    initial.subscribeProviderEvents(events);
+    expect(run).not.toHaveBeenCalled();
+    try {
+      await initial.prepareTerminalPresentation();
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'available-commands' }));
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      resolveProbe.resolve();
+      await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'available-commands', commands: [{ name: 'context' }],
+      })));
+    } finally {
+      resolveProbe.resolve();
+      await initial.disposeProviderSession('runtime_recovery');
+    }
+    const reopened = await openClaudeNativeUnifiedTerminalSession({ context, request: {
+      ...request, kind: 'resume', providerSessionId: 'native-session',
+    } });
+    const resumedEvents = vi.fn();
+    reopened.subscribeProviderEvents(resumedEvents);
+    try {
+      await reopened.prepareTerminalPresentation();
+      await vi.waitFor(() => expect(resumedEvents).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'available-commands', commands: [{ name: 'context' }],
+      })));
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(host.service.createOrAttachHost).toHaveBeenCalledTimes(1);
+    } finally {
+      await reopened.disposeProviderSession('test_complete');
+    }
+  });
+
   it.each(([
     { tool: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } },
     { tool: 'Bash', input: { command: 'mv draft.txt revised.txt' } },
@@ -60,7 +137,8 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
   ] as const)))('routes native $tool under Machine-admitted $allowed modes (asks: $asks)', async ({ tool, input, allowed, asks }) => {
     const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-machine-edit-'));
     onTestFinished(() => rm(configDir, { recursive: true, force: true }));
-    const baseContext = createContext();
+    const requestDecision = vi.fn<SessionPermissionsService['requestDecision']>(async () => ({ decision: 'denied' }));
+    const baseContext = createContext(requestDecision);
     const requestApproval = vi.mocked(baseContext.services.interactions.requestApproval);
     requestApproval.mockResolvedValue({ status: 'declined' });
     const accountSettings = baseContext.services.settings.forScope({ kind: 'account' });
@@ -152,6 +230,50 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
       expect(settings.permissions.disableBypassPermissionsMode).toBe('disable');
       expect(settings.permissions.disableAutoMode).toBe(disableAuto ? 'disable' : undefined);
       expect(args[args.indexOf('--permission-mode') + 1]).toBe('default');
+    } finally {
+      await operations.disposeProviderSession('test_complete');
+    }
+  });
+
+  it.each([
+    { kind: 'create', workspaceWrites: 'allow', permission: 'default' },
+    { kind: 'create', workspaceWrites: 'deny', permission: 'default' },
+    { kind: 'resume', workspaceWrites: 'allow', permission: 'safe-yolo' },
+  ] as const)('launches Ask first explicitly on $kind with $permission permissions and $workspaceWrites writes', async ({ kind, workspaceWrites, permission }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-ask-first-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const baseContext = createContext();
+    const terminalHost = createTerminalHostFixture().service;
+    const context: AgentSessionRuntimeContext = { ...baseContext, session: {
+      ...baseContext.session, services: {
+        ...baseContext.session.services, terminalHost, sessionHooks: createSessionHooksFixture().service,
+      },
+    } };
+    const operations = await openClaudeNativeUnifiedTerminalSession({
+      context,
+      request: {
+        ...(kind === 'resume' ? { kind, providerSessionId: 'claude-native' } : { kind }),
+        sessionId: 'session', cwd: configDir,
+        launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } },
+        configuration: {
+          mode: { value: 'ask-first', updatedAtMs: 1 },
+          model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: permission, updatedAtMs: 1 },
+          options: {},
+          workspaceWrites,
+        },
+      },
+    });
+    try {
+      await operations.startProviderSession();
+      const args = vi.mocked(terminalHost.createOrAttachHost).mock.calls[0]?.[0].launch?.args ?? [];
+      expect(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2))
+        .toEqual(['--permission-mode', 'default']);
+      if (workspaceWrites === 'deny') {
+        const settings = JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'));
+        expect(settings.permissions.deny).toContain('Edit');
+        expect(settings.permissions.deny).toContain('Write');
+      }
     } finally {
       await operations.disposeProviderSession('test_complete');
     }

@@ -4,7 +4,6 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { ConfiguredAcpLaunchFactsV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 
-import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { AgentLaunchEnvironmentV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionProviderCheckpointV1Schema, AgentSessionIdleCompactionPreferenceV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { AgentSessionSkillDeliveryV1Schema } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
@@ -356,21 +355,7 @@ export const AgentRuntimeDaemonTurnContributionsResultV1Schema = lazyZodSchema((
     kind: z.literal('transformAgentRequest'),
     payload: AgentRuntimeDaemonTurnPayloadV1Schema,
   }),
-]).check(z.superRefine((value, context) => {
-  const bytes = new TextEncoder()
-    .encode(JSON.stringify(value)).byteLength;
-  if (
-    bytes
-    > AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates
-      .preWatchReplayBufferMaxJsonBytes
-  ) {
-    context.addIssue({
-      code: 'custom',
-      message:
-        'Agent turn contribution result exceeds the aggregate byte bound',
-    });
-  }
-})));
+]));
 
 export type AgentRuntimeDaemonTurnContributionsResultV1 =
   z.infer<typeof AgentRuntimeDaemonTurnContributionsResultV1Schema>;
@@ -538,6 +523,7 @@ export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
     return z.discriminatedUnion('kind', [
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(requestBase, {
         kind: z.literal('create'),
+        restoreSavedModel: z.optional(z.literal(true)),
         startupInstructions:
           z.optional(AgentSessionStartupInstructionsV1Schema),
       })),
@@ -545,6 +531,7 @@ export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
         kind: z.literal('resume'),
         providerSessionId: BoundedIdSchema,
         strictNativeResumeIdentity: z.optional(z.literal(true)),
+        restoreSavedModel: z.optional(z.literal(true)),
         startupInstructions:
           z.optional(AgentSessionStartupInstructionsV1Schema),
       })),

@@ -2,6 +2,8 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import type { ActionOperationReentryOrigin } from '@/components/inbox/actionOperations/actionOperationPresentationCoordinator';
 import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 import {
     dispatchPluginSurfaceAction,
@@ -10,7 +12,7 @@ import {
 } from './pluginSurfaceActionDispatch';
 
 export type PluginSurfaceActionLaunchOutcome =
-    Readonly<{ kind: 'settled'; outcome: PluginSurfaceActionDispatchOutcome }>;
+    Readonly<{ kind: 'settled'; outcome: PluginSurfaceActionDispatchOutcome; operationOwnsPresentation?: true }>;
 
 export type LaunchPluginSurfaceActionInput = DispatchPluginSurfaceActionInput & Readonly<{
     operationOrigin?: ActionOperationReentryOrigin;
@@ -40,10 +42,12 @@ export async function launchPluginSurfaceAction(
         ?? dispatchInput.contributedAction?.serverId
         ?? dispatchInput.hostAction?.context?.serverId
         ?? null;
+    let operationRequestId: string | undefined;
     const outcome = await dispatchPluginSurfaceAction({
         ...dispatchInput,
         actionRequestId: requestId,
         onDaemonActionOperationAdmitted: (operation, admittedRequestId) => {
+            operationRequestId = admittedRequestId;
             actionOperationPresentationCoordinator.register({
                 serverId: targetServerId,
                 accountId: operationAccountScope?.serverId === targetServerId ? operationAccountScope.accountId : '',
@@ -53,5 +57,10 @@ export async function launchPluginSurfaceAction(
             });
         },
     });
-    return { kind: 'settled', outcome };
+    const operation = !outcome.ok && operationRequestId && operationAccountScope?.serverId === targetServerId
+        ? actionOperationSelectors.selectSnapshotByRequestId(
+            actionOperationStore.getSnapshot(), operationRequestId, targetServerId, operationAccountScope.accountId,
+        )
+        : null;
+    return operation ? { kind: 'settled', outcome, operationOwnsPresentation: true } : { kind: 'settled', outcome };
 }

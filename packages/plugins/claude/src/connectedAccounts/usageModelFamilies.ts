@@ -1,8 +1,9 @@
 import { resolveConnectedAccountUsageModelFamily } from '@happier-dev/plugin-sdk/connected-accounts';
 
-/** The models that have a usage window of their own. The provider gives that window a name, not a model id. */
-const CLAUDE_USAGE_MODEL_FAMILIES = [
+/** Claude model families used to select account usage windows. */
+export const CLAUDE_USAGE_MODEL_FAMILIES = [
   { id: 'fable', modelIdPrefixes: ['claude-fable', 'fable'] },
+  { id: 'haiku', modelIdPrefixes: ['claude-haiku', 'haiku'] },
   { id: 'opus', modelIdPrefixes: ['claude-opus', 'opus'] },
   { id: 'sonnet', modelIdPrefixes: ['claude-sonnet', 'sonnet'] },
 ];

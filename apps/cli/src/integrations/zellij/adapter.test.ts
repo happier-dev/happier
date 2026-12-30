@@ -1,5 +1,11 @@
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createTerminalLaunchSpec } from '@/terminal/host/launchSpec';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import { createZellijTerminalHostAdapter } from './adapter';
 import { ZellijActionTimeoutError, type ZellijActions } from './actions';
 import { isTerminalHostStartupError } from '../terminal/host/errors';
@@ -7,6 +13,7 @@ import { isTerminalHostStartupError } from '../terminal/host/errors';
 function createActions(overrides?: Partial<ZellijActions>): ZellijActions {
   return {
     attachCreateBackground: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+    isSessionListed: vi.fn(async () => false),
     runCommand: vi.fn(async () => ({ exitCode: 0, stdout: 'terminal_42\n', stderr: '' })),
     pasteText: vi.fn(async () => undefined),
     writeBytesChunked: vi.fn(async () => undefined),
@@ -54,6 +61,168 @@ async function expectZellijStartupTimeoutFailure(action: () => Promise<unknown>,
 }
 
 describe('createZellijTerminalHostAdapter', () => {
+  it.each(['terminal_42', ''])('can retry a prepared launch beside a person’s pane with run output %j', async (stdout) => {
+    const personPane = { id: 7, is_plugin: false, terminal_command: '/bin/sleep 600' };
+    const runnerPane = { id: 42, is_plugin: false, terminal_command: '/managed/node /launch.cjs /private/launch.json' };
+    let panes: Array<typeof runnerPane & { exited?: boolean; is_held?: boolean }> = [personPane];
+    let lostListReply = false;
+    const actions = createActions({
+      attachCreateBackground: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: 'Session already exists\n' })),
+      runCommand: vi.fn(async () => {
+        panes = [personPane, runnerPane];
+        return { exitCode: 0, stdout, stderr: '' };
+      }),
+      closePane: vi.fn(async ({ paneId }) => {
+        lostListReply = true;
+        panes = panes.filter(pane => `terminal_${pane.id}` !== paneId);
+      }),
+      listPanes: async () => {
+        if (lostListReply) {
+          lostListReply = false;
+          throw new SyntaxError('Unexpected end of JSON input');
+        }
+        return panes;
+      },
+    });
+    const adapter = createTestZellijAdapter({
+      zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions,
+      inspectSocketPresence: async () => 'present',
+      wait: async () => {},
+    });
+    const start = (readReceipt: NonNullable<Awaited<ReturnType<typeof createTerminalLaunchSpec>>['awaitNativeSpawnReceipt']>) => adapter.createOrAttachHost({
+      sessionName: 'reopened-session', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', '/launch.cjs', '/private/launch.json'], spawnEnv: {}, isolatedEnv: true,
+      preparedLaunch: {
+        argv: ['/managed/node', '/launch.cjs', '/private/launch.json'], specPath: '/private/launch.json',
+        discard: async () => {}, awaitNativeSpawnReceipt: readReceipt,
+      },
+    });
+
+    await expect(start(async () => {
+      panes = [personPane, { ...runnerPane, exited: true, is_held: true }];
+      return { status: 'failed' };
+    })).rejects.toMatchObject({
+      name: 'TerminalHostCreationError', creationDisposition: 'created_and_absent', cleanupIncomplete: false,
+    });
+    expect(panes).toEqual([personPane]);
+    const handle = await start(async () => ({ status: 'spawned', pid: 6789 }));
+    await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, panePid: 6789 });
+    await adapter.dispose(handle);
+    expect(panes).toEqual([personPane]);
+    expect(actions.killSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a new runner beside the panes restored from an exited session', async () => {
+    const saved = { id: 7, is_plugin: false, terminal_command: '/bin/sleep 600', is_held: true };
+    const runner = { id: 42, is_plugin: false, terminal_command: '/managed/node /launch.cjs' };
+    let panes: Array<typeof saved | typeof runner> = [];
+    let restored = false;
+    const actions = createActions({
+      isSessionListed: async () => true,
+      attachCreateBackground: async () => {
+        restored = true;
+        panes = [saved];
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      runCommand: async () => {
+        expect(restored).toBe(true);
+        panes.push(runner);
+        return { exitCode: 0, stdout: 'terminal_42', stderr: '' };
+      },
+      listPanes: async () => panes,
+      closePane: async () => { panes = [saved]; },
+    });
+    const adapter = createTestZellijAdapter({
+      zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions,
+      inspectSocketPresence: async () => restored ? 'present' : 'absent',
+      wait: async () => {},
+    });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'reopened-session', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', '/launch.cjs'], spawnEnv: {}, isolatedEnv: true,
+      preparedLaunch: {
+        argv: ['/managed/node', '/launch.cjs'], specPath: '/private/launch.json', discard: async () => {},
+        awaitNativeSpawnReceipt: async () => restored && panes.includes(runner) ? { status: 'spawned', pid: 6789 } : { status: 'failed' },
+      },
+    });
+    await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, panePid: 6789 });
+    await adapter.dispose(handle);
+    expect(panes).toEqual([saved]);
+    expect(actions.killSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['spawned', 'failed', 'missing'] as const)('handles a %s runner receipt from a new Zellij pane', async (outcome) => {
+    const launcher = outcome === 'missing' ? undefined : await createBundledTerminalLauncher();
+    const launch = await createTerminalLaunchSpec({
+      workingDirectory: process.cwd(),
+      spawnArgv: outcome === 'failed'
+        ? [join(process.cwd(), 'missing-zellij-runner-fixture')]
+        : [process.execPath, '-e', 'console.log(process.pid); process.stdin.resume()'],
+      spawnEnv: {}, envPassthroughKeys: [], reportNativeSpawn: true,
+    });
+    const spawnArgv = launcher ? [launch.argv[0]!, launcher.path, ...launch.argv.slice(2)] : launch.argv;
+    const executeLauncher = promisify(execFile);
+    let sessionPresent = false;
+    let execution: ReturnType<typeof executeLauncher> | undefined;
+    let runnerPid: Promise<number> | undefined;
+    const actions = createActions({
+      attachCreateBackground: async ({ layoutPath }) => {
+        expect(layoutPath).toBeDefined();
+        const layout = await readFile(layoutPath!, 'utf8');
+        expect(layout).toContain(JSON.stringify(launch.specPath));
+        sessionPresent = true;
+        if (outcome !== 'missing') {
+          execution = executeLauncher(spawnArgv[0]!, [...spawnArgv.slice(1)]);
+          void execution.catch(() => undefined);
+          if (outcome === 'spawned') {
+            const { child } = execution;
+            runnerPid = Promise.race([
+              new Promise<number>(resolve => child.stdout?.once('data', chunk => resolve(Number(String(chunk).trim())))),
+              execution.then(() => Number.NaN),
+            ]);
+            void runnerPid.catch(() => undefined);
+          }
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      listPanes: async () => sessionPresent
+        ? [{ id: 42, is_plugin: false, terminal_command: spawnArgv.join(' ') }]
+        : [],
+      killSession: vi.fn(async () => {
+        sessionPresent = false;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }),
+    });
+    const adapter = createTestZellijAdapter({
+      zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions,
+      startupActionTimeoutMs: outcome === 'missing' ? 100 : 10_000,
+      inspectSocketPresence: async () => sessionPresent ? 'present' : 'absent',
+    });
+    const start = () => adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: process.cwd(), spawnArgv,
+      spawnEnv: {}, preparedLaunch: launch, isolatedEnv: true,
+    });
+    try {
+      if (outcome === 'spawned') {
+        const handle = await start();
+        const pid = await runnerPid;
+        expect(pid).toBeGreaterThan(0);
+        expect(pid).not.toBe(42);
+        await expect(adapter.evaluateLiveness({ ...handle })).resolves.toMatchObject({ paneAlive: true, panePid: pid });
+      } else {
+        if (outcome === 'missing') await expectZellijStartupTimeoutFailure(start, 'native_startup');
+        else await expect(start()).rejects.toMatchObject({ name: 'TerminalHostCreationError', creationDisposition: 'created_and_absent', cleanupIncomplete: false });
+        expect(actions.killSession).toHaveBeenCalledTimes(1);
+        expect(sessionPresent).toBe(false);
+      }
+    } finally {
+      execution?.child.stdin?.end();
+      await execution?.catch(() => undefined);
+      await launch.discard();
+      await launcher?.dispose();
+    }
+  });
+
   it('discovers and probes each host through its own native session', async () => {
     const actions = createActions({
       runCommand: async (params) => ({ exitCode: 0, stdout: params.sessionName === 'first' ? 'terminal_42\n' : 'terminal_43\n', stderr: '' }),
@@ -76,27 +245,25 @@ describe('createZellijTerminalHostAdapter', () => {
     }
   });
 
-  it('provides the same launch-only environment to the native server and command client', async () => {
-    let serverEnvironment: Readonly<Record<string, string>> = {};
-    let providerSuggestion: string | undefined;
+  it('creates a fresh layout when socket presence is unknown and native run refuses the name', async () => {
+    let layout = '';
     const actions = createActions({
-      attachCreateBackground: async (params) => {
-        serverEnvironment = params.env;
+      runCommand: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: 'There is no active session!' })),
+      attachCreateBackground: vi.fn(async ({ layoutPath }) => {
+        layout = await readFile(layoutPath!, 'utf8');
         return { exitCode: 0, stdout: '', stderr: '' };
-      },
-      runCommand: async () => {
-        // The native Zellij server starts panes from its own inherited environment.
-        providerSuggestion = serverEnvironment.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;
-        return { exitCode: 0, stdout: 'terminal_42\n', stderr: '' };
-      },
+      }),
     });
     const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions });
-    await adapter.createOrAttachHost({
+    await expect(adapter.createOrAttachHost({
       sessionName: 'session-a', workingDirectory: '/workspace/project',
       spawnArgv: ['/managed/node', 'terminal_launch_spec_runner.cjs', '/tmp/launch.json'],
       spawnEnv: { TERM: 'dumb', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false' }, isolatedEnv: true,
-    });
-    expect(providerSuggestion).toBe('false');
+    })).resolves.toMatchObject({ paneId: 'terminal_42' });
+    expect(layout).toContain('args "terminal_launch_spec_runner.cjs" "/tmp/launch.json"');
+    expect(actions.attachCreateBackground).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      env: expect.objectContaining({ CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false' }),
+    }));
   });
 
   it('gives staging and Enter their own bounded phase after a slow successful write', async () => {
@@ -186,6 +353,7 @@ describe('createZellijTerminalHostAdapter', () => {
       zellijBinary: '/tools/zellij',
       socketDir: '/tmp/zellij-sock',
       actions,
+      inspectSocketPresence: async () => 'absent',
       now: () => 100,
     });
 
@@ -212,16 +380,7 @@ describe('createZellijTerminalHostAdapter', () => {
       env: { HAPPIER_CLAUDE_PATH: '/opt/claude/cli.js', ZELLIJ_SOCKET_DIR: '/tmp/zellij-sock', ZELLIJ_SESSION_NAME: '' },
       unsetEnvKeys: ['openai_api_key'],
     }));
-    expect(actions.runCommand).toHaveBeenCalledWith(expect.objectContaining({
-      sessionName: 'session-a',
-      command: ['/managed/node', 'claude_local_launcher.cjs'],
-      env: {
-        HAPPIER_CLAUDE_PATH: '/opt/claude/cli.js',
-        ZELLIJ_SOCKET_DIR: '/tmp/zellij-sock',
-        ZELLIJ_SESSION_NAME: '',
-      },
-      unsetEnvKeys: ['openai_api_key'],
-    }));
+    expect(actions.runCommand).not.toHaveBeenCalled();
   });
 
   it('gives startup a load-tolerant deadline without lengthening routine liveness probes', async () => {
@@ -240,7 +399,6 @@ describe('createZellijTerminalHostAdapter', () => {
       isolatedEnv: true,
     });
 
-    expect(actions.attachCreateBackground).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 60_000 }));
     expect(actions.runCommand).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 60_000 }));
     expect(actions.listPanes).toHaveBeenNthCalledWith(1, expect.objectContaining({ timeoutMs: 60_000 }));
 
@@ -1165,7 +1323,7 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(actions.sendEnter).not.toHaveBeenCalled();
   });
 
-  it('kills the managed session when command launch fails after background attach', async () => {
+  it('preserves a running session when native run refuses the launch', async () => {
     const actions = createActions({
       runCommand: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: 'bad command' })),
     });
@@ -1173,6 +1331,7 @@ describe('createZellijTerminalHostAdapter', () => {
       zellijBinary: '/tools/zellij',
       socketDir: '/tmp/zellij-sock',
       actions,
+      inspectSocketPresence: async () => 'present',
     });
 
     await expect(adapter.createOrAttachHost({
@@ -1181,12 +1340,9 @@ describe('createZellijTerminalHostAdapter', () => {
       spawnArgv: ['/missing/claude'],
       spawnEnv: {},
       isolatedEnv: true,
-    })).rejects.toThrow(/zellij run failed/);
-
-    expect(actions.killSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionName: 'session-a',
-      env: { ZELLIJ_SOCKET_DIR: '/tmp/zellij-sock', ZELLIJ_SESSION_NAME: 'session-a' },
-    }));
+    })).rejects.toMatchObject({ name: 'TerminalHostCreationError', creationDisposition: 'not_created', cleanupIncomplete: false });
+    expect(actions.killSession).not.toHaveBeenCalled();
+    expect(actions.attachCreateBackground).not.toHaveBeenCalled();
   });
 
   it('classifies and cleans up a background attach startup timeout', async () => {
@@ -1200,6 +1356,7 @@ describe('createZellijTerminalHostAdapter', () => {
       socketDir: '/tmp/zellij-sock',
       actions,
       actionTimeoutMs: 123,
+      inspectSocketPresence: async () => 'absent',
     });
 
     await expectZellijStartupTimeoutFailure(() => adapter.createOrAttachHost({
@@ -1218,7 +1375,7 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(actions.runCommand).not.toHaveBeenCalled();
   });
 
-  it('classifies and cleans up a zellij run startup timeout', async () => {
+  it('does not retry or kill a session after an uncertain zellij run timeout', async () => {
     const actions = createActions({
       runCommand: vi.fn(async () => {
         throw new ZellijActionTimeoutError('run');
@@ -1239,16 +1396,12 @@ describe('createZellijTerminalHostAdapter', () => {
       isolatedEnv: true,
     }), 'run');
 
-    expect(actions.killSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionName: 'session-a',
-      env: { ZELLIJ_SOCKET_DIR: '/tmp/zellij-sock', ZELLIJ_SESSION_NAME: 'session-a' },
-      timeoutMs: 123,
-    }));
+    expect(actions.attachCreateBackground).not.toHaveBeenCalled();
+    expect(actions.killSession).not.toHaveBeenCalled();
   });
 
   it('classifies and cleans up pane discovery failure after launch starts', async () => {
     const actions = createActions({
-      runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
       listPanes: vi.fn(async () => [{ id: 0, is_plugin: true, is_suppressed: true }]),
     });
     const adapter = createTestZellijAdapter({
@@ -1256,6 +1409,7 @@ describe('createZellijTerminalHostAdapter', () => {
       socketDir: '/tmp/zellij-sock',
       actions,
       actionTimeoutMs: 123,
+      inspectSocketPresence: async () => 'absent',
     });
 
     await expectZellijStartupTimeoutFailure(() => adapter.createOrAttachHost({
@@ -1273,9 +1427,41 @@ describe('createZellijTerminalHostAdapter', () => {
     }));
   });
 
-  it('kills the managed session when pane targeting is ambiguous', async () => {
+  it('waits until a new server lists the launched pane and leaves the shell beside it alone', async () => {
+    const answers = [
+      [],
+      [{ id: 1, is_plugin: false, terminal_command: null }],
+      [{ id: 0, is_plugin: false, terminal_command: '/managed/node claude_local_launcher.cjs' }, { id: 1, is_plugin: false, terminal_command: null }],
+    ];
     const actions = createActions({
       runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+      listPanes: vi.fn(async () => answers.shift()!),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+
+    await expect(adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', 'claude_local_launcher.cjs'], spawnEnv: {}, isolatedEnv: true,
+    })).resolves.toMatchObject({ paneId: 'terminal_0' });
+    expect(actions.killSession).not.toHaveBeenCalled();
+  });
+
+  it('reports a command that ended at once without waiting for the start limit', async () => {
+    const actions = createActions({
+      runCommand: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
+      listPanes: vi.fn(async () => [{ id: 0, is_plugin: false, is_held: true, exited: true, terminal_command: '/managed/node claude_local_launcher.cjs' }]),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+
+    await expect(adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node', 'claude_local_launcher.cjs'], spawnEnv: {}, isolatedEnv: true,
+    })).rejects.toThrow(/no terminal target pane/);
+    expect(actions.listPanes).toHaveBeenCalledTimes(1);
+  });
+
+  it('kills the managed session when pane targeting is ambiguous', async () => {
+    const actions = createActions({
       listPanes: vi.fn(async () => [
         { id: 41, is_plugin: false, terminal_command: 'shell' },
         { id: 42, is_plugin: false, terminal_command: 'claude' },
@@ -1285,6 +1471,8 @@ describe('createZellijTerminalHostAdapter', () => {
       zellijBinary: '/tools/zellij',
       socketDir: '/tmp/zellij-sock',
       actions,
+      actionTimeoutMs: 123,
+      inspectSocketPresence: async () => 'absent',
     });
 
     await expect(adapter.createOrAttachHost({
@@ -1682,6 +1870,127 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(liveness.paneScreenDumpError).toContain('ANTHROPIC_API_KEY=[redacted-token]');
     expect(liveness.paneScreenDumpError).not.toContain('sk-ant-secret-value');
     expect(liveness.paneScreenDumpError).not.toContain('provider-bearer-secret');
+  });
+
+  it('disposes only the verified managed pane and leaves observation errors retryable', async () => {
+    const actions = createActions();
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'session-a',
+      workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'],
+      spawnEnv: {},
+      isolatedEnv: true,
+    });
+
+    vi.mocked(actions.listPanes).mockResolvedValue([{ id: 42, is_plugin: false, terminal_command: '/bin/bash' }]);
+    await adapter.dispose(handle);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    vi.mocked(actions.listPanes).mockResolvedValue([]);
+    await adapter.dispose(handle);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    const observationError = new Error('list-panes unavailable');
+    vi.mocked(actions.listPanes).mockRejectedValue(observationError);
+    await expect(adapter.dispose(handle)).rejects.toBe(observationError);
+    expect(actions.closePane).not.toHaveBeenCalled();
+
+    // A server that is still starting answers close-pane with success and does nothing.
+    let answers = 0;
+    vi.mocked(actions.closePane).mockImplementation(async () => { answers++; });
+    vi.mocked(actions.listPanes).mockImplementation(async () => answers < 2
+      ? [{ id: 42, is_plugin: false, terminal_command: '/managed/node', is_held: true }] : []);
+    await adapter.dispose(handle);
+    expect(actions.closePane).toHaveBeenCalledTimes(2);
+    expect(actions.closePane).toHaveBeenLastCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
+  });
+
+  it('controls the recorded socket and closes its session when only a plugin pane remains', async () => {
+    const socketDir = '/tmp/recorded-zellij';
+    const defaultSocketDir = '/tmp/default-zellij';
+    const plugin = { id: 42, is_plugin: true, terminal_command: null };
+    let closed = false;
+    let stopped = false;
+    const actions = createActions({
+      listPanes: vi.fn(async ({ env }) => {
+        if (env.ZELLIJ_SOCKET_DIR !== socketDir) throw new Error('Unrelated socket');
+        return closed ? [plugin] : [plugin, { id: 42, is_plugin: false, terminal_command: '/managed/node' }];
+      }),
+      closePane: vi.fn(async () => { closed = true; }),
+      killSession: vi.fn(async () => {
+        stopped = true;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }),
+    });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir, actions });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    const control = createZellijTerminalHostAdapter({
+      zellijBinary: '/tools/zellij', socketDir: defaultSocketDir, actions, wait: async () => {},
+      inspectSocketPresence: async (target) => target.socketDir === socketDir && !stopped ? 'present' : 'absent',
+    });
+    const pane = expect.objectContaining({
+      paneId: 'terminal_42', env: { ZELLIJ_SOCKET_DIR: socketDir, ZELLIJ_SESSION_NAME: handle.sessionName },
+    });
+
+    await expect(control.injectUserPrompt(handle, {
+      text: 'queued prompt', multiline: false,
+      origin: { kind: 'ui_pending', nonce: 'nonce-1' },
+      scheduling: { timeoutMs: 1_000 },
+    })).resolves.toMatchObject({ status: 'injected' });
+    expect(actions.pasteText).toHaveBeenCalledWith(pane);
+    expect(actions.sendEnter).toHaveBeenCalledWith(pane);
+    await control.interruptTurn(handle);
+    expect(actions.sendEscape).toHaveBeenCalledWith(pane);
+    await control.dispose(handle);
+    expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(pane);
+    expect(actions.killSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionName: handle.sessionName, env: { ZELLIJ_SOCKET_DIR: socketDir, ZELLIJ_SESSION_NAME: handle.sessionName },
+    }));
+    await expect(control.evaluateLiveness(handle)).resolves.toMatchObject({ paneDead: true });
+  });
+
+  it('starts a new session with the command as its only pane and removes the layout file', async () => {
+    let layout = '';
+    let layoutPath = '';
+    const actions = createActions({ attachCreateBackground: vi.fn(async (params) => {
+      layoutPath = params.layoutPath!;
+      layout = await readFile(layoutPath, 'utf8');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }) });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, inspectSocketPresence: async () => 'absent' });
+    await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/work space',
+      spawnArgv: ['/managed/node', 'a "quoted" \\ path', 'two\nlines'], spawnEnv: {}, isolatedEnv: true });
+
+    expect(actions.runCommand).not.toHaveBeenCalled();
+    expect(layout).toContain('pane command="/managed/node" cwd="/work space" {');
+    expect(layout).toContain('args "a \\"quoted\\" \\\\ path" "two\\u{a}lines"');
+    await expect(readFile(layoutPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    { left: 'only plugin panes', panes: [{ id: 0, is_plugin: true }], ends: true },
+    { left: "a person's pane", panes: [{ id: 0, is_plugin: true }, { id: 7, is_plugin: false, terminal_command: null }], ends: false },
+    { left: 'an empty list', panes: [], ends: false },
+  ])('after its pane is gone, $left: session ends=$ends', async ({ panes, ends }) => {
+    const actions = createActions({ killSession: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: 'busy' })) });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    vi.mocked(actions.listPanes).mockResolvedValue(panes);
+    // A kill that fails never replaces the result of the stop.
+    await expect(adapter.dispose(handle)).resolves.toBeUndefined();
+    expect(actions.killSession).toHaveBeenCalledTimes(ends ? 1 : 0);
+    if (ends) expect(actions.killSession).toHaveBeenCalledWith(expect.objectContaining({ sessionName: 'session-a' }));
+  });
+
+  it('reports a pane that stays open instead of a finished stop', async () => {
+    const actions = createActions();
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, actionTimeoutMs: 50, wait: async () => {} });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    await expect(adapter.dispose(handle)).rejects.toThrow('left the pane open');
   });
 
   it('surfaces shared topology instead of closing leftover live panes', async () => {

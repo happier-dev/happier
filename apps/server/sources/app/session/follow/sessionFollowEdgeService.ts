@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { compareSessionFollowFrontierProgressV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, isSessionFollowConsumptionWithinCurrentV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -14,12 +15,16 @@ import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/proto
 import { isDeepStrictEqual } from 'node:util';
 import { AutonomousExchangeStateV1Schema, createAutonomousExchangeStateV1,
     readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
-import { type FollowSourceRelationV1, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { type FollowSourceRelationV1, type ListSessionFollowSourcesQuery, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type SessionFollowSourceProjectionRequestV1, type SessionFollowSourceProjectionResponseV1, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
+import { MachineSessionFollowSourceGrantV1Schema, machineSecretGrantSubjectKey,
+    type MachineSessionFollowSourceGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { isGuestSessionSourceRelationV1, type SessionFollowGuestSourceKeyRecipientResponseV1,
+    type SessionFollowSourceKeyPrepareResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, resolveExecutionRunFollowOccurrenceV1, resolveSessionFollowTurnEventV1, type SessionFollowInputV1, type RunFollowOriginalV1, type RunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -71,22 +76,26 @@ import { readSessionPendingReviewRunCountsInTx } from '@/app/session/awareness/s
 import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
 import { markWorkflowFollowReceiversChangedInTx } from './changes';
-import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
+import { sessionFollowSourceParentFilters, sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { readUnsafeSessionFollowAccessEdgesInTx, type SessionFollowAccessEdge } from './sessionFollowAccessEdges';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
 import { resolveReadableWorkflowRunAccountsInTx } from '@/app/workflows/workflowRunAccess';
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import { canReadFollowSourceInTx, canReadFollowSourcesInTx, readExecutionRunFollowMachineAdmissionInTx } from './followSourceAdmission';
-import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
+import { readActiveMachineAdmissionInTx, readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessForMachinesInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
 import { pageFollowListV1, readFollowListCursorV1, parseFollowListRequestV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { openSessionFollowListCursor, sealSessionFollowListCursor } from './sessionFollowListCursor';
-import { readCurrentCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
-import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
-import { readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
-    isAutonomousExchangeRootReceiptForAccount, readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurrentCommittedSessionInputMachineTargetInTx,
+    readStoredSessionInputAdmissionReceipt, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import type { RestrictedMachineSessionPlacement } from '@/app/api/utils/apiTokenRouteAdmission';
+import { isSessionFollowInputDeliveryAllowed, readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
+import { readAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
+    readOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
@@ -99,13 +108,12 @@ import type { SessionFollowSelectedDeliveryV1 } from '@happier-dev/protocol/sess
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { readSessionFollowRouteDestinationsInTx } from './sessionFollowRouteAdmission';
 import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from '@/app/session/awareness/sessionManagerProjection';
-import { readSessionManagerFinishedReceiverInTx } from './sessionManagerService';
 import { projectSessionFollowDefaultRelationshipsV1, type SessionFollowCurrentAccountFactsV1, type SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFacts';
 import { readOtherPersonalFollowerCensusInTx, readSessionPersonalFollowerCensusInTx, readAccountRunFollowDeliveryInTx } from './accountFollowService';
 import type { SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowInvocationAttentionWhere } from '@/app/workflows/workflowRunAttention';
 import { workflowRunFailureUnseen } from '@/app/workflows/workflowRunAttention';
 import type { Fastify } from '@/app/api/types';
 import { loadOtherFollowSourceProjectionStateInTx, projectOtherFollowSourceInTx, readAdmittedExecutionRunFollowProjectionInTx, hasPendingRunFollowOccurrenceInTx,
@@ -212,6 +220,7 @@ type SessionFollowSourceRunnerInput = Readonly<{
     principal: SessionFollowRuntimePrincipalV1;
     destinationSessionId: string;
     request: SessionFollowSourceProjectionRequestV1;
+    guestRuntime?: RestrictedMachineSessionPlacement;
 }>;
 
 async function admitSessionFollowSourceForRunnerInTx(
@@ -223,6 +232,8 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (input.principal.kind === 'ephemeral_session_runner' && !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, input.principal)) return null;
     const accountId = input.principal.kind === 'destination_runtime'
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
+    const { guestRuntime } = input;
+    if (guestRuntime && (!isGuestSessionSourceRelationV1(input.request.relation) || guestRuntime.accountId !== accountId)) return null;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
@@ -234,13 +245,16 @@ async function admitSessionFollowSourceForRunnerInTx(
     const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
         accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
     }))[0] ?? null : null;
-    const edge = input.request.localInputId || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
+    // Custody already binds a Manager reason to its recorded attachment.
+    const guestOriginalEdges = guestRuntime && custody
+        ? custody.relations.filter(relation => isGuestSessionSourceRelationV1(relation.relation)) : [];
+    const edge = custody || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
         where: { destinationSessionId_sourceSessionId_relation: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.request.sourceSessionId,
             relation: input.request.relation ?? 'follower',
         } },
-        select: EDGE_SELECT,
+        select: { ...EDGE_SELECT, guestSourceKey: guestRuntime !== undefined },
     }));
     if (!input.request.localInputId && !edge && !rule) return null;
     if (edge?.relation === 'manager' && edge.attachedAt.getTime() !== input.request.attachedAt) return null;
@@ -250,8 +264,13 @@ async function admitSessionFollowSourceForRunnerInTx(
         edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
     });
     if (!sourceRead.ok) return null;
-    const destination = await loadSession(tx, input.destinationSessionId);
+    const destination = await loadSession(tx, input.destinationSessionId, { placement: guestRuntime !== undefined });
     if (!destination || destination.accountId !== accountId || destination.archivedAt !== null) return null;
+    if (guestRuntime) {
+        const target = readStoredSessionMachineBinding(destination);
+        if (!target || target.machineId !== guestRuntime.machineId || target.homeId !== guestRuntime.homeId
+            || target.installationId !== guestRuntime.installationId) return null;
+    }
     const accountActive = await isActingAccountActive(tx, accountId);
     if (!accountActive) return null;
     const authentication = await resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal);
@@ -277,6 +296,25 @@ async function admitSessionFollowSourceForRunnerInTx(
         }),
     }));
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
+    // A warm guest cannot use cached key material through an edge which no longer has a carrier for this installation.
+    let guestSourceKey: MachineSessionFollowSourceGrantV1 | undefined;
+    if (guestRuntime) {
+        const guestEdges = edge ? [edge] : guestOriginalEdges;
+        if (!guestEdges.length || source.accountId !== accountId) return null;
+        if (source.encryptionMode === 'e2ee') {
+            let stored: MachineSessionFollowSourceGrantV1 | undefined;
+            for (const guestEdge of guestEdges) {
+                if (!isGuestSessionSourceRelationV1(guestEdge.relation)) continue;
+                stored = readCurrentGuestSourceKey('guestSourceKey' in guestEdge ? guestEdge.guestSourceKey : undefined, {
+                    destinationSessionId: input.destinationSessionId, sourceSessionId: source.id,
+                    ...guestRuntime, relation: guestEdge.relation, attachedAt: guestEdge.attachedAt.getTime(),
+                });
+                if (stored) break;
+            }
+            if (!stored) return null;
+            if (input.request.includeGuestSourceKey === true) guestSourceKey = stored;
+        }
+    }
     const publication = projectSessionTranscriptPublicationPreview(source, source);
     // The Runner reports the observation it is hydrating, but those sequence
     // numbers are never read authority. Bound the lower bound by the exact
@@ -293,7 +331,7 @@ async function admitSessionFollowSourceForRunnerInTx(
         || custody && input.request.observedTranscriptSeq > sessionFollowInputFrontiers(custody.delivery).observed.transcriptSeq
         || rule && input.request.observedTranscriptSeq > rule.observation.observed.transcriptSeq
     ) return null;
-    return { source, custody, accountId, publication };
+    return { source, custody, accountId, publication, guestSourceKey };
 }
 
 export async function projectSessionFollowSourceForRunnerInTx(
@@ -333,7 +371,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
     const terminalMessage = sourceTurn && finalAssistantMessageSeq != null
         ? decodeStoredSessionMessage(await tx.sessionMessage.findFirst({ where: {
             sessionId: source.id, seq: finalAssistantMessageSeq,
-        }, select: { ...messageSelect, sidechainId: true } })) : null;
+        }, select: { ...messageSelect, id: true, sidechainId: true } })) : null;
     if (terminalMessage) {
         const content = SessionStoredMessageContentSchema.safeParse(terminalMessage.content);
         if (!content.success || (source.encryptionMode === 'plain') !== (content.data.t === 'plain')) return null;
@@ -364,7 +402,9 @@ export async function projectSessionFollowSourceForRunnerInTx(
             thinking: hasLiveFacts && source.thinking, thinkingAt: hasLiveFacts ? source.thinkingAt?.getTime() ?? null : null,
             latestTurnStatus: hasLiveFacts ? source.latestTurnStatus : null,
             latestTurnId: hasLiveFacts ? source.latestTurnId : null,
-            lastRuntimeIssue: hasLiveFacts ? parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue) : null,
+            lastRuntimeIssue: hasLiveFacts ? projectSessionRuntimeIssueForRecipientV1(
+                parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue), source.accountId === accountId,
+            ) : null,
             latestTurnStatusObservedAt: !hasLiveFacts || source.latestTurnStatusObservedAt === null ? null : Number(source.latestTurnStatusObservedAt),
             latestReadyEventSeq: publication.latestReadyEventSeq ?? null,
             latestReadyEventAt: publication.latestReadyEventAt?.getTime() ?? null,
@@ -382,6 +422,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
             } : {}),
         },
         messages: page.map((message, index) => ({
+            ...(sourceTurn && terminalMessage ? { id: terminalMessage.id } : {}),
             seq: message.seq,
             localId: message.localId,
             content: message.content,
@@ -393,6 +434,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
             accountActor: accountActors[index] ?? null,
         })),
         hasMore,
+        ...(admission.guestSourceKey ? { guestSourceKey: admission.guestSourceKey } : {}),
     });
 }
 
@@ -467,8 +509,12 @@ function projectSource(edge: EdgeRow, source: SessionRow | null, dormant: boolea
     };
 }
 
-async function loadSession(tx: Tx, sessionId: string): Promise<SessionRow | null> {
-    return await tx.session.findUnique({ where: { id: sessionId }, select: withSessionContentSelect(SESSION_SELECT) }).then(decodeSessionStoredContent);
+async function loadSession(tx: Tx, sessionId: string, extra?: Readonly<{
+    placement?: boolean; mode?: boolean; start?: RestrictedMachineSessionPlacement['start'];
+}>) {
+    return await tx.session.findUnique({ where: { id: sessionId, AND: extra?.start },
+        select: { ...withSessionContentSelect(SESSION_SELECT), runtimeMachineTarget: extra?.placement === true,
+            encryptionMode: extra?.mode === true } }).then(decodeSessionStoredContent);
 }
 
 async function loadSessionsById(tx: Tx, sessionIds: readonly string[]): Promise<Map<string, SessionRow>> {
@@ -609,18 +655,12 @@ export async function observeSessionFollowSourceRoutes(
         const edges = await readAdmittedSessionFollowSourceEdgesInTx(tx, { accountId: input.accountId,
             authentication: input.authentication, sourceSessionId: source.id,
             destinationSessionId: request.destinationSessionId, recoveryDestinationId });
-        let managerCanReceiveFinished = true;
-        if (request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')) {
-            const manager = await readSessionManagerFinishedReceiverInTx(tx, source.id);
-            managerCanReceiveFinished = manager === 'assigned';
-            if (managerCanReceiveFinished && !await isSettledManagedSessionTurnInTx(tx, source.id, request.sourceTurn.id)) {
-                // A raw successful Turn must stay pending until Home publishes its settled marker.
-                return denied;
-            }
-        }
+        // A raw successful Turn must wait for Home's settled marker. An
+        // admitted Manager can keep that report in Pending while it is away.
+        if (request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')
+            && !await isSettledManagedSessionTurnInTx(tx, source.id, request.sourceTurn.id)) return denied;
         const routes: SessionFollowSessionPendingObservationV1[] = [];
         for (const edge of edges) {
-            if (edge.relation === 'manager' && !managerCanReceiveFinished) continue;
             // Routes are demand for the Pending owner's final decision. A muted
             // original must reach that owner to settle as suppressed, not replay
             // when the receiver later removes its mute.
@@ -778,7 +818,7 @@ export async function invalidateSessionFollowDestinationsForSessionDeleteInTx(
     input: Readonly<{ sessionId: string }>,
 ): Promise<void> {
     const edges = await tx.sessionFollowEdge.findMany({
-        where: { sourceSessionId: input.sessionId },
+        where: { OR: sessionFollowSourceParentFilters(input.sessionId) },
         select: { destinationSessionId: true },
     });
     await invalidateSessionFollowDestinationsInTx(
@@ -798,6 +838,7 @@ export async function listSessionFollowSources(input: Readonly<{
     accountId: string;
     destinationSessionId: string;
     authentication: SessionAccessAuthentication;
+    projection?: ListSessionFollowSourcesQuery['projection'];
 }> & FollowListRequestV1): Promise<SessionFollowSourceResult<Readonly<{ sources: readonly FollowSourceRelationV1[]; continuation?: string }>>> {
     let selection: FollowListRequestV1, scope: string, after: string | undefined;
     try {
@@ -810,7 +851,7 @@ export async function listSessionFollowSources(input: Readonly<{
     const source = selection.source;
     if (source?.kind === 'rule') return { ok: false, error: 'invalid_parameters' };
     const sourceWhere = !source ? {} : source.kind === 'session'
-        ? { OR: [{ sourceSessionId: source.sessionId }, { sourceExecutionRunSessionId: source.sessionId }] }
+        ? { OR: sessionFollowSourceParentFilters(source.sessionId) }
         : { sourceKey: sourceKeyForSessionFollowSourceV1(source) };
     const kindsWhere = selection.sourceKinds === undefined ? {} : { OR: selection.sourceKinds.map(kind => kind === 'session'
         ? { sourceSessionId: { not: null } } : { sourceKey: { startsWith: `${kind}:` } }) };
@@ -875,7 +916,7 @@ export async function listSessionFollowSources(input: Readonly<{
         return { ok: true, value: { sources: visible, ...(page.continuation
             ? { continuation: sealSessionFollowListCursor(scope, page.continuation) } : {}) } };
     }, materialize: async captured => {
-        if (!captured.ok) return captured;
+        if (!captured.ok || input.projection === 'recovery') return captured;
         const runFrontiers = await readExecutionRunFollowProjectionFrontiers({ ...input, sources: captured.value.sources });
         if (!runEdges.size) return captured;
         return inReadSnapshot(async tx => {
@@ -1002,7 +1043,8 @@ export async function listOtherSessionFollowers(input: Readonly<{
                     sourceKeyForSessionFollowSourceV1(input.source)]), rows: sources,
                 key: row => JSON.stringify([row.destinationSessionId, row.relation ?? 'follower']),
                 cursor: input.cursor, limit: input.limit });
-            return { ok: true as const, value: { sources: page.rows, rules: [], coverage: 'complete' as const,
+            return { ok: true as const, value: { sources: page.rows, rules: [],
+                coverage: page.continuation ? 'partial' as const : 'complete' as const,
                 peopleCount: captured.value.peopleCount, follows: captured.value.follows,
                 ...(page.continuation ? { continuation: page.continuation } : {}) } };
         } catch { return { ok: false as const, error: 'invalid_parameters' as const }; }
@@ -1104,6 +1146,8 @@ export async function setSessionFollowSource(input: Readonly<{
                 destinationSessionId: input.destinationSessionId,
                 sourceSessionId: input.sourceSessionId,
                 relation: 'follower',
+                // The edge identity must distinguish a quick Unfollow and Follow, including on SQLite.
+                attachedAt: new Date(),
                 policyJson,
                 setByAnotherPerson: input.accountId !== destination.accountId,
                 ...writeSessionFollowFrontierColumns(readCurrentSourceSessionFollowFrontier(source)),
@@ -1176,29 +1220,39 @@ type SessionFollowSourceKeyPreparerInput = Readonly<{
     localInputId?: string;
 }>;
 
+type GuestPreparationFacts = Readonly<{
+    destination: Parameters<typeof readStoredSessionMachineBinding>[0];
+    sourceMode: string;
+    attachedAt: number;
+    stored: unknown;
+}>;
+
 async function prepareSessionFollowSourceKeyPreparerInTx(
     tx: Tx,
-    input: SessionFollowSourceKeyPreparerInput,
-): Promise<SessionFollowSourceResult<Readonly<{ destinationRuntimeAccountId: string }>>> {
+    input: SessionFollowSourceKeyPreparerInput & Readonly<{ guest?: { operation: 'read' | 'write'; relation: 'follower' | 'manager' } }>,
+): Promise<SessionFollowSourceResult<Readonly<{ destinationRuntimeAccountId: string; guestEdge?: GuestPreparationFacts }>>> {
     if (!await isActingAccountActive(tx, input.accountId)) return { ok: false, error: "account_inactive" };
-    const source = await loadSession(tx, input.sourceSessionId);
+    const source = await loadSession(tx, input.sourceSessionId, { mode: input.guest !== undefined });
     if (!source) return { ok: false, error: "session_not_found" };
-    const destination = await loadSession(tx, input.destinationSessionId);
+    const destination = await loadSession(tx, input.destinationSessionId, { placement: input.guest !== undefined });
     if (!destination) return { ok: false, error: "session_not_found" };
+    if (input.guest && (source.accountId !== input.accountId || destination.accountId !== input.accountId)) {
+        return { ok: false, error: 'session_follow_source_forbidden' };
+    }
     const edge = input.localInputId !== undefined ? null : readSessionEdge(await tx.sessionFollowEdge.findFirst({
         where: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.sourceSessionId,
-            relation: { in: ['follower', 'manager'] },
+            relation: input.guest?.relation ?? { in: ['follower', 'manager'] },
         },
-        select: EDGE_SELECT,
+        select: { ...EDGE_SELECT, guestSourceKey: input.guest?.operation === 'read' },
     }));
     const admittedInput = input.localInputId === undefined ? null : await readAdmittedSessionFollowInputInTx(tx, {
         accountId: input.accountId, sourceSessionId: input.sourceSessionId,
         destinationSessionId: input.destinationSessionId, localInputId: input.localInputId,
         authority: { kind: 'account', authentication: input.authentication },
     });
-    const rule = !edge && !admittedInput && input.localInputId === undefined
+    const rule = !input.guest && !edge && !admittedInput && input.localInputId === undefined
         ? (await readStalledSessionFollowRulesInTx(tx, { accountId: input.accountId,
             destinationSessionId: input.destinationSessionId, sourceSessionId: input.sourceSessionId }))[0] : null;
     if (!source || !destination || (!edge && !admittedInput && !rule)
@@ -1221,7 +1275,9 @@ async function prepareSessionFollowSourceKeyPreparerInTx(
     if (!decision.ok) {
         return { ok: false, error: "session_follow_source_forbidden" };
     }
-    return { ok: true, value: { destinationRuntimeAccountId: decision.destinationRuntimeAccountId } };
+    return { ok: true, value: { destinationRuntimeAccountId: decision.destinationRuntimeAccountId,
+        ...(input.guest && edge ? { guestEdge: { destination, sourceMode: source.encryptionMode,
+            attachedAt: edge.attachedAt.getTime(), stored: edge.guestSourceKey } } : {}) } };
 }
 
 /** Resolves the authorized destination room; exact Runner authority is still required at dispatch. */
@@ -1336,6 +1392,109 @@ export async function authorizeSessionFollowSourceKeyPreparer(
         return { ok: false, error: "session_follow_same_session" };
     }
     return await inReadSnapshot(async (tx) => await prepareSessionFollowSourceKeyPreparerInTx(tx, input));
+}
+
+type GuestSourceKeyPreparer = Omit<SessionFollowSourceKeyPreparerInput, 'localInputId'> & Readonly<{ relation: 'follower' | 'manager' }>;
+
+type GuestSourceKeyEdge = Readonly<{
+    destinationSessionId: string;
+    sourceSessionId: string;
+    machineId: string;
+    installationId: string;
+    relation: GuestSourceKeyPreparer['relation'];
+    attachedAt: number;
+}>;
+
+function guestSourceKeyMatchesEdge(grant: MachineSessionFollowSourceGrantV1, edge: GuestSourceKeyEdge): boolean {
+    return machineSecretGrantSubjectKey(grant) === machineSecretGrantSubjectKey({
+        v: 1, kind: 'session', sessionId: edge.destinationSessionId, machineId: edge.machineId, installationId: edge.installationId,
+        credential: { kind: 'followSource', sourceSessionId: edge.sourceSessionId, relation: edge.relation, attachedAt: edge.attachedAt },
+    });
+}
+
+function readCurrentGuestSourceKey(value: unknown, edge: GuestSourceKeyEdge): MachineSessionFollowSourceGrantV1 | undefined {
+    const stored = MachineSessionFollowSourceGrantV1Schema.safeParse(value);
+    return stored.success && guestSourceKeyMatchesEdge(stored.data, edge) ? stored.data : undefined;
+}
+
+async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKeyPreparer, operation: 'read' | 'write') {
+    if (input.sourceSessionId === input.destinationSessionId) return { ok: false, error: 'session_follow_same_session' } as const;
+    const prepared = await prepareSessionFollowSourceKeyPreparerInTx(tx, { ...input, guest: { operation, relation: input.relation } });
+    if (!prepared.ok) return prepared;
+    const edge = prepared.value.guestEdge;
+    if (!edge) return { ok: false, error: 'session_follow_source_unavailable' } as const;
+
+    const placement = readStoredSessionMachineBinding(edge.destination);
+    if (!placement) return { ok: false, error: 'session_follow_source_unavailable' } as const;
+    const machineAdmission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: placement.machineId });
+    if (machineAdmission.kind !== 'admitted') return { ok: false, error: 'session_follow_source_unavailable' } as const;
+    const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, edge.destination, { admitted: machineAdmission });
+    if (!target || (await readMachineIdsMadeForOneRunInTx(tx, [target.machineId])).has(target.machineId)) {
+        return { ok: false, error: 'session_follow_source_unavailable' } as const;
+    }
+    const machine = await tx.machine.findUnique({ where: { id: target.machineId },
+        select: { kind: true, installationId: true, installationPublicKey: operation === 'read', accessClass: operation === 'read',
+            installationXWingPublicKey: operation === 'read', installationXWingKeySignature: operation === 'read',
+            installationBinding: operation === 'read' } });
+    if (machine?.kind !== 'persistent' || machine.installationId !== target.installationId) {
+        return { ok: false, error: 'session_follow_source_unavailable' } as const;
+    }
+    const custodianAccountId = machineAdmission.custodianAccountId;
+    if (custodianAccountId === input.accountId) return { ok: true, value: { v: 1, outcome: 'not_needed' } } as const;
+    if (edge.sourceMode !== 'e2ee') return { ok: false, error: 'session_follow_source_unavailable' } as const;
+
+    return { ok: true, value: { outcome: 'recipient', target, custodianAccountId, machine,
+        attachedAt: edge.attachedAt, stored: edge.stored } } as const;
+}
+
+export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourceKeyPreparer):
+    Promise<SessionFollowSourceResult<SessionFollowGuestSourceKeyRecipientResponseV1>> {
+    return await inReadSnapshot(async tx => {
+        const admitted = await admitSessionFollowGuestSourceKeyInTx(tx, input, 'read');
+        if (!admitted.ok) return admitted;
+        if (admitted.value.outcome === 'not_needed') return { ok: true, value: admitted.value };
+        const { target, custodianAccountId, machine, attachedAt, stored } = admitted.value;
+        if (readCurrentGuestSourceKey(stored, { ...input, ...target, attachedAt })) {
+            return { ok: true, value: { v: 1, outcome: 'installed' } };
+        }
+        const keys = projectMachineInstallationRecipient(machine);
+        if (!keys || !machine.installationPublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
+        const currentCustodian = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
+        const installationRecipient = { installationId: target.installationId,
+            installationPublicKey: Buffer.from(machine.installationPublicKey).toString('base64url'), accessClass: machine.accessClass,
+            ...keys, ...(currentCustodian ? { custodianRecipient: {
+                signedXWingRecipient: currentCustodian.signedXWingRecipient,
+                recipientEd25519Pk: currentCustodian.recipientEd25519Pk,
+            } } : {}) };
+        if (!await verifyGuestSessionInstallationRecipientV1({
+            binding: { accountId: input.accountId, custodianAccountId, serverIdentityId: target.homeId,
+                machineId: target.machineId, installationId: target.installationId },
+            installation: installationRecipient,
+        })) return { ok: false, error: 'session_follow_source_unavailable' };
+
+        return { ok: true, value: { v: 1, outcome: 'recipient', homeId: target.homeId, requesterAccountId: input.accountId,
+            custodianAccountId, machineId: target.machineId, installationId: target.installationId, attachedAt, installationRecipient } };
+    });
+}
+
+export async function installSessionFollowGuestSourceKey(input: GuestSourceKeyPreparer & Readonly<{ write: MachineSessionFollowSourceGrantV1 }>):
+    Promise<SessionFollowSourceResult<SessionFollowSourceKeyPrepareResponseV1>> {
+    return await inTx(async tx => {
+        await acquireSessionAccountCursorLocksInTx(tx, [input.sourceSessionId, input.destinationSessionId], [input.accountId]);
+        const admission = await admitSessionFollowGuestSourceKeyInTx(tx, input, 'write');
+        if (!admission.ok) return admission;
+        if (admission.value.outcome !== 'recipient' || !guestSourceKeyMatchesEdge(input.write, {
+            ...input, ...admission.value.target, attachedAt: admission.value.attachedAt,
+        })) return { ok: false, error: 'session_follow_source_unavailable' };
+        const written = await tx.sessionFollowEdge.updateMany({
+            where: { destinationSessionId: input.destinationSessionId, sourceSessionId: input.sourceSessionId,
+                relation: input.relation },
+            data: { guestSourceKey: input.write },
+        });
+        if (written.count !== 1) return { ok: false, error: 'session_follow_source_unavailable' };
+        await invalidateSessionFollowDestinationsInTx(tx, [input.destinationSessionId]);
+        return { ok: true, value: { v: 1, outcome: 'installed' } };
+    });
 }
 
 export async function authorizeSessionFollowSourceKeyPreparation(input: Readonly<{
@@ -1494,14 +1653,14 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
             continue;
         }
         const changedInputs = observation.consumed.transcriptSeq > observation.expected.transcriptSeq
-            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId,
+            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId, targetExecutionRunId: null,
                 seq: { gt: observation.expected.transcriptSeq, lte: observation.consumed.transcriptSeq },
                 acceptedTurnId: { not: null } }, select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, orderBy: { seq: 'asc' } })
             : [];
         // Agent-state and ready-event changes may not append an accepted input;
         // the current source Turn then supplies its already-bound original row.
         const sourceInputs = changedInputs.length > 0 ? changedInputs : source.latestTurnId
-            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId,
+            ? await tx.sessionMessage.findMany({ where: { sessionId: observation.sourceSessionId, targetExecutionRunId: null,
                 acceptedTurnId: source.latestTurnId }, select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, orderBy: { seq: 'asc' } })
             : [];
         const inputlessTurnRoot = sourceInputs.length === 0 && source.latestTurnId ? await readInputlessTurnExchangeRootInTx(tx, {
@@ -1527,11 +1686,11 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
     const original = await tx.sessionMessage.findUnique({ where: { sessionId_localId: {
         sessionId: commonRoot.sessionId, localId: commonRoot.localId } },
         select: { inputAdmissionReceipt: true, autonomousExchangeState: true, session: { select: { accountId: true } } } });
-    if (!original || original.session.accountId !== input.destinationAccountId
-        || !isAutonomousExchangeRootReceiptForAccount(original.inputAdmissionReceipt, input.destinationAccountId, commonRoot.sessionId)) return unavailableWake('session.follow.root_custody');
+    const receipt = original?.session.accountId === input.destinationAccountId
+        ? readAutonomousExchangeRootReceiptForAccount(original.inputAdmissionReceipt, input.destinationAccountId, commonRoot.sessionId) : null;
+    if (!original || !receipt) return unavailableWake('session.follow.root_custody');
     // Only the exact validated exchange root decides which Discussion's
     // preference the owner client reads, including later inherited Follow wakes.
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(original.inputAdmissionReceipt);
     const originatingDiscussion = receipt.issuer === 'authenticatedMachine' && receipt.discussionAddressing
         ? { serverId: receipt.admittedTarget!.homeId, discussionId: receipt.discussionAddressing.discussionId } : null;
     if (!choice) return { ...unavailableWake('session.follow.check_in_choice'), originatingDiscussion };
@@ -1622,19 +1781,29 @@ export async function observePendingSessionFollowForInactiveDestinationInTx(tx: 
     machineId: string;
     installationId: string;
     authentication: SessionAccessAuthentication;
+    scopedStart?: RestrictedMachineSessionPlacement;
 }>): Promise<SessionFollowObserveInactiveResponseV1> {
     const denied = { ok: false, v: 1, error: 'forbidden' } as const;
-    const destination = await loadSession(tx, input.destinationSessionId);
+    const { scopedStart } = input;
+    if (scopedStart && (scopedStart.accountId !== input.accountId || scopedStart.machineId !== input.machineId
+        || scopedStart.installationId !== input.installationId)) return denied;
+    const destination = await loadSession(tx, input.destinationSessionId, { placement: true, start: scopedStart?.start });
     if (!destination || destination.accountId !== input.accountId || destination.archivedAt !== null
         || !await isActingAccountActive(tx, input.accountId)
         || !await canSubmitDestinationInput(tx, input.accountId, destination.id, input.authentication)) return denied;
-    const target = await readCurrentCommittedSessionInputMachineTargetInTx(tx, destination.id);
+    const active = scopedStart
+        ? await readActiveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId })
+        : undefined;
+    if (scopedStart && !active) return denied;
+    const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, destination,
+        active ? { admitted: { kind: 'admitted', ...active } } : undefined);
     if (!target || target.accountId !== input.accountId || target.machineId !== input.machineId
-        || target.installationId !== input.installationId) return denied;
+        || target.installationId !== input.installationId || scopedStart && target.homeId !== scopedStart.homeId) return denied;
     const observation = await observePendingSessionFollowEdgesInTx(tx, {
         destinationSessionId: destination.id,
         destinationRuntimeAccountId: input.accountId,
         includeManager: true,
+        edgesOnly: scopedStart !== undefined,
         admitSources: sourceSessionIds => mayInjectSessionContextForSourcesInTx(tx, {
             configuringAccountId: input.accountId, sourceSessionIds,
             destinationSessionId: destination.id, authentication: input.authentication,
@@ -1655,6 +1824,7 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     destinationSessionId: string;
     destinationRuntimeAccountId: string;
     includeManager?: boolean;
+    edgesOnly?: boolean;
     admitSources: (sourceSessionIds: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{ ok: boolean }>>>;
 }>): Promise<SessionFollowObservationResultV1> {
     const readDeliveryMuted = createDeliveryMuteReaderInTx(tx, {
@@ -1670,9 +1840,10 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     });
 
     const edges = rows.flatMap(row => { const edge = readSessionEdge(row); return edge ? [edge] : []; });
-    const ruleSelections = await readStalledSessionFollowRulesInTx(tx, { accountId: input.destinationRuntimeAccountId,
-        destinationSessionId: input.destinationSessionId, readMuted: readDeliveryMuted });
-    const sources = new Map<string, NonNullable<Awaited<ReturnType<typeof loadSession>>>>();
+    const ruleSelections = input.edgesOnly ? [] : await readStalledSessionFollowRulesInTx(tx, {
+        accountId: input.destinationRuntimeAccountId, destinationSessionId: input.destinationSessionId, readMuted: readDeliveryMuted,
+    });
+    const sources = new Map<string, SessionRow>();
     const sourceIds = [...new Set(edges.map(edge => edge.sourceSessionId))];
     for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         for (const source of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect(SESSION_SELECT) }).then(decodeSessionStoredContent)) {
@@ -1770,7 +1941,7 @@ export async function readRunFollowOccurrenceInTx(tx: Tx, input: Readonly<{
             finishedAt: true,
             attentionSeenFailureAt: true,
             workflowInvocations: {
-                where: { lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
+                where: workflowInvocationAttentionWhere(),
                 select: { id: true },
                 take: 1,
             },
@@ -1885,6 +2056,7 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
     delivery: NonNullable<SessionPendingEnqueueByMachineRequestV1['followDeliveryV1']>;
     relations: NonNullable<SessionPendingEnqueueByMachineRequestV1['followRelations']>;
     executionRunFrontier?: ExecutionRunFollowFrontierWitness;
+    scopedSourceInstallation?: Pick<GuestSourceKeyEdge, 'machineId' | 'installationId'> & Readonly<{ homeId: string }>;
     /** Only an immutable server-built Pending/Message receipt supplies this fact. */
     admittedOriginal?: true;
     /** Pending validates all other fences before retaining a suppressed original. */
@@ -1899,18 +2071,23 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
         select: { id: true, accountId: true, archivedAt: true, seq: true, agentStateVersion: true, encryptionMode: true } });
     if ('sourceTurn' in input.delivery.original && (!('event' in input.delivery)
         || !isDeepStrictEqual(input.delivery.event, resolveSessionFollowTurnEventV1(input.delivery.original.sourceTurn)))) return null;
-    if (!source || source.archivedAt !== null || !(await evaluateCurrentSessionContextPairInTx(tx, pair)).ok
+    if (!source || source.archivedAt !== null
         || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, publication: null, occurrence: input.delivery.original,
             delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null } })) return null;
     if (input.authentication) {
+        // Also decides the pair itself, as the branch below does for a computer.
         if (input.authentication.sessionRuntimePrincipal || !(await mayInjectSessionContextInTx(tx, {
             configuringAccountId: input.accountId, authentication: input.authentication, ...pair,
         })).ok) return null;
     } else {
+        if (!(await evaluateCurrentSessionContextPairInTx(tx, pair)).ok) return null;
         const sourceTarget = source.accountId === input.accountId
             ? await readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null;
         const matchedSourceTarget = sourceTarget?.accountId === input.accountId && sourceTarget.machineId === input.sourceMachineId;
-        if (!matchedSourceTarget) {
+        if (input.scopedSourceInstallation) {
+            if (!matchedSourceTarget || sourceTarget.homeId !== input.scopedSourceInstallation.homeId
+                || sourceTarget.installationId !== input.scopedSourceInstallation.installationId) return null;
+        } else if (!matchedSourceTarget) {
             const receiverTarget = await readCurrentCommittedSessionInputMachineTargetInTx(tx, pair.destinationSessionId);
             if (!(receiverTarget?.accountId === input.accountId && receiverTarget.machineId === input.sourceMachineId)) return null;
         }
@@ -1928,12 +2105,12 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
     for (const relation of input.relations) {
         const edge = edgesByRelation.get(relation.relation);
         if (!edge || relation.relation === 'manager' && edge.attachedAt.getTime() !== relation.attachedAt) return null;
+        if (input.scopedSourceInstallation && !readCurrentGuestSourceKey(edge.guestSourceKey, {
+            ...pair, ...input.scopedSourceInstallation, relation: relation.relation, attachedAt: edge.attachedAt.getTime(),
+        })) return null;
         if (!input.admittedOriginal && relation.relation === 'manager' && 'sourceTurn' in input.delivery.original
-            && input.delivery.original.sourceTurn.status === 'completed') {
-            const manager = await readSessionManagerFinishedReceiverInTx(tx, source.id);
-            if (manager !== 'assigned'
-                || !await isSettledManagedSessionTurnInTx(tx, source.id, input.delivery.original.sourceTurn.id)) continue;
-        }
+            && input.delivery.original.sourceTurn.status === 'completed'
+            && !await isSettledManagedSessionTurnInTx(tx, source.id, input.delivery.original.sourceTurn.id)) continue;
         if (!resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], [])) continue;
         relations.push(edge);
     }
@@ -2006,7 +2183,8 @@ async function admitRunFollowRelationsForInputInTx(tx: Tx, input: Readonly<{
             return null;
         }
         if (!input.admittedOriginal
-            && resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], []) !== input.delivery.delivery) return null;
+            && !isSessionFollowInputDeliveryAllowed(input.delivery.delivery,
+                resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], []))) return null;
         if (!nativeAccepted && ('expectedRevision' in reason
             ? edge.deliveredWorkflowRunRevision !== reason.expectedRevision
             : edge.deliveredExecutionRunTerminalEventId !== reason.expectedTerminalEventId)) return null;

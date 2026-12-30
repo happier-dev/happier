@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
   failWritePath: null as string | null,
+  failRestart: false,
   commands: [] as Array<{ command: string; args: readonly string[] }>,
   enabled: true,
   running: false,
@@ -28,6 +29,10 @@ vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawnSync: (command: string, args: readonly string[]) => {
     boundary.commands.push({ command, args });
+    if (boundary.failRestart && command === 'systemctl' && args.includes('restart')) {
+      boundary.failRestart = false;
+      return { status: 1, stdout: '', stderr: 'Service failed to start' };
+    }
     if (command === 'powershell.exe' && args.some((arg) => arg.includes('.GetFolder("\\Happier")'))) return { status: 0, stdout: '[]', stderr: '' };
     if (boundary.stateReadFailure) return { status: 1, stdout: '', stderr: 'Service manager unavailable' };
     if (command === 'systemctl' && args.includes('show')) return { status: 0, stdout: `UnitFileState=${boundary.enabled ? 'enabled' : 'disabled'}\nActiveState=${boundary.running ? 'active' : 'inactive'}\n`, stderr: '' };
@@ -45,7 +50,43 @@ import { readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceMan
 import { buildBackgroundServiceRepairPlan } from './buildBackgroundServiceRepairPlan';
 import { applyBackgroundServiceRepairPlan } from './applyBackgroundServiceRepairPlan';
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); boundary.failWritePath = null; boundary.commands.length = 0; boundary.enabled = true; boundary.running = false; boundary.stateReadFailure = false; boundary.activityReadFailure = false; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); boundary.failWritePath = null; boundary.failRestart = false; boundary.commands.length = 0; boundary.enabled = true; boundary.running = false; boundary.stateReadFailure = false; boundary.activityReadFailure = false; });
+
+it('reports a replacement restart failure and restores the former service', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'repair-failed-restart-'));
+  try {
+    const happierHomeDir = join(home, '.happier');
+    const runtime = { platform: 'linux' as const, uid: 501, systemUser: '', userHomeDir: home, happierHomeDir };
+    vi.stubEnv('HAPPIER_HOME_DIR', happierHomeDir);
+    const manager = join(home, 'systemctl');
+    await writeFile(manager, '', { mode: 0o755 });
+    vi.stubEnv('PATH', home);
+    const prior = planDaemonServiceInstall({
+      ...runtime, channel: 'stable', targetMode: 'default-following', instanceId: 'default',
+      serverUrl: 'https://company.test', webappUrl: 'https://company.test', publicServerUrl: 'https://company.test',
+      nodePath: process.execPath, entryPath: '/opt/happier/index.mjs',
+    }).files[0]!;
+    await mkdir(dirname(prior.path), { recursive: true });
+    await writeFile(prior.path, prior.content);
+    const plan = buildBackgroundServiceRepairPlan({
+      currentReleaseChannel: 'preview', currentHappierHomeDir: happierHomeDir, currentServerId: 'company', preferredMode: 'user',
+      services: [{
+        serverId: 'default', name: 'Stable default', verification: 'verified', installed: true,
+        path: prior.path, platform: 'linux', mode: 'user', happierHomeDir,
+        releaseChannel: 'stable', label: 'happier-daemon.default', targetMode: 'default-following',
+      }],
+    });
+    boundary.failRestart = true;
+    await expect(applyBackgroundServiceRepairPlan(plan, runtime)).rejects.toMatchObject({
+      code: 'service_command_failed',
+      message: expect.stringContaining('Service failed to start'),
+    });
+    expect(await readFile(prior.path, 'utf8')).toContain('HAPPIER_PUBLIC_RELEASE_CHANNEL=stable');
+    expect(boundary.commands.filter(({ args }) => args.includes('restart'))).toHaveLength(2);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 it.each([false, true])('preserves the prior login trigger, bundle attribution and ownership through repair (rollback=%s)', async (rollback) => {
   const home = await mkdtemp(join(tmpdir(), 'repair-definition-metadata-'));

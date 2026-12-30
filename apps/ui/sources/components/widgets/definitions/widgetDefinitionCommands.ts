@@ -43,7 +43,8 @@ type CommandId = Extract<ActionId,
     | 'widgets.item.size.set'
     | 'widgets.item.network.set'
     | 'widgets.item.refresh'
-    | 'widgets.snapshot.post'>;
+    | 'widgets.snapshot.post'
+    | 'session.board.get'>;
 
 /** The exact Home and Account the person is acting in; a call never drifts to another. */
 export type WidgetCommandTarget = Readonly<{ serverId: string; accountId: string }>;
@@ -89,6 +90,7 @@ export function createWidgetArtifactWriteAttempt<Id extends ArtifactWriteId>(act
             if (pending) return pending;
             if (previous?.kind === 'applied') return Promise.resolve(previous);
             pending = (async () => {
+                if (previous?.kind === 'refused' && previous.errorCode === 'approval_canceled') prepared = undefined;
                 if (prepared && previous) {
                     if (previous.kind === 'refused' && (previous.errorCode === 'widget_definition_already_exists'
                         || previous.errorCode === 'widget_fragment_already_exists')) return previous;
@@ -102,7 +104,10 @@ export function createWidgetArtifactWriteAttempt<Id extends ArtifactWriteId>(act
                 }
                 // Preparation belongs to the command boundary as well (UUID/platform failure is retryable).
                 const outcome = await runWidgetDefinitionCommand(actionId, () => {
-                    prepared ??= typeof input === 'function' ? input() : input;
+                    const draft = typeof input === 'function' ? input() : input;
+                    // A confirmed absence permits another write while the identity still protects against a late commit.
+                    prepared = prepared === undefined ? draft : { ...draft, ...('newArtifactId' in prepared
+                        ? { newArtifactId: prepared.newArtifactId } : { artifactId: prepared.artifactId }) };
                     return prepared;
                 }, target, signal);
                 return outcome.kind === 'applied' ? applied(outcome.result) : outcome;

@@ -33,7 +33,7 @@ function parseInlineBody(document: Readonly<{ body?: unknown }> | null | undefin
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function createServiceEditHarness(mode: 'plain' | 'e2ee', currentRevision = 4, document?: string) {
+async function createServiceEditHarness(mode: 'plain' | 'e2ee', currentRevision = 4, document?: string, services = document ? ['database'] : ['database', 'web']) {
   const detail = createDeploymentEnvironmentDetailV1();
   detail.environment = { ...detail.environment, revision: currentRevision };
   detail.content.definition = {
@@ -41,8 +41,8 @@ async function createServiceEditHarness(mode: 'plain' | 'e2ee', currentRevision 
       from: 'compose',
       document: document ?? 'services:\n  database:\n    image: postgres:17\n  web:\n    image: nginx:1\n',
       profiles: [],
-      services: document ? ['database'] : ['database', 'web'],
-      ...(document ? { primaryService: 'database' } : {}),
+      services,
+      ...(document ? { primaryService: services[0] } : {}),
     }),
     contentRevision: currentRevision,
   };
@@ -123,6 +123,56 @@ async function createServiceEditHarness(mode: 'plain' | 'e2ee', currentRevision 
 }
 
 describe('Environment update single-service definition edit', () => {
+  it.each(['repository', 'stored'] as const)('saves copies in the %s definition through the ordinary update', async kind => {
+    const { detail, created, updates, artifacts, host, deps } = await createServiceEditHarness('plain', 4,
+      'services:\n  web:\n    image: nginx:1\n    deploy:\n      replicas: 2\n      resources:\n        limits:\n          cpus: "1"\n  worker:\n    image: nginx:1\n    scale: 2\n', ['web', 'worker']);
+    if (kind === 'repository') detail.content.definition = { kind, ref: 'main', compose: {
+      path: 'compose.yaml', services: ['web', 'worker'], profiles: ['live'],
+      copiesPerComputer: [{ service: 'web', copies: 2 }, { service: 'worker', copies: 2 }],
+    } };
+    const previous = detail.content.definition;
+    const result = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: { serviceEdit: { service: 'web', change: { kind: 'copiesPerComputer', copies: 4 } } },
+    }, {});
+    expect(result).toMatchObject({ ok: true, revision: 5 });
+    expect(updates).toHaveLength(1);
+    expect(created.size).toBe(1);
+    const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
+      prepareRecipients: false, includeSharedAudience: false,
+    }));
+    const saved = parseInlineBody(opened).definition;
+    if (previous.kind === 'repository') {
+      expect(saved).toEqual({ ...previous, compose: { ...previous.compose, copiesPerComputer: [
+        { service: 'web', copies: 4 }, { service: 'worker', copies: 2 },
+      ] } });
+    } else {
+      expect(saved.contentRevision).toBe(5);
+      expect(YAML.parse(saved.document)).toEqual({ services: {
+        web: { image: 'nginx:1', deploy: { replicas: 4, resources: { limits: { cpus: '1' } } } },
+        worker: { image: 'nginx:1', scale: 2 },
+      } });
+    }
+  });
+
+  it('refuses copies for an unconfigured repository without publishing a definition', async () => {
+    const { detail, created, updates, deps } = await createServiceEditHarness('plain');
+    detail.content.definition = { kind: 'repository', ref: 'main' };
+    const result = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: { serviceEdit: { service: 'web', change: { kind: 'copiesPerComputer', copies: 4 } } },
+    }, {});
+    expect(result).toMatchObject({ ok: false, error: 'deployment_invalid' });
+    expect(created.size).toBe(0);
+    expect(updates).toHaveLength(0);
+  });
+
   it.each(['plain', 'e2ee'] as const)('merges postgresSharedPreloadLibraries into the stored Compose service at matching expectedRevision (%s)', async mode => {
     const { detail, created, updates, artifacts, host, deps } = await createServiceEditHarness(mode, 4);
     const result = await deps.deploymentAction!('deployments.environments.update', {

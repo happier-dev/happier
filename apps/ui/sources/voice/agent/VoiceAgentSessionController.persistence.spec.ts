@@ -24,7 +24,7 @@ import {
 import {
   SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
@@ -34,6 +34,7 @@ import {
   ExecutionRunEnsureOrStartRequestSchema,
 } from '@happier-dev/protocol/execution/runs/index';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { AccessibleMachineAccessV1Schema, MachineAccessGrantsListResponseV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
@@ -65,13 +66,19 @@ const publishedSessionIds = new Set<string>();
 let sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
 const purposes = createConnectedPurposeCatalogHttpBoundary();
 const transcriptMemory = createAccountKvHttpFixture();
+let refuseTranscriptMemoryRead = false;
 let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
+let offlineRunReadMachineId: string | undefined;
+const refusedRunReadMachines: string[] = [];
+const resumedSessions: string[] = [];
+let resumeCountAtRunReadRefusal = 0;
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let daemonStreamSequence = 0;
 const daemonStart = vi.fn(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_1', created: !params?.runId }));
 const daemonTurn = vi.fn(async () => ({ assistantText: 'ok', actions: [] }));
+const daemonStreamStart = vi.fn((_request: unknown) => ({ streamId: `turn-${++daemonStreamSequence}` }));
 const daemonCommit = vi.fn(async () => ({ commitText: 'commit' }));
 const daemonWelcome = vi.fn(async () => ({ assistantText: '' }));
 const readSessions = vi.fn(async () => {});
@@ -92,7 +99,8 @@ const nativeAlert = vi.fn<(title: string, message?: string,
   buttons?: ReadonlyArray<{ style?: string; onPress?: () => void }>, options?: { cancelable?: boolean }) => void>(
   (_title, _message, buttons, options) => {
     if (!buttons?.length) return;
-    const isConfirmation = options?.cancelable === false && buttons.length === 2;
+    // A question puts Cancel first; a notice that offers Retry has the same shape otherwise.
+    const isConfirmation = options?.cancelable === false && buttons.length === 2 && buttons[0]?.style === 'cancel';
     if (isConfirmation) nativeConfirmationCount += 1;
     const button = isConfirmation
       ? buttons[0]
@@ -116,6 +124,7 @@ function buildExecutionRunPublicState(
     ioMode: 'streaming',
     status: 'running',
     startedAtMs: 1,
+    transcript: { persistenceMode: 'persistent', epoch: 1 },
     ...overrides,
   });
 }
@@ -237,11 +246,23 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     const signedTarget = new Headers(init?.headers).get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER);
     const target = signedTarget ? decodeExternalActionResolvedTargetV1(signedTarget) : body.envelope?.target ?? body.target;
     const machineId = body.machineId ?? (target?.kind === 'machine' ? target.machineId : undefined);
+    if (offlineRunReadMachineId && machineId === offlineRunReadMachineId
+      && (['execution.run.get', 'execution.run.list'] as const).some(actionId =>
+        url.pathname === bindExternalActionExecutionAuthorizationHttpPathV1(actionId))) {
+      refusedRunReadMachines.push(machineId);
+      resumeCountAtRunReadRefusal = resumedSessions.length;
+      const { payload, statusCode } = projectExternalActionHttpError('target_unavailable', body.envelope.requestId,
+        undefined, undefined, undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+      return Response.json(payload, { status: statusCode });
+    }
     boundaries = runActionBoundaries.filter(boundary => boundary.machine.id === machineId);
   }
   for (const boundary of boundaries) {
     const response = await boundary.handle(new URL(String(input)), init);
     if (response) return response;
+  }
+  if (refuseTranscriptMemoryRead && url.pathname === '/v1/kv/bulk') {
+    return Response.json({ error: 'service_unavailable' }, { status: 503 });
   }
   const memoryResponse = await transcriptMemory.handleFetch(input, init);
   if (memoryResponse) return memoryResponse;
@@ -345,7 +366,7 @@ installDisconnectedServerSocketBoundary((socket) => {
             runId: admission.runId, resume: admission.resume }) };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
-          return { ok: true, result: { streamId: `turn-${++daemonStreamSequence}` } };
+          return { ok: true, result: daemonStreamStart(request.params) };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
           const reply = await daemonTurn();
@@ -382,6 +403,7 @@ async function dispatchMachineRpc(method: string, payload: unknown) {
     }
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
       const input = payload as { sessionId: string };
+      resumedSessions.push(input.sessionId);
       return { type: 'success', sessionId: input.sessionId };
     }
     if (method !== RPC_METHODS.SESSION_SPAWN_NEW) throw new Error(`Unexpected machine RPC: ${method}`);
@@ -556,6 +578,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   beforeEach(async () => {
+    refuseTranscriptMemoryRead = false;
     transcriptMemory.reset();
     await transcriptMemory.handleFetch('https://voice-persistence.example.test/v1/kv', { method: 'POST',
       body: JSON.stringify({ mutations: [{ key: VOICE_TRANSCRIPT_MEMORY_KEY, version: -1,
@@ -567,6 +590,10 @@ describe('VoiceExecutionTransport (persistence)', () => {
     publishedSessionIds.clear();
     sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
     runActionBoundaries = [];
+    offlineRunReadMachineId = undefined;
+    refusedRunReadMachines.length = 0;
+    resumedSessions.length = 0;
+    resumeCountAtRunReadRefusal = 0;
     daemonStreamSequence = 0;
     daemonStart.mockReset();
     daemonStart.mockImplementation(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_1', created: !params?.runId }));
@@ -678,7 +705,86 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
   });
 
-  it('does not migrate or stop a legacy global daemon run during startup when persisted metadata predates the hidden transcript contract', async () => {
+  it.each([false, true])('retries a failed Voice call with the Account conversation period (Forget on another device: %s)', async forget => {
+    if (!forget) {
+      state.settings.voice.providers.local_conversation.config.agent.resumabilityMode = 'provider_resume';
+      // Start would retire the running Run on this carrier, which has no transcript-source support.
+      delete state.sessions.sys_voice.metadata.agentRuntimeFacetsV1;
+    }
+    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const { invalidatePersistentVoiceTranscript } = await import('@/voice/persistence/invalidatePersistentVoiceTranscript');
+    const controller = createVoiceExecutionTransport();
+    const sessionId = VOICE_AGENT_GLOBAL_SESSION_ID;
+    const { run: original } = await daemonRunGet();
+    const previous = buildExecutionRunPublicState({ ...original, status: 'running' });
+    const next = buildExecutionRunPublicState({ ...original, runId: 'run_after_forget', resumeHandle: undefined,
+      transcript: { persistenceMode: 'persistent', epoch: 2 } });
+    daemonRunGet.mockImplementation(async (_sessionId, input) => ({ run: input.runId === next.runId ? next : previous }));
+    await controller.ensureRunning(sessionId);
+
+    daemonStreamStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error('Turn refused before delivery'), { rpcErrorCode: 'execution_run_not_allowed' });
+    });
+    await expect(controller.sendTurn(sessionId, 'First attempt')).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    expect(controller.isActive(sessionId)).toBe(true);
+    if (forget) {
+      // Another device commits the Account KV change without this device's cached Run.
+      expect(await invalidatePersistentVoiceTranscript(storage.getState().settingsScope)).toBe(2);
+      daemonStart.mockResolvedValueOnce({ ok: true, runId: next.runId, created: true });
+    }
+    daemonRunList.mockResolvedValue({ runs: [previous] });
+    const readsBeforeRetry = transcriptMemory.readRequests().length;
+    const startsBeforeRetry = daemonStart.mock.calls.length;
+
+    await controller.reconcileRunForRetry(sessionId);
+    await expect(controller.sendTurn(sessionId, 'Retry')).resolves.toMatchObject({ assistantText: 'ok' });
+    expect(daemonStreamStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: forget ? next.runId : previous.runId }));
+    expect(readSessionOwnerMetadataView(state.sessions.sys_voice)?.voiceAgentRunV1).toMatchObject({
+      runId: forget ? next.runId : previous.runId, transcriptEpoch: forget ? 2 : 1,
+    });
+    const periodRead = { method: 'POST', path: '/v1/kv/bulk' };
+    // Only a replacement needs Start's own current-period admission read.
+    expect(transcriptMemory.readRequests().slice(readsBeforeRetry)).toEqual(forget ? [periodRead, periodRead] : [periodRead]);
+    if (forget) {
+      expect(daemonStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: undefined,
+        transcript: { persistenceMode: 'persistent', epoch: 2 } }));
+      expect(daemonStart.mock.lastCall?.[0]?.resumeHandle).toBeUndefined();
+    } else {
+      expect(daemonRunStop).not.toHaveBeenCalled();
+      expect(daemonStart).toHaveBeenCalledTimes(startsBeforeRetry);
+    }
+  });
+
+  it('refuses both retries while the Home cannot report the Account conversation period', async () => {
+    const { VOICE_AGENT_GLOBAL_SESSION_ID: sessionId, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const controller = createVoiceExecutionTransport();
+    await controller.ensureRunning(sessionId);
+    daemonStreamStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error('Turn refused before delivery'), { rpcErrorCode: 'execution_run_not_allowed' });
+    });
+    await expect(controller.sendTurn(sessionId, 'First attempt')).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+
+    refuseTranscriptMemoryRead = true;
+    const first = await Promise.allSettled([controller.reconcileRunForRetry(sessionId)]);
+    const second = await Promise.allSettled([controller.reconcileRunForRetry(sessionId)]);
+    const refused = { status: 'rejected', reason: expect.objectContaining({ name: 'AccountKvReadUnavailableError' }) };
+    expect([first[0], second[0]]).toEqual([refused, refused]);
+    expect(controller.isActive(sessionId)).toBe(true);
+
+    refuseTranscriptMemoryRead = false;
+    await controller.reconcileRunForRetry(sessionId);
+    await expect(controller.sendTurn(sessionId, 'Retry after reconnect')).resolves.toMatchObject({ assistantText: 'ok' });
+    expect(daemonStreamStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: 'run_1' }));
+    expect(daemonStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 1])('only reuses a legacy global daemon Run without an epoch in period zero (current period %s)', async epoch => {
+    transcriptMemory.reset();
+    await transcriptMemory.handleFetch('https://voice-persistence.example.test/v1/kv', { method: 'POST',
+      body: JSON.stringify({ mutations: [{ key: VOICE_TRANSCRIPT_MEMORY_KEY, version: -1,
+        value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: { v: 1, epoch } }),
+      }] }),
+    });
     state.settings.voice.providers.local_conversation.config.agent.transcript = { persistenceMode: 'ephemeral', epoch: 1 };
     state.sessions.sys_voice.metadata.voiceAgentRunV1 = {
       v: 1,
@@ -692,12 +798,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
         buildExecutionRunPublicState({
           runId: 'run_legacy',
           startedAtMs: 1,
+          transcript: undefined,
         }),
       ],
     });
     const retainedRun = buildExecutionRunPublicState({
       runId: 'run_legacy',
-      transcript: { persistenceMode: 'ephemeral', epoch: 1 },
+      transcript: undefined,
       voicePolicy: { assistantLanguage: 'fr-FR', welcome: { enabled: false, mode: 'immediate' } },
       resumeHandle: {
         kind: 'provider_session.v1',
@@ -715,11 +822,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
 
     await controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello');
 
-    expect(daemonRunStop).not.toHaveBeenCalled();
+    expect(daemonRunStop.mock.calls).toEqual(epoch === 0 ? [] : [
+      ['sys_voice', { runId: 'run_legacy' }, { scope: { serverId: homeId, accountId: 'account-a' } }],
+    ]);
     expect(daemonStart).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sys_voice',
-        runId: 'run_legacy',
+        runId: epoch === 0 ? 'run_legacy' : undefined,
       }),
     );
   });
@@ -989,6 +1098,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not running'), { rpcErrorCode: 'execution_run_not_allowed' }));
@@ -1089,6 +1199,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not found'), { rpcErrorCode: 'execution_run_not_found' }));
@@ -1124,6 +1235,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not found'), { rpcErrorCode: 'execution_run_not_found' }));
@@ -1179,9 +1291,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   it('retries when daemon sendTurn fails with the plain Voice agent not found message', async () => {
-    daemonTurn
-      .mockRejectedValueOnce(new Error('Voice agent not found'))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw new Error('Voice agent not found'); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
 
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
@@ -1192,7 +1303,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
 
     expect(daemonStart).toHaveBeenCalledTimes(2);
-    expect(daemonTurn).toHaveBeenCalledTimes(2);
+    expect(daemonTurn).toHaveBeenCalledTimes(1);
   });
 
   it('reports a failed immediate welcome and clears its stale handle, so the next turn recovers, with the plain Voice agent not found message', async () => {
@@ -1216,6 +1327,30 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(daemonStart).toHaveBeenCalledTimes(2);
     expect(daemonWelcome).toHaveBeenCalledTimes(1);
     expect(daemonTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['failed', 'cancelled', 'running'] as const)('gives the greeting and a commit a new Run only when the refusing Run ended by itself (%s)', async (status) => {
+    state.settings.voice.welcome = { enabled: true, mode: 'immediate', templateId: null };
+    const refusal = Object.assign(new Error('Refused'), { rpcErrorCode: 'execution_run_not_allowed' });
+    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const controller = createVoiceExecutionTransport();
+    await controller.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+    const observe = async () => {
+      const { run } = await daemonRunGet();
+      daemonRunGet.mockImplementationOnce(async (_sessionId, input) => ({ run: { ...run, runId: input.runId, status } }));
+    };
+
+    await observe();
+    daemonWelcome.mockRejectedValueOnce(refusal);
+    await expect(controller.ensureRunningAndMaybeWelcome(VOICE_AGENT_GLOBAL_SESSION_ID)).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    expect(controller.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(status !== 'failed');
+
+    await controller.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+    await observe();
+    daemonCommit.mockRejectedValueOnce(refusal);
+    const committed = controller.commit(VOICE_AGENT_GLOBAL_SESSION_ID);
+    if (status !== 'failed') await expect(committed).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    else await expect(committed).resolves.toEqual(expect.any(String));
   });
 
   it('persists welcomedEpoch after an immediate welcome and suppresses duplicate welcome after controller recreation', async () => {
@@ -1256,6 +1391,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not resumable'), { rpcErrorCode: 'execution_run_not_allowed' }));
@@ -1346,9 +1482,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
     daemonStart
       .mockResolvedValueOnce({ ok: true, runId: 'run_1', created: true })
       .mockResolvedValueOnce({ ok: true, runId: 'run_2', created: true });
-    daemonTurn
-      .mockRejectedValueOnce(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
 
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
@@ -1358,7 +1493,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
 
     expect(daemonStart).toHaveBeenCalledTimes(2);
-    expect(daemonTurn).toHaveBeenCalledTimes(2);
+    expect(daemonTurn).toHaveBeenCalledTimes(1);
   });
 
   it('clears stale persisted daemon run metadata before retrying after RPC method not available', async () => {
@@ -1370,9 +1505,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
       updatedAtMs: 1,
     };
     daemonStart.mockImplementation(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_fresh', created: !params?.runId }));
-    daemonTurn
-      .mockRejectedValueOnce(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }))
-      .mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
+    daemonStreamStart.mockImplementationOnce(() => { throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }); });
+    daemonTurn.mockResolvedValueOnce({ assistantText: 'recovered', actions: [] });
     daemonRunGet.mockImplementation(async (_sessionId: string, params: { runId: string }) => ({
       run: buildExecutionRunPublicState({
         runId: params.runId,
@@ -1400,69 +1534,6 @@ describe('VoiceExecutionTransport (persistence)', () => {
       backendId: 'claude',
       resumeHandle: expect.objectContaining({ providerSessionId: 'vs_run_fresh' }),
     });
-  });
-
-  it('fails fast when a global hidden voice binding points at an inactive target session', async () => {
-    state.sessions.s_inactive = {
-      id: 's_inactive',
-      updatedAt: 1,
-      active: false,
-      modelMode: 'default',
-      metadata: { flavor: 'claude' },
-    };
-
-    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport, voiceSessionBindingStore } =
-      await loadVoiceAgentPersistenceHarness();
-    voiceSessionBindingStore.getState().bind({
-      adapterId: 'local_conversation',
-      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: homeId, sessionId: 'sys_voice' },
-      transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: homeId, sessionId: 's_inactive' },
-      updatedAt: 1,
-    });
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).rejects.toMatchObject({
-      message: 'Target session is inactive. Resume it before starting local voice.',
-      code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
-      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
-    });
-
-    expect(daemonStart).not.toHaveBeenCalled();
-  });
-
-  it('fails fast when a global hidden voice binding points at an offline target session', async () => {
-    state.sessions.s_offline = {
-      id: 's_offline',
-      updatedAt: 1,
-      active: true,
-      presence: 'offline',
-      modelMode: 'default',
-      metadata: { flavor: 'claude' },
-    };
-
-    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport, voiceSessionBindingStore } =
-      await loadVoiceAgentPersistenceHarness();
-    voiceSessionBindingStore.getState().bind({
-      adapterId: 'local_conversation',
-      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: homeId, sessionId: 'sys_voice' },
-      transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: homeId, sessionId: 's_offline' },
-      updatedAt: 1,
-    });
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).rejects.toMatchObject({
-      message: 'Target session is offline. Reconnect it before starting local voice.',
-      code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
-      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
-    });
-
-    expect(daemonStart).not.toHaveBeenCalled();
   });
 
   it('fails fast when a global hidden voice binding points at a target whose machine daemon is offline', async () => {
@@ -1616,9 +1687,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   it.each([
-    { online: 'their own computer beside somebody else\'s', ownOnline: true },
-    { online: 'only somebody else\'s and a managed computer', ownOnline: false },
-  ])('moves to another computer without asking only when it is the person\'s own: $online', async ({ ownOnline }) => {
+    { online: 'their own computer beside somebody else\'s', ownOnline: true, refusal: 'start' },
+    { online: 'only somebody else\'s and a managed computer', ownOnline: false, refusal: 'start' },
+    { online: 'after GET fails on the original computer', ownOnline: true, refusal: 'get' },
+    { online: 'after LIST fails on the original computer', ownOnline: true, refusal: 'list' },
+    { online: 'after wake then LIST on the original computer', ownOnline: true, refusal: 'list after wake' },
+  ])('moves to another computer without asking only when it is the person\'s own: $online', async ({ ownOnline, refusal }) => {
+    if (refusal === 'get') state.settings.voice.providers.local_conversation.config.agent.resumabilityMode = 'provider_resume';
     const nextSysVoice = {
       id: 'sys_voice',
       serverId: homeId,
@@ -1632,6 +1707,11 @@ describe('VoiceExecutionTransport (persistence)', () => {
         path: '/old/.happier/voice-agent',
         systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
         voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+        ...(refusal === 'get' ? {
+          agentRuntimeFacetsV1: { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } },
+          voiceAgentRunV1: { v: 1, runId: 'run_old', backendId: 'claude', updatedAtMs: 1, transcriptEpoch: 1,
+            resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_old' } },
+        } : {}),
       },
     };
     state = {
@@ -1713,9 +1793,25 @@ describe('VoiceExecutionTransport (persistence)', () => {
     };
     state.settings.recentMachinePaths = [];
     useVoiceTargetStore.getState().rememberAutoTargetMachine({ serverId: homeId, accountId: 'account-a' }, 'm_old');
+    let resumeCountAtStartRefusal = Number.POSITIVE_INFINITY;
+    if (refusal !== 'start') {
+      daemonRunList.mockImplementation(async (sessionId: string) => sessionId === 'sys_voice'
+        && (refusal === 'list' || resumedSessions.length > resumeCountAtStartRefusal)
+        ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
+        : { runs: [] });
+      if (refusal === 'get') daemonRunGet.mockImplementation(async (sessionId: string) => sessionId === 'sys_voice'
+        ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
+        : { run: buildExecutionRunPublicState({ runId: 'run_new', transcript: { persistenceMode: 'persistent', epoch: 1 } }) });
+      offlineRunReadMachineId = 'm_old';
+    }
     // The Home's own answer for a Machine whose daemon is not connected.
     daemonStart.mockImplementation(async (params?: any) => {
       if (params?.sessionId !== 'sys_voice') return { ok: true, runId: 'run_new', created: true };
+      if (refusal === 'list after wake') {
+        resumeCountAtStartRefusal = resumedSessions.length;
+        const unavailable = buildSessionRunnerUnavailableRefusal();
+        throw Object.assign(new Error(unavailable.error), { rpcErrorCode: unavailable.errorCode });
+      }
       throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
         details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
     });
@@ -1768,7 +1864,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
 
     const turn = controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello after switch');
     if (!ownOnline) {
-      await expect(turn).rejects.toThrow('target_unavailable');
+      await expect(turn).rejects.toMatchObject({ rpcErrorCode: 'execution_run_target_unavailable' });
       expect(nativeAlert).toHaveBeenCalled();
       expect(nativeConfirmationCount).toBe(0);
       expect(spawnSession).not.toHaveBeenCalled();
@@ -1784,7 +1880,20 @@ describe('VoiceExecutionTransport (persistence)', () => {
       machineId: 'm_new',
       directory: { kind: 'managed' },
     }));
-    expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(['sys_voice', 'sys_voice_new']);
+    expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(
+      refusal === 'get' || refusal === 'list' ? ['sys_voice_new'] : ['sys_voice', 'sys_voice_new']);
+    if (refusal !== 'start') {
+      expect(refusedRunReadMachines).toEqual(['m_old']);
+      if (refusal === 'list after wake') {
+        expect(resumedSessions.slice(resumeCountAtStartRefusal, resumeCountAtRunReadRefusal)).toEqual(['sys_voice']);
+      }
+      expect(resumedSessions.slice(resumeCountAtRunReadRefusal)).not.toContain('sys_voice');
+      expect(daemonRunStop).not.toHaveBeenCalled();
+    }
+    if (refusal === 'get') {
+      expect(daemonRunGet).toHaveBeenCalledWith('sys_voice', expect.objectContaining({ runId: 'run_old' }), expect.anything());
+      expect(readSessionOwnerMetadataView(state.sessions.sys_voice)?.voiceAgentRunV1).toMatchObject({ runId: 'run_old' });
+    }
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice_new',
       replay: expect.objectContaining({
@@ -1976,7 +2085,7 @@ describe('retained global Voice Run authority', () => {
       const { createStandaloneVoicePolicyHarness } = await import('@/dev/testkit/harness/standaloneVoicePolicyHarness');
       const retainedPolicy = { assistantLanguage: 'de-DE', welcome: { enabled: true, mode: 'on_first_turn' as const } };
       const retainedRun = ExecutionRunPublicStateSchema.parse(buildExecutionRunPublicState({ runId: 'run_legacy',
-        transcript: { persistenceMode: 'persistent', epoch: 1 }, voicePolicy: retainedPolicy,
+        transcript: { persistenceMode: 'persistent', epoch: 0 }, voicePolicy: retainedPolicy,
         resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, providerSessionId: 'vs_legacy' },
       }));
       const metadata = parseVoiceAgentRunMetadataV1(buildVoiceAgentRunMetadataV1({ runId: 'run_legacy',

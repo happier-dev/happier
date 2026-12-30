@@ -5,6 +5,7 @@ import {
     buildApiTokenAccessSummaryParts,
     buildApiTokenRowPresentation,
     formatApiTokenAccessSummary,
+    formatApiTokenRowSummary,
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
@@ -171,6 +172,26 @@ describe('API-token Settings presentation', () => {
             nowMs: NOW,
             names,
         })).toEqual([{ kind: 'full' }, { kind: 'expiry', state: 'never', at: null }]);
+        // Answering permission requests adds to full access; it never makes it less than full.
+        expect(buildApiTokenAccessSummaryParts({
+            token: { expiresAt: null, hasEncryptionAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp' } } },
+            nowMs: NOW,
+            names,
+        }).map((part) => part.kind)).toEqual(['full', 'approve', 'expiry']);
+    });
+
+    it('says in a list row what a token can do and when it was last used, and its expiry only while that is near', () => {
+        const names = { actionName: () => null, familyName: () => null, automationName: () => null, modelName: () => null };
+        const row = (expiresAt: string | null, lastUsedAt: string | null) => formatApiTokenRowSummary({
+            token: { grant: API_TOKEN_FULL_GRANT_V1, hasEncryptionAccess: false, expiresAt, lastUsedAt }, nowMs: NOW, usedNowMs: NOW, names });
+        const access = formatApiTokenAccessSummary([{ kind: 'full' }]);
+        const expiry = (at: string) => formatApiTokenAccessSummary([{ kind: 'expiry', state: 'active', at }]);
+        expect(row('2026-09-21T12:00:00.000Z', null)).toBe(access);
+        expect(row(null, null)).toBe(access);
+        expect(row('2026-09-21T12:00:00.000Z', '2026-08-22T11:56:00.000Z')).toBe(`${access} · Used 4m ago`);
+        expect(row('2026-08-24T12:00:00.000Z', '2026-08-22T11:56:00.000Z')).toBe(`${access} · ${expiry('2026-08-24T12:00:00.000Z')}`);
+        // Expired, it reaches nothing: the row no longer says what it could do.
+        expect(row('2026-08-22T11:58:00.000Z', '2026-08-22T11:56:00.000Z')).toBe('Expired · Used 4m ago');
     });
 
     it('maps typed auth and transport failures to designed states', () => {
@@ -179,7 +200,8 @@ describe('API-token Settings presentation', () => {
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_stale')).toBe('settingsApiTokens.encryption.stale');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_id_conflict')).toBe('settingsApiTokens.encryption.idConflict');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_required')).toBe('approvalProfileConnections.failure.connectionGone');
-        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('settingsApiTokens.encryption.outcomeUnknown');
+        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown', 'create')).toBe('settingsApiTokens.encryption.outcomeUnknown');
+        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('connectedServices.errors.accountStateUncertain');
         expect(resolveApiTokenOperationErrorMessageKey('present_user_required')).toBe('settingsApiTokens.errors.presentUserRequired');
         expect(resolveApiTokenOperationErrorMessageKey('invalid_request')).toBe('settingsApiTokens.errors.unavailable');
         expect(resolveApiTokenOperationErrorMessageKey('auth_unavailable')).toBe('settingsApiTokens.errors.unavailable');

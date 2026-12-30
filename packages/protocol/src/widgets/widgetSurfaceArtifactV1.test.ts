@@ -1320,6 +1320,34 @@ describe('personal widget areas at the Account Artifact owner', () => {
     });
     expect(b.rows.size).toBe(1);
   });
+  it.each([
+    { area: 'aside', toIndex: 0, sibling: false, order: ['child', 'about'] },
+    { area: 'aside', toIndex: 0, sibling: true, order: ['child', 'about'] },
+    { area: 'main', toIndex: 1, sibling: false, order: ['code', 'child', 'readme'] },
+    { area: 'main', toIndex: 1, sibling: true, order: ['code', 'child', 'readme'] },
+  ] as const)('saves an extracted child at $area index $toIndex (sibling=$sibling)', async ({ area, toIndex, sibling, order }) => {
+    const b = boundary();
+    const options = { surface: { ...surface, owner: { kind: 'project' as const, projectId: 'extract-child' } },
+      isCurrent: () => true, presets: [] };
+    const port = createWidgetSurfaceArtifactPortV1(b.transport, options);
+    const widget = (id: string, builtinId: string) => ({ kind: 'widget' as const, instance: {
+      ...instance(id), definition: { kind: 'builtin' as const, id: builtinId }, bindings: {},
+    } });
+    const child = widget('child', 'project_about');
+    const children = sibling ? [child, widget('sibling', 'project_about')] : [child];
+    await port.apply({ kind: 'group_add', toIndex: 0, group: { kind: 'group', id: 'source', area: area === 'aside' ? 'main' : 'aside',
+      width: 'full', frameStyle: 'plain', dividers: 'none', children } });
+    await port.apply({ kind: 'add', area: 'main', instance: widget('code', 'project_code').instance });
+    await port.apply({ kind: 'add', area: 'main', instance: widget('readme', 'project_readme').instance });
+    await port.apply({ kind: 'add', area: 'aside', instance: widget('about', 'project_about').instance });
+    await port.apply({ kind: 'move', instanceId: 'child', toIndex, area, groupId: null });
+    const reopened = await createWidgetSurfaceArtifactPortV1(b.transport, options).read();
+    const entries = reopened.items.filter(item => item.kind === 'widget' && item.area === area);
+    expect(entries.map(item => item.kind === 'widget' && item.instance.id)).toEqual(order);
+    expect(reopened.items.find(item => item.kind === 'group' && item.id === 'source'))
+      .toEqual(sibling ? expect.objectContaining({ children: [children[1]] }) : undefined);
+  });
+
   it('uses current shared Artifact access, preserves owner order and refuses after revoke', async () => {
     const b = boundary();
     const project: WidgetSurfaceRefV1 = {

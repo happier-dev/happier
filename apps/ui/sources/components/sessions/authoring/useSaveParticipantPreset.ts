@@ -6,9 +6,21 @@ import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/component
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+export type SavedParticipantPreset = Readonly<{
+    draft: SessionServerStartSpawnDraftV1;
+    /** Absent when the setup holds a choice a Preset can't keep (the asker's own account, a tool list). */
+    preset?: Readonly<{ presetId: string; presetName: string }>;
+}>;
+
+function isWholeInPreset(draft: SessionServerStartSpawnDraftV1): boolean {
+    return !draft.teamCredentialBindings?.length && !draft.allowedTools && !draft.unlistedTools
+        && (!draft.agentModeId || draft.configuration?.mode.value === draft.agentModeId)
+        && Object.keys(draft.connectedServices?.bindingsByServiceId ?? {}).length === 0;
+}
+
 export function useSaveParticipantPreset(accountLifetime: ServerAccountScopeLifetime, onRefusal: (refusal: LaunchProfileSaveRefusal) => void) {
     const save = useSaveLaunchProfile({ scope: accountLifetime.scope, onRefusal });
-    return React.useCallback(async (name: string, draft: SessionServerStartSpawnDraftV1, directoryEdited: boolean) => {
+    return React.useCallback(async (name: string, draft: SessionServerStartSpawnDraftV1, directoryEdited: boolean): Promise<SavedParticipantPreset | null> => {
         if (!accountLifetime.isCurrent()) return null;
         const key = buildBackendTargetKeyV2(draft.agentTarget);
         const authoredSetup: LaunchProfileEditorSetupV1 = {
@@ -34,6 +46,7 @@ export function useSaveParticipantPreset(accountLifetime: ServerAccountScopeLife
             ...(draft.roleId ? { startsAs: { kind: 'role', roleId: draft.roleId } } : {}),
         });
         if (!result || !accountLifetime.isCurrent()) return null;
-        return { ...draft, profileId: result.profile.id };
+        return { draft: { ...draft, profileId: result.profile.id }, ...(isWholeInPreset(draft)
+            ? { preset: { presetId: result.profile.id, presetName: result.profile.name } } : {}) };
     }, [accountLifetime, onRefusal, save]);
 }

@@ -1,11 +1,18 @@
 import * as React from 'react';
 
+import type { LiveStreamPlayerDisplayState } from '@/sync/domains/machines/peer/mediation/stream/player';
 import {
     resolveServerScopedMachineLiveStreamRelaySocket,
     type ServerScopedMachineLiveStreamRelaySocket,
 } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+/** What a player shows when its viewer socket could not be opened: no picture, and a way to try again. */
+export const VIEWER_UNREACHABLE_STATE: LiveStreamPlayerDisplayState = {
+    phase: 'error', selectedCodec: null, activeRenderer: null, decodedFrames: 0, droppedFrames: 0, bufferedBytes: 0,
+    diagnostic: { reasonCode: 'viewer_unreachable' },
+};
 
 /**
  * The production `server_relay` viewer socket for one source machine, whatever the stream shows

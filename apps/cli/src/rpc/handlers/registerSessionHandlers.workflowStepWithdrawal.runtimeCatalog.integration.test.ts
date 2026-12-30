@@ -26,7 +26,7 @@ describe('Session workflow-step withdrawal RPC', () => {
     await expect(client.call(method, { localInputId: 'step-1' })).resolves.toEqual(unsupported);
 
     const owner = createWorkflowStepWithdrawal({ reportWithdrawn: async () => undefined });
-    owner.claimDispatch({ localInputId: 'step-dispatched' }, () => undefined);
+    await expect(owner.claimDispatch({ localInputId: 'step-dispatched' }, async () => {})).resolves.toBe(true);
     applySessionRuntimeControls(controls, {
       withdrawWorkflowStepInput: owner.withdrawWorkflowStepInput,
     });
@@ -58,7 +58,7 @@ describe('Session workflow-step withdrawal RPC', () => {
       });
     }
     expect(owner.isWithdrawn({ localInputId: 'step-1' })).toBe(false);
-    expect(owner.claimDispatch({ localInputId: 'step-1' }, () => undefined)).toBe(true);
+    await expect(owner.claimDispatch({ localInputId: 'step-1' }, async () => {})).resolves.toBe(true);
     await expect(client.call(method, { localInputId: 'step-1' })).resolves.toBe('dispatched');
   });
 });

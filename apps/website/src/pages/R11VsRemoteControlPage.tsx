@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { COMPARISON_ROWS, RC_SCOPE_LIMIT, RC_SECTION, RC_STRENGTHS } from '../data/comparison';
 import { PAGE_PROSE } from '../data/pageProse';
@@ -9,6 +9,8 @@ import { AgentSwitchIsland } from '../r11/components/AgentSwitchIsland';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { Ticks, VsComparisonTable } from '../r11/components/VsComparison';
 import { R11Layout } from '../r11/components/R11Layout';
+import * as gate from '../r11/scenes/vs/gate.js';
+import * as corridor from '../r11/scenes/vs/corridor.js';
 
 const ARGUMENT_META: Record<string, { icon: string; href: string }> = {
     oneApp: { icon: 'sessions', href: '/features/agents' },
@@ -34,7 +36,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Can I switch between the terminal TUI and the Happier app mid-session?',
-        a: 'Yes. Start a session in the app from your phone and run `happier attach` on that computer to enter Claude Code’s real TUI with the history already there, or start in the terminal with `happier claude` and continue from the app on the same session.',
+        a: 'Yes. For an app-started session, select a supported managed terminal host before starting, or use a supported session whose PTY is held by Happier. Run `happier attach <session-id>` on the computer running the session, with the same Happier account and server profile. If you start with `happier claude` in your terminal, you can continue the same session in the app.',
     },
     {
         q: 'What does Happier cost?',
@@ -51,64 +53,52 @@ export function R11VsRemoteControlPage() {
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
             {/* The agent-switch demo in the one-client section uses the Agents page's .sw styles. */}
             <link rel="stylesheet" href="/r11/styles/features/agents.css" />
-            <div className="ed" id="main" data-r11-agents="">
-                <header className="ed-hero ed-hero--split">
+            <link rel="stylesheet" href="/r11/styles/shared/scenes.css" />
+            <link rel="stylesheet" href="/r11/styles/shared/vs.css" />
+            <div className="ed ed--scenes ed--vs" id="main" data-r11-agents="">
+                <header className="ed-hero ed-hero--center">
                     <div className="wrap">
-                        <div className="ed-hero__words" data-quiet="">
+                        <div className="ed-hero__words ed-hero__words--center" data-quiet="">
                             <p className="ed-crumb">
                                 <canvas data-mark="claude" data-size={24} aria-hidden="true" />
                                 <a href="/agents/claude-code">Claude Code</a>
                                 <span aria-hidden="true">/</span>
                                 <b>{PAGE_PROSE.vsRemoteControlPage.p8}</b>
                             </p>
-                            <div className="ed-hero__split">
-                                <h1 style={{ maxWidth: '18ch' }}>{PAGE_PROSE.vsRemoteControlPage.p9}</h1>
-                                <div>
-                                    <p className="ed-hero__lede">{PAGE_PROSE.vsRemoteControlPage.p10}</p>
-                                    <div className="ed-acts">
-                                        <div className="cmd cmd--primary">
-                                            <b>$</b>
-                                            <span>{cmd}</span>
-                                            <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
-                                                <span className="label">Copy</span>
-                                            </button>
-                                        </div>
-                                        <a href="/agents/claude-code" className="btn btn--ghost">
-                                            Claude Code guide →
-                                        </a>
-                                    </div>
+                            <h1>{PAGE_PROSE.vsRemoteControlPage.p9}</h1>
+                            <p className="ed-hero__lede">{PAGE_PROSE.vsRemoteControlPage.p10}</p>
+                            <div className="ed-acts">
+                                <div className="cmd cmd--primary">
+                                    <b>$</b>
+                                    <span>{cmd}</span>
+                                    <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
+                                        <span className="label">Copy</span>
+                                    </button>
                                 </div>
+                                <a href="/agents/claude-code" className="btn btn--ghost">
+                                    Claude Code guide →
+                                </a>
                             </div>
                         </div>
+                    </div>
+                    <div className="ed-hero__scene" data-scene="vs-gate" dangerouslySetInnerHTML={{ __html: gate.html }} />
+                </header>
 
-                        <div
-                            data-section="rc-concession"
-                            data-quiet=""
-                            style={{
-                                marginTop: 'clamp(40px, 5vw, 64px)',
-                                padding: 'clamp(24px, 3vw, 40px)',
-                                background: 'var(--sheet)',
-                                border: '1px solid var(--sheet-edge)',
-                                borderRadius: 'var(--r-4)',
-                                display: 'grid',
-                                gap: 16,
-                            }}
-                        >
-                            <p className="ed-eyebrow">THE SHORT VERSION</p>
-                            <p style={{ maxWidth: '72ch', fontSize: 17, lineHeight: 1.65, color: 'var(--fg)' }}>
-                                {RC_SECTION.concession}
-                            </p>
-                            <p style={{ maxWidth: '72ch', fontSize: 16.5, lineHeight: 1.65, color: 'var(--fg-2)' }}>
-                                {RC_SECTION.turn}
-                            </p>
+                <section className="ed-sec" data-section="rc-concession" aria-labelledby="rc-short-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <h2 id="rc-short-h">The short version</h2>
+                        </div>
+                        <div className="vs-short">
+                            <p>{RC_SECTION.concession}</p>
+                            <p>{RC_SECTION.turn}</p>
                         </div>
                     </div>
-                </header>
+                </section>
 
                 <section className="ed-sec ed-sec--benefits" aria-label="Where Happier adds to Claude Code">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">BEYOND A SINGLE-VENDOR REMOTE</p>
                             <h2>Built for multi-agent workflows on your own machines.</h2>
                         </div>
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
@@ -155,7 +145,6 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec" data-section="rc-table" aria-labelledby="rc-table-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">SETUP REFERENCE</p>
                             <h2 id="rc-table-h">{rich(PAGE_PROSE.vsRemoteControlPage.p13)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.vsRemoteControlPage.p3)}</p>
                         </div>
@@ -170,7 +159,6 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec" data-section="rc-strengths" aria-labelledby="rc-strengths-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ON THE RECORD</p>
                             <h2 id="rc-strengths-h">{rich(PAGE_PROSE.vsRemoteControlPage.p11)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.vsRemoteControlPage.p0)}</p>
                         </div>
@@ -216,10 +204,12 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec" data-section="vs-remote-control" aria-labelledby="rc-conditions-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">DOCUMENTED CONDITIONS</p>
                             <h2 id="rc-conditions-h">{rich(PAGE_PROSE.vsRemoteControlPage.p12)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.vsRemoteControlPage.p1)}</p>
                         </div>
+                    </div>
+                    <div className="ed-edge" data-scene="vs-corridor" dangerouslySetInnerHTML={{ __html: corridor.html }} />
+                    <div className="wrap">
                         <ol
                             style={{
                                 listStyle: 'none',
@@ -286,7 +276,6 @@ export function R11VsRemoteControlPage() {
                                 maxWidth: '72ch',
                             }}
                         >
-                            <p className="ed-eyebrow">PRODUCT SCOPE</p>
                             <h3
                                 style={{
                                     fontSize: 'clamp(24px, 2.4vw, 32px)',
@@ -307,7 +296,6 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec ed-sec--gets" data-section="rc-difference" aria-labelledby="rc-diff-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ONE CLIENT FOR EVERY AGENT</p>
                             <h2 id="rc-diff-h">
                                 {rich(PAGE_PROSE.vsRemoteControlPage.p18, undefined, { length: NAMED_AGENTS.length })}
                             </h2>
@@ -375,7 +363,6 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec ed-sec--faq" id="faq" aria-labelledby="rc-faq-h">
                     <div className="wrap ed-faq">
                         <div className="ed-faq__head" data-quiet="">
-                            <p className="ed-eyebrow">FAQ</p>
                             <h2 id="rc-faq-h">Questions about Claude Code in Happier</h2>
                         </div>
                         <div className="ed-faq__list">
@@ -410,15 +397,14 @@ export function R11VsRemoteControlPage() {
                 <section className="ed-sec" data-section="rc-cta" style={{ paddingBottom: 88 }} aria-labelledby="rc-cta-h">
                     <div className="wrap">
                         <div style={{ textAlign: 'center', marginBottom: 44, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', justifyItems: 'center', gap: 16 }}>
-                            <p className="ed-eyebrow">{PAGE_PROSE.vsRemoteControlPage.p19.toUpperCase()}</p>
-                            <h2 id="rc-cta-h" style={{ fontSize: 'var(--fs-stop)', maxWidth: '24ch' }}>
+                            <h2 id="rc-cta-h" style={{ fontSize: 'var(--t1)', maxWidth: '24ch' }}>
                                 Run Claude Code from anywhere.
                             </h2>
                             <p style={{ maxWidth: '56ch', fontSize: 16, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 {rich(PAGE_PROSE.vsRemoteControlPage.p7)}
                             </p>
                             <div data-cta-location="call-to-action" style={{ marginTop: 6, width: '100%', minWidth: 0, display: 'flex', justifyContent: 'center' }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist="vs-remote-control" />
                             </div>
                             <p style={{ maxWidth: '58ch', fontSize: 15, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 Then <code className="mono">happier claude</code> in a repository, or{' '}

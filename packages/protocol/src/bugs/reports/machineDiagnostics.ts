@@ -2,76 +2,6 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DoctorSnapshotSchema, type DoctorSnapshot } from '../../diagnostics/doctorSnapshot.js';
 
-import { sanitizeBugReportArtifactPath } from './sanitize.js';
-
-export type BugReportMachineDaemonStateLike = {
-  daemonLogPath?: string | null;
-  [key: string]: unknown;
-};
-
-export type BugReportMachineDaemonLogLike = {
-  path?: string | null;
-  [key: string]: unknown;
-};
-
-export type BugReportMachineRuntimeLike = {
-  cwd?: string | null;
-  [key: string]: unknown;
-};
-
-export type BugReportMachineStackContextLike = {
-  stackName?: string | null;
-  stackEnvPath?: string | null;
-  runtimeStatePath?: string | null;
-  logCandidates?: readonly string[];
-};
-
-export type BugReportMachineDiagnosticsLike = {
-  daemonState: BugReportMachineDaemonStateLike | null;
-  daemonLogs: readonly BugReportMachineDaemonLogLike[];
-  runtime: BugReportMachineRuntimeLike;
-  stackContext?: BugReportMachineStackContextLike | null;
-};
-
-export function sanitizeBugReportDaemonDiagnosticsPayload(input: BugReportMachineDiagnosticsLike): {
-  daemonState: Record<string, unknown> | null;
-  daemonLogs: Array<Record<string, unknown>>;
-  runtime: Record<string, unknown>;
-} {
-  return {
-    daemonState: input.daemonState
-      ? {
-          ...input.daemonState,
-          daemonLogPath: sanitizeBugReportArtifactPath(input.daemonState.daemonLogPath as string | null | undefined),
-        }
-      : null,
-    daemonLogs: input.daemonLogs.map((entry) => ({
-      ...entry,
-      path: sanitizeBugReportArtifactPath(entry.path as string | null | undefined),
-    })),
-    runtime: {
-      ...input.runtime,
-      cwd: sanitizeBugReportArtifactPath(input.runtime.cwd as string | null | undefined),
-    },
-  };
-}
-
-export function sanitizeBugReportStackContextPayload(input: BugReportMachineStackContextLike): {
-  stackName: string | null;
-  stackEnvPath: string | null;
-  runtimeStatePath: string | null;
-  logCandidates: string[];
-} {
-  return {
-    stackName: input.stackName ?? null,
-    stackEnvPath: sanitizeBugReportArtifactPath(input.stackEnvPath),
-    runtimeStatePath: sanitizeBugReportArtifactPath(input.runtimeStatePath),
-    logCandidates: (input.logCandidates ?? [])
-      .map((entry) => sanitizeBugReportArtifactPath(entry))
-      .filter((entry): entry is string => Boolean(entry)),
-  };
-}
-
 export const BugReportLogSelectionSchema = lazyZodSchema(() => z.object({ daemon: z.boolean(), session: z.boolean(), provider: z.boolean() }));
 export type BugReportLogSelection = z.infer<typeof BugReportLogSelectionSchema>;
 export const BUG_REPORT_LOG_SOURCE_KINDS = { daemon: 'daemon', session: 'session-log', provider: 'provider-transcript' } as const;
@@ -81,6 +11,8 @@ export function resolveBugReportLogSelection(input?: Partial<BugReportLogSelecti
 export const BugReportDiagnosticsRequestSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string()), logSelection: z.optional(z.partial(BugReportLogSelectionSchema)),
   scope: z.optional(z.literal('doctor')),
+  /** The report's own artifact budget: how much of each log the Machine reads. */
+  maxArtifactBytes: z.optional(z.number()),
 }));
 export type BugReportDiagnosticsRequest = z.infer<typeof BugReportDiagnosticsRequestSchema>;
 export const BugReportSessionDiagnosticsSchema = lazyZodSchema(() => z.object({

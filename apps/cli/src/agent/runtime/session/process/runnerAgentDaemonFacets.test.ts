@@ -269,6 +269,14 @@ describe('runner Agent daemon facet adapters', () => {
       expectedCode: 'plugin_external_follow_provider_failed',
     },
     {
+      caseName: 'missing follow on the same daemon',
+      nextResponse: (): AgentRuntimeDaemonServiceResponseV1 => ({
+        ok: false,
+        error: { code: 'plugin_external_follow_unavailable', message: 'Unknown follow' },
+      }),
+      expectedCode: 'plugin_external_follow_unavailable',
+    },
+    {
       caseName: 'invalid follow response',
       nextResponse: (): AgentRuntimeDaemonServiceResponseV1 => ({
         ok: true,
@@ -1814,7 +1822,8 @@ describe('runner Agent daemon facet adapters', () => {
     const dispatch = vi.fn(async (input): Promise<
       AgentRuntimeDaemonServiceResponseV1
     > => {
-      const request = input.createRequest('A'.repeat(43));
+      const capability = nextCount === 0 ? 'A'.repeat(43) : 'B'.repeat(43);
+      const request = input.createRequest(capability);
       if (request.operation.kind === 'voice.authority.snapshot') {
         return {
           ok: true,
@@ -2012,6 +2021,111 @@ describe('runner Agent daemon facet adapters', () => {
     });
     expect(facets.agentSessionRealtimeVoiceAuthority).toBeNull();
   });
+
+  it.each(['initial replay', 'live delivery'] as const)(
+    'resumes from the settled cursor when the daemon changes during %s',
+    async phase => {
+      let daemonCapability = 'A'.repeat(43);
+      let daemonPort = 1234;
+      const publicationEntered = Promise.withResolvers<void>();
+      const resumePublication = Promise.withResolvers<void>();
+      let activeFollowId: string | undefined;
+      const openedCursors: Array<string | undefined> = [];
+      const received: Array<Readonly<{ fromCursor: string | null; nextCursor: string; ids: readonly string[] }>> = [];
+      const deadlines: Array<number | undefined> = [];
+      const firstReplay = phase === 'initial replay';
+      const firstCursor = 'cursor-before-replacement';
+      const lastCursor = 'cursor-after-replacement';
+      const admissionDeadlineAtMs = Date.now() + 60_000;
+      const page = (followId: string, fromCursor: string | null, nextCursor: string): AgentRuntimeDaemonServiceResponseV1 => ({
+        ok: true,
+        result: {
+          kind: 'external_session.follow.event',
+          followId,
+          eventId: nextCursor,
+          event: {
+            kind: 'data',
+            ...(firstReplay ? { phase: 'initial_replay' as const } : {}),
+            items: [{
+              id: `item-${nextCursor}`,
+              kind: 'agent',
+              data: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'reply' } } },
+            }],
+            fromCursor,
+            nextCursor,
+          },
+        },
+      });
+      const facets = await createRunnerAgentDaemonFacets({
+        authority,
+        dispatch: async input => {
+          const { operation } = input.createRequest(daemonCapability, daemonPort);
+          if (operation.kind === 'voice.authority.snapshot') return {
+            ok: true, result: { kind: 'voice.authority.snapshot', agentSourceCustody: runnerFixture.binding.sourceCustody, providers: [] },
+          };
+          if (operation.kind === 'external_session.follow.open') {
+            activeFollowId = operation.followId;
+            openedCursors.push(operation.cursor);
+            deadlines.push(operation.admissionDeadlineAtMs);
+            if (openedCursors.length === 2) return page(activeFollowId, firstCursor, lastCursor);
+            if (firstReplay) return page(activeFollowId, null, firstCursor);
+            return { ok: true, result: { kind: 'external_session.follow.open', followId: activeFollowId,
+              result: { status: 'following', startingCursor: null } } };
+          }
+          if (operation.kind === 'external_session.follow.next') {
+            if (operation.followId !== activeFollowId) return {
+              ok: false, error: { code: 'plugin_external_follow_unavailable', message: 'Unknown follow' },
+            };
+            if (openedCursors.length === 1) return page(operation.followId, null, firstCursor);
+            if (operation.acknowledgeEventId) return { ok: true, result: {
+              kind: 'external_session.follow.open', followId: operation.followId,
+              result: { status: 'following', startingCursor: lastCursor },
+            } };
+            return { ok: true, result: { kind: 'external_session.follow.closed', followId: operation.followId } };
+          }
+          if (operation.kind === 'external_session.follow.close') return {
+            ok: true, result: { kind: 'external_session.follow.closed', followId: operation.followId },
+          };
+          throw new Error(`unexpected ${operation.kind}`);
+        },
+      });
+      try {
+        const pendingFollow = facets.externalSessionHostOperations.bindSession(runnerFixture.sessionId)
+          .executeProviderSessionFollow({
+            agentId: runnerFixture.binding.localAgentId,
+            providerSessionId: 'provider-session-replay',
+            options: { initialReplay: firstReplay, admissionDeadlineAtMs },
+            listener: async event => {
+              if (event.kind !== 'data') return;
+              received.push({ fromCursor: event.fromCursor, nextCursor: event.nextCursor, ids: event.items.map(item => item.id) });
+              if (event.nextCursor === firstCursor) {
+                publicationEntered.resolve();
+                await resumePublication.promise;
+              }
+            },
+          });
+        await publicationEntered.promise;
+        daemonCapability = 'B'.repeat(43);
+        daemonPort = 1235;
+        activeFollowId = undefined;
+        resumePublication.resolve();
+        const follow = await pendingFollow;
+        expect(follow.status).toBe('following');
+        await vi.waitFor(() => {
+          expect(received).toEqual([
+            { fromCursor: null, nextCursor: firstCursor, ids: [`item-${firstCursor}`] },
+            { fromCursor: firstCursor, nextCursor: lastCursor, ids: [`item-${lastCursor}`] },
+          ]);
+        });
+        expect(openedCursors).toEqual([undefined, firstCursor]);
+        expect(deadlines).toEqual([admissionDeadlineAtMs, firstReplay ? admissionDeadlineAtMs : undefined]);
+        if (follow.status === 'following') await follow.subscription.dispose();
+      } finally {
+        resumePublication.resolve();
+        await facets.dispose();
+      }
+    },
+  );
 
   it('delivers pre-open replay events carried by the open exchange and acknowledges each once', async () => {
     const listenerEvents: unknown[] = [];

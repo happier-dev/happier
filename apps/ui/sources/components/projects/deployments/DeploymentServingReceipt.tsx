@@ -102,7 +102,7 @@ export const DeploymentServingReceipt = React.memo(
         text: string;
         status: string;
         hint?: string | null;
-        action?: DeploymentCardAction | null;
+        action?: (DeploymentCardAction & Readonly<{ loading?: boolean }>) | null;
       }> | null;
       byYou: boolean;
       phone: boolean;
@@ -233,6 +233,7 @@ export const DeploymentServingReceipt = React.memo(
                       size="small"
                       display="ghost"
                       title={props.pendingAddress.action.label}
+                      loading={props.pendingAddress.action.loading}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -247,9 +248,7 @@ export const DeploymentServingReceipt = React.memo(
           ) : null}
           <HappierPressable
             accessibilityRole="button"
-            accessibilityLabel={t(
-              'projects.deployments.overviewStatus.openReceipt',
-            )}
+            accessibilityLabel={t('projects.deployments.servingNow')}
             testID="project-deployments.environment.serving.receipt"
             disabled={!receipt}
             onPress={props.onOpenReceipt}
@@ -404,6 +403,7 @@ export const DeploymentServingReceipt = React.memo(
                       size="small"
                       display="ghost"
                       title={props.pendingAddress.action.label}
+                      loading={props.pendingAddress.action.loading}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -417,9 +417,7 @@ export const DeploymentServingReceipt = React.memo(
             ) : null}
             <HappierPressable
               accessibilityRole="button"
-              accessibilityLabel={t(
-                'projects.deployments.overviewStatus.openReceipt',
-              )}
+              accessibilityLabel={t('projects.deployments.servingNow')}
               testID="project-deployments.environment.serving.receipt"
               disabled={!receipt}
               onPress={props.onOpenReceipt}
@@ -590,7 +588,7 @@ function servingCells(
   const { content, deployment, facts } = receipt;
   const revision = facts.source ? deploymentRevisionLabel(facts.source) : null;
   // A redeploy of the same version keeps a release of the same name: naming it again would tell nothing apart.
-  const keptVersion = facts.retainedRollbackTarget ? deploymentRevisionLabel(facts.retainedRollbackTarget.revision) : null;
+  const keptVersion = facts.retainedRollbackTarget ? deploymentRevisionLabel(facts.retainedRollbackTarget) : null;
   const cells: HappierFactStripFact[] = [];
   if (revision)
     cells.push({

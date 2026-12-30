@@ -36,8 +36,7 @@ describe('happier auth service', () => {
     const output = captureLog();
     const resolvePresentation = vi.fn(async () => ({
       displayName: 'Acme Identity',
-      endpoint: SELECTION.endpoint,
-      serverIdentityId: SELECTION.serverIdentityId,
+      selection: SELECTION,
     }));
 
     await handleAuthServiceCommand(['status'], undefined, {
@@ -57,7 +56,7 @@ describe('happier auth service', () => {
 
     await handleAuthServiceCommand(['status'], undefined, {
       createSession: () => sessionOwner({ readSelection: vi.fn(async () => SELECTION) }),
-      resolvePresentation: vi.fn(async () => null),
+      resolvePresentation: vi.fn(async () => ({ displayName: null, selection: SELECTION })),
     });
 
     const text = output.mock.calls.flat().join('\n');
@@ -122,6 +121,19 @@ describe('happier auth service', () => {
     const text = output.mock.calls.flat().join('\n');
     expect(text).toContain('happier auth service use https://service.example');
     expect(text).not.toContain('cancelled');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('says that no account uses the entered key', async () => {
+    const output = captureLog();
+    await handleAuthServiceCommand(['use', 'https://service.example'], undefined, {
+      createSession: () => sessionOwner(),
+      runSetupEntry: async () => ({ kind: 'account-not-found' }),
+      isInteractiveTerminal: () => true,
+      promptInput: async () => 'k',
+    });
+
+    expect(output.mock.calls.flat().join('\n')).toContain('uses this account key');
     expect(process.exitCode).toBe(1);
   });
 

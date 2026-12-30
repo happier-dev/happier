@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { listReviewedSetupCommands, readProjectSetupReviewPresentation } from './projectSetupEffectPresentation';
+import { listReviewedSetupCommands, readProjectSetupReviewPresentation, readReviewedSetupLifecycle } from './projectSetupEffectPresentation';
 
 describe('safe producer setup review presentation', () => {
-  it('shows every command covered by lifecycle consent once, keeping command-only reviews scoped', () => {
+  it('keeps the phases and services one consent covers apart, and command-only reviews scoped', () => {
     const setup = { kind: 'command', command: 'echo setup' };
     const teardown = { kind: 'command', command: 'echo teardown' };
-    expect(listReviewedSetupCommands({ purpose: 'setup', commands: [setup], lifecycle: { setup: [setup], teardown: [teardown] } }))
-      .toEqual(['echo setup', 'echo teardown']);
+    const autostart = [{ name: 'web', commands: [{ executable: 'pnpm', args: ['dev'] }] }];
+    expect(readReviewedSetupLifecycle({ purpose: 'setup', commands: [setup], lifecycle: { setup: [setup], teardown: [teardown] }, autostart }))
+      .toEqual({ setup: ['echo setup'], services: [{ name: 'web', commands: ['pnpm dev'] }], teardown: ['echo teardown'] });
+    expect(readReviewedSetupLifecycle({ commands: [teardown] })).toBeNull();
     expect(listReviewedSetupCommands({ commands: [teardown] })).toEqual(['echo teardown']);
   });
   it('retains additive committed evidence without changing the legacy fileState or admitting unknown fields', () => {

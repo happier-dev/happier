@@ -109,19 +109,20 @@ describe("Team credential broker administration readiness SQL cost contract (SQL
             }),
         );
         if (!page.ok) throw new Error(`Failed to read fixture page: ${page.error}`);
-        return { custodian, manager, team, resourceIds, visibleResources: page.page.resources };
+        return { custodian, manager, team, resourceIds, visibleResources: page.page.resources,
+            readinessResources: new Map(page.readinessResources.map(resource => [resource.id, resource])) };
     }
 
-    it("batches missing readiness projection to O(1) SQL across N=10 and N=30 non-custodian resources without leaking owner-private fields", async () => {
+    it("projects readiness with O(1) SQL across N=10 and N=30 non-custodian resources without leaking owner-private fields", async () => {
         const app = createTestFastifyApp();
         const small = await seedNonCustodianResources(10);
         const smallCaptured = await captureSqlTelemetry(() =>
-            projectTeamCredentialBrokerAdministrationReadiness(app, small.manager.id, small.visibleResources),
+            projectTeamCredentialBrokerAdministrationReadiness(app, small.manager.id, small.visibleResources, small.readinessResources),
         );
 
         const large = await seedNonCustodianResources(30);
         const largeCaptured = await captureSqlTelemetry(() =>
-            projectTeamCredentialBrokerAdministrationReadiness(app, large.manager.id, large.visibleResources),
+            projectTeamCredentialBrokerAdministrationReadiness(app, large.manager.id, large.visibleResources, large.readinessResources),
         );
 
         expect(smallCaptured.result).toHaveLength(10);

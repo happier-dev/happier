@@ -1,5 +1,5 @@
 import { executionRunKindForIntent, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -13,6 +13,9 @@ import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol
 
 import { presentExecutionRunStartupUnavailable, presentExecutionRunTeamCredentialFailure, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { readMachineActivity, subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
@@ -20,8 +23,10 @@ import { getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/tea
 
 const executeAction = createFrontDoorActionExecute();
 
+type LlmTaskRunStopResult = ActionExecuteFailure | ExecutionRunStopResponse;
+
 /** Dispatch failures resolve as refusals. Null means Start settled without acknowledging a Run to stop. */
-export type LlmTaskRunStop = () => Promise<ActionExecuteResult | null>;
+export type LlmTaskRunStop = () => Promise<LlmTaskRunStopResult | null>;
 
 export type LlmTaskRunResult =
     | { ok: true; terminal: ExecutionRunGetResponse }
@@ -92,7 +97,7 @@ function waitObservationFailure(code: string, runId: string): LlmTaskRunResult {
 
 function readStandaloneRunnerTeamCredentialRefusal(host: LlmTaskHostV1, choice: LlmTaskRunnerChoiceV1 | null) {
     const model = choice && 'modelSelection' in choice ? choice.modelSelection : null;
-    if (host.kind !== 'workspace' || host.projectContext?.sourceRef || !model || !('source' in model) || model.source !== 'team_resource') return null;
+    if (host.kind !== 'workspace' || host.projectContext?.sourceRef || !model || !('source' in model) || model.source !== 'team_resource' || model.teamId === null) return null;
     const scope = readCurrentServerCredentialAccountScopeLifetime(host.workspace.serverId)?.scope;
     const { expectedAccountId } = llmTaskActionContext(host);
     if (!scope || (expectedAccountId && scope.accountId !== expectedAccountId)) return null;
@@ -152,7 +157,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
     operationTitle?: string;
     /** Publish Stop before dispatch, so a request can wait for the Run acknowledgement. */
     onStopReady?: (stop: LlmTaskRunStop) => void;
-    onStarted?: (runId: string, stop: () => Promise<ActionExecuteResult>) => void;
+    onStarted?: (runId: string, stop: () => Promise<LlmTaskRunStopResult>) => void;
     signal?: AbortSignal;
     intent: 'task' | 'scm_commit_message';
     intentInput: Record<string, unknown>;
@@ -173,10 +178,11 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
             actionOperationStore.setOperationDisplayTitle({ serverId, operationId: runId }, params.operationTitle);
         }
     };
-    const accepted: { runId?: string; stop?: Promise<ActionExecuteResult> } = {};
+    const accepted: { runId?: string; stop?: Promise<LlmTaskRunStopResult> } = {};
     const requestStop = (runId: string) => {
         accepted.stop ??= stopLlmTaskRun({ host: params.host, runId })
-            .catch((error: unknown): ActionExecuteResult => {
+            .then(result => result.ok ? ExecutionRunStopResponseSchema.parse(result.result) : result)
+            .catch((error: unknown): ActionExecuteFailure => {
                 const failure = parseActionExecuteFailure(error);
                 if (failure) return failure;
                 const errorCode = readActionErrorCodeV1(error) ??
@@ -197,7 +203,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
             return runId === null ? null : requestStop(runId);
         });
     }
-    let abortedStop: Promise<ActionExecuteResult> | undefined;
+    let abortedStop: Promise<LlmTaskRunStopResult> | undefined;
     const stopOnAbort = () => {
         if (accepted.runId) abortedStop = requestStop(accepted.runId);
     };
@@ -248,7 +254,10 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
         if (!stop) return result;
 
         const stopped = await stop;
-        if (stopped.ok) return { ok: false, error: 'Task cancelled', errorCode: 'cancelled', runId: accepted.runId };
+        if (stopped.ok) {
+            if (stopped.outcome === 'already_finished') return result;
+            return { ok: false, error: 'Task cancelled', errorCode: 'cancelled', runId: accepted.runId };
+        }
         if (result.ok || (result.runId !== undefined && result.outcome === undefined)) return result;
         return { ...readActionError(stopped), runId: accepted.runId, outcome: 'unknown', stopRefused: true };
     } finally {
@@ -313,6 +322,8 @@ function observePendingWorkspaceRun(
 ): Promise<LlmTaskRunResult> {
     if (signal?.aborted) return Promise.resolve(waitObservationFailure('cancelled', runId));
 
+    const state = readRegisteredStorageState();
+    const machine = state && resolveServerScopedMachine(state, host.workspace.serverId, host.workspace.machineId);
     return new Promise((resolve, reject) => {
         let active = true;
         let reading = false;
@@ -320,6 +331,7 @@ function observePendingWorkspaceRun(
         const dispose = () => {
             active = false;
             unsubscribe();
+            unsubscribeMachine?.();
             signal?.removeEventListener('abort', abort);
         };
         const abort = () => {
@@ -354,6 +366,9 @@ function observePendingWorkspaceRun(
         const unsubscribe = subscribeExecutionRunActivity(host.workspace, ({ runId: observedRunId }) => {
             if (observedRunId === null || observedRunId === runId) void read();
         });
+        const unsubscribeMachine = machine ? subscribeMachineActivity(machine, () => {
+            if (!readMachineActivity(machine).active) void read();
+        }) : undefined;
         signal?.addEventListener('abort', abort, { once: true });
         // Subscribe first so the reconciliation read cannot miss a concurrent settlement.
         void read();

@@ -8,6 +8,7 @@ import { buildSessionListDragSnapshot } from '../drag/sessionListDragSnapshot';
 import type { SessionListDragSnapshot } from '../drag/_types';
 import type { SessionListTreeDragSource, SessionListTreeModel } from '../drop-resolution/sessionListTreeTypes';
 import type { SessionListCarry } from '../useSessionListEntityDragDrop';
+import type { SessionListVirtualizedNode } from '../sessionListVirtualizedNodes';
 import type { EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import {
     beginSessionListStagedMove,
@@ -22,6 +23,7 @@ type Staged = {
     snapshot: SessionListDragSnapshot;
     tree: SessionListTreeModel;
     source: SessionListTreeDragSource;
+    displayedIds?: ReadonlySet<string>;
     state: SessionListStagedMoveState;
     carry: SessionListCarry;
 };
@@ -58,6 +60,7 @@ const IDLE_VIEW: SessionListStagedMoveView = Object.freeze({ label: null, step: 
  */
 export function useSessionListStagedMove(input: Readonly<{
     getTree: () => SessionListTreeModel;
+    getDisplayedNodes?: () => readonly SessionListVirtualizedNode[];
     foldersFeatureEnabled: boolean;
     beginCarry: (snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard') => SessionListCarry | null;
     runtime: EntityDragDropRuntime;
@@ -70,7 +73,7 @@ export function useSessionListStagedMove(input: Readonly<{
     inputRef.current = input;
 
     const stage = React.useCallback((staged: Staged) => {
-        const result = resolveSessionListStagedMoveResult({ tree: staged.tree, source: staged.source, state: staged.state });
+        const result = resolveSessionListStagedMoveResult(staged);
         staged.carry.choose(result
             ? 'kind' in result ? result : buildSessionListDragIntent({
                 result,
@@ -129,7 +132,11 @@ export function useSessionListStagedMove(input: Readonly<{
             const carry = inputRef.current.beginCarry(snapshot, 'keyboard');
             if (!carry) return false;
             const source = snapshot.source.treeSource;
-            const next: Staged = { sessionKey: key.sessionKey, label: key.label, snapshot, tree, source, state: beginSessionListStagedMove({ tree, source }), carry };
+            const displayedNodes = inputRef.current.getDisplayedNodes?.();
+            const displayedIds = displayedNodes && new Set(displayedNodes.map(node => node.id));
+            const candidates = { tree, source, displayedIds };
+            const next: Staged = { ...candidates, sessionKey: key.sessionKey, label: key.label, snapshot,
+                state: beginSessionListStagedMove(candidates), carry };
             stagedRef.current = next;
             stage(next);
             return true;
@@ -148,7 +155,7 @@ export function useSessionListStagedMove(input: Readonly<{
             }
             return true;
         }
-        staged.state = stepSessionListStagedMove({ tree: staged.tree, source: staged.source, state: staged.state, intent });
+        staged.state = stepSessionListStagedMove({ tree: staged.tree, source: staged.source, displayedIds: staged.displayedIds, state: staged.state, intent });
         stage(staged);
         return true;
     }, [cancel, finish, stage]);

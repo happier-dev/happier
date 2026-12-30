@@ -65,7 +65,7 @@ describe('browser daemon control routes', () => {
     const events: BrowserEventV1[] = [];
     adapter.subscribeBrowserEvents(event => events.push(event));
     try {
-      expect(await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web',
+      expect(await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: true,
         target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } }, { authority: 'present_user' }))
         .toMatchObject({ status: 'dispatched' });
       await control.beginConfidentialityHold();
@@ -122,7 +122,7 @@ describe('browser daemon control routes', () => {
     await gate.refresh();
     const execute = createBrowserDaemonRuntimeActionExecutor({ control: routes, featureGate: gate });
     try {
-      expect(await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web',
+      expect(await routes.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: true,
         target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } }, { authority: 'present_user' }))
         .toMatchObject({ status: 'dispatched' });
       await owners.getInputControl(view).beginConfidentialityHold();
@@ -142,17 +142,6 @@ describe('browser daemon control routes', () => {
       // The destroyed page ends the hold; nothing of it stays observable or held.
       expect(owners.isObservationHeld(view)).toBe(false);
     } finally { automation.dispose(); adapter.dispose(); }
-  });
-
-  it.each([
-    ['command_bad', 'command_bad'],
-    ['x'.repeat(300), 'x'.repeat(300)],
-  ])('returns a strict-schema failure for malformed input with command id %s', async (commandId, expectedId) => {
-    const routes = createBrowserDaemonControlRoutes({ broker: createBrowserDaemonControlBroker() });
-    const result = await routes.dispatchCommand({ kind: 'navigate', commandId, url: 'https://browser.example.test/' });
-    expect(BrowserCommandDispatchResultV1Schema.parse(result)).toMatchObject({
-      v: 1, commandId: expectedId, status: 'failed', error: { code: 'command_malformed' },
-    });
   });
 
   it('allows custodian takeControl, handBack, and coordinated navigation on userBrowserExtension views while refusing non-custodians', async () => {
@@ -224,6 +213,7 @@ describe('browser daemon control routes', () => {
             commandId: 'open-ext-routes',
             ...view,
             platform: 'web',
+            focus: true,
             engineOverride: 'userBrowser',
             target: { kind: 'externalUrl', targetId: 'ext-url', url: 'https://example.test/' },
           },

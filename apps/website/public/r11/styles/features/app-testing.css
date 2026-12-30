@@ -1,1 +1,67 @@
-/* App testing only. */
+/* App testing only. Its live scenes are in src/r11/scenes/app-testing; their rooms keep their paint in both themes, a step deeper in the dark. */
+.ed--app-testing :is(.at-t, .at-c, .at-m, .at-s, .at-d) { position: relative; display: grid; justify-items: center; }
+.ed--app-testing :is(.at-t, .at-c, .at-m, .at-s, .at-d) > canvas { display: block; width: 100%; }
+.ed--app-testing :is(.at-t, .at-c, .at-m, .at-s, .at-d) :is(p, ol, ul, li) { margin: 0; padding: 0; list-style: none; max-width: none; }
+.ed--app-testing :is(.at-t, .at-c, .at-m, .at-s, .at-d) b { font-weight: 500; }
+.ed--app-testing p.at-say.at-say { justify-items: center; margin-top: 24px; padding-inline: var(--gutter); font-size: 18px; line-height: 1.4; text-align: center; text-wrap: balance; color: var(--say, var(--fg-2)); }
+.ed--app-testing .at-say b { color: var(--loud, var(--fg)); }
+.ed--app-testing :is(.at-t, .at-c) [role="group"] > button { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; border-radius: 12px; }
+.ed--app-testing .at-t button[hidden] { display: none; }
+.ed--app-testing :is(.at-go, .at-no) { min-height: 46px; padding: 0 24px; border-radius: 13px; font-size: 16px; font-weight: 600; transition: background .15s, opacity .2s; }
+.ed--app-testing .at-go { color: #2a1a06; background: #ffd37a; box-shadow: 0 4px 0 #b9771a; } .ed--app-testing .at-go:hover { background: #ffdf9b; } .ed--app-testing .at-go:active { translate: 0 3px; box-shadow: 0 1px 0 #b9771a; } .ed--app-testing .at-go:disabled { opacity: .5; }
+.ed--app-testing .at-no { color: var(--loud, var(--fg)); background: color-mix(in srgb, var(--loud, var(--fg)) 13%, transparent); } .ed--app-testing .at-no:hover { background: color-mix(in srgb, var(--loud, var(--fg)) 20%, transparent); }
+.ed--app-testing .at-keys { display: flex; gap: 2px; padding: 4px; margin-top: 26px; border-radius: 14px; background: color-mix(in srgb, var(--loud, var(--fg)) 11%, transparent); }
+.ed--app-testing .at-keys button { min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 15px; font-weight: 500; color: var(--say, var(--fg-2)); transition: background .15s, color .15s; }
+.ed--app-testing .at-keys button[aria-pressed="true"] { color: var(--loud, var(--fg)); background: color-mix(in srgb, var(--loud, var(--fg)) 16%, transparent); }
+
+:root[data-theme="dark"] .ed--app-testing .at-keys { background: rgba(0, 0, 0, .2); } :root[data-theme="dark"] .ed--app-testing .at-keys button[aria-pressed="true"] { background: rgba(0, 0, 0, .34); }
+
+/* Rooms with their own paint */
+.ed--app-testing :is(#what-broke, #saved-tests, #starting-state, #repair) { overflow: clip; margin-top: clamp(96px, 9vw, 144px); padding-block: clamp(72px, 7vw, 112px); }
+.ed--app-testing :is(#what-broke, #saved-tests, #starting-state, #repair) h2 { color: var(--loud); }
+.ed--app-testing :is(#what-broke, #saved-tests, #starting-state, #repair) :is(.ed-lede, .sc-facts) { color: var(--say); }
+.ed--app-testing :is(#what-broke, #saved-tests, #starting-state, #repair) .sc-facts { border-color: color-mix(in srgb, var(--loud) 24%, transparent); }
+.ed--app-testing :is(#what-broke, #saved-tests, #starting-state, #repair) .sc-facts :is(b, a) { color: var(--loud); }
+.ed--app-testing #what-broke, :root[data-theme="dark"] .ed--app-testing :is(#saved-tests, #starting-state, #repair) { --say: rgba(255, 255, 255, .84); --loud: #fff; }
+.ed--app-testing #what-broke { background: #241f42; }
+.ed--app-testing #saved-tests { --say: #6a4a17; --loud: #33210a; background: #f4d9a0; }
+.ed--app-testing #starting-state { --say: #245340; --loud: #0d2e21; background: #bfe6cd; }
+.ed--app-testing #repair { --say: #71362c; --loud: #38120c; background: #f0b8a8; }
+:root[data-theme="dark"] .ed--app-testing #saved-tests { background: #23485a; }
+:root[data-theme="dark"] .ed--app-testing #starting-state { background: #1f4a3c; }
+:root[data-theme="dark"] .ed--app-testing #repair { background: #57333f; }
+
+/* The taster */
+.ed--app-testing .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--app-testing .at-t > canvas { height: clamp(350px, 20.6vw, 394px); }
+.ed--app-testing .at-t button { padding-bottom: 8px; font-size: 15.5px; color: #3a2a1a; } .ed--app-testing .at-t button b { font-weight: 600; } .ed--app-testing .at-t button:hover b { text-decoration: underline; text-underline-offset: 4px; }
+/* The scene of the crime */
+.ed--app-testing .at-c > canvas { height: clamp(430px, 50svh, 480px); }
+.ed--app-testing .at-c button { font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .8); } .ed--app-testing .at-c button span { padding: 2px 8px; border-radius: 99px; } .ed--app-testing .at-c button[aria-pressed="true"] span { color: #1c1720; background: #ffe27a; }
+/* The chairs */
+.ed--app-testing .at-m > canvas { height: clamp(420px, 48svh, 460px); }
+.ed--app-testing .at-m ol { position: absolute; left: 0; right: 0; top: clamp(420px, 48svh, 460px); }
+.ed--app-testing .at-m li { position: absolute; top: -34px; width: 200px; margin-left: -100px; text-align: center; font-size: 15.5px; font-weight: 500; line-height: 1.2; color: var(--loud); }
+.ed--app-testing .at-m .at-m__n { position: absolute; top: 84px; right: max(20px, (100% - 1700px) / 2); font-size: 16px; font-variant-numeric: tabular-nums; color: var(--loud); }
+/* The slate and the door */
+.ed--app-testing .at-s > canvas { height: clamp(500px, 56svh, 550px); } .ed--app-testing .at-s .at-go { margin-top: 26px; }
+.ed--app-testing .at-d > canvas { height: clamp(410px, 47svh, 450px); }
+.ed--app-testing .at-d ul { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ed--app-testing .at-d__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 26px; }
+@media (max-width: 1500px) { .ed--app-testing .at-m li { width: 166px; margin-left: -83px; font-size: 14.5px; } }
+@media (max-width: 1100px) { .ed--app-testing .at-m li { top: -44px; width: 118px; margin-left: -59px; } }
+@media (max-width: 819px) {
+  .ed--app-testing .at-t > canvas { height: 350px; } .ed--app-testing .at-c > canvas { height: 400px; }
+  .ed--app-testing .at-m > canvas { height: 400px; } .ed--app-testing .at-m ol { top: 400px; } .ed--app-testing .at-m li { top: -48px; width: 74px; margin-left: -37px; font-size: 11px; } .ed--app-testing .at-m .at-m__n { top: 96px; right: auto; left: 16px; }
+  .ed--app-testing .at-s > canvas { height: 430px; } .ed--app-testing .at-d > canvas { height: 360px; }
+}
+/* The photo studio (#simulators) */
+.ed--app-testing #simulators { --say: rgba(255, 255, 255, .86); --loud: #fff; overflow: clip; margin-top: clamp(96px, 9vw, 144px); padding-block: clamp(72px, 7vw, 112px); background: #1a4c56; }
+:root[data-theme="dark"] .ed--app-testing #simulators { background: #0f2b32; }
+.ed--app-testing #simulators h2, .ed--app-testing #simulators .sc-facts b { color: var(--loud); }
+.ed--app-testing #simulators :is(.ed-lede, .sc-facts) { color: var(--say); }
+.ed--app-testing #simulators .sc-facts { border-color: rgba(255, 255, 255, .24); }
+.ed--app-testing .at-p { position: relative; display: grid; justify-items: center; }
+.ed--app-testing .at-p > canvas { display: block; width: 100%; height: clamp(500px, 37vw, 570px); }
+.ed--app-testing .at-p b { font-weight: 500; } .ed--app-testing .at-p p { margin: 0; }
+@media (max-width: 819px) { .ed--app-testing .at-p > canvas { height: 420px; } .ed--app-testing .at-p .at-keys button { padding: 0 11px; font-size: 14px; } }

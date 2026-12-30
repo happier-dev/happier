@@ -25,7 +25,7 @@ import { apiSocket } from '../../../../apps/ui/sources/sync/api/session/apiSocke
 import { createMachineLiveStreamSocketTransport } from '../../../../apps/ui/sources/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { parseToken } from '../../../../apps/ui/sources/utils/auth/parseToken';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import {
   buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
@@ -300,17 +300,19 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
       recipientPublicKey: accountContentPublicKey,
       randomBytes,
     }));
+    const sourceTerminal = await createTestTerminalAuth(serverBaseUrl, auth);
+    const targetTerminal = await createTestTerminalAuth(serverBaseUrl, auth);
     const installation = createMachineInstallationIdentityFixture();
     expect((await registerMachineIdentity({
-      baseUrl: server.baseUrl,
-      token: auth.token,
+      baseUrl: serverBaseUrl,
+      token: sourceTerminal.token,
       machineId: sourceMachineId,
       installation,
       dataEncryptionKey,
     })).status).toBe(200);
     expect((await registerMachineIdentity({
-      baseUrl: server.baseUrl,
-      token: auth.token,
+      baseUrl: serverBaseUrl,
+      token: targetTerminal.token,
       machineId: targetMachineId,
       installation: createMachineInstallationIdentityFixture(),
       dataEncryptionKey,
@@ -339,10 +341,10 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
 
     const capture = createControlledCaptureAdapter();
     const machineSocket = await connectSocket({
-      baseUrl: server.baseUrl,
-      token: auth.token,
+      baseUrl: serverBaseUrl,
+      token: sourceTerminal.token,
       auth: buildMachineScopedSocketAuth({
-        token: auth.token,
+        token: sourceTerminal.token,
         machineId: sourceMachineId,
         installationId: installation.installationId,
         installationPublicKey: installation.publicKeyBase64,
@@ -390,7 +392,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
         verifyMachineAdmission: (input) => readMachineRpcAdmissionCurrent({
           ...input,
           privateKey: Buffer.from(installation.privateKeyBase64, 'base64url'),
-          daemonToken: auth.token,
+          daemonToken: sourceTerminal.token,
           serverHttpBaseUrl: serverBaseUrl,
         }),
       }, source),

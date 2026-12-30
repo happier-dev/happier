@@ -4,7 +4,7 @@ import {
     type SessionSpawnNewInitialInputDispositionV1,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
-import { readActionOperationIntervention, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { isProjectSetupResultUnconfirmed, readActionOperationIntervention, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
@@ -55,6 +55,7 @@ export function resolveActionOperationStatus(
     snapshot: ActionOperationSnapshot,
     observation: ActionOperationObservation,
 ): Readonly<{ tone: ActionOperationStatusTone; label: ActionOperationStatusLabel }> {
+    if (isProjectSetupResultUnconfirmed(snapshot)) return { tone: 'muted', label: { kind: 'host', value: 'outcome_uncertain' } };
     if (snapshot.state === 'failed') return { tone: 'danger', label: { kind: 'host', value: 'failed' } };
     if (snapshot.state === 'cancelled') return { tone: 'muted', label: { kind: 'host', value: 'cancelled' } };
     if (snapshot.state === 'succeeded') return { tone: 'success', label: { kind: 'host', value: 'succeeded' } };

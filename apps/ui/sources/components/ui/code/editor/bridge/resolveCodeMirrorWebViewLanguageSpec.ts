@@ -1,7 +1,7 @@
 import { normalizeCodeLanguageId } from '@/utils/code/normalizeCodeLanguageId';
 
 export type CodeMirrorWebViewLanguageSpec =
-    | Readonly<{ id: 'javascript'; typescript: boolean }>
+    | Readonly<{ id: 'javascript'; typescript: boolean; jsx: boolean }>
     | Readonly<{ id: 'json' }>
     | Readonly<{ id: 'markdown' }>
     | Readonly<{ id: 'python' }>
@@ -28,8 +28,8 @@ export function resolveCodeMirrorWebViewLanguageSpec(
     const raw = normalizeCodeLanguageId(language);
     if (!raw) return null;
 
-    if (raw === 'typescript' || raw === 'tsx') return { id: 'javascript', typescript: true };
-    if (raw === 'javascript' || raw === 'jsx') return { id: 'javascript', typescript: false };
+    if (raw === 'typescript' || raw === 'tsx') return { id: 'javascript', typescript: true, jsx: raw === 'tsx' };
+    if (raw === 'javascript' || raw === 'jsx') return { id: 'javascript', typescript: false, jsx: raw === 'jsx' };
     if (raw === 'json' || raw === 'jsonc' || raw === 'json5') return { id: 'json' };
     if (raw === 'markdown' || raw === 'mdx') return { id: 'markdown' };
     if (raw === 'python') return { id: 'python' };

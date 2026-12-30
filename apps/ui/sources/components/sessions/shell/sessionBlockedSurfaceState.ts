@@ -6,7 +6,7 @@ import {
     type BlockedSessionContentAvailability,
     type SessionContentAvailability,
 } from '@/sync/domains/session/encryptedContentAvailability';
-import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
+import { isSessionTeamAuthenticationRefusalCode, type SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
 
 import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
@@ -28,6 +28,7 @@ export type SessionBlockedSurfaceState =
     | Readonly<{ kind: 'team_sign_in_required'; signInTeamId: string | null }>
     /** The by-ID owner settled that this Session's stored details cannot be read; not a deletion. */
     | Readonly<{ kind: 'details_unreadable' }>
+    | Readonly<{ kind: 'client_e2ee_required' }>
     | Readonly<{ kind: 'content_blocked'; availability: BlockedSessionContentAvailability }>;
 
 export function resolveSessionBlockedSurfaceState(params: Readonly<{
@@ -54,12 +55,16 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
         return { kind: 'access_denied' };
     }
 
-    if (routeMissing?.cause === 'team_authentication_required') {
+    if (routeMissing && isSessionTeamAuthenticationRefusalCode(routeMissing.cause)) {
         return { kind: 'team_sign_in_required', signInTeamId: routeMissing.signInTeamId ?? null };
     }
 
     if (routeMissing?.cause === 'metadata_unavailable') {
         return { kind: 'details_unreadable' };
+    }
+
+    if (routeMissing?.cause === 'client_e2ee_required') {
+        return { kind: 'client_e2ee_required' };
     }
 
     const availability = readBlockedSessionContentAvailability(params.contentAvailability ?? null);
@@ -69,6 +74,21 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
     return null;
 }
 
+/** The states in which nothing this device still holds about the Session is the viewer's to see: only the refusal stays. */
+export function isSessionWithheldFromViewer(
+    kind: SessionBlockedSurfaceState['kind'] | null | undefined,
+): kind is 'access_denied' | 'team_sign_in_required' {
+    return kind === 'access_denied' || kind === 'team_sign_in_required';
+}
+
+export function resolveSessionLinkBlockedSurfaceState(hydration: SessionRouteHydrationState | undefined) {
+    const state = resolveSessionBlockedSurfaceState({
+        authSurfaceState: null, routeHydrationState: hydration, sessionPresent: false,
+    });
+    return state?.kind === 'team_sign_in_required' || state?.kind === 'client_e2ee_required' || state?.kind === 'details_unreadable'
+        ? state : null;
+}
+
 /** What the person can actually do next; the shell owns how each intent is performed. */
 export type SessionBlockedSurfaceActionIntent =
     | 'account_encryption_setup'
@@ -76,7 +96,8 @@ export type SessionBlockedSurfaceActionIntent =
     | 'open_session_access';
 
 export type SessionBlockedSurfaceAction = Readonly<{
-    intent: SessionBlockedSurfaceActionIntent;
+    /** `link_device_again` is performed by the card itself. */
+    intent: SessionBlockedSurfaceActionIntent | 'link_device_again';
     label: string;
 }>;
 
@@ -111,6 +132,8 @@ export function projectSessionBlockedSurfacePresentation(
         collaborationAvailable: boolean;
         /** This device's own Account setup run, from the enrollment scheduler. */
         selfEnrollment?: AccountPqSelfEnrollment | null;
+        /** This App was linked without the current Account key, so only linking it again opens current keys. */
+        needsRelink?: boolean;
     }>,
 ): SessionBlockedSurfacePresentation {
     if (state.kind === 'access_denied') {
@@ -136,6 +159,19 @@ export function projectSessionBlockedSurfacePresentation(
             reason: t('session.access.detailsUnreadableBody'),
             diagnosticCode: 'session_metadata_unavailable',
             action: { intent: 'retry_session_hydration', label: t('session.access.retryAction') },
+            secondaryAction: null,
+        };
+    }
+
+    if (state.kind === 'client_e2ee_required') {
+        return {
+            testID: 'session-content-unavailable',
+            kind: 'warning',
+            iconName: 'lock',
+            title: t('settingsAccount.requireE2ee'),
+            reason: t('settingsAccount.requireE2eeDescription'),
+            diagnosticCode: state.kind,
+            action: null,
             secondaryAction: null,
         };
     }
@@ -187,6 +223,17 @@ export function projectSessionBlockedSurfacePresentation(
                 secondaryAction: null,
             };
         case 'encrypted_access_needs_repair':
+            if (options.needsRelink) {
+                return {
+                    ...base,
+                    kind: 'warning',
+                    iconName: 'key',
+                    title: t('session.access.repair'),
+                    reason: t('session.access.repairRelinkBody'),
+                    action: { intent: 'link_device_again', label: t('connect.signInShowQr') },
+                    secondaryAction: null,
+                };
+            }
             return {
                 ...base,
                 kind: 'warning',

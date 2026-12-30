@@ -13,7 +13,6 @@ import {
     normalizeSessionListViewFilters,
     removeUnavailableSessionListFilterSelections,
     type SessionListViewFilterDefaultsInput,
-    type SessionListFilterDeletedSelections,
     type SessionListViewFilters,
     type SessionListViewContext,
 } from './sessionListViewFilters';
@@ -43,6 +42,7 @@ type RetainedEntry = {
     savedSpace?: UseSessionListViewFiltersInput['savedSpace'];
     savedLens?: SessionListViewFilters;
     navigationRequest: SessionListNavigationRequest | null;
+    listeners: Set<() => void>;
 };
 
 function sameHomeSelection(a: readonly string[], b: readonly string[]): boolean {
@@ -58,7 +58,6 @@ function listUnavailableHomes(homeServerIds: readonly string[], authoritativeHom
 const retainedFiltersByKey = new Map<string, RetainedEntry>();
 /** The one Sessions list: `global` is its retained view, whichever surface opens it. */
 const GLOBAL_SESSION_LIST_CONTEXT_KEY = 'global';
-const retainedFilterListeners = new Set<() => void>();
 /** Asked for before the list ever mounted: its first mount opens already narrowed. */
 let pendingGlobalNavigationRequest: SessionListNavigationRequest | null = null;
 let unsubscribeCredentialChanges: (() => void) | null = null;
@@ -92,6 +91,7 @@ function getOrCreateEntry(
         accountIdByServerId: new Map(),
         defaults,
         navigationRequest,
+        listeners: new Set(),
     };
     retainedFiltersByKey.set(key, entry);
     return entry;
@@ -242,7 +242,7 @@ function requestSessionListNavigation(request: SessionListNavigationRequest, con
     }
     // Keep the draft until its destination Space can accept this navigation.
     entry.navigationRequest = request;
-    for (const listener of retainedFilterListeners) listener();
+    for (const listener of entry.listeners) listener();
 }
 
 export function clearSessionListViewFilterRetentionForTests(): void {
@@ -297,18 +297,19 @@ function reconcileRetainedHomeSelection(
 
 function applyRetainedFilterUpdate(
     retained: RetainedEntry,
-    current: SessionListViewFilters,
     value: React.SetStateAction<SessionListViewFilters>,
     input: Pick<UseSessionListViewFiltersInput, 'fixedIncludeInactive' | 'fixedShow' | 'viewContext'>,
     kindsSpaceId: string | null,
-): SessionListViewFilters {
+): void {
+    const current = retained.filters;
     const requested = typeof value === 'function' ? value(current) : value;
+    if (requested === current) return;
     const filters = normalizeSessionListViewFilters(requested, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
     if (!input.fixedShow && !sameStrictJsonValue(filters.show, current.show)) {
         retained.kindsBySpace.set(kindsSpaceId, filters.show);
     }
     retained.filters = filters;
-    return filters;
+    for (const listener of retained.listeners) listener();
 }
 
 /** Library's other storage tab can receive one admitted edit before it mounts its controller. */
@@ -326,7 +327,7 @@ export function readLibraryRetainedFilterDraft(input: Readonly<{
     return {
         get filters() { return retained.filters; },
         updateFilters: (value: React.SetStateAction<SessionListViewFilters>) => {
-            applyRetainedFilterUpdate(retained, retained.filters, value, { viewContext: input.viewContext, fixedIncludeInactive: true }, null);
+            applyRetainedFilterUpdate(retained, value, { viewContext: input.viewContext, fixedIncludeInactive: true }, null);
         },
     };
 }
@@ -339,8 +340,6 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     refinements: SessionListViewFilters;
     updateFilters: React.Dispatch<React.SetStateAction<SessionListViewFilters>>;
     setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-    /** Applies only identities an owning producer has explicitly proved deleted. */
-    removeAuthoritativelyDeletedSelections: (deleted: SessionListFilterDeletedSelections) => void;
     resetFilters: () => void;
     navigationRequest: SessionListNavigationRequest | null;
     acknowledgeNavigationRequest: () => void;
@@ -422,12 +421,12 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         filters: SessionListViewFilters;
     }>>(() => ({ key, filters: retained.filters }));
 
-    // Follow navigation intents sent from outside this retained list.
+    // Follow edits and navigation intents for this retained list.
     const [, followRetained] = React.useReducer((version: number) => version + 1, 0);
-    React.useEffect(() => {
-        retainedFilterListeners.add(followRetained);
-        return () => { retainedFilterListeners.delete(followRetained); };
-    }, []);
+    React.useLayoutEffect(() => {
+        retained.listeners.add(followRetained);
+        return () => { retained.listeners.delete(followRetained); };
+    }, [retained]);
 
     let currentState = state;
     if (state.key === key && state.filters !== retained.filters) {
@@ -446,12 +445,8 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     }
 
     const updateFilters = React.useCallback<React.Dispatch<React.SetStateAction<SessionListViewFilters>>>((value) => {
-        setState((current) => {
-            const currentFilters = current.key === key ? current.filters : retained.filters;
-            const filters = applyRetainedFilterUpdate(retained, currentFilters, value, input, kindsSpaceId);
-            return { key, filters };
-        });
-    }, [input.fixedIncludeInactive, input.fixedShow, input.viewContext, key, kindsSpaceId, retained]);
+        applyRetainedFilterUpdate(retained, value, input, kindsSpaceId);
+    }, [input.fixedIncludeInactive, input.fixedShow, input.viewContext, kindsSpaceId, retained]);
 
     const setSearchQuery = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
         updateFilters((current) => ({
@@ -461,16 +456,6 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
                 : value,
         }));
     }, [updateFilters]);
-
-    const removeAuthoritativelyDeletedSelections = React.useCallback((deleted: SessionListFilterDeletedSelections) => {
-        setState((current) => {
-            const currentFilters = current.key === key ? current.filters : retained.filters;
-            const filters = removeUnavailableSessionListFilterSelections(currentFilters, deleted, input.viewContext);
-            if (filters === currentFilters && current.key === key) return current;
-            retained.filters = filters;
-            return { key, filters };
-        });
-    }, [input.viewContext, key, retained]);
 
     const latestInput = React.useRef(input);
     latestInput.current = input;
@@ -486,7 +471,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
 
     const acknowledgeNavigationRequest = React.useCallback(() => {
         retained.navigationRequest = null;
-        for (const listener of retainedFilterListeners) listener();
+        for (const listener of retained.listeners) listener();
     }, [retained]);
     let navigationRequest = retained.navigationRequest;
     if (navigationRequest?.kind === 'machine'
@@ -523,9 +508,8 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         refinements,
         updateFilters,
         setSearchQuery,
-        removeAuthoritativelyDeletedSelections,
         resetFilters,
         navigationRequest,
         acknowledgeNavigationRequest,
-    }), [acknowledgeNavigationRequest, currentState.filters, draftMembershipFilter, refinements, savedLens, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
+    }), [acknowledgeNavigationRequest, currentState.filters, draftMembershipFilter, refinements, savedLens, unavailableSavedHomes.length, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
 }

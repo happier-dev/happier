@@ -24,7 +24,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
@@ -102,7 +102,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   const readSourceSnapshot = async () => {
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await assertCurrent();
@@ -116,10 +116,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     }
     const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials, signal: input.signal,
       raw: value.raw, expectedVersion: value.expectedVersion, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-        resolveAccountSettingsWriteAuthority: async () => ({
-          mode: current.mode,
-          writePolicy: current.admittedWritePolicy,
-        }),
+        resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(current),
         updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
       } });
     if (response.success) await publishObservedSource(value.raw, response.version);

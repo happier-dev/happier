@@ -140,6 +140,34 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
         });
     });
 
+    it('settles cancellation while model status is pending', async () => {
+        const controller = new AbortController();
+        const worker = makeWorker({ installState: 'not_installed' });
+        const entered = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<Awaited<ReturnType<typeof worker.getModelsStatus>>>();
+        worker.getModelsStatus.mockImplementationOnce(() => {
+            entered.resolve();
+            return held.promise;
+        });
+        const service = createLocalInferenceService(() => worker as never);
+        const run = service.run({
+            task: 'background-removal',
+            input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
+        }, { signal: controller.signal }).catch((error: unknown) => error);
+
+        await entered.promise;
+        controller.abort();
+        try {
+            expect(await Promise.race([run, new Promise(resolve => setImmediate(() => resolve('still pending')))]))
+                .toMatchObject({ code: 'plugin_operation_aborted' });
+        } finally {
+            held.resolve([]);
+            await run;
+        }
+        expect(worker.installModel).not.toHaveBeenCalled();
+        expect(worker.runBackgroundRemoval).not.toHaveBeenCalled();
+    });
+
     it('preserves plugin_operation_aborted on cancellation', async () => {
         const controller = new AbortController();
         const worker = makeWorker({

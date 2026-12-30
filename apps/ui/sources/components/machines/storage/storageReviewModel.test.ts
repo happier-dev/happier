@@ -92,6 +92,18 @@ describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
       .toEqual([removable.ref.itemId]);
   });
 
+  it('leaves delete-only items out of Trash on a disk with Trash', () => {
+    const value = review();
+    const cache = value.items[0]!;
+    const recording = { ...check('recording', '/Users/l/recording', 400), trashAvailable: false } as const;
+    const model = buildStorageReview({ ...value, items: [cache, recording] }, volumes);
+    const ticked = new Set([cache.ref.itemId, recording.ref.itemId]);
+    const trash = selectStorageReviewApply(model, ticked, 'trash');
+    expect(trash.items.map(item => item.ref.itemId)).toEqual([cache.ref.itemId]);
+    expect(selectStorageReviewApply(model, ticked, 'delete').items.map(item => item.ref.itemId))
+      .toEqual([cache.ref.itemId, recording.ref.itemId]);
+  });
+
   it('uses canonical daemon titles for going and staying rows and opens titleless older reviews', () => {
     const value = review();
     const titled = { ...value.items[0]!, title: 'pnpm store', ref: { ...value.items[0]!.ref, title: 'pnpm store' } };
@@ -140,14 +152,13 @@ describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
     const model = buildStorageReview(review(), volumes);
     const all = new Set(model.going.map((row) => row.itemId));
     const trash = selectStorageReviewApply(model, all, 'trash');
-    // The disk without a Trash cannot take a Trash move: it is left out and said so.
+    // The disk without a Trash cannot take a Trash move: it is left out of the action.
     expect(trash.items.map((entry) => entry.ref.itemId)).toEqual([
       'main',
       'nm',
       'pnpm',
       'wt',
     ]);
-    expect(trash.withoutTrash).toEqual(['ext']);
     expect(trash.items[0]).toEqual({
       ref: ref('main', '/Users/l/dev/happier'),
       expect: 'expect-main',
@@ -217,7 +228,6 @@ describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
       { ref: ref('nm', '/Users/l/dev/nm'), expect: 'expect-nm' },
       { ref: ref('ext', '/Volumes/Work/cache'), expect: 'expect-ext' },
     ]);
-    expect(deleting.withoutTrash).toEqual([]);
     expect(deleting.freesBytes).toBe(12_200);
   });
 

@@ -8,6 +8,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, type JsonValue } from '@happier-dev/protocol';
+import { createSkillStore } from '../../../../apps/cli/src/prompts/skills/store/skillStore';
 import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { reviewRunHasChildSession } from '../../src/testkit/automationsEverywhereReviewRun';
@@ -20,11 +21,19 @@ import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from '../../../protocol/src/auto
 describe('Automations everywhere: input-sensitive plugin effects', () => {
   let fixture: TeamSetupFFixture | undefined;
   let testDir: string | undefined;
+  let machineHomeDir: string | undefined;
+  const daemonOptions = {
+    env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
+    async beforeDaemonSpawn(homeDir: string) { machineHomeDir = homeDir; },
+  };
   afterEach(async () => {
     try {
       await fixture?.stop();
     } finally {
       fixture = undefined;
+      // The Skill cache of a computer is read-only; its owner makes it removable.
+      if (machineHomeDir) await createSkillStore({ happyHomeDir: machineHomeDir }).retire();
+      machineHomeDir = undefined;
       if (testDir) await rm(testDir, { recursive: true, force: true });
       testDir = undefined;
     }
@@ -41,7 +50,7 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
       },
       serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     const actor = await fixture.createAccount('actor');
-    const machine = await fixture.enrollDaemon(actor, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    const machine = await fixture.enrollDaemon(actor, daemonOptions);
     const session = await fixture.assertKnownGoodSessionControl(actor, machine);
     const context = { defaultSessionId: session.sessionId, externalActionTarget: { kind: 'machine' as const,
       machineId: machine.target.machineId, project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } };
@@ -176,7 +185,7 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
     fixture = await startTeamSetupFFixture({ testDir, observeActionRequests: true, advertiseRequestObservationEndpoint: true,
       serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     const actor = await fixture.createAccount('actor');
-    const machine = await fixture.enrollDaemon(actor, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    const machine = await fixture.enrollDaemon(actor, daemonOptions);
     const session = await fixture.assertKnownGoodSessionControl(actor, machine);
     const pluginId = 'acme.automation-private-replay';
     const actionId = formatQualifiedPluginActionId({ pluginId, localId });
@@ -216,7 +225,7 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
       ` await post('Debugger.enable');
         for (const scriptId of classifierScripts) {
           const { scriptSource } = await post('Debugger.getScriptSource', { scriptId });
-          const match = /return\\s+declaration\\.readOnly\\s*===\\s*true/u.exec(scriptSource);
+          const match = /return\\s+declarationHoldsForInput\\(declaration\\.readOnly,\\s*input\\)/u.exec(scriptSource);
           if (!match) continue;
           const lines = scriptSource.slice(0, match.index).split('\\n');
           await post('Debugger.setBreakpoint', {

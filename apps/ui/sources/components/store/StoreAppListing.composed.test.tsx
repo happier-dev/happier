@@ -11,10 +11,14 @@ import {
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
   createHomeGovernanceHarness,
+  createAccountTokenForTests,
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createE2eeAccountScopedStorageFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { encodeBase64 } from '@/encryption/base64';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
   DeploymentTemplateInstantiateInputV1Schema,
@@ -91,9 +95,9 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; memoryBytes?: number; editorialCategory?: boolean; mappingReview?: boolean; executedApproval?: boolean;
     /** The catalog needs the person's token, and `second-target` is a computer somebody else shared with them. */
-    privateSourceBesideFriend?: boolean }> = {}) {
+    privateSourceBesideFriend?: boolean; encryptedAccount?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
   const catalogUrl = options.privateSourceBesideFriend ? `https://private-apps-${sequence}.test/apps.json` : `${serverUrl}/apps.json`;
   const sourceId = deriveMarketplaceSourceId(catalogUrl);
@@ -130,6 +134,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     schemaVersion: 1,
     title: 'Uptime Kuma',
     description: 'Watch your sites and publish a status page',
+    ...(options.memoryBytes === undefined ? {} : { minimumResources: { memoryBytes: options.memoryBytes } }),
     compose: {
       document: `services:\n  kuma:\n    image: louislam/uptime-kuma:2\n${options.ports ? '    container_name: kuma-1\n    ports:\n      - "3001:3001"\n' : ''}${options.templateInputs ? '  sidecar:\n    image: busybox:1\n' : ''}`,
       profiles: [],
@@ -201,13 +206,22 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     }).machineRpcWithServerScope);
   }
   const mode: { value: 'prepared' | 'refused' | 'approval'; failure?: ActionExecuteFailure } = { value: 'prepared' };
+  const accountId = 'owner';
+  const homeId = `srv_${'d'.repeat(32)}`;
+  const secret = options.encryptedAccount ? new Uint8Array(32).fill(41) : null;
+  const credentials = secret ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+    secret: encodeBase64(secret, 'base64url') } : undefined;
   const serverId = await homes.addHome({
     name: 'App Home',
     serverUrl,
-    accountId: 'owner',
+    accountId,
     currentAccount: true,
-    serverIdentityId: `srv_${'d'.repeat(32)}`,
+    serverIdentityId: homeId,
+    ...(credentials ? { accountEncryptionMode: 'e2ee', credentials } : {}),
     ...(options.teams ? { teamsEnabled: true } : {}),
+  });
+  if (secret) homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+    body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
   });
   if (options.teams) {
     homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-ops', name: 'Ops' })], nextCursor: null } });
@@ -218,20 +232,33 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
       freshness: { state: 'fresh', fetchedAtMs: 1 },
       entries: [], diagnostics: [],
       discovery: {
-        items: [{ id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
-          reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } }],
-        categories: [{ id: 'monitoring', title: 'Monitoring', items: ['kuma'] }],
+        items: [
+          { id: 'extension', title: 'Reader',
+            reference: { type: 'registryItem', kind: 'browserExtension', sourceId, itemId: 'uptime-kuma' } },
+          { id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
+            reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } },
+        ],
+        categories: [
+          { id: 'reading', title: 'Reading', items: ['extension'] },
+          { id: 'monitoring', title: 'Monitoring', items: ['kuma'] },
+        ],
         jobs: [],
       },
     }) });
   }
-  for (const path of [
-    '/v1/account/entity-rows/prompt-library',
-    '/v1/account/entity-rows/prompt-library/registry-sources',
-  ]) {
-    homes.answer(serverId, path, {
-      body: await (await catalog.handle(path))!.json(),
-    });
+  const registrySourcesPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+  if (credentials) {
+    const sealing = createE2eeAccountScopedStorageFixture(credentials);
+    const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: catalog.revision(key),
+      content: sealPromptLibraryContentV1({ ...sealing, record: catalog.read(key) }) }));
+    const registrySources = rows.find(row => row.key === 'registry-sources')!;
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows } });
+    homes.answer(serverId, registrySourcesPath, { body: { status: 'present',
+      revision: registrySources.revision, content: registrySources.content } });
+  } else {
+    for (const path of [PROMPT_LIBRARY_ROWS_ROUTE_V1, registrySourcesPath]) {
+      homes.answer(serverId, path, { body: await (await catalog.handle(path))!.json() });
+    }
   }
   homes.answer(serverId, '/apps.json', {
     select: () => {
@@ -258,6 +285,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   });
   const failure = (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null;
   const privateReads: string[] = [];
+  const privateDetail = { status: null as 'unreachable' | 'not_found' | null };
   if (options.privateSourceBesideFriend) {
     // The private catalog answers only inside a computer's network.
     setRuntimeFetch((input, init) => {
@@ -278,8 +306,11 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
         const { machineId } = transport.target;
         privateReads.push(machineId);
         const item = machineItems.get(machineId)!;
-        return actionId === 'registries.items.read' ? { item }
-          : { pages: [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [item.summary], nextCursor: null }] };
+        if (actionId === 'registries.items.read') {
+          const state = privateDetail.status;
+          return state ? { ok: false, errorCode: state, error: state, details: { registryStatus: { state } } } : { item };
+        }
+        return { pages: [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [item.summary], nextCursor: null }] };
       },
     });
   }
@@ -549,6 +580,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     mode,
     machineItems,
     privateReads,
+    privateDetail,
     dispose: () => account.dispose(),
   };
 }
@@ -1076,9 +1108,30 @@ it('uses the editorial category title for the selected Store App', async () => {
   }
 });
 
+it.each([1_073_741_824, undefined])('presents the App memory fact in binary units when supplied (%s)', async (memoryBytes) => {
+  const fixture = await createFixture([], { editorialCategory: true, memoryBytes });
+  const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Watch service availability.'));
+    if (memoryBytes === undefined) {
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.appPage.needsLabel'));
+    } else {
+      expect(screen.getTextContent()).toMatch(/1\s+GiB/);
+    }
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
 it('opens an App through the Store listing body in its native ready, needs-review and unavailable states', async () => {
   const fixture = await createFixture();
-  const body = (itemId: string) => (
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
+  const body = (itemId: string, visible = true) => (
+    <DestinationInstanceHost tabId="store-app" ref={{ kind: 'plugins', params: {} }} pathname="/plugins"
+      focused={false} visible={visible} navigation={navigation}>
     <StoreListingBody
       presentation="page"
       onClose={() => {}}
@@ -1089,9 +1142,13 @@ it('opens an App through the Store listing body in its native ready, needs-revie
         itemId,
       }}
     />
+    </DestinationInstanceHost>
   );
-  const screen = await renderScreen(body('uptime-kuma'));
+  const screen = await renderScreen(body('uptime-kuma', false));
   try {
+    await act(async () => {});
+    expect(screen.findHostByTestId('store.app.listing:primary')).toBeFalsy();
+    await screen.update(body('uptime-kuma'));
     await waitForHomeGovernance(() =>
       expect(screen.findHostByTestId('store.app.listing:primary')).toBeTruthy(),
     );
@@ -1164,6 +1221,27 @@ it('keeps the selected App and its open install sheet when its pane becomes phon
     expect(hide).not.toHaveBeenCalled();
     expect(navigation.pushRetainingCurrent).not.toHaveBeenCalled();
     expect(screen.findByTestId('multi-pane-details-modal')).not.toBeNull();
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('names the App in the bar of its phone page and keeps its link behind the page’s menu', async () => {
+  const { StoreListingPage } = await import('./StoreListing');
+  const fixture = await createFixture();
+  viewport.width = 390;
+  const screen = await renderScreen(<StoreListingPage
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.app.listing.header')).not.toBeNull());
+    const barTitles = screen.findAll(node => node.props.options?.headerTitle !== undefined).map(node => node.props.options.headerTitle);
+    expect(new Set(barTitles)).toEqual(new Set(['Uptime Kuma']));
+    // The version the install runs stands in the head: here the image tag, as the App names no release.
+    expect(screen.findByTestId('store.app.listing.header')!.findAll(node => node.children.includes(
+      t('capabilities.store.appPage.imageTagVersion', { tag: '2' }))).length).toBeGreaterThan(0);
+    const menu = screen.findAll(node => Array.isArray(node.props.actions) && node.props.testID === 'store.app.listing.header.menu')[0];
+    expect(menu?.props.actions.map((action: { title: string }) => action.title)).toEqual([t('shareSheet.copyLink')]);
   } finally {
     await screen.unmount();
     await fixture.dispose();
@@ -1387,6 +1465,40 @@ it('prepares a directly opened App in its fixed Team Project after the person ch
       machineId: 'target', installationId: 'installed', projectSourceId, sourceRevision: 9,
     })]));
     expect(fixture.preparations[0]).not.toHaveProperty('newProject');
+  } finally {
+    await screen.unmount();
+    fixture.dispose();
+  }
+});
+
+it('says before the review that a personal App can’t go on a Machine someone shares, and keeps the form on their own', async () => {
+  const { StoreAppPreparationReview } = await import('./StoreAppPreparation');
+  const fixture = await createFixture([], { encryptedAccount: true });
+  const { serverId, accountId } = fixture.lifetime.scope;
+  storage.getState().applyMachines([createMachineFixture({ id: 'colleague', installationId: 'colleague-install', activeAt: Date.now(), isShared: true,
+    access: { custodian: { accountId: 'friend', displayName: 'Friend' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })],
+    false, { sourceServerId: serverId });
+  function Harness() {
+    const state = useStoreAppListing({ selection: { sourceId: fixture.sourceId, itemId: 'uptime-kuma' }, lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppPreparationReview ready={state} lifetime={fixture.lifetime} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Harness />);
+  const review = () => screen.findHostByTestId('store.app.prepare.review')!;
+  try {
+    await waitForHomeGovernance(() => expect(review()).toBeTruthy());
+    await chooseMachine(screen, 'colleague');
+    await nameIt(screen);
+    await waitForHomeGovernance(() => expect(hasProjectChoice(screen, 'storefront')).toBe(true));
+    await chooseProject(screen, 'new');
+    await act(async () => { changeTextTestInstance(screen.findHostByTestId('store.app.prepare.project.newName')!, 'Status'); });
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.prepare.sharedMachine')).toBeTruthy());
+    expect(review().props.disabled).toBe(true);
+    await act(async () => { await screen.findHostByTestId('store.app.prepare.sharedMachine.ownMachine')!.props.onPress?.(); });
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.prepare.sharedMachine')).toBeNull());
+    expect(review().props.disabled).toBe(false);
+    await act(async () => { await review().props.onPress?.(); });
+    await waitForHomeGovernance(() => expect(fixture.preparations).toEqual([expect.objectContaining({ machineId: 'target',
+      newProject: expect.objectContaining({ name: 'Status', owner: { kind: 'account', accountId } }) })]));
   } finally {
     await screen.unmount();
     fixture.dispose();
@@ -1874,6 +1986,96 @@ it.each([
     await waitForHomeGovernance(() => expect(fixture.preparations.map(input => input.machineId)).toEqual(['second-target']));
     await waitForHomeGovernance(() => expect(sheet!.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
   } finally { await sheet?.unmount(); await page.unmount(); await fixture.dispose(); }
+});
+
+async function browseAppFromNewApp(sourceId: string) {
+  const { Modal } = await import('@/modal');
+  const { NewAppScreen } = await import('@/components/projects/starters/NewAppScreen');
+  const show = vi.mocked(Modal.show);
+  show.mockClear();
+  const closeNewApp = vi.fn();
+  const screen = await renderScreen(<NewAppScreen onClose={closeNewApp} />);
+  onTestFinished(() => screen.unmount());
+  await screen.pressByTestIdAsync('newApp.fromCatalog');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalled());
+  const config = show.mock.calls.at(-1)![0];
+  const Chooser = config.component;
+  const closeChooser = vi.fn();
+  const chooser = await renderScreen(<Chooser {...config.props} onClose={closeChooser} setChrome={() => {}} />);
+  onTestFinished(() => chooser.unmount());
+  const collection = () => chooser.findAll(node => node.props?.testID === 'newApp.chooseApp:collection'
+    && typeof node.props?.model?.actions?.open === 'function')[0];
+  const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
+  const catalogItems = () => (chooser.findByType(CapabilityAddModalBody).props.config as {
+    catalog: { items: Array<{ key: string; item: { sourceId: string; itemId: string } }> };
+  }).catalog.items;
+  const appRow = () => catalogItems().find(({ item }) => item.sourceId === sourceId && item.itemId === 'uptime-kuma');
+  await waitForHomeGovernance(() => expect(appRow()).toBeDefined());
+  await act(async () => collection()!.props.model.actions.open(appRow()!.key));
+  return { screen, chooser, closeChooser, closeNewApp, show };
+}
+
+it.each(['unreachable', 'not_found'] as const)('settles a Browse all apps detail read with %s', async state => {
+  const fixture = await createFixture([], { machineCatalogs: true, privateSourceBesideFriend: true });
+  onTestFinished(fixture.dispose);
+  fixture.privateDetail.status = state;
+  const { chooser, closeChooser } = await browseAppFromNewApp(fixture.sourceId);
+  if (state === 'not_found') {
+    await waitForHomeGovernance(() => expect(chooser.getTextContent()).toContain(t('capabilities.store.listing.removed')));
+    expect(chooser.findByTestId('newApp.chooseApp.detail.unavailable-action')).toBeNull();
+    return;
+  }
+  await waitForHomeGovernance(() => expect(chooser.getTextContent()).toContain(t('capabilities.store.listing.failed')));
+  fixture.privateDetail.status = null;
+  await chooser.pressByTestIdAsync('newApp.chooseApp.detail.unavailable-action');
+  await waitForHomeGovernance(() => expect(chooser.findByTestId('store.app.listing.header')).toBeTruthy());
+  expect(closeChooser).not.toHaveBeenCalled();
+});
+
+it('carries a checked mapping from Browse all apps through App preparation and creation', async () => {
+  const fixture = await createFixture([], { mappingReview: true });
+  onTestFinished(fixture.dispose);
+  const { screen, chooser, show, closeChooser, closeNewApp } = await browseAppFromNewApp(fixture.sourceId);
+  const correction = { document: JSON.stringify(fixture.app) };
+  await waitForHomeGovernance(() => expect(chooser.findHostByTestId('store.app.mapping.document')).toBeTruthy());
+  await act(async () => { changeTextTestInstance(chooser.findHostByTestId('store.app.mapping.document')!, correction.document); });
+  await chooser.pressByTestIdAsync('store.app.mapping.review');
+  await waitForHomeGovernance(() => expect(chooser.findByTestId('store.app.listing.review')).toBeNull());
+  await chooser.pressByTestIdAsync('newApp.chooseApp:primary');
+  expect(closeChooser).toHaveBeenCalledOnce();
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('newApp.continue');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(2));
+  const openPreparation = async (onClose: () => void) => {
+    const config = show.mock.calls.at(-1)![0];
+    const Review = config.component;
+    const review = await renderScreen(<Review {...config.props} onClose={onClose} />);
+    await waitForHomeGovernance(() => expect(hasProjectChoice(review, 'storefront')).toBe(true));
+    return review;
+  };
+  const cancel = vi.fn();
+  const cancelledReview = await openPreparation(cancel);
+  try {
+    await cancelledReview.pressByTestIdAsync('store.app.prepare.cancel');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(closeNewApp).not.toHaveBeenCalled();
+  } finally { await cancelledReview.unmount(); }
+  await screen.pressByTestIdAsync('newApp.continue');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(3));
+  const review = await openPreparation(() => {});
+  onTestFinished(() => review.unmount());
+  await chooseMachine(review, 'target');
+  await chooseProject(review, 'storefront');
+  await nameIt(review);
+  await review.pressByTestIdAsync('store.app.prepare.review');
+  await waitForHomeGovernance(() => expect(review.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
+  await review.pressByTestIdAsync('store.app.prepare.confirm');
+  await waitForHomeGovernance(() => expect(fixture.creations).toHaveLength(1));
+  expect(fixture.preparations[0]).toMatchObject({ appMappingCorrection: correction });
+  expect(fixture.creations[0]).toMatchObject({
+    templateRef: fixture.preparations[0].templateRef, appMappingCorrection: correction,
+  });
+  await waitForHomeGovernance(() => expect(closeNewApp).toHaveBeenCalledOnce());
 });
 
 it.each(['shared', 'own'] as const)('opens the catalog and the starters from New app with only a(n) %s computer online', async holder => {

@@ -12,15 +12,14 @@ import type { PromptLibraryCatalogKeyV1 } from '../../prompts/library/promptLibr
 import { removeTransferredPromptLibrarySourcesV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { removeTransferredProviderConnectionsSourceV1 } from '../../providers/connections/providerConnectionsCatalogV1.js';
 import { isCompleteLegacyNotificationChannelSourceV1, isCompleteLegacyNotificationChannelV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
-import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
-import { extractRetainedMcpServerCatalogPolicyV1 } from '../../mcp/servers/serverCatalogV1.js';
+import { extractRetainedMcpServerCatalogPolicyV1, readRetainedMcpServerCatalogSourceV1 } from '../../mcp/servers/serverCatalogV1.js';
 import {
   ACCOUNT_SETTING_DEFINITIONS,
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
   isRetiredAccountSettingsRootKey,
-  migrateLegacyScmCommitMessageRunner,
+  projectStoredAccountSettingsV1,
   parseRetainedAccountSettingsEntitySourceV1,
   UNSAFE_ACCOUNT_SETTINGS_ROOT_KEYS,
   type AccountSettingKey,
@@ -181,12 +180,13 @@ export function normalizeTransferredAccountSettingsHistoryV1(
  * Merges one opened historical snapshot into the latest raw baseline under the
  * current catalog classification (SET-07):
  *
- *  1. `preference | policy` roots take the historical normalized value, and are
- *     reset (removed) when the historical snapshot omits them;
+ *  1. Preferences and policies take an admitted historical value, and reset
+ *     when history omits them. An unsupported historical preference keeps the
+ *     current choice. An unsupported historical policy refuses the restore;
  *  2. `legacy` roots keep the latest baseline value unchanged — an older or
  *     absent historical copy never rewinds them;
- *  3. `transferring` and retired roots are stripped from the restored document
- *     and can never be resurrected from history;
+ *  3. `transferring` and retired roots never come back from history. Live MCP,
+ *     ACP and notification sources keep the entries still awaiting transfer;
  *  4. unknown supported-future keys keep only their latest-baseline value.
  *
  * The merged document is set to the current schema version, validated against
@@ -202,14 +202,21 @@ export function applyAccountSettingsHistoryRestoreV1(
   if (historicalRaw === null || typeof historicalRaw !== 'object' || Array.isArray(historicalRaw)) {
     return invalid('contentUnreadable');
   }
-  const historicalSettings = { ...historicalRaw };
-  migrateLegacyScmCommitMessageRunner(historicalSettings);
-  // A version from before the upgrade holds its notification choices in the older place, which history never brings back.
-  if (Object.hasOwn(historicalSettings, 'notificationsSettingsV1') && !Object.hasOwn(historicalSettings, 'attentionDeliveryPolicyV1')) {
-    Object.assign(historicalSettings, { attentionDeliveryPolicyV1: readAccountAttentionDeliveryPolicy(historicalSettings) });
+  const historicalSettings = projectStoredAccountSettingsV1(historicalRaw as Readonly<Record<string, unknown>>);
+  // Reading also fills in what no version chose. Restoring leaves that out, so it stays a default.
+  for (const [key, value] of Object.entries(projectStoredAccountSettingsV1({}))) {
+    if (!Object.hasOwn(historicalRaw, key) && sameStrictJsonValue(historicalSettings[key], value)) delete historicalSettings[key];
   }
   let historical: Readonly<Record<string, unknown>> = historicalSettings;
   if (authority) {
+    if (activeHistoryRoots(authority).has('mcpServersSettingsV1') && Object.hasOwn(historical, 'mcpServersSettingsV1')) {
+      // Its servers never come back from history, so one that can't be read holds back nothing but itself.
+      const source = readRetainedMcpServerCatalogSourceV1(historical);
+      if (source.status !== 'unavailable') {
+        const { mcpServersSettingsV1: _servers, ...settings } = historical;
+        historical = { mcpServersStrictMode: source.strictMode, ...settings };
+      }
+    }
     // Extract each recorded genuine policy before entity contraction removes
     // its old container; never substitute the latest document's preference.
     const prepared = normalizeTransferredAccountSettingsHistoryV1(historical, authority);
@@ -243,10 +250,22 @@ export function applyAccountSettingsHistoryRestoreV1(
     const stored = definition.classification === 'policy'
       ? definition.parseMutationValue(policyValue)
       : definition.parseStoredValue(historicalValue);
-    if (!stored.success) return invalid(stored.reason);
-    const parsed = definition.parseMutationValue(stored.data);
-    if (!parsed.success) return invalid(parsed.reason);
-    next[key] = parsed.data;
+    const parsed = stored.success ? definition.parseMutationValue(stored.data) : stored;
+    if (parsed.success) {
+      next[key] = parsed.data;
+    } else if (definition.classification === 'policy') {
+      return invalid(parsed.reason);
+    } else if (Object.hasOwn(latestRaw, key)) {
+      const current = latestRaw[key];
+      if (definition.parseMutationValue(current).success) {
+        next[key] = current;
+      } else {
+        // A converted head can still carry an old value. Preserve what the
+        // current reader shows, subject to the same final write admission.
+        const effective = definition.schema.safeParse(current);
+        next[key] = effective.success ? effective.data : current;
+      }
+    }
   }
 
   // Carry the latest baseline forward under the same classification rules.
@@ -269,13 +288,17 @@ export function applyAccountSettingsHistoryRestoreV1(
     // historical snapshot omits stays absent (reset).
   }
 
-  // The restored document is current: a historical schemaVersion never rewinds it.
   if (authority) {
     const application = normalizeTransferredAccountSettingsHistoryV1(next, authority);
     if (application.status === 'invalid') return application;
     for (const key of Object.keys(next)) delete next[key];
     Object.assign(next, application.raw);
+    // Upgrade removes each moved entry when it writes the catalog. Keep its live remainder.
+    for (const key of ['mcpServersSettingsV1', 'acpCatalogSettingsV1', 'notificationChannelsV1']) {
+      if (activeRoots.has(key) && Object.hasOwn(latestRaw, key)) next[key] = latestRaw[key];
+    }
   }
+  // The restored document is current: a historical schemaVersion never rewinds it.
   next.schemaVersion = ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION;
 
   // Validate every known root exactly like the ordinary writer's postcondition:

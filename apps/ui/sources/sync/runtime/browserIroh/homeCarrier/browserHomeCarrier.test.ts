@@ -65,12 +65,15 @@ function createFakeEndpointClient(options: Readonly<{
     remoteEndpointId?: string;
     releaseFailures?: number;
     beforeStream?: () => Promise<void>;
+    closeError?: Error;
 }> = {}) {
     const opened: OpenedStream[] = [];
     const acquiredRelayUrls: Array<readonly string[]> = [];
     const releasedLeaseIds: string[] = [];
     const writtenByStream = new Map<string, number[]>();
     const cancelledStreams: string[] = [];
+    const closedStreams: string[] = [];
+    const streamReads: string[] = [];
     const queuedResponses: string[] = [];
     let leaseSequence = 0;
     let streamSequence = 0;
@@ -85,6 +88,7 @@ function createFakeEndpointClient(options: Readonly<{
             remoteEndpointId: options.remoteEndpointId ?? HOME_ENDPOINT_ID,
             observedPath: 'relay',
             read: async (maxBytes) => {
+                streamReads.push(streamId);
                 if (outbox.byteLength === 0) return { bytes: new Uint8Array(), done: true };
                 const size = Math.min(maxBytes, outbox.byteLength);
                 const bytes = outbox.subarray(0, size);
@@ -98,7 +102,10 @@ function createFakeEndpointClient(options: Readonly<{
             cancel: async () => {
                 cancelledStreams.push(streamId);
             },
-            close: async () => {},
+            close: async () => {
+                closedStreams.push(streamId);
+                if (options.closeError) throw options.closeError;
+            },
         };
     }
 
@@ -147,6 +154,8 @@ function createFakeEndpointClient(options: Readonly<{
         acquiredRelayUrls,
         releasedLeaseIds,
         cancelledStreams,
+        closedStreams,
+        streamReads,
         queueResponse: (raw: string) => queuedResponses.push(raw),
         writtenText: (streamId: string) =>
             new TextDecoder().decode(Uint8Array.from(writtenByStream.get(streamId) ?? [])),
@@ -216,7 +225,7 @@ describe('browser Iroh Home request issuance', () => {
         const fake = createFakeEndpointClient({
             beforeStream: async () => { opening.resolve(); await releaseStream.promise; },
         });
-        fake.queueResponse('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
+        fake.queueResponse('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n');
         const carrier = await createBrowserIrohHomeCarrierOwner({
             resolveEndpointClient: () => fake.client,
             hostDecision: () => ({ eligible: true }),
@@ -243,9 +252,36 @@ describe('browser Iroh Home request issuance', () => {
             const successorOnly = written.filter(line => line.toLowerCase().startsWith('authorization:'))
                 .map(line => line.slice(line.indexOf(':') + 1).trim() === `Bearer ${successor}`);
             expect(successorOnly).toEqual([true]);
+            expect(fake.streamReads).toEqual(['stream-1']);
+            expect(fake.opened.length - fake.closedStreams.length).toBe(0);
+            expect(fake.cancelledStreams).toEqual(['stream-1']);
         } finally {
             releaseStream.resolve();
             await applying.catch(() => undefined);
+            await resetServerReachabilitySupervisors();
+            await carrier.release();
+        }
+    });
+
+    it('releases the public health response without reading its body, even when close fails', async () => {
+        const fake = createFakeEndpointClient({ closeError: new Error('test close failure') });
+        fake.queueResponse('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n');
+        const carrier = await createBrowserIrohHomeCarrierOwner({
+            resolveEndpointClient: () => fake.client,
+            hostDecision: () => ({ eligible: true }),
+        }).acquire(request());
+        const { peekServerReachabilityState, resetServerReachabilitySupervisors, startServerReachabilitySupervisor } =
+            await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        try {
+            expect(fake.opened.length - fake.closedStreams.length).toBe(0);
+            await startServerReachabilitySupervisor({ serverUrl: CANONICAL_URL, token: null, homeCarrier: carrier });
+
+            expect(peekServerReachabilityState(CANONICAL_URL, null)?.phase).toBe('online');
+            expect(fake.writtenText('stream-1').split('\r\n')[0]).toBe('GET /health HTTP/1.1');
+            expect(fake.streamReads).toEqual(['stream-1']);
+            expect(fake.cancelledStreams).toEqual(['stream-1']);
+            expect(fake.closedStreams).toEqual(['stream-1']);
+        } finally {
             await resetServerReachabilitySupervisors();
             await carrier.release();
         }

@@ -8,7 +8,7 @@ import {
   AccountSecurityGetResponseV1Schema,
   AccountSecurityRouteErrorV1Schema,
 } from '@happier-dev/protocol/auth/accountSecurity';
-import type { ActionExecuteResult, ActionId, AccountSecurityGetResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, AccountSecurityGetResponseV1 } from '@happier-dev/protocol';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
@@ -18,8 +18,7 @@ import { assertCommandArguments, readFlagValue } from '@/cli/commands/shared/arg
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { AuthSecretsStdinError, expandAuthSecretsFromStdin } from './stdinSecrets';
-
-
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export class AccountSecurityCommandError extends Error {
   constructor(
@@ -29,11 +28,10 @@ export class AccountSecurityCommandError extends Error {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
       invalid_arguments: ACCOUNT_SECURITY_USAGE,
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required:
         'Use the selected Home’s stored interactive login to manage Account security. API tokens cannot change passwords or email.',
       cancelled: 'The Account security operation was cancelled before any change began.',
-      confirmation_declined: 'Confirmation declined. No change was made.',
     };
     super(message ?? messages[code] ?? code);
   }
@@ -42,7 +40,6 @@ export class AccountSecurityCommandError extends Error {
 async function createAccountSecurityActionRuntime(
   credentials: StoredCredentials,
   signal?: AbortSignal,
-  confirmedActionId?: ActionId,
 ) {
   const { createCliActionExecutorFromCredentials } = await import(
     '@/session/actions/createCliActionExecutorFromCredentials'
@@ -58,9 +55,6 @@ async function createAccountSecurityActionRuntime(
   return {
     executor: createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl }),
     context,
-    mutationContext: confirmedActionId
-      ? { ...context, presentUserConfirmation: { actionId: confirmedActionId } }
-      : context,
   };
 }
 
@@ -131,19 +125,6 @@ function unwrap(result: ActionExecuteResult): unknown {
       result.errorCode === 'approval_origin_unavailable' ? result.error : undefined);
   }
   return result.result;
-}
-
-async function confirmDangerousAction(message: string, args: readonly string[]): Promise<void> {
-  if (args.includes('--yes')) return;
-  if (args.includes('--json')) {
-    throw new AccountSecurityCommandError(
-      'confirmation_declined',
-      'Refusing a dangerous Account security change without confirmation. Re-run with --yes after reviewing the consequences.',
-    );
-  }
-  const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
-  const confirmed = await promptConfirmYesNo(message, { default: 'no' });
-  if (!confirmed) throw new AccountSecurityCommandError('confirmation_declined');
 }
 
 export async function handleAuthSecurityCommand(args: string[], signal?: AbortSignal): Promise<void> {
@@ -262,7 +243,7 @@ async function readAccountSecurityMutationCredentials(): Promise<StoredCredentia
   if (!hasStoredSessionCredentialProvenance(credentials)) {
     throw new AccountSecurityCommandError('present_user_required');
   }
-  // This computer's own sign-in gets the handoff message. Home still admits the direct operation.
+  // A machine sign-in sends the person to the App to change their sign-in email.
   if (isMachineCliSignIn(credentials)) {
     throw new AccountSecurityCommandError('present_user_required',
       'Open Account Security in the Happier app for the selected Home to change your sign-in email.');
@@ -307,7 +288,7 @@ async function handleAuthEmailChangeRequest(args: string[], signal?: AbortSignal
     const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
     args = preparedArgs;
     assertCommandArguments(args, {
-      usage: 'Usage: happier auth email change-request --email <new-email> [--yes] [--json]',
+      usage: 'Usage: happier auth email change-request --email <new-email> [--json]',
       startIndex: 0,
       booleanFlags: ['--json', '--yes'],
       valueFlags: ['--email'],
@@ -316,14 +297,10 @@ async function handleAuthEmailChangeRequest(args: string[], signal?: AbortSignal
     const email = readFlagValue(args, '--email');
     const parsed = AccountEmailChangeRequestV1Schema.safeParse({ v: 1, email: email ?? '' });
     if (!parsed.success) throw new AccountSecurityCommandError('invalid_arguments', ACCOUNT_SECURITY_USAGE);
-    // The pending verification presentation stays process-local; the server
-    // RepeatKey operation remains the authority. No unverified address is
-    // persisted by this command.
-    await confirmDangerousAction(`Send sign-in-email verification to ${email}?`, args);
-    const runtime = await createAccountSecurityActionRuntime(credentials, signal, 'account.email.change.request');
-    const data = unwrap(
-      await runtime.executor.execute('account.email.change.request', parsed.data, runtime.mutationContext),
-    );
+    const runtime = await createAccountSecurityActionRuntime(credentials, signal);
+    const data = unwrap(await runtime.executor.execute('account.email.change.request', parsed.data, runtime.context));
+    const { tryHandleApprovalRequestCreated } = await import('../session/shared/tryHandleApprovalRequestCreated');
+    if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json: wantsJson(args), result: data })) return;
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {

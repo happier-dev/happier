@@ -29,6 +29,7 @@ import { isSessionRunnerActive } from './sessions/isSessionRunnerActive';
 import type { TrackedSession } from './types';
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 import { readFileSync } from 'node:fs';
+import { clearInterval, setInterval as createInterval } from 'node:timers';
 import { join } from 'node:path';
 import { projectPath } from '@/projectPath';
 
@@ -86,7 +87,9 @@ describe.skipIf(process.platform !== 'linux')('one process observation per ident
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       if (typeof handler !== 'function') throw new Error('Expected interval callback');
       tick = async () => { await handler(); };
-      return 1 as unknown as NodeJS.Timeout;
+      const timer = createInterval(() => {}, 1);
+      clearInterval(timer);
+      return timer;
     });
     const version = (JSON.parse(readFileSync(join(projectPath(), 'package.json'), 'utf8')) as { version: string }).version;
     startDaemonHeartbeatLoop({

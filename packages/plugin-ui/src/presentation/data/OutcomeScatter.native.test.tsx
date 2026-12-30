@@ -38,6 +38,22 @@ it('keeps one native adjustable scatter control and advances it through the orig
   expect(control().props.accessibilityLabel).toBe('First, Cost: 0, Merged: 0');
 });
 
+it.each([false, true])('leaves two overlapping axis targets to Exact values (reversed: %s)', (reversed) => {
+  const edge = [{ id: 'axis', label: 'On axis', x: 0, y: 0 }, { id: 'near', label: 'Near axis', x: 0, y: 0.4 }];
+  const points = [...(reversed ? [...edge].reverse() : edge), { id: 'clear', label: 'Clear', x: 1, y: 1 }];
+  act(() => { renderer = create(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+    <OutcomeScatter theme={theme} testID="native-edge" label="Samples" xLabel="Cost" yLabel="Merged" valuesLabel="Exact values"
+      xDomain={[0, 1]} yDomain={[0, 1]} geometry={{ width: 320, height: 200 }} points={points} />
+  </HappierUiPlatformProvider>); });
+  const plot = renderer!.root.findByType(ChartPlotHitTarget);
+  expect(plot.props.hitAt(plot.props.width - 1, 1)?.key).toBe('clear');
+  expect(plot.props.hitAt(2, plot.props.height - 36)).toBeUndefined();
+  const values = renderer!.root.findAllByType(Pressable).find(node => node.props.testID === 'native-edge-values-toggle')!;
+  act(() => values.props.onPress());
+  const text = renderer!.root.findAllByType(Text).map(node => node.props.children);
+  expect(text).toEqual(expect.arrayContaining(['On axis', 'Near axis']));
+});
+
 it('leaves dense native readings to Exact values without an arbitrary plot target', () => {
   act(() => { renderer = create(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
     <OutcomeScatter theme={theme} testID="native-dense" label="Samples" xLabel="Cost" yLabel="Merged"

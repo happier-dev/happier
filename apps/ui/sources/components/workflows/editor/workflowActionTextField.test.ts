@@ -13,7 +13,8 @@ import {
   readWorkflowActionFieldText,
   writeWorkflowActionFieldText,
 } from './workflowActionTextField';
-import { collectWorkflowFieldIssueTexts } from './workflowIssueText';
+import { collectWorkflowFieldIssueTexts, formatWorkflowIssueText } from './workflowIssueText';
+import { t } from '@/text';
 import { createWorkflowPromptSuggestions } from './workflowPromptSuggestions';
 
 vi.mock('@/text', async () =>
@@ -36,6 +37,11 @@ const result = {
 const tokenFor = (label: string, index: number) =>
   formatInlineReferenceTokenV1({ label, ref: `workflowInput:${index}` });
 const labelFor = () => 'Analysis result';
+
+it('asks for a step when the workflow has none yet', () => {
+  const draft = { ...createWorkflowEditorDraft({ draftId: 'no-step' }), blocks: [] };
+  expect(validateWorkflowEditorDraft(draft).issues.map((issue) => formatWorkflowIssueText(issue, draft))).toEqual([t('workflows.editor.stepsRequired')]);
+});
 
 describe('Action text field seam', () => {
   it('reads a field as editable text only when it holds text, and writes edits back as the narrowest binding', () => {
@@ -190,5 +196,27 @@ describe('Action text field seam', () => {
     expect(urlIssueFor([analysis, action])).toBeUndefined();
     expect(urlIssueFor([action, analysis])).toEqual(expect.any(String));
     expect(urlIssueFor([action])).toEqual(expect.any(String));
+  });
+
+  it('names the field and the step when an answer no longer has the field a value reads', () => {
+    const read = { ...result, path: ['score'] };
+    const action: WorkflowActionLeafV1 = {
+      kind: 'action',
+      id: 'notify',
+      actionId: 'notifications.notify_me',
+      input: { message: read },
+    };
+    const draft = createWorkflowEditorDraft({ draftId: 'gone-field', blocks: [analysis, action] });
+    const issues = workflowIssuesForBlock(validateWorkflowEditorDraft(draft), action.id, draft);
+    expect(collectWorkflowFieldIssueTexts(issues, draft).message)
+      .toBe(t('workflows.issue.fieldGone', { field: 'Score', step: 'Analysis' }));
+  });
+
+  it("says a value is missing without naming the condition's place as a field", () => {
+    const plain = formatWorkflowIssueText({ code: 'missing_required_input', path: '' });
+    for (const place of ['when', 'onlyWhen', 'repetition/stopWhen']) {
+      expect(formatWorkflowIssueText({ code: 'missing_required_input', path: `/blocks/0/${place}` })).toBe(plain);
+    }
+    expect(formatWorkflowIssueText({ code: 'missing_required_input', path: '/blocks/0/input/url' })).not.toBe(plain);
   });
 });

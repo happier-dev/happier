@@ -129,14 +129,23 @@ export function createModalPreparationRoles(client: ModalPreparationClient, sign
       const operation: Operation = { operationId, launch };
       if (!hasExactModalCpuEncoding(launch.resources.cpu)) return { kind: 'refused', code: 'modal_launch_invalid' };
       if (signal?.aborted) return { kind: 'refused', code: 'modal_operation_cancelled' };
+      let source;
       try {
         const app = await client.apps.fromName(launch.appReference.trim(), { createIfMissing: false });
-        operation.appId = app.appId;
-        signal?.throwIfAborted();
-        const payload = buildPayload(operationId, input);
+        if (signal?.aborted) return { kind: 'refused', code: 'modal_operation_cancelled' };
         // Always start from the reviewed registry base, never from a live guest
         // or a prepared image that may contain a different operation's state.
-        const sandbox = await client.sandboxes.create(app, client.images.fromRegistry(launch.imageReference.trim()), {
+        source = { app, image: client.images.fromRegistry(launch.imageReference.trim()), payload: buildPayload(operationId, input) };
+      } catch (error) {
+        if (signal?.aborted) return { kind: 'refused', code: 'modal_operation_cancelled' };
+        return projectMachineProvisionerActionFailure(error, () => ({
+          kind: 'refused', ...readModalNativeFailure('modal_preparation_source_unavailable', error),
+        }));
+      }
+      const { app, image, payload } = source;
+      operation.appId = app.appId;
+      try {
+        const sandbox = await client.sandboxes.create(app, image, {
           cpu: launch.resources.cpu, memoryMiB: launch.resources.memoryMb, timeoutMs: launch.timeoutMs,
           command: payload.command, experimentalOptions: { enable_exit_snapshot: true },
           tags: { 'happier.prepare-id': operationId },

@@ -13,7 +13,15 @@ native mask rendering, phone-sheet placement and identity content. `RegistryShel
 its Add control and `RegistrySourcesUnavailable` share presentation and polite
 acknowledgement; callers retain catalog acquisition, held facts and admitted Actions.
 
-A Collection presents keyed items through one headless model, shared list/table/board/grid anatomy and responsive detail composition. The caller owns the data, route, actions and view preference. The presentation layer owns how those facts fit together.
+A Collection presents keyed items through one headless model, shared anatomy and responsive detail composition. The caller owns the data, route, actions and view preference. The presentation layer owns how those facts fit together.
+
+In 0.3 development source, `presentation="flow"` draws the Collection's items in
+the shared Work Map. The caller can supply `flow.nodeForItem` for columns and phase
+membership, `flow.edges` for dependencies between item keys, and
+`flow.openGroupIds` with `flow.onToggleGroup` for phase disclosure. The existing
+anatomy supplies the title, leading glyph and trailing status. Work Map owns the
+drawing, its narrow layout and optional dependency editing controls. Collection
+owns the filtered rows, selection and task details.
 
 For a Collection with its own scroller, viewport offsets normally live with
 the mounted model. Sibling plugin pages that represent the same logical list
@@ -329,12 +337,14 @@ A Resource-backed `byline: true` field uses the same demand batch and scalar
 admission in the byline and the column. A declaration with `source.fact`
 reads that named entry from the row's `facts` map. A missing entry displays
 as unknown. A declaration that omits `source.fact` reads the row's top-level
-scalar and provenance. Collection gives list-row `byline`, `bylineLead` and
-`titleMeta` the fitted `layout.shownColumnKeys` and the explicitly hidden
-`layout.hiddenColumnKeys`. Services skips facts from explicitly hidden columns
-and facts already shown in fitted columns. A byline fact can appear when its
-column does not fit. The folded Services row keeps its eligible built-in facts
-and appends up to two eligible contributed facts in declaration order. Each added fact supplies its full scalar
+scalar and provenance. Collection gives list-row renderers the fitted
+`layout.shownColumnKeys`. Wide rows also receive the columns the person hid in
+`layout.hiddenColumnKeys`. Their Services bylines skip facts already shown in a
+fitted column or hidden by the person. A hidden column stays hidden on the wide
+screen, also after a visit at phone width. On a phone the row ignores that choice:
+it keeps its usual built-in summary and appends up to two eligible contributed
+facts in declaration order. The failure cause stays visible at every width. Each
+added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row
@@ -378,7 +388,10 @@ A lone status mark sits at the trailing gap from the title (a status word keeps 
 row is engaged (pointer on it, keyboard focus inside it, or one of its menus open), `engagedTrailing` puts its
 actions at the row's far end in place of the status: the resting trailing content keeps its box, hidden and out
 of the accessibility tree, so the title never reflows, and on the web the title fades out under the actions
-rather than under a painted backdrop. Touch rows have no hover and keep their status (owner 2026-11-11).
+rather than under a painted backdrop. In 0.3 development, Sessions set `engagedTrailing.keepRestingControl`
+when the trailing slot holds Review request. The control keeps its resting position and remains available while
+the actions sit to its left. The web title fades under the wider action band. Touch rows have no hover and keep
+their status (owner 2026-11-11).
 Child keys and expanded/collapsed rollup facts remain separate from row content,
 so the existing collection model retains hierarchy, selection and navigation.
 
@@ -542,7 +555,9 @@ digit shortcuts and swipe. A hosted-web realm has no such host and draws the pub
 them. Plugin drags carry a `plugin:<id>/saved-views` item through the same `EntityFlatReorder`, and
 the plugin's `onReorder` settles the move. Space mutations use the existing settings
 operation writer's typed `collection_space` intent and CAS rebase, preserving
-unrelated winning edits.
+unrelated winning edits. If the Home already shows a Space as removed, confirming
+its deletion again refreshes the local catalog without another settings write.
+A list still showing that Space returns to its default view.
 
 Space taps, shortcuts and swipes synchronously select through
 `selectCollectionSpace`, without Settings Action admission or an Account-settings
@@ -914,6 +929,11 @@ A resting table uses the same row and focus owner as its narrow-screen and besid
 
 The adapter receives the already-filtered flat or sectioned window, stable item keys, semantic row/header renderers, accessibility and layout facts, and scroll/content-size callbacks. The RN/RNW fallback tunes its moving window to three viewport lengths; the platform also retains its initial batch. This tuning is not a mounted-row ceiling: the performance contract compares mounted work at the same viewport across collection sizes, with native counts characterized on real devices. It publishes a positioning-only handle after mount and withdraws it on unmount: reveal a row, scroll to an offset, or scroll to the end. It does not choose logical focus, change selection or own viewport memory, and exposes no native/DOM ref. List retains pending physical focus until the revealed row mounts. Host-specific virtualizer dependencies remain with their importing host.
 
+A web List with its own RNW scroller leaves its offset in place when a passive
+selection reveal targets a mounted row already fully visible in that scroller.
+An offscreen selection still uses the virtualizer's reveal. Keyboard focus
+requests keep using their separate focus-and-reveal lifecycle.
+
 `components/List.tsx` is the collection interaction adapter over
 `presentation/collection/List.tsx`, not a second row renderer. The presentation
 layer owns the semantic row and its stable primary gridcell (`ListGridRow.tsx`),
@@ -999,9 +1019,13 @@ MCP's `useMcpHome` joins held sign-in, Saved Secret availability and Test facts
 through `buildMcpHome`. `useHeldMcpServerMachineTests` reads the existing Test
 partition without starting a Test or mounting a controller per server. The
 domain classifier retains status and fix authority; configuration changes retire
-the old observation. These home projections do not create a fleet probe,
-attention store, public orbit API or second status policy. Complete loaded page
-and responsive interaction acceptance remains separate from this source contract.
+the old observation. The Installed inventory observes catalog metadata for Saved
+Secrets used by its shown MCP rows. The shared MCP status classifier flags deleted
+and access-removed references, including those used in an address template.
+The detail page uses the existing Saved Secret picker to repair an address
+variable. These home projections do not create a fleet probe, attention store,
+public orbit API or second status policy. Complete loaded page and responsive
+interaction acceptance remains separate from this source contract.
 
 ### Page count line (0.3 development)
 
@@ -1203,6 +1227,11 @@ drop admission. It is not an entity or a target, and pointer movement does not
 remeasure it.
 
 The development filter also carries qualified Project include/exclude selections, canonical awareness statuses and `underSessionId`. Its shared predicate returns match, miss or unavailable: a locked Project never satisfies an exclusion, and absent producer facts never become proof of a match. Under delegates to the existing server-owned subtree query and has a distinct query-cache identity; an ordinary list page cannot answer it. Session lists and Boards apply local Project/status facets after authorized structural membership. Current Session listing rows project their existing owner Account: “Started by me” requires protected origin `none` and that owner equal to the viewer Account. Names, Bot labels and daemon fields never establish it. The default Started-by choice is people, “You” and “Someone else”; whose Sessions belong in My work is the Home's relevance answer alone, so a Session another person shared by name shows there. Trigger- and Agent-started work stays an explicit choice at the top level. A Session that an Agent started for its own Session (a Crew member) is shown under that lead wherever the list shows the lead, as a Workflow step is under its Run: folded until opened, matched against every other condition, and not counted as a match of its own. It keeps a pin or a Section a person gave it. Without its lead in the list it stays the same explicit choice, and Boards, which draw no tree, do not add it. Older Homes or cold placeholders retain ordinary list compatibility, but missing ownership/origin facts remain unavailable for rule matching. Follow rule preview uses that same predicate, reports explicit complete/partial/unavailable coverage, and never enrolls its matches. Private persistence, Account-mode conversion and source delivery have their own development integration checks; filter or preview success alone does not certify them.
+
+On layouts where the Session list highlights the open Session, opening a Crew
+member inside a folded branch highlights its nearest visible lead and keeps the
+branch folded. When the current list omits an archived Crew member, its visible
+lead represents it after the Session loads.
 
 In 0.3 development, a restricted Session-runtime credential may explicitly list **Under itself** through that same server proof. The result includes its root and readable managed descendants, traversing unreadable intermediates without disclosing them. The server rechecks the runtime binding, graph membership and access before returning the page. These are read-only shared Session projections; Account-private Follow, read/attention state, pins and owner metadata are excluded. Another root, an unscoped Account list and private Account filter facets remain refused. A worker's encrypted content remains locked without its own admitted key; the coordinator's key is never reused for it.
 

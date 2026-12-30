@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { resolvePluginStorageDir } from '@happier-dev/cli-common/agents/runtimeResolution';
-import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents/managedToolsRoot';
+import { resolveManagedToolsRoot, resolvePluginStorageDir } from '@happier-dev/cli-common/agents/managedToolsRoot';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity, resolveHomeDirFromEnvironment } from '@happier-dev/cli-common/path';
 import type { PluginStorePaths } from './paths';
 

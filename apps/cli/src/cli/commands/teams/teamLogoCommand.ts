@@ -1,16 +1,10 @@
 import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleCommand';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
-import { buildActionCliHelpModel, renderActionCliHelpModel } from '@/cli/actions/singleCommandHelp';
-import { actionCliEnvelopeKind } from '@/cli/actions/commandPresentation';
-import { type ActionCliExecutionDeps, runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { type ActionCliExecutionDeps, reportActionCliInputFailure, runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { ACTION_CLI_HELP_FLAGS, ACTION_CLI_JSON_OUTPUT_FLAG } from '@/cli/actions/parseCommandInput';
-import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
 import { readTeamLogoSourceFromFile, type TeamLogoFileDeps } from './teamLogoFile';
-
-const TEAM_LOGO_SET_PATH = ['teams', 'logo', 'set'] as const;
-const IMAGE_FILE_FLAG = '--image-file';
-const IMAGE_JSON_FLAG = '--image-json';
+import { IMAGE_FILE_FLAG, IMAGE_JSON_FLAG, TEAM_LOGO_SET_PATH } from './teamLogoCliOptions';
 
 async function requireTeamLogoSetCommand(): Promise<CompiledActionCliCommand> {
     const command = await resolveAdmittedActionCliCommand(TEAM_LOGO_SET_PATH);
@@ -18,22 +12,6 @@ async function requireTeamLogoSetCommand(): Promise<CompiledActionCliCommand> {
         throw new Error(`Missing canonical Action command: ${TEAM_LOGO_SET_PATH.join(' ')}`);
     }
     return command;
-}
-
-/**
- * The compiled command's own help page with the adapter's one extra spelling
- * beside the canonical `--image-json` row. The compiler still owns every other
- * row, so a flag this command does not accept cannot appear here.
- */
-async function renderTeamLogoSetHelp(): Promise<string> {
-    const model = buildActionCliHelpModel(await requireTeamLogoSetCommand());
-    const options = [...model.options];
-    const imageRow = options.findIndex((row) => row.label.includes(`${IMAGE_JSON_FLAG} <json>`));
-    options.splice(imageRow >= 0 ? imageRow + 1 : options.length, 0, {
-        label: `${IMAGE_FILE_FLAG} <path>`,
-        description: 'Read the logo image from a local file instead of inline JSON',
-    });
-    return renderActionCliHelpModel({ ...model, options });
 }
 
 /**
@@ -89,17 +67,9 @@ export async function tryHandleTeamLogoFileCliCommand(params: Readonly<{
         }
         filePath = value;
     }
-    // Generic Action help cannot describe a CLI-local spelling, so this command
-    // answers its own help request; everything on the page still comes from the
-    // compiled command.
     if (helpRequested) {
-        const help = await renderTeamLogoSetHelp();
-        if (jsonOutput) {
-            await printJsonEnvelope({ ok: true, kind: actionCliEnvelopeKind(TEAM_LOGO_SET_PATH), data: { help } });
-        } else {
-            console.log(help);
-        }
-        return true;
+        const { printPublishedActionCliHelp } = await import('@/cli/actions/publishedHelp');
+        return printPublishedActionCliHelp([...TEAM_LOGO_SET_PATH, ...(jsonOutput ? [ACTION_CLI_JSON_OUTPUT_FLAG] : [])], { exactOnly: true });
     }
     // Without the file flag this is an ordinary compiled command; the dispatcher
     // runs it exactly as it always did.
@@ -111,9 +81,17 @@ export async function tryHandleTeamLogoFileCliCommand(params: Readonly<{
         );
     }
 
-    const image = await readTeamLogoSourceFromFile(filePath, params.deps ?? {});
+    const command = await requireTeamLogoSetCommand();
+    let image;
+    try {
+        image = await readTeamLogoSourceFromFile(filePath, params.deps ?? {});
+    } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'invalid_arguments') throw error;
+        await reportActionCliInputFailure({ command, json: jsonOutput, code: error.code, message: error.message, help: null });
+        return true;
+    }
     await runCompiledActionCliCommand({
-        command: await requireTeamLogoSetCommand(),
+        command,
         argv: [...TEAM_LOGO_SET_PATH, IMAGE_JSON_FLAG, JSON.stringify(image), ...forwarded],
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.actionExecutionDeps ? { deps: params.actionExecutionDeps } : {}),

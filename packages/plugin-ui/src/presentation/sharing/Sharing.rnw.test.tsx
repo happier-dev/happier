@@ -114,6 +114,24 @@ it('keeps a lone Done beside the note on a phone', () => {
   } finally { mounted.unmount(); }
 });
 
+it('keeps the filled Done of a sheet with no other action beside the note on a phone, and still stacks a commit', () => {
+  const done = { label: 'Done', testID: 'done', onPress: vi.fn() };
+  const footer = (primary: { label: string; testID: string; onPress: () => void }) => {
+    const mounted = mountThroughReactNativeWeb(surface(<publicUi.HappierShareSheet presentation="full" phone
+      note="Changes apply as you make them." primary={primary} done={primary === done ? done : undefined}>
+      <input aria-label="People" />
+    </publicUi.HappierShareSheet>));
+    try {
+      const button = mounted.container.querySelector<HTMLElement>(`[data-testid="${primary.testID}"]`)!;
+      return [getComputedStyle(button.parentElement!).flexDirection, getComputedStyle(button).alignSelf];
+    } finally { mounted.unmount(); }
+  };
+  const lone = footer(done);
+  expect(lone[0]).toBe('row');
+  expect(lone[1]).not.toBe('stretch');
+  expect(footer({ label: 'Create link', testID: 'create', onPress: vi.fn() })).toEqual(['column', 'stretch']);
+});
+
 it('never draws closing as the primary act: Done is quiet and only the commit is filled', () => {
   const emphases: Record<string, string> = {};
   const Button = (props: { testID?: string; label: string; emphasis: string; onPress: () => void }) => {

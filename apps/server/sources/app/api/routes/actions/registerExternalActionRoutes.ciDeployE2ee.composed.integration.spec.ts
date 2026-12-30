@@ -112,6 +112,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protoco
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerRemoteMcpRoutes } from '../mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '../mcp/remoteMcpTestWire';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -479,6 +480,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
           execute = async ({ callParams }) => {
             const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
             const result = await runWithServerHttpBaseUrl(origin, () => executeExternalAction({
+              receivingCustody: testAccountActionCustody,
               ...request, currentMachineId: f.controller.id, currentInstallationId: installationId,
               currentServerId: f.serverId, currentServerHttpBaseUrl: origin, currentAccountId: f.account.id,
               externalActionMachineRequestPrivateKey: f.installationPrivateKey,
@@ -644,6 +646,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
               ...createDaemonDeploymentActionDeps({ ...host, runtime: native }),
               runActionOperation: operations.runActionOperation,
               prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                receivingCustody: testAccountActionCustody,
                 machineId: f.controller.id, serverId: f.serverId, serverBaseUrl: origin,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: f.controller.id, serverIdentityId: f.serverId }),
                 daemonWorkSignal: new AbortController().signal,

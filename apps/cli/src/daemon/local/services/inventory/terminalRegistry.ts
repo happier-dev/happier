@@ -33,6 +33,7 @@ export type TerminalSessionRecord = Readonly<{
     sessionId: string;
     pids: readonly number[];
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 }>;
 
@@ -43,6 +44,7 @@ type StoredRecord = {
     sessionId?: string;
     pids: ReadonlySet<number>;
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 };
 
@@ -53,6 +55,7 @@ export type RegisterTerminalProcessesInput = Readonly<{
     terminalId: string;
     sessionId?: string;
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 }>;
 
@@ -64,6 +67,7 @@ export type UnregisterTerminalInput = Readonly<{
 export type TerminalProcessRegistry = Readonly<{
     registerTerminalProcesses(input: RegisterTerminalProcessesInput): void;
     unregister(input: UnregisterTerminalInput): void;
+    clearRestartTerminalKey(input: UnregisterTerminalInput): void;
     lookupByPid(pid: number): TerminalProcessRegistration | null;
     listProcesses(): readonly Readonly<TerminalProcessRegistration & { pid: number }>[];
     listTerminalRoots(): ReadonlyMap<number, string>;
@@ -121,6 +125,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                 workspacePath: input.workspacePath,
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(input.restartTerminalKey ? { restartTerminalKey: input.restartTerminalKey } : {}),
+                ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
                 pids,
                 ...(input.foregroundPid && !pids.has(input.foregroundPid) ? { foregroundPid: input.foregroundPid } : {}),
             };
@@ -139,6 +144,12 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
             dropPidsFromIndex(existing);
             recordsByKey.delete(input.terminalKey);
             invalidateProcessLaunchDiscovery(existing.sessionId ? registry : undefined);
+        },
+        clearRestartTerminalKey(input) {
+            const record = recordsByKey.get(input.terminalKey);
+            if (!record?.restartTerminalKey || record.terminalId !== input.terminalId) return;
+            delete record.restartTerminalKey;
+            invalidateProcessLaunchDiscovery(registry);
         },
         lookupByPid(pid) {
             const terminalKey = keyByPid.get(pid);
@@ -163,6 +174,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                     sessionId: record.sessionId,
                     pids: [...record.pids],
                     ...(record.restartTerminalKey ? { restartTerminalKey: record.restartTerminalKey } : {}),
+                    ...(record.requesterAccountId ? { requesterAccountId: record.requesterAccountId } : {}),
                     ...(record.foregroundPid ? { foregroundPid: record.foregroundPid } : {}),
                 });
             }

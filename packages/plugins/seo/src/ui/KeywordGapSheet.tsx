@@ -9,8 +9,12 @@ import {
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { normalizeKeyword, type SeoKeywordList } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
-import { useDataForSeoResearch } from './useDataForSeoResearch.js';
+import { MarketFields, missingNote, useResearchMarket } from './MarketFields.js';
+import { useDataForSeoAccount, useDataForSeoResearch } from './useDataForSeoResearch.js';
+import { SECTION_AIR } from './parts.js';
+import { formatSeoNumber } from './seoIntlCache.js';
 import type { SeoFailure } from './useSeoRead.js';
+import { useSeoWords } from './useSeoWords.js';
 
 function decodeKeywords(value: unknown) {
   const parsed = dataForSeoKeywordResults.safeParse(value);
@@ -25,15 +29,15 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   onClose: () => void;
   onSaved: () => void;
 }>) {
-  const text = usePluginTranslation();
+  const { text, locale } = useSeoWords();
   const translate = usePluginTranslation();
   const { body } = dataForSeoKeywordGapConfirmation;
   const research = useExecutePluginAction(dataForSeoKeywordGapRef);
   const save = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsSave });
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useDataForSeoAccount();
   const [competitor, setCompetitor] = useState('');
-  const [location, setLocation] = useState('');
-  const [language, setLanguage] = useState('');
+  const market = useResearchMarket(domain);
+  const { locationCode, languageCode } = market;
   const [listId, setListId] = useState<string | null>(null);
   const [controlFailure, setControlFailure] = useState<SeoFailure | null>(null);
   const [added, setAdded] = useState<Readonly<Record<string, readonly string[]>>>({});
@@ -42,8 +46,11 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   const researchPending = research.execution.status === 'pending';
   const busy = researchPending || save.execution.status === 'pending';
   const comparisonDomain = competitor.trim();
-  const locationCode = Number(location);
-  const languageCode = language.trim();
+  const missing = missingNote(text, [
+    accountId ? null : text('plugins.seo.ui.dataforseoAccount', 'DataForSEO account'),
+    comparisonDomain ? null : text('plugins.seo.ui.competitorDomain', 'Competitor domain'),
+    ...market.missing,
+  ]);
   const { result, run: runResearch } = useDataForSeoResearch(
     [accountId, domain, comparisonDomain, locationCode, languageCode],
     decodeKeywords,
@@ -86,9 +93,9 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   return (
     <FlowSheet open onOpenChange={open => { if (!open && !busy) onClose(); }} title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} subtitle={domain}
       footer={
-        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: busy }}>
+        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: busy }} note={missing}>
           <Button title={text('plugins.seo.ui.runKeywordGap', 'Run keyword gap')} onPress={run} busy={researchPending}
-            disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
+            disabled={busy || missing !== null} />
         </ModalCardFooterActions>
       }>
       <Stack gap="medium">
@@ -96,16 +103,14 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
           onSelect={setAccountId} onFailure={setControlFailure} />
         <TextField label={text('plugins.seo.ui.competitorDomain', 'Competitor domain')} value={competitor} onChange={setCompetitor}
           autoCapitalize="none" autoCorrect={false} required />
-        <TextField label={text('plugins.seo.ui.locationCode', 'Location code')} value={location} onChange={setLocation} placeholder="2840" keyboardType="numeric" required />
-        <TextField label={text('plugins.seo.ui.languageCode', 'Language code')} value={language} onChange={setLanguage} placeholder="en"
-          autoCapitalize="none" autoCorrect={false} required />
+        <MarketFields market={market} />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
         {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {keywords?.length ? (
           <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>
             {lists.length > 1 || !selected ? (
               <ContentInset>
-                <Stack gap="small">
+                <Stack gap="small" style={SECTION_AIR}>
                   {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"
                     options={lists.map(list => ({ value: list.id, label: list.name }))}
                     value={selected?.id ?? ''} disabled={busy} onChange={value => setListId(String(value))} /> : null}
@@ -115,7 +120,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
             ) : null}
             {keywords.map(({ keyword, searchVolume }) => (
               <Item key={keyword} title={keyword}
-                subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: searchVolume })}
+                subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: formatSeoNumber(searchVolume, locale) })}
                 accessory={selected ? (inList.has(normalizeKeyword(keyword))
                   ? <Text value={text('plugins.seo.ui.inList', 'In list')} tone="secondary" />
                   : <Button title={text('plugins.seo.ui.addTo', 'Add {keyword} to {name}', { keyword, name: selected.name })} disabled={busy} variant="plain" size="small"

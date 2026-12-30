@@ -167,6 +167,30 @@ describe('TeamsDirectoryScreen Team-creation eligibility', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-directory-search-empty');
     });
 
+    it('retries a failed feature read for only the Home shown on the recovery row', async () => {
+        const homeA = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', teamsEnabled: true });
+        const homeB = await harness.addHome({ name: 'Home B', serverUrl: 'https://home-b.example' });
+        await harness.selectHomes([homeA, homeB]);
+        const featurePaths = ['/v1/features', '/v1/features/authenticated'];
+        for (const path of featurePaths) harness.answer(homeB, path, { status: 503 });
+        for (const [home, teamId] of [[homeA, 'alpha'], [homeB, 'beta']]) {
+            harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false } });
+            harness.answer(home, TEAMS_LIST_PATH, { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+        }
+        const screen = await renderDirectory();
+        await vi.waitFor(() => expect(screen.findByTestId(`teams-row:${homeA}:alpha`)).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId(`teams-home-unavailable:${homeB}`)).not.toBeNull());
+        const listReadsA = () => harness.requestsFor(TEAMS_LIST_PATH).filter(request => request.serverId === homeA).length;
+        const before = listReadsA();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        for (const path of featurePaths) harness.answer(homeB, path, {
+            body: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }),
+        });
+        await screen.pressByTestIdAsync('teams-directory-retry');
+        await vi.waitFor(() => expect(screen.findByTestId(`teams-row:${homeB}:beta`)).not.toBeNull());
+        expect(listReadsA()).toBe(before);
+    });
+
     it('shows an update-required row for an unsupported Home without hiding a capable Home', async () => {
         const homeA = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true,

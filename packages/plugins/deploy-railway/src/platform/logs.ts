@@ -3,11 +3,10 @@ import {
   DeploymentTargetLogsResultV1ProtocolSchema as output,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { RailwayNativeError } from '@happier-dev/railway-api';
-import { projectRailwayFailure, railwayAccountAction, railwayGraphql } from './account.js';
+import { projectRailwayFailure, railwayAccountAction, railwayGraphql, type RailwayAccountIo } from './account.js';
 import { railwayRoleInput } from './coordinates.js';
 
 // The official Railway CLI uses this default for finite build and runtime reads.
@@ -27,7 +26,7 @@ function logsAction(kind: 'build' | 'runtime', field: 'buildLogs' | 'deploymentL
     readOnly: true, returnsContent: 'files',
     inputSchema: railwayRoleInput(schema.jsonSchema),
     resultSchema: output.jsonSchema,
-    async run(raw: JsonValue, context: PluginAccountActionContext): Promise<ReturnType<typeof output.parse>> {
+    async run(raw: JsonValue, context: RailwayAccountIo): Promise<ReturnType<typeof output.parse>> {
       // The deployment role admission owns the retained ID and links it to the selected Railway service.
       const input = raw as unknown as ReturnType<typeof schema.parse>;
       const sourceRevision = input.providerDeploymentId;

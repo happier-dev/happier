@@ -164,8 +164,13 @@ A Machine you get through somebody else's preset, such as one of your Team's, de
 your Account:
 
 - **End-to-end encrypted Account**: it always starts **Restricted**, without asking you.
-  Ordinary Sessions work there. Importing Agent sign-ins, Agents that start other Agents,
-  Workflows, reusing the Machine for scheduled Runs and Machine Pools need Full access. To
+  Ordinary Sessions work there. Once the Machine is signed in, you can select it and
+  press **Run** for a supported Workflow if the Machine owner also has an encrypted
+  Account and has signed the installation key. When you select a Preset that makes a
+  Restricted Machine for you, keep the app open while it signs the new installation
+  into your Account and starts the Run.
+  Importing Agent sign-ins, Agents that start other Agents, and reusing a Restricted
+  Machine for scheduled Runs or Machine Pools still need Full access. To
   allow them, create the Machine first, open the Machine's page and choose **Give full access**. This computer then gets
   your encryption key. It is sent through this Home, so choose this only if you trust the
   people who run it. Sessions running there may be interrupted. The computer that set the
@@ -183,31 +188,35 @@ Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cl
 
 #### Make one, or save a preset
 
-Under **Settings → Machines**, choose **Add a machine** and pick a provider, its account, the size and the place. If the provider reports a price, you see it before anything is created. **Also save as a preset** keeps those choices for the next one. For providers your Home can run itself, **Allow cloud runs** then appears beneath it: with it on, your Home creates this machine from the preset and can start it again without one of your devices. A machine with its own end date or administrator access is still created by the app. On an end-to-end encrypted Account the app creates it too. A preset can also hold setup steps, a limit under **At most**, and **Keep an image ready**, which makes new machines start faster and may cost storage at the provider.
+Under **Settings → Machines**, choose **Add a machine** and pick a provider, its account, the size and the place. If the provider reports a price, you see it before anything is created. **Also save as a preset** keeps those choices for the next one. For providers your Home can run itself, **Allow cloud runs** then appears beneath it: with it on, your Home creates this machine from the preset and can start it again without one of your devices. A machine with its own end date or administrator access is still created by the app. On an end-to-end encrypted Account the app creates it too. A preset can also hold setup steps, a limit under **At most**, and **Keep an image ready**, which makes new machines start faster and may cost storage at the provider. Under **When Happier updates**, **Update at start** keeps that image and new machines swap in the newest Happier as they start. **Rebuild automatically** renews the image once after each update; the provider may charge for the build. You never wait for it: until it is ready, or if it fails, machines start from the image you have.
 
 A preset runs from one of your computers or from your Home. With your Home, none of your computers has to be on. See [Run while your computers are off](/extras/automations#run-while-your-computers-are-off) for what to turn on.
 
 #### Cloud computers your Home provides
 
-In unreleased 0.3 development, a Home can provide cloud computers itself. You need no account at a provider and see no key. In **New Session**, open the machine picker. **Cloud computers** has one entry for each source of hours you have: your own, and each Team whose plan includes them for you. Each entry shows the hours left. In a Team's Project, that Team comes first. A computer keeps the source it was made with, and Happier never moves on to another one by itself. A Team's owners and admins see each member's hours this month under **Usage**.
+In unreleased 0.3 development, a Home can provide cloud computers itself. You need no account at a provider and see no key. In **New Session**, open the machine picker. **Cloud computers** has one entry for each source of hours you have: your own, and each Team whose plan includes them for you. Each entry shows the hours left. In a Team's Project, that Team comes first. A Team with [its own provider](/accounts/teams#the-teams-own-cloud-computers) has an entry too, which says that the Team pays that provider. A computer keeps the source it was made with, and Happier never moves on to another one by itself. A Team's owners and admins see each member's hours this month under **Usage**.
 
 - **Hours** count only while the computer runs. How many you get each month depends on your plan or your Team. The number is a preview and may change. A smaller size uses hours more slowly; the computer's page says how much.
 - **No hours left:** the computer stops. Its page and its entry in the picker show the date your hours renew, and it can start again from then. To go on sooner, choose another entry that has hours; that makes a new computer.
-- **Files** stay for 30 days after a stop, and starting the computer in that time brings them back. After that the computer and its files are deleted. The computer's page shows the date, and you are reminded before it.
+- **Files** stay for 30 days after a stop, and starting the computer in that time brings them back. After that the computer and its files are deleted. The computer's page shows the date. In the last two days, your Home records a notice in Inbox even if you have the app closed. For a Team's computer, the Team's owners and admins get the notice.
 - **Hours that end:** if you leave the Team, or the plan behind a computer no longer includes hours, the computer stops and can't start again. Its page says so and shows when its files are deleted, 30 days after the stop.
 - **Privacy:** the computer runs at a provider your Home chose. The operator of your Home can technically get into it and read what is on it.
 
-An encrypted Account sees the entry with the reason it can't be used yet. To offer cloud computers on your own Home, see [Cloud computers](/self-hosting/home-administration#cloud-computers).
+When your Home offers encrypted starts through Boat or E2B, you can use Home or Team funding. Start from a device signed in with your current recovery key and keep it open until the Session starts. The device approves the computer's Restricted sign-in and shares the key for that Session. Your Account key and other Session keys stay with you.
+
+To offer cloud computers on your own Home, see [Cloud computers](/self-hosting/home-administration#cloud-computers).
 
 #### Who pays
 
 In **Machines**, computers that run in a cloud have their own group, **Cloud**. Each row says who pays and, while the computer runs, when it stops. The row's menu stops or starts it. Someone who can only use your computer sees neither.
 
-**Paid by** on the machine's page names the payer: your account at the provider, which bills you directly, or the hours included in your Happier plan. A stopped machine can still cost money. Most providers keep charging for its storage, and some for the whole server.
+**Paid by** on the machine's page names the payer: your account at the provider, which bills you directly, the hours included in your Happier plan, or a Team with its hours or its own provider. A stopped machine can still cost money. Most providers keep charging for its storage, and some for the whole server.
 
 #### When it sleeps and what wakes it
 
 **When unused** on the machine's page says what happens once nothing runs there: no sessions, scripts, terminals, services, setup, workflow runs or triggers waiting on it. A machine your Home runs stops after one unused hour unless you choose something else. For other machines, the default follows how the provider bills. Changing a preset changes new machines only.
+
+When you archive or delete the session you created a computer for, your chosen Stop, Delete, or Keep setting applies when the computer is unused. A computer that a Workflow Run made for itself follows what you chose for the end of the Run. See [A new computer for each Run](/extras/automations#a-new-computer-for-each-run).
 
 A stopped machine that your Home runs starts again, also with your own devices off, when:
 
@@ -220,6 +229,11 @@ A stopped machine that your Home runs starts again, also with your own devices o
 - you press **Start** or **Resume** on its page or in its row's menu under **Machines**.
 
 An agent that asks for a terminal or a Run through its own tools still needs your approval. Programs you run on your computer with your sign-in count as you, and so does a script with your full [API token](/security/api-tokens). A machine that a Team preset made for you starts the same way for you.
+
+In 0.3 development builds, if you rented a cloud computer through a private
+Broker and enabled waking for new messages, pressing **Send** in the App can
+wake it. Channel messages, messages accepted into Pending through the API, and
+scheduled Runs wait for you to wake the computer from **Machines**.
 
 With a limited token it depends on who runs the machine. A machine that another computer manages asks its manager first. A machine your Home runs itself doesn't ask: there, **Start it for new messages and runs** on its page decides, also for a limited token or an agent of somebody who may use the machine.
 
@@ -234,6 +248,8 @@ An E2B plan can limit how long a sandbox runs at once, for example to one hour. 
 In the 0.3 development build, a machine your Home runs gets your Home's version of Happier when it goes unused, just before it stops. Nobody waits for it, and it uses no hours beyond those already set aside. If something starts on the machine meanwhile, it stays on. If the update fails, the machine stops as usual and keeps the Happier it had.
 
 So after your Home is updated, a stopped machine starts once more with its old version. To update it sooner, press **Update** on its page or under **Updates** while it is on. Your Home never replaces a newer Happier with an older one.
+
+If your Home switches between alpha and another release channel, an existing computer keeps its original version line when it starts. To switch the computer to the new line, rebuild it or make a new one.
 
 On an end-to-end encrypted Account your Home can't read which version a machine runs. There, and on machines your own computers manage, use **Update**.
 
@@ -261,7 +277,7 @@ If you disconnect the account a machine was made with, your Home can no longer t
 
 - **Docker Sandboxes**: separate from ordinary Docker containers and Devcontainers. Happier runs the sandbox in detached mode, since creating it alone doesn't keep it running. See [Docker's sandbox usage guide](https://docs.docker.com/ai/sandboxes/usage/).
 - **Modal**: reviews the existing App, image, CPU, memory, and finite native duration together; expiry ends that resource, and creating from a snapshot creates a new machine. See [Modal's Sandbox guide](https://modal.com/docs/guide/sandboxes).
-- **Crabbox**: recovery targets the retained lease, backend, and namespace; retention flags do not remove native expiry. See the [Crabbox v0.71.0 run contract](https://github.com/openclaw/crabbox/blob/v0.71.0/docs/commands/run.md).
+- **Crabbox**: recovery targets the retained lease, backend, and namespace; retention flags do not remove native expiry. If Crabbox stops answering while an image is being built, the preset shows the build as **Interrupted** and its build computer can keep running; once Crabbox answers again, **Archive** on that preset releases the computer and removes the unfinished checkpoint, while **Retry** only checks the build. See the [Crabbox v0.71.0 run contract](https://github.com/openclaw/crabbox/blob/v0.71.0/docs/commands/run.md).
 - **Vercel Sandbox**: connect Vercel by signing in or using a personal access token and select the team and project (a team-only account prompts you to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes)). The guest must reach your Home outbound over the public internet. Default image is `vercel/sandbox/universal:latest` (custom images must target `linux/amd64` in Vercel Container Registry), with 2 GB memory per vCPU and a 5-minute default timeout (up to 45 minutes on Hobby, 24 hours on Pro/Enterprise). Controls are Start, Stop, Resume, and Delete; stopping preserves files when snapshotting succeeds, and retained snapshots can incur storage charges. See [Vercel images](https://vercel.com/docs/sandbox/concepts/images), [resource limits](https://vercel.com/docs/sandbox/pricing#resource-limits), [runtime limits](https://vercel.com/docs/sandbox/pricing#runtime-limits), and [persistence and deletion](https://vercel.com/docs/sandbox/concepts/persistent-sandboxes#delete-a-sandbox).
 
 Before creating a Vercel Sandbox, review its image, region, CPU count, run timeout, and snapshot retention. Choose one vCPU or an even count within your plan's limit. When the run ends, its processes exit. If setup outlasts the run but the snapshot remains, resume the sandbox and retry installation. If the snapshot is gone, delete the machine and create another with a longer timeout. Snapshots still used by another sandbox may remain after deletion and incur storage charges.
@@ -272,7 +288,7 @@ On a connected machine you manage, open **Computer control**, enable a computer-
 
 If installation fails, use **Retry** on the same provider row.
 
-When a session asks to use a computer, review the selected window or display and the requested access. In **Share window**, choose **See it** to share screenshots or **See and use it** to allow input under the session's approval policy (window sharing currently requires a supported Linux desktop on the same machine as the session).
+When a session requests computer access, review the window or display in **Share window**. Choose **See it** to share screenshots. If the session requests input access, you can choose **See and use it** to allow input under its approval policy. Window sharing currently requires a supported Linux desktop on the same machine as the session.
 
 On a supported desktop app, open **Screen capture** in desktop settings to change capture and recording shortcuts, choose where captures are saved, and check required OS permissions.
 

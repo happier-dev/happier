@@ -132,6 +132,46 @@ describe('project manifest editor model', () => {
     expect(transport.writes[0].bytes).not.toContain('sentinel');
   });
 
+  const removeLine = '    {"name":"DROP","required":false},\n';
+  const keepLine = '    {"name":"PORT", "kind":"config", "required":false, "custom":{"nested":[{"keep":  1}]}}';
+  const requirementsBytes = '{\n  "version": 1,\n  "environmentVariables": [\n'
+    + removeLine + keepLine + '\n  ],\n  "future": {"order":[2,1]}\n}\n';
+
+  it.each([
+    {
+      operation: 'toggle',
+      edit: (model: ReturnType<typeof createProjectManifestEditorModel>) =>
+        model.setEnvironmentRequirement('PORT', { required: true }),
+      expected: requirementsBytes.replace(keepLine, keepLine.replace('"required":false', '"required":true')),
+    },
+    {
+      operation: 'import',
+      edit: (model: ReturnType<typeof createProjectManifestEditorModel>) =>
+        model.importEnvironmentRequirements([
+          { name: 'TOKEN', kind: 'secret', required: true },
+          { name: 'HOST', kind: 'config', required: false },
+        ]),
+      expected: requirementsBytes.replace(keepLine, keepLine
+        + ',\n    {"name":"TOKEN","kind":"secret","required":true}'
+        + ',\n    {"name":"HOST","kind":"config","required":false}'),
+    },
+    {
+      operation: 'remove a sibling',
+      edit: (model: ReturnType<typeof createProjectManifestEditorModel>) =>
+        model.removeEnvironmentRequirement('DROP'),
+      expected: requirementsBytes.replace(removeLine, ''),
+    },
+  ])('preserves unknown requirement bytes when the Form saves after $operation', async ({ edit, expected }) => {
+    const transport = boundary(present(requirementsBytes));
+    const input = { workspace, expectedAccountId: 'alice', actions: transport.actions };
+    const model = createProjectManifestEditorModel({ ...input, definition: transport.read() });
+    expect(edit(model)).toBe(true);
+    expect((await model.save())?.status).toBe('saved');
+
+    const reopened = createProjectManifestEditorModel({ ...input, definition: transport.read() });
+    expect(reopened.getSnapshot().draft).toMatchObject({ status: 'valid', bytes: expected });
+  });
+
   it('lets the person classify an imported name as a secret and decide whether it is required', async () => {
     const definition = present(JSON.stringify({ version: 1, environmentVariables: [
       { name: 'TOKEN', kind: 'config', required: false }, { name: 'PORT', kind: 'config', required: false },

@@ -8,8 +8,10 @@ import {
   createPlainSessionByIdResponseFixture,
   createSessionFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
+import { subscribeSideChatSessionRetirement } from '@/sync/domains/session/sideChatDeviceState';
 import { t } from '@/text';
 import { readUnreadSessionName } from '@/utils/sessions/sessionUtils';
+import { createSideChatPresentation } from './sideChatPresentation';
 import { SideChatSwitcher } from './SideChatSwitcher';
 
 const router = vi.hoisted(() => ({
@@ -75,6 +77,11 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
   const homes = await serveAccountHomes({
     homes: [
       {
+        key: 'peer',
+        serverUrl: 'https://side-chat-recent-peer.test',
+        accountId: 'side-chat-recent-account',
+      },
+      {
         key: 'home',
         serverUrl: 'https://side-chat-recent.test',
         accountId: 'side-chat-recent-account',
@@ -93,6 +100,13 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
     },
   });
   const home = homes.homes.home!.id;
+  const scope = { serverId: home, accountId: 'side-chat-recent-account' };
+  const activeChat = { serverId: home, sessionId: 'active-chat' };
+  const presentation = createSideChatPresentation(home, true);
+  presentation.open(activeChat);
+  presentation.open({ serverId: home, sessionId: 'unread-chat' });
+  const unsubscribe = subscribeSideChatSessionRetirement(scope, presentation.retireSession);
+  const { sync } = await import('@/sync/syncEngine');
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -115,10 +129,11 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
     document.querySelector<HTMLElement>(
       `[data-testid="side-chat-switcher-${id}"]`,
     );
+  const searchInput = () => document.querySelector<HTMLInputElement>(
+    `input[placeholder="${t('sideChat.findSessionOrBot')}"]`,
+  );
   const type = async (value: string) => {
-    const input = document.querySelector<HTMLInputElement>(
-      `input[placeholder="${t('sideChat.findSessionOrBot')}"]`,
-    );
+    const input = searchInput();
     expect(input).not.toBeNull();
     await act(async () => {
       Object.getOwnPropertyDescriptor(
@@ -130,16 +145,14 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
   };
   function Harness() {
     const anchorRef = React.useRef<HTMLButtonElement>(null);
+    const active = React.useSyncExternalStore(presentation.subscribeSwitcher, presentation.read, presentation.read);
     return (
       <>
         <button ref={anchorRef}>Switcher</button>
         <SideChatSwitcher
           anchorRef={anchorRef}
-          active={[
-            { serverId: home, sessionId: 'active-chat' },
-            { serverId: home, sessionId: 'unread-chat' },
-          ]}
-          recents={[]}
+          active={active.map(chat => chat.address)}
+          recents={presentation.readDevice().recents}
           serverId={home}
           open={open}
           onClose={close}
@@ -178,10 +191,33 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
     await act(async () => node('all-sessions')?.click());
     expect(close).toHaveBeenCalledOnce();
     expect(router.navigate?.mock.calls.at(-1)?.[0]).toBe('/sessions');
+
+    await type('');
+    await act(async () => {
+      const peerScope = { ...scope, serverId: homes.homes.peer!.id };
+      sync.retireLocalSession(activeChat.sessionId, peerScope.serverId, { accountScope: peerScope });
+    });
+    expect(node('active-active-chat')).not.toBeNull();
+
+    await act(async () => sync.retireLocalSession(activeChat.sessionId, home, { accountScope: scope }));
+    expect(node('active-active-chat')).toBeNull();
+    expect.soft(node('recent-active-chat')).toBeNull();
+    expect(node('recent-reviewer')).not.toBeNull();
+    expect(node('recent-notes')).not.toBeNull();
+
+    await type(readUnreadSessionName());
+    expect.soft(node('recent-active-chat')).toBeNull();
+    open.mockClear();
+    const input = searchInput()!;
+    for (const key of ['End', 'Enter']) {
+      await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+    }
+    expect(open.mock.calls).toEqual([[{ serverId: home, sessionId: 'unread-chat' }]]);
     expect(
       homes.httpRequests.filter((request) => request.path === '/v2/sessions'),
     ).toHaveLength(2);
   } finally {
+    unsubscribe();
     await act(async () => root.unmount());
     measure.mockRestore();
     await homes.dispose();

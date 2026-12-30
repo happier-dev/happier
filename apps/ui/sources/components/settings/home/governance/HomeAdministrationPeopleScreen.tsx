@@ -154,7 +154,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
     const canList = context.projection.capabilities.manageAccounts;
     const [query, setQuery] = React.useState('');
     const roster = useHomeAccountRoster(context.scope, canList);
-    const search = useHomeAccountSearch(context.scope, query, canList);
+    const search = useHomeAccountSearch(context.scope, query, canList, { hidePreviousRowsOnFailure: true });
     const isSearching = query.trim().length > 0;
     const open = React.useCallback((accountId: string) => {
         router.push(homeAdministrationAccountPath(context.scope.serverId, accountId));
@@ -431,6 +431,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
                             failure={rosterFailure}
                             fallback={t('homeGovernance.overviewPage.peopleFailed')}
                             reload={roster.reload}
+                            retry={roster.retry}
                             serverId={context.scope.serverId}
                         />
                     </ItemGroup>

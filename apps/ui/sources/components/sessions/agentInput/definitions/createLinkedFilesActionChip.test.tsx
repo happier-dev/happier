@@ -78,6 +78,39 @@ describe('createLinkedFilesActionChip', () => {
         expect(requestClose).toHaveBeenCalled();
     });
 
+    it('opens Link file from overflow only with a Machine, a folder, and no active upload', async () => {
+        const { createNewSessionLinkedFilesActionChip } = await import('./createLinkedFilesActionChip');
+        const { buildCollapsedExtraControlActions } = await import('../controls/buildCollapsedExtraControlActions');
+        const openCollapsedOptionsPopover = vi.fn();
+        const open = (machineId: string | null, rootDirectoryPath: string | null, disabled: boolean) => {
+            const chip = createNewSessionLinkedFilesActionChip({ machineId, rootDirectoryPath, disabled, onPickPath: vi.fn() });
+            const actions = buildCollapsedExtraControlActions({
+                chips: [chip], tint: 'currentColor', dismiss: vi.fn(), blurInput: vi.fn(), openCollapsedOptionsPopover,
+            });
+            actions[chip.placement!.id]![0]!.onPress?.();
+        };
+        open(null, '/repo', false);
+        open('machine', null, false);
+        open('machine', '/repo', true);
+        expect(openCollapsedOptionsPopover).not.toHaveBeenCalled();
+        open('machine', '/repo', false);
+        expect(openCollapsedOptionsPopover).toHaveBeenCalledExactlyOnceWith('new-session-link-file');
+    });
+
+    it('passes a Windows file relative to the selected root, preserving its spelling and spaces', async () => {
+        const { createNewSessionLinkedFilesActionChip } = await import('./createLinkedFilesActionChip');
+        const onPickPath = vi.fn();
+        const chip = createNewSessionLinkedFilesActionChip({
+            machineId: 'windows', rootDirectoryPath: 'C:\\Work\\Repo', disabled: false, onPickPath,
+        });
+        const renderContent = chip.collapsedContentPopover?.renderContent;
+        if (typeof renderContent !== 'function') throw new Error('Expected file picker content');
+        const screen = await renderScreen(<>{renderContent({ requestClose: vi.fn(), maxHeight: 420 })}</>);
+        const picker = screen.findByType('LinkFilePickerPopoverContent');
+        picker?.props.onPickPath('c:\\work\\repo\\Nested\\File Name.ts');
+        expect(onPickPath).toHaveBeenCalledWith('Nested/File Name.ts');
+    });
+
     it('uses the @ icon for link-file chips', async () => {
         const { createLinkedFilesActionChip } = await import('./createLinkedFilesActionChip');
 

@@ -103,11 +103,17 @@ export function getDaemonRuntimeContributionRegistryForPlugin(pluginId: string):
   if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
   const retained = daemonRuntimeRegistriesByPluginId.get(pluginId);
   if (retained) return retained;
+  const registry = getDaemonRuntimeContributionRegistryForPlugins([pluginId]);
+  if (Object.hasOwn(registry.pluginEnablementById ?? {}, pluginId)) daemonRuntimeRegistriesByPluginId.set(pluginId, registry);
+  return registry;
+}
+
+/** Project exact bundled owners against their enabled declaration reference closure. */
+export function getDaemonRuntimeContributionRegistryForPlugins(pluginIds: readonly string[]): ResolvedContributionRegistry {
+  if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
   const pluginEnablementById = readDaemonRuntimePluginEnablement();
   const declarations = createResolvedContributionRegistry(
-    resolveBuiltInContributions({ pluginIds: [pluginId], contributionDomain: 'daemonRuntime', pluginEnablementById }),
+    resolveBuiltInContributions({ pluginIds, contributionDomain: 'daemonRuntime', pluginEnablementById }),
   );
-  const registry = applyDaemonRuntimeAdmission(declarations, pluginEnablementById);
-  if (Object.hasOwn(pluginEnablementById, pluginId)) daemonRuntimeRegistriesByPluginId.set(pluginId, registry);
-  return registry;
+  return applyDaemonRuntimeAdmission(declarations, pluginEnablementById);
 }

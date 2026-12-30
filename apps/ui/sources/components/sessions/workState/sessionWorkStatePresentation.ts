@@ -99,6 +99,7 @@ export function groupSessionWorkStateItems(snapshot: SessionWorkStateSnapshot | 
     active: readonly SessionWorkStateItem[];
     pending: readonly SessionWorkStateItem[];
     blockedPaused: readonly SessionWorkStateItem[];
+    unknown: readonly SessionWorkStateItem[];
     done: readonly SessionWorkStateItem[];
 }> {
     const items = snapshot?.items ?? [];
@@ -106,6 +107,7 @@ export function groupSessionWorkStateItems(snapshot: SessionWorkStateSnapshot | 
         active: items.filter((item) => item.status === 'active'),
         pending: items.filter((item) => item.status === 'pending'),
         blockedPaused: items.filter((item) => item.status === 'blocked' || item.status === 'paused'),
+        unknown: items.filter((item) => item.status === 'unknown'),
         done: items.filter((item) => item.status === 'complete' || item.status === 'cancelled'),
     };
 }

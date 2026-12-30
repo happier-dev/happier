@@ -4,7 +4,7 @@ import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } f
 import { HomeOwnerClaimAccountIdV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { getReleaseRingPublicLabel, listPublicReleaseRingLabels, normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, listPublicReleaseRingLabels, normalizePublicReleaseRingId, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -24,6 +24,7 @@ import type {
   PersonalHomeRelocationDestinationOwner,
   PersonalHomeRelocationDestinationStageInput,
 } from '../../firstPartyRuntime/personalHome/relocationDestination.js';
+import type { PreviousPersonalHomeVersion } from '../../firstPartyRuntime/personalHome/updateRecovery.js';
 
 export interface SystemTaskSshConnectionConfig {
   target: string;
@@ -38,18 +39,12 @@ export interface SystemTaskSshConnectionConfig {
   hostKeyEvidence?: ManagedSshHostKeyEvidenceV1;
 }
 
-export type RelayRuntimeTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
-export type RelayRuntimeTaskChannel = ReturnType<typeof getReleaseRingPublicLabel<RelayRuntimeTaskRing>>;
-/** Every channel a relay runtime can be installed on. */
-export const RELAY_RUNTIME_TASK_CHANNELS: readonly RelayRuntimeTaskChannel[] = listPublicReleaseRingLabels().filter(label => label !== 'alpha');
+export type RelayRuntimeTaskRing = PublicReleaseRingId;
+export type RelayRuntimeTaskChannel = PublicReleaseRingLabel;
+export const RELAY_RUNTIME_TASK_CHANNELS = listPublicReleaseRingLabels();
 
-export function readRelayRuntimeTaskRing(raw: unknown): RelayRuntimeTaskRing | '' {
-  const label = normalizePublicReleaseRingLabel(raw);
-  const ring = label && resolvePublicReleaseRingIdForLabel(label);
-  if (ring === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Homes are not available on the alpha channel yet. Choose another channel: --channel stable for `relay host` and `home` commands, or `relay set --local-channel stable` to use a Home on this computer.');
-  }
-  return ring;
+export function readRelayRuntimeTaskRing(raw: unknown): PublicReleaseRingId | '' {
+  return normalizePublicReleaseRingId(raw);
 }
 
 export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChannel | '' {
@@ -65,6 +60,8 @@ export interface RelayRuntimeTaskParams {
   mode?: 'user' | 'system';
   env?: Record<string, string>;
   selfHostRelayBinaryOverride?: string;
+  /** Ends an unfinished update by putting back the version and the data from before it. */
+  goBackToPreviousVersion?: true;
   purpose?: ManagedRelayPurpose;
   expectedPersonalHomeState?: Readonly<{
     installed: boolean;
@@ -90,6 +87,9 @@ export interface RelayRuntimeStatusSnapshot {
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
+  /** Present while an update of this Home is not finished; `previous` is what it can go back to. */
+  unfinishedUpdate?: Readonly<{ previous: PreviousPersonalHomeVersion | null }>;
 }
 
 type RelayRuntimeStatusResult = Readonly<{
@@ -98,7 +98,7 @@ type RelayRuntimeStatusResult = Readonly<{
   installed: boolean;
   version: string | null;
   relayUrl: string;
-  healthy: boolean;
+  healthy: boolean | null;
   service: RelayRuntimeStatusSnapshot['service'];
   warnings?: readonly string[];
   purpose?: ManagedRelayPurpose;
@@ -106,12 +106,14 @@ type RelayRuntimeStatusResult = Readonly<{
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
+  unfinishedUpdate?: RelayRuntimeStatusSnapshot['unfinishedUpdate'];
 }>;
 
 export type RelayRuntimeKindDeps = Readonly<{
   readStatus: (params: RelayRuntimeTaskParams) => Promise<RelayRuntimeStatusSnapshot>;
   checkHealth: (params: Readonly<{ baseUrl: string }>) => Promise<boolean>;
-  installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>>;
+  installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system'; keptInstalledVersion?: string }>>;
   control: (params: RelayRuntimeTaskParams & Readonly<{ action: 'start' | 'stop' | 'restart' | 'uninstall' }>) => Promise<void>;
   reconcilePersonalHomeRestore?: (
     params: RelayRuntimeTaskParams,
@@ -248,6 +250,8 @@ const PERSONAL_HOME_DOMAIN_ERROR_CODES: ReadonlySet<string> = new Set([
   'hash_mismatch',
   'unsupported_archive',
   'personal_home_update_retry_required',
+  'personal_home_update_returned',
+  'personal_home_go_back_unavailable',
   'personal_home_artifact_update_required',
   'claim_owner_failed',
   'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE',
@@ -468,10 +472,11 @@ function createPersonalHomeRelocationDestinationTaskKind(
   deps: PersonalHomeTaskKindDeps,
   allowedKeys: readonly string[],
   invoke: (owner: PersonalHomeRelocationDestinationOwner, value: Record<string, unknown>) => Promise<unknown>,
+  parseTask: typeof parsePersonalHomeTaskTarget = parsePersonalHomeTaskBase,
 ): InteractiveSystemTaskKind<SystemTaskJsonValue> {
   return {
     async run(ctx) {
-      const value = parsePersonalHomeTaskBase(ctx.params, allowedKeys);
+      const value = parseTask(ctx.params, allowedKeys);
       if (ctx.signal?.aborted) throw new SystemTaskExecutionError('cancelled', 'System task execution was cancelled.');
       if (!deps.loadRelocationDestination) {
         throw new SystemTaskExecutionError('unsupported', 'Personal Home relocation destination operations are unavailable.');
@@ -506,6 +511,10 @@ export function createPersonalHomeRelocationDestinationStatusTaskKind(deps: Pers
     deps,
     [...PERSONAL_HOME_BASE_KEYS, 'operationId'],
     async (owner, value) => await owner.status(parseNonEmptyString(value.operationId, 'operationId')),
+    // The source asks before anything is installed there, so a fresh computer has no purpose to name.
+    (params, allowedKeys) => isRecord(params) && params.purpose === undefined
+      ? parsePersonalHomeTaskTarget(params, allowedKeys)
+      : parsePersonalHomeTaskBase(params, allowedKeys),
   );
 }
 
@@ -586,7 +595,10 @@ function isExactEraseConfirmation(value: unknown): boolean {
     && value.confirmed === true;
 }
 
-function parsePersonalHomeTaskBase(params: unknown, allowedKeys: readonly string[]): Record<string, unknown> & PersonalHomeTaskBaseParams {
+function parsePersonalHomeTaskTarget(
+  params: unknown,
+  allowedKeys: readonly string[],
+): Record<string, unknown> & Omit<PersonalHomeTaskBaseParams, 'purpose'> {
   if (!isRecord(params)) {
     throw new SystemTaskExecutionError('invalid_params', 'Personal Home task params must be an object.');
   }
@@ -608,17 +620,19 @@ function parsePersonalHomeTaskBase(params: unknown, allowedKeys: readonly string
   if (params.mode !== 'user' && params.mode !== 'system') {
     throw new SystemTaskExecutionError('invalid_params', 'Personal Home data operations require an explicit runtime mode.');
   }
+  return { ...params, target: { kind: 'local' }, channel, mode: params.mode };
+}
+
+function parsePersonalHomeTaskBase(params: unknown, allowedKeys: readonly string[]): Record<string, unknown> & PersonalHomeTaskBaseParams {
+  const task = parsePersonalHomeTaskTarget(params, allowedKeys);
   let purpose: ReturnType<typeof parsePersonalHomeRuntimePurpose>;
   try {
-    purpose = parsePersonalHomeRuntimePurpose(params.purpose);
+    purpose = parsePersonalHomeRuntimePurpose(task.purpose);
   } catch {
     throw new SystemTaskExecutionError('invalid_params', 'Invalid Personal Home runtime purpose.');
   }
   return {
-    ...params,
-    target: { kind: 'local' },
-    channel,
-    mode: params.mode,
+    ...task,
     purpose: { kind: 'personal-home', canonicalServerUrl: purpose.canonicalServerUrl },
   };
 }
@@ -655,7 +669,13 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
     async run(ctx) {
       const parsed = parseRelayRuntimeTaskParams(ctx.params);
 
-      await reconcileRelayRuntimeContact(deps, parsed, ctx);
+      let recoveryWarning: string | undefined;
+      try {
+        await reconcileRelayRuntimeContact(deps, parsed, ctx);
+      } catch (error) {
+        if (!(error instanceof SystemTaskExecutionError) || error.code !== 'restore_recovery_required') throw error;
+        recoveryWarning = error.message;
+      }
 
       ctx.emit({
         type: 'progress',
@@ -671,7 +691,11 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
         message: 'Checking that the Home answers',
       });
 
-      return await buildRelayRuntimeStatusResult(snapshot, deps.checkHealth, parsed);
+      return await buildRelayRuntimeStatusResult(
+        recoveryWarning === undefined ? snapshot : { ...snapshot, warnings: [...(snapshot.warnings ?? []), recoveryWarning] },
+        deps.checkHealth,
+        parsed,
+      );
     },
   };
 }
@@ -808,11 +832,11 @@ export function createRelayRuntimeUninstallTaskKind(deps: Pick<RelayRuntimeKindD
 async function buildRelayRuntimeStatusResult(
   snapshot: RelayRuntimeStatusSnapshot,
   checkHealth: (params: Readonly<{ baseUrl: string }>) => Promise<boolean>,
-  runtimeTarget: Pick<RelayRuntimeTaskParams, 'channel' | 'mode'>,
+  runtimeTarget: Pick<RelayRuntimeTaskParams, 'channel' | 'mode' | 'target'>,
 ): Promise<RelayRuntimeStatusResult> {
-  const healthy = typeof snapshot.healthy === 'boolean'
-    ? snapshot.healthy
-    : await checkHealth({ baseUrl: snapshot.baseUrl });
+  const healthy = snapshot.healthy ?? (runtimeTarget.target.kind === 'local'
+    ? await checkHealth({ baseUrl: snapshot.baseUrl })
+    : null);
 
   return {
     channel: runtimeTarget.channel ?? 'stable',
@@ -830,6 +854,8 @@ async function buildRelayRuntimeStatusResult(
     ...(snapshot.anonymousSignupEnabled !== undefined
       ? { anonymousSignupEnabled: snapshot.anonymousSignupEnabled }
       : {}),
+    ...(snapshot.personalHomeBootstrap ? { personalHomeBootstrap: snapshot.personalHomeBootstrap } : {}),
+    ...(snapshot.unfinishedUpdate ? { unfinishedUpdate: snapshot.unfinishedUpdate } : {}),
   };
 }
 
@@ -903,6 +929,10 @@ export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskPa
     );
   }
 
+  if (value.goBackToPreviousVersion === true && kind !== 'local') {
+    throw new SystemTaskExecutionError('unsupported', 'Go back to the previous version on the computer the Home runs on.');
+  }
+
   return {
     target: kind === 'local'
       ? { kind: 'local' }
@@ -914,6 +944,7 @@ export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskPa
     mode,
     ...(env ? { env } : {}),
     ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),
+    ...(value.goBackToPreviousVersion === true ? { goBackToPreviousVersion: true as const } : {}),
     ...(purpose ? { purpose } : {}),
     ...(expectedPersonalHomeState ? { expectedPersonalHomeState } : {}),
   };

@@ -12,13 +12,14 @@ import {
 } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import type { WorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import { Text } from '@/components/ui/text/Text';
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { WorkflowStepIoPromptBox } from './stepIo/WorkflowStepIoPromptBox';
@@ -112,7 +113,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
             document={block.document}
             onChangeDocument={editable ? handleChangeDocument : undefined}
             attachmentsEnabled
-            placeholder={t('workflows.page.blocks.waitPlaceholder')}
+            placeholder={t(block.dateOnly === true ? 'workflows.page.blocks.waitDatePlaceholder' : 'workflows.page.blocks.waitPlaceholder')}
             editable={editable}
             // A workflow step's prompt is written, not spoken to: dictation without the Voice
             // planet, as every step composer (07 S-o).
@@ -127,7 +128,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
             {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
-                kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} />}
+                kindMark={<Icon name={workflowBlockGlyph(block)} size={ICON_SIZE.sm} />}
                 ordinal={props.ordinal}
                 selected={props.selected}
                 unnamed={resolveWorkflowUnnamedHeading(block)}
@@ -147,7 +148,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
             {props.slots?.reviewedCard ?? null}
             <View style={workflowEditorStyles.metaRow}>
                 {props.slots?.settled === true ? null
-                    : <Text style={workflowEditorStyles.metaText}>{t(props.inLane === true ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}</Text>}
+                    : <Text style={workflowEditorStyles.metaText}>{formatWorkflowWaitRule(block) ?? t(props.inLane === true ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}</Text>}
                 {props.slots?.footer ?? null}
                 {hasOptions ? <WorkflowStepOptionsMore onOpen={openOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} /> : null}
             </View>

@@ -6,6 +6,7 @@ import type {
   ResourceSubscriptionEvent,
 } from '@happier-dev/plugin-sdk/ui';
 
+import { PLUGIN_UI_ACCESS_DENIED_CODES } from '../actionSettlement/accessDenied.js';
 import { settleResourceWatchTermination } from './watchTermination.js';
 
 type PluginDiagnosticData = Parameters<PluginUiHostApi['diagnostic']>[0];
@@ -37,7 +38,7 @@ export type PluginUiResourceClient = Readonly<{
   readResource: (resource: PluginUiResourceReference,
     options?: Parameters<PluginUiHostApi['readResource']>[1] & Readonly<{
       /** Host-private progress is admitted by this read's existing entry and lifetime. */
-      onProgress?: (value: ResourceContent) => void;
+      onProgress?: (value: ResourceContent, freshness?: PluginUiResourceSnapshot['freshness']) => void;
       /** Host-private, retained presentation of this read's terminal failure. */
       onFailureContent?: (value: ResourceContent) => void;
     }>) => ReturnType<PluginUiHostApi['readResource']>;
@@ -141,6 +142,8 @@ export type PluginUiResourceSelection<T> = Readonly<{
 /** Explicit recovery may retire an unresolved read; ordinary invalidations coalesce. */
 export type PluginUiResourceRefreshOptions = Readonly<{
   supersede?: boolean;
+  /** Read the dynamic Resource anew when a person explicitly refreshes it. */
+  fresh?: true;
   /** Continue a finite host-owned window on explicit demand. */
   continuation?: boolean;
 }>;
@@ -311,21 +314,19 @@ function isRetryableResourceReadFailure(error: unknown): boolean {
 }
 
 const LOST_RESOURCE_READ_AUTHORITY_CODES: ReadonlySet<string> = new Set([
-  'denied',
-  'permission_denied',
-  'deployment_access_denied',
-  'credential_scope_denied',
+  ...PLUGIN_UI_ACCESS_DENIED_CODES,
   'action_disabled',
-  'action_forbidden',
   'action_home_signed_out',
   'stale_surface',
   'expired_resource',
   'plugin_resource_session_access_unavailable',
   'plugin_resource_context_unavailable',
-  'plugin_resource_path_denied',
   'plugin_generation_stale',
   'plugin_surface_retired',
   'plugin_resource_not_found',
+  'artifact_not_found',
+  'analytics_view_not_found',
+  'database_saved_query_revision_unavailable',
 ]);
 
 function readLostResourceReadAuthorityCode(error: PluginUiResourceError): string | undefined {
@@ -660,7 +661,7 @@ export function createPluginUiResourceStore(input: Readonly<{
   }
 
   function admitContent(entry: MutableEntry, value: ResourceContent, pending: PluginUiResourceSnapshot['pending'],
-    source: 'read' | 'pages'): void {
+    source: 'read' | 'pages', freshness: PluginUiResourceSnapshot['freshness'] = 'fresh'): void {
     const previous = entry.snapshot;
     // Reuse the producer's reconciled identity or the wire byte digest.
     // An unchanged Resource keeps its reference and avoids a rerender.
@@ -689,7 +690,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     publish(entry, {
       value: unchanged ? previous.value : value,
       ...(contentIdentity(value) === undefined ? { digest: value.digest } : {}),
-      freshness: 'fresh',
+      freshness,
       pending,
       ...heldWatchRefusal(previous),
       subscription: previous.subscription,
@@ -709,6 +710,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     requestedPending: 'initial' | 'refresh',
     options?: Readonly<{
       retainFreshSnapshot?: boolean;
+      fresh?: true;
       /** An establishment digest that can satisfy this queued baseline resync. */
       expectedDigest?: string;
       /** Retry a transient failure of this invalidation-triggered reread. */
@@ -748,13 +750,15 @@ export function createPluginUiResourceStore(input: Readonly<{
     }
     const controller = new AbortController();
     entry.readController = controller;
-    const admitValue = (value: ResourceContent, pending: PluginUiResourceSnapshot['pending']): void => {
+    const admitValue = (value: ResourceContent, pending: PluginUiResourceSnapshot['pending'],
+      freshness?: PluginUiResourceSnapshot['freshness']): void => {
       if (!isEntryCurrent(entry) || controller.signal.aborted || entry.readController !== controller) return;
-      admitContent(entry, value, pending, 'read');
+      admitContent(entry, value, pending, 'read', freshness);
     };
     let failureContent: ResourceContent | undefined;
     void input.client.readResource(entry.resource, { signal: controller.signal,
-      onProgress: value => admitValue(value, requestedPending),
+      ...(options?.fresh ? { fresh: options.fresh } : {}),
+      onProgress: (value, freshness) => admitValue(value, requestedPending, freshness),
       onFailureContent: value => { failureContent = value; },
     }).then(
       (value) => {
@@ -1172,13 +1176,14 @@ export function createPluginUiResourceStore(input: Readonly<{
               if (resolvedEntry.snapshot.value === undefined && !resolvedEntry.reading) requestRead(resolvedEntry, 'initial');
               return;
             }
-            if (options?.supersede) supersedeRead(resolvedEntry);
+            if (options?.supersede || options?.fresh) supersedeRead(resolvedEntry);
             const { subscription, error } = resolvedEntry.snapshot;
             (resolvedEntry.reading ? resolvedEntry.queuedRefreshWaiters : resolvedEntry.refreshWaiters).add(resolve);
             if (subscription === 'reconnecting' || (subscription === 'ended' && error?.code === 'expired_resource')) {
               startWatch(resolvedEntry);
             }
-            requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
+            requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh',
+              options?.fresh ? { fresh: options.fresh } : undefined);
           });
         },
         select<T, Selected>(projection: PluginUiResourceProjection<T>,

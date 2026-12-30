@@ -18,6 +18,8 @@ import {
     EMPTY_PERSONALIZE_PROGRESS,
 } from './personalizeFlowModel';
 
+import { describePersonalizeStep } from './personalizeLabels';
+
 const account: Settings = settingsDefaults;
 const local = localSettingsDefaults;
 
@@ -46,6 +48,12 @@ describe('Personalize choices', () => {
         });
     });
 
+    it('distinguishes a tool detail-only change in Review', () => {
+        const choices = readPersonalizeChoices(account, local);
+        const detailed = { ...choices, toolDetail: 'full' as const };
+        expect(describePersonalizeStep('tools', detailed)).not.toBe(describePersonalizeStep('tools', choices));
+    });
+
     it('writes only what a step changed, through each owner', () => {
         const choices = readPersonalizeChoices(account, local);
         expect(resolvePersonalizeStepWrite('conversation', choices, account, local)).toEqual({ settings: [], theme: null });
@@ -70,6 +78,20 @@ describe('Personalize choices', () => {
         expect(choices.glass).toBe('custom');
         expect(choices).toMatchObject({ glassSettings: { glassSurfaceMaterials: custom.glassSurfaceMaterials } });
         expect(resolvePersonalizeStepWrite('look', choices, custom, local).settings).toEqual([]);
+    });
+
+    it('writes only Finished when other notification groups have mixed values', () => {
+        const mixed = applyLocalSettings(local, { attentionDeviceOverridesV1: {
+            ...local.attentionDeviceOverridesV1,
+            localNotifications: {
+                ...local.attentionDeviceOverridesV1.localNotifications,
+                events: { ...local.attentionDeviceOverridesV1.localNotifications.events, permission_request: true, user_action_request: false },
+                previewBehavior: 'account', requestPreviewBehavior: 'status_only',
+            },
+        } });
+        const choices = readPersonalizeChoices(account, mixed);
+        expect(resolvePersonalizeStepWrite('notifications', { ...choices, notifyFinished: false }, account, mixed).settings)
+            .toEqual([{ anchor: 'notifications.ready', value: false }]);
     });
 
     it('writes this device\'s notifications as a whole and turns them on when an event is chosen', () => {

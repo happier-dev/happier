@@ -131,7 +131,7 @@ export {
 } from './embeddedPublicReleaseRingMarker.js';
 
 export { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
-export { installVersionedPayload } from './installVersionedPayload.js';
+export { describeCliPayloadDowngrade, installVersionedPayload, selectInstalledCliReleaseChannel } from './installVersionedPayload.js';
 export { promoteVersionedPayload } from './promoteVersionedPayload.js';
 export type { FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 export { FirstPartyPayloadStateRestoreIncompleteError } from './restoreInstalledPayloadState.js';
@@ -301,9 +301,10 @@ export {
   PersonalHomeRelocationDestinationError,
 } from './personalHome/relocationDestination.js';
 export type { PersonalHomeRelocationDestinationMaintenanceAdmission } from './personalHome/relocationDestination.js';
-export { PersonalHomeArchiveError } from './personalHome/archive.js';
+export { PersonalHomeArchiveError, withVerifiedPersonalHomeRestoreArchive } from './personalHome/archive.js';
 export { PersonalHomeRestoreError } from './personalHome/restore.js';
 export {
+  localRelayRuntimeHostsHome,
   parsePersonalHomeAuthenticatedReadiness,
   readPersonalHomeStartupReadiness,
   removePersonalHomeStartupReadiness,
@@ -368,6 +369,7 @@ export {
   renderHappierCliPathExportLine,
   resolveForeignHappierCli,
   resolveHappierCliSearchPath,
+  resolveLocalHappierCliEnv,
   resolveHappierCliShellProfilePlan,
   resolveTerminalHappierCli,
 } from './ensureHappierCliPathExposure.js';

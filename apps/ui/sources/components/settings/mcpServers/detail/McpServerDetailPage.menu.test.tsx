@@ -31,8 +31,8 @@ const LINK = encodeMcpServerInstallLinkV1(server, HOME_URL);
 let catalogHasServer = true;
 let disposeActionLoader: (() => void) | undefined;
 
-async function page(onDuplicate = vi.fn()) {
-  const tree = await renderScreen(<McpServerDetailPage server={server} draftServer={server} catalogRevision={3} secrets={[]}
+async function page(onDuplicate = vi.fn(), saved = server) {
+  const tree = await renderScreen(<McpServerDetailPage server={saved} draftServer={saved} catalogRevision={3} secrets={[]}
     secretAvailability={availability} scope={getStorage().getState().settingsScope} configurationSaveState="idle" onCommitConfiguration={() => {}}
     onRemove={() => {}} onDuplicate={onDuplicate} approvalNotice={null} onChangeServer={() => {}} />);
   return { tree, onDuplicate, actions: () => tree.findByType(PageHeaderMenu).props.actions as readonly { id: string; onSelect: () => unknown }[] };
@@ -75,6 +75,31 @@ describe('saved MCP server header menu', () => {
     expect(readPresentationNotice()!.key).toBe(key);
     await current.actions()[0]!.onSelect();
     expect(current.onDuplicate).toHaveBeenCalledOnce();
+  });
+
+  it('explains why a server with a working folder cannot be shared as an install link', async () => {
+    const saved = McpServerCatalogEntryV1Schema.parse({
+      id: 'local', name: 'local', transport: 'stdio', env: {}, createdAt: 1, updatedAt: 1,
+      stdio: { command: 'true', args: [], cwd: { t: 'session' } },
+    });
+    const current = await page(vi.fn(), saved);
+    const copy = current.actions().find(action => action.id === 'copyInstallLink');
+    expect(copy).toMatchObject({
+      disabled: true,
+      subtitle: 'capabilities.mcp.detail.installLinkWorkingFolder',
+    });
+    expect(boundary.copy).not.toHaveBeenCalled();
+  });
+
+  it('leaves an install link out of the menu for an address with setup values', async () => {
+    const saved = McpServerCatalogEntryV1Schema.parse({ ...server, remote: {
+      ...server.remote, urlTemplate: { t: 'template', template: 'https://mcp.linear.app/{tenant}/mcp',
+        vars: { tenant: { t: 'literal', v: 'example' } } },
+    } });
+    const current = await page(vi.fn(), saved);
+    const mcpReads = () => harness.requests.filter(request => request.path === '/v1/account/entity-rows/mcp').length;
+    await waitForHomeGovernance(() => expect(mcpReads()).toBe(1));
+    expect(current.actions().map(action => action.id)).toEqual(['duplicate']);
   });
 
   it('reports an error without copying when the lazy read has no link, and retries cleanly at the same revision', async () => {
@@ -159,6 +184,7 @@ describe('saved MCP server header menu', () => {
     const current = await page();
     await waitForHomeGovernance(() => expect(current.actions()).toHaveLength(2));
     await current.actions()[1]!.onSelect();
+    expect(boundary.copy).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
   });
 });

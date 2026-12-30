@@ -45,7 +45,7 @@ it('discovers and invokes an Account Action through a detached Agent tool under 
             happyHomeDir, sessionId: 'detached-run', mode: 'plain', ctx: null, serverId, serverHttpBaseUrl,
             pluginActionExecutionOwner: 'current_process' });
         const invoke = (scope: { serverId: string; expectedAccountId: string }) => createActionToolExecutorBridge({
-            surface: 'agent', resolveRuntimeRunId: () => 'detached-run',
+            surface: 'agent', resolveRuntimeRunContext: () => ({ runtimeRunId: 'detached-run' }),
             executor: { execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, ...scope }) },
         }).executeActionByToolName('action_execute', {
             actionId: formatQualifiedPluginActionId({ pluginId: authored.pluginId, localId: 'echo' }),

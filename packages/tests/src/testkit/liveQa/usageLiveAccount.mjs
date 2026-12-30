@@ -73,22 +73,23 @@ export function requestToFixtureHome(home, token, path, method = 'GET', body) {
 }
 
 /** Hold the recovery proof before provisioning, then bind it to the returned Account. */
-export async function writeLiveAccountRecoveryCustody({ home, directory, seed }) {
+export async function writeLiveAccountRecoveryCustody({ home, serverId, directory, seed }) {
     const locator = join(directory, 'recovery.json');
     const recoveryKey = formatRecoveryKey(seed);
-    await writeFile(locator, JSON.stringify({ home: home.origin, recoveryKey }), { flag: 'wx', mode: 0o600 });
+    await writeFile(locator, JSON.stringify({ home: home.origin, serverId, recoveryKey }), { flag: 'wx', mode: 0o600 });
     return {
         locator,
         async bindAccount(accountId) {
             assert(accountId, 'Disposable Account identity is required for erasure');
             const created = join(directory, 'created.json');
-            await writeFile(created, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { flag: 'wx', mode: 0o600 });
+            await writeFile(created, JSON.stringify({ home: home.origin, serverId, accountId, recoveryKey }), { flag: 'wx', mode: 0o600 });
             await rename(created, locator);
         },
     };
 }
 
-async function openRetirementProof(home, accountId, locator) {
+async function openRetirementProof(home, accountId, locator, enter) {
+    enter('record');
     const file = await open(locator, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let record;
     try {
@@ -102,10 +103,12 @@ async function openRetirementProof(home, accountId, locator) {
     try {
         const signing = tweetnacl.sign.keyPair.fromSeed(recovery.bytes);
         signing.secretKey.fill(0);
+        enter('sign_in');
         const auth = await testAuth.createTestAccountRecoveryAuth(home.origin, {
             token: '', publicKeyBase64: Buffer.from(signing.publicKey).toString('base64'), accountSigningSeed: recovery.bytes,
-        }, 'ml-dsa-65', undefined, { requireExistingAccount: true });
+        }, 'ml-dsa-65', undefined, { requireExistingAccount: true, expectedServerId: record.serverId });
         const request = (...args) => requestToFixtureHome(home, auth.token, ...args);
+        enter('profile');
         await verifyRetirementAccount(accountId, request);
         return request;
     } finally { recovery.bytes.fill(0); }
@@ -130,8 +133,10 @@ export async function retireLiveUsageAccount({ home, accountId, locator, request
     }
     if (!home || !locator) return pending;
     let presentUser;
-    try { presentUser = await openRetirementProof(home, accountId, locator); }
-    catch { return pending; }
+    let failedStep;
+    try { presentUser = await openRetirementProof(home, accountId, locator, step => { failedStep = step; }); }
+    // Name the step only: an error's text may quote the record, which holds the key.
+    catch { return { ...pending, failedStep }; }
     try { return await eraseVerifiedAccount(presentUser); }
     catch (error) {
         if (!isPresentUserRefusal(error)) throw error;
@@ -184,7 +189,7 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
             // as well as outside the logs collected for QA.
             await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
             recoveryDirectory = await mkdtemp(join(recoveryRoot, 'account-'));
-            recovery = await writeLiveAccountRecoveryCustody({ home, directory: recoveryDirectory, seed });
+            recovery = await writeLiveAccountRecoveryCustody({ home, serverId, directory: recoveryDirectory, seed });
             emit('fixture_recovery_locator', { path: recovery.locator });
         };
         auth = bornPlain ? await testAuth.createTestAuth(home.origin, { allowPlain: true, beforeProvision: keepRecovery })

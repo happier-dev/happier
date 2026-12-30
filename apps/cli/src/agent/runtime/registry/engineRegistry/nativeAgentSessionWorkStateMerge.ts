@@ -1,4 +1,7 @@
+import { readDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
+
 import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
+import type { AdmittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mergeSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStateV1FromMetadata, writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { SessionWorkStateItemKindV1, SessionWorkStateTruncationV1, SessionWorkStateV1 } from '@happier-dev/protocol';
@@ -15,6 +18,7 @@ export type SessionWorkStateSourcePublication = Readonly<{
     items: readonly SessionWorkStateV1['items'][number][];
     primaryItemId: string | null;
     truncation?: SessionWorkStateTruncationV1;
+    goalControl?: 'set' | 'clear';
     /** The transcript position current at publication; stamps step transitions. */
     transcriptSeq?: number;
 }>;
@@ -34,11 +38,13 @@ export function readStepSeq(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function isTerminalStepStatus(status: WorkStateItemV1['status']): boolean {
+    return status === 'complete' || status === 'cancelled';
+}
+
 /**
- * Pairs each published item with the same step in the source's previous snapshot.
- * Identity: same id (position for checklist publishers) and title, then the same title
- * (a re-plan inserted or reordered steps), then the same id (the step was renamed in place).
- * A finished step is never renamed in place: a different title in its position is a new plan's step.
+ * Pairs items in one source by provider ID when present. For positional checklists, pair by
+ * position and title, then title alone for reorders, then position alone for unfinished steps.
  */
 function matchPreviousSteps(
     items: readonly WorkStateItemV1[],
@@ -49,13 +55,18 @@ function matchPreviousSteps(
     const rules: Array<(item: WorkStateItemV1, prior: WorkStateItemV1) => boolean> = [
         (item, prior) => prior.id === item.id && prior.title === item.title,
         (item, prior) => prior.title === item.title,
-        (item, prior) => prior.id === item.id && prior.status !== 'complete',
+        (item, prior) => prior.id === item.id && !isTerminalStepStatus(prior.status),
     ];
-    for (const rule of rules) {
+    for (const [pass, rule] of rules.entries()) {
         items.forEach((item, index) => {
             if (matches[index]) return;
             for (const prior of unmatched) {
-                if (prior.kind !== item.kind || !rule(item, prior)) continue;
+                if (prior.kind !== item.kind) continue;
+                if (item.vendorRef !== undefined || prior.vendorRef !== undefined) {
+                    if (pass !== 0 || item.vendorRef !== prior.vendorRef) continue;
+                } else if (!rule(item, prior)) {
+                    continue;
+                }
                 matches[index] = prior;
                 unmatched.delete(prior);
                 return;
@@ -67,7 +78,7 @@ function matchPreviousSteps(
 
 /**
  * Stamps task/todo steps with the transcript position current at publication: `startedSeq`
- * when a step first becomes active, `completedSeq` when it completes. Stamps carry across
+ * when a step first becomes active, `completedSeq` when it completes or is cancelled. Stamps carry across
  * replacement snapshots; an unchanged status is never restamped. One span per step: a step
  * that returns to active keeps its first `startedSeq` and drops `completedSeq`. A pending step has not
  * started, so it carries no span and owns no transcript rows.
@@ -86,9 +97,9 @@ function stampStepBoundaries(params: Readonly<{
         const transitionSeq = prior?.status === item.status ? undefined : params.transcriptSeq;
         const startedSeq = readStepSeq(prior?.startedSeq)
             ?? (item.status === 'active' ? transitionSeq : undefined);
-        const completedSeq = item.status !== 'complete'
-            ? undefined
-            : readStepSeq(prior?.completedSeq) ?? transitionSeq;
+        const completedSeq = isTerminalStepStatus(item.status)
+            ? transitionSeq ?? readStepSeq(prior?.completedSeq)
+            : undefined;
         return {
             ...item,
             ...(startedSeq === undefined ? {} : { startedSeq }),
@@ -116,6 +127,7 @@ function buildAggregateTruncation(
 export function mergeSessionWorkStateSourcePublication(
     current: SessionWorkStateV1 | null,
     publication: SessionWorkStateSourcePublication,
+    goalEdit?: AdmittedSessionGoalEditV1,
 ): SessionWorkStateV1 {
     const sourceTruncations = {
         ...((current?.sourceTruncations && typeof current.sourceTruncations === 'object')
@@ -131,20 +143,40 @@ export function mergeSessionWorkStateSourcePublication(
             .filter((item) => ownedPrefixes.some((prefix) => item.id.startsWith(prefix))),
         transcriptSeq: publication.transcriptSeq,
     });
+    const editGoalId = goalEdit
+        ? (items.find(item => item.kind === 'goal' && item.id === publication.primaryItemId)
+            ?? items.find(item => item.kind === 'goal'))?.id
+        : undefined;
+    const deferred = publication.itemKinds.includes('goal') ? readDeferredNativeGoal(current) : undefined;
+    const applied = publication.goalControl === 'set' ? items.find(item => item.kind === 'goal') : undefined;
+    const settled = applied || publication.goalControl === 'clear' ? deferred : undefined;
+    // Opening can replay an identical old Goal or report an empty snapshot.
+    // Only observed control evidence can retire the deferred intent.
+    const retained = settled ? undefined : deferred;
+    const nextItems = retained ? [...items.filter(item => item.kind !== 'goal'), retained]
+        : goalEdit ? items.map(item => item.id === editGoalId ? { ...item, conditions: goalEdit.conditions } : item)
+            : items;
+    // Carry the saved revision and criteria forward when the provider supplies its own ID.
+    const existing = applied && settled && current && applied.id !== settled.id
+        ? { ...current, items: current.items.map(item => item.id === settled.id ? { ...item, id: applied.id } : item) }
+        : current;
     const aggregate = buildAggregateTruncation(sourceTruncations);
     const nextOwned = {
         v: 1 as const,
         backendId: publication.agentId,
         agentId: publication.agentId,
         updatedAt: publication.observedAtMs,
-        items,
-        primaryItemId: publication.primaryItemId,
+        items: nextItems,
+        primaryItemId: retained?.id ?? publication.primaryItemId,
         sourceTruncations,
         ...(aggregate ? { truncated: aggregate } : {}),
     } satisfies SessionWorkStateV1;
     return mergeSessionWorkStateV1({
-        existing: current,
+        existing,
         nextOwned,
+        nativeGoalPublication: !retained,
+        ...(goalEdit?.conditionChangeReason ? { conditionChangeReason: goalEdit.conditionChangeReason } : {}),
+        ...(settled ? { ownedItemIds: [settled.id] } : {}),
         ownedItemIdPrefixes: ownedPrefixes,
     }) as SessionWorkStateV1;
 }

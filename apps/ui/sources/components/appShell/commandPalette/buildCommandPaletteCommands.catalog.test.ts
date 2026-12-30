@@ -123,6 +123,34 @@ it('uses one catalog form for selected Sessions and binds the submitted choice p
   expect(execute).not.toHaveBeenCalled();
 });
 
+it('offers Review narration for the owner Home when selected Sessions have the same id', async () => {
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.show).mockClear();
+  const targets = ['shared-home', 'owner-home'].map(serverId => createSessionActionTarget({
+    session: createSessionFixture({ id: 'same-id', serverId }),
+    serverId,
+  }));
+  const editor = { ...targets[0]!, isOwnedByCurrentUser: false };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const params = { sessionsById: {}, isDev: false, activeSessionId: 'same-id', activeSessionServerId: 'shared-home',
+    features: { executionRunsEnabled: true, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  };
+  const findWalkthrough = (sessionActionTargets: typeof targets) => buildCommandPaletteCommands({ ...params, sessionActionTargets })
+    .find(command => command.id === 'action:review.walkthrough');
+  expect(findWalkthrough([editor])).toBeUndefined();
+  await findWalkthrough([editor, targets[1]!])!.action();
+  const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as {
+    props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm };
+  };
+  shown.props.form.replaceInput({ ...shown.props.form.getInput(), runId: 'review-run', comparisonId: 'comparison' });
+  await shown.props.form.submit();
+  expect(execute.mock.calls).toEqual([
+    ['review.walkthrough', { sessionId: 'same-id', runId: 'review-run', comparisonId: 'comparison' },
+      { defaultSessionId: 'same-id', serverId: 'owner-home', surface: 'ui' }],
+  ]);
+});
+
 it('waits for the selected Session menu owner before offering its run launcher', () => {
   mockedState = { settings: {} };
   const target = createSessionActionTarget({ session: createSessionFixture({ id: 'selected', serverId: 'home' }), serverId: 'home' });
@@ -147,6 +175,18 @@ it('labels only the Voice preset that the derived shortcut actually invokes', ()
   const presets = commands.filter(command => command.actionSpecId === 'ui.voice_global.set_muted');
   expect(presets).toHaveLength(2);
   expect(presets.map(command => command.shortcut)).toEqual(['Ctrl+Shift+M', undefined]);
+});
+
+it('lists End without Start when only an admitted Voice attempt can be controlled', () => {
+  mockedState = { settings: {} };
+  const features = { executionRunsEnabled: false, voiceEnabled: false, voiceEndOnly: true };
+  const commands = buildCommandPaletteCommands({
+    sessionsById: {}, isDev: false, activeSessionId: null, features,
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+  });
+  expect(commands.filter(command => command.actionSpecId?.startsWith('ui.voice_global.'))
+    .map(command => command.actionSpecId)).toEqual(['ui.voice_global.end']);
 });
 
 it('lists available list and Inbox triage commands through their existing keyboard owners', async () => {
@@ -224,18 +264,26 @@ it('uses the list owner targets for catalog Actions on each selected Session and
   ]);
 });
 
-it('uses the selected Session menu launcher for a catalog run shortcut', async () => {
+it('keeps Run QA beside Start a review and uses the selected Session launcher for each', async () => {
   mockedState = { settings: { experiments: true, featureToggles: { 'execution.runs': true } } };
   const launched: string[] = [];
   const targets = ['one', 'two'].map(id => createSessionActionTarget({ session: createSessionFixture({ id, serverId: 'target-home' }), serverId: 'target-home' }));
   const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'one', sessionActionTargets: targets,
-    sessionCommands: [{ id: 'session.action:review.start', title: 'Review', action: () => { launched.push(...targets.map(target => target.sessionId)); } }],
+    sessionCommands: [
+      { id: 'session.action:review.start', title: 'Review', action: () => { launched.push(...targets.map(target => target.sessionId)); } },
+      { id: 'session.action:review.start:qa', title: 'Run QA', action: () => { launched.push(...targets.map(target => `qa:${target.sessionId}`)); } },
+    ],
     features: { executionRunsEnabled: true, voiceEnabled: false },
     nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
     actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
   });
-  await commands.find(command => command.id === 'action:review.start')!.action();
-  expect(launched).toEqual(['one', 'two']);
+  const reviewIndex = commands.findIndex(command => command.id === 'action:review.start');
+  expect(reviewIndex).toBeGreaterThanOrEqual(0);
+  expect(commands[reviewIndex + 1]?.title).toBe('Run QA');
+  expect(commands.filter(command => command.title === 'Run QA')).toHaveLength(1);
+  await commands[reviewIndex]!.action();
+  await commands[reviewIndex + 1]!.action();
+  expect(launched).toEqual(['one', 'two', 'qa:one', 'qa:two']);
 });
 
 

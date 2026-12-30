@@ -15,12 +15,15 @@ export const sessionStatusReasonBinding: SessionStateBinding<'display.statusReas
   write: (metadata, update) => {
     const reason = z.nullable(z.string()).parse(update.value);
     const previousWork = readRecord(metadata.work);
+    const statusReasonSetAt = update.updatedAt ?? Date.now();
     if (reason === null) {
       const { statusReason: _previous, ...work } = previousWork;
-      return { ...metadata, work: { ...work, statusReasonSetAt: update.updatedAt ?? Date.now() } };
+      return { ...metadata, work: { ...work, statusReasonSetAt } };
     }
-    if ('statusReason' in previousWork && previousWork.statusReason === reason) return metadata;
-    return { ...metadata, work: { ...previousWork, statusReason: reason, statusReasonSetAt: update.updatedAt ?? Date.now() } };
+    if (previousWork.statusReason === reason
+      && typeof previousWork.statusReasonSetAt === 'number'
+      && previousWork.statusReasonSetAt >= statusReasonSetAt) return metadata;
+    return { ...metadata, work: { ...previousWork, statusReason: reason, statusReasonSetAt } };
   },
 };
 
@@ -38,8 +41,10 @@ export const sessionStatusProgressBinding: SessionStateBinding<'display.statusPr
       const { statusProgress: _previous, ...remaining } = work;
       return { ...next, work: { ...remaining, statusProgressSetAt } };
     }
-    const previous = readSessionAuthoredDisplayV1(work)?.statusProgress;
-    if (previous?.done === value.done && previous.total === value.total && previous.label === value.label) return next;
+    const previousDisplay = readSessionAuthoredDisplayV1(work);
+    const previous = previousDisplay?.statusProgress;
+    if (previous?.done === value.done && previous.total === value.total && previous.label === value.label
+      && (previousDisplay?.statusProgressSetAt ?? 0) >= statusProgressSetAt) return next;
     return { ...next, work: { ...work, statusProgress: value, statusProgressSetAt } };
   },
 };

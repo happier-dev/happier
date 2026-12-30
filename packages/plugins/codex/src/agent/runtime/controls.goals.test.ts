@@ -8,6 +8,33 @@ import { createCodexNativeSessionControls } from './controls.js';
 import { createCodexAgentRuntime } from './engine.js';
 
 describe('Codex live Session Goal routing', () => {
+  it('publishes the live Goal set acknowledgement before its duplicate native notification', async () => {
+    const engine = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+      agent: { id: 'codex' }, signal: new AbortController().signal });
+    if (!engine.sessions) throw new Error('Missing Codex Session factory');
+    type Snapshot = Parameters<AgentSessionGoalControlContext['goalSource']['publish']>[0];
+    const publications: Snapshot[] = [];
+    const publish = async (snapshot: Snapshot) => {
+      publications.push(snapshot);
+      return { status: 'applied' as const, revision: 'fixture-goal' };
+    };
+    await withCodexNativeAttachFixture(async fixture => {
+      const session = await fixture.openConfiguredSession();
+      if (!session.goals) throw new Error('Missing Codex Session Goal controls');
+      const context = {
+        signal: new AbortController().signal, services: { exec: fixture.exec },
+        session: { id: 'actual-happier-session', cwd: fixture.directory, activity: 'active',
+          providerSessionId: 'fresh-thread', connectedAccounts: [], launchEnvironment: fixture.launchEnvironment },
+        goalSource: { publish },
+      } as unknown as AgentSessionGoalControlContext;
+      const objective = 'Preserve the admitted Goal edit';
+      expect(await session.goals.set({ objective }, context)).toMatchObject({ status: 'applied' });
+      expect(publications.find(snapshot => snapshot.items.some(item => item.title === objective)))
+        .toMatchObject({ goalControl: 'set' });
+      await session.dispose();
+    }, { sessionFactory: engine.sessions, publishWorkState: publish, goalSetEcho: true });
+  });
+
   it.each(['failed', 'interrupted'] as const)('keeps a usage-limited Goal blocked after %s work', async status => {
     const engine = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });

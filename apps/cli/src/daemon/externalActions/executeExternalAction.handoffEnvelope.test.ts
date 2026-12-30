@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { executeExternalAction } from './executeExternalAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it('gives a handoff the original request, which names the folder to a computer of another person', async () => {
   const actionId = 'session.handoff';
@@ -25,7 +26,7 @@ it('gives a handoff the original request, which names the folder to a computer o
     contexts.push(context);
     return { ok: false as const, errorCode: 'fixture_stop', error: 'fixture_stop' };
   } };
-  await executeExternalAction({ actionId, envelope, principal: account,
+  await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal: account,
     currentMachineId: target.machineId, currentAccountId: account.accountId, currentInstallationId: 'installation',
     currentServerId: 'srv_home', executionAuthorization: authorization, executor,
     verifyExecutionAuthorization: async () => true,

@@ -1,12 +1,16 @@
+import type { PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
-import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { WorkflowRunReuseChoiceView } from './WorkflowRunReuseChoice';
+import { formatWorkflowVisibilityTeamFailure, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierInputField, HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type {
   JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type {
@@ -14,11 +18,15 @@ import type {
 import type {
   WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type {
+  WorkflowAcceptedSnapshotV1,
   WorkflowMaterializedLeafV1,
+  WorkflowReplayAgentOverrideV1,
 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
+  workflowDefinitionInvocationBlocksV1,
   workflowInputToFieldHint,
   type WorkflowInputDefinition,
+  type WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -32,6 +40,7 @@ import {
   type ActionInputOptionValue,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { WORKFLOW_CONTROL_ICON } from '@/components/sessions/agentInput/controls/agentInputControlRegistry';
 import {
   registerComposerFocusTarget,
   requestRegisteredComposerFocus,
@@ -40,12 +49,15 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readOptionSourceEmptyState } from '@/components/widgets/add/optionSourceEmptyState';
 import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { ActionInputOptionsNotice } from '@/components/sessions/actions/ActionInputOptionsNotice';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useExecutableParticipantLabel, useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { ExecutableParticipantPickerBody } from '@/components/sessions/authoring/ExecutableParticipantPickerBody';
 import { useInlineExecutableParticipantPicker } from '@/components/sessions/authoring/useInlineExecutableParticipantPicker';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -68,18 +80,20 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useKeyboardShortcutHandlers } from '@/keyboard';
-import { useStartsWithoutAccountKey } from '@/components/settings/machines/managed/cloudMachineDefaultAccess';
-import { managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t, tLoose } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import {
   buildWorkflowRunStartInputs,
+  firstBlockingWorkflowIssue,
   projectWorkflowRunInputFields,
+  readPreviousMonthDefault,
   readWorkflowBlockShape,
   type WorkflowRunInputFieldState,
+  toWorkflowRunDefinition,
 } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import {
   findWorkflowMainInput,
   isWorkflowChoiceInput,
@@ -88,6 +102,7 @@ import {
   resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
+import { describePeriod, WorkflowMonthField } from './WorkflowMonthField';
 import {
   describeWorkflowCommandBlockedReason,
   describeWorkflowInputRepair,
@@ -99,20 +114,30 @@ import {
   useWorkflowRunRoleSelections,
 } from './WorkflowRunRoles';
 import { useWorkflowRunRolePrefill } from './useWorkflowRunRolePrefill';
+import { useWorkflowRunSignInPurposes } from './useWorkflowRunSignInPurposes';
 import { useWorkflowRunVisibility } from './useWorkflowRunVisibility';
 import { formatWorkflowRunTargetReviewSummary, projectWorkflowRunTargetReview } from './workflowRunTargetReview';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { useWorkflowTestStepResults } from '../editor/stepIo/useWorkflowTestStepResults';
+import { createWorkflowTestStepResultPlanner, filterWorkflowTestStepMockOutputs } from '../editor/stepIo/workflowStepOccurrence';
+import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
+import { workflowBlockCardName, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
   countWorkflowStepsV1,
   walkWorkflowBlocks,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
+import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
+import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
+import { WorkflowStartComputerOffline } from './WorkflowStartComputerOffline';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
@@ -121,6 +146,12 @@ import { useApprovalAccountLabel } from '@/components/approvals/useApprovalAccou
 import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { defaultPullRequestReviewComposition, readManualReviewSession, readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
+import { createWorkflowTestChoiceChip, WORKFLOW_START_TESTS_CHIP_KEY } from './workflowTestChoiceChip';
+import type { WorkflowTestChoice } from './workflowTestChoice';
+import { useWorkflowSuiteLastRun } from './useWorkflowSuiteLastRun';
+import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
+import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
   createWorkflowStartPlacementChips,
   WORKFLOW_START_WHERE_CHIP_KEY,
@@ -182,6 +213,7 @@ const styles = StyleSheet.create((theme) => ({
   hiddenFields: { display: 'none' },
   /** A segmented choice is as wide as its words, starting at the field edge. */
   choice: { flexDirection: 'row' },
+  reuse: { paddingTop: theme.space.s16, paddingBottom: theme.space.s8 },
   secondary: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
@@ -226,7 +258,30 @@ const EMPTY_AUTOCOMPLETE_SUGGESTIONS: React.ComponentProps<
   typeof AgentInput
 >['autocompleteSuggestions'] = async () => [];
 
+const NO_TEST_RUN_IDS: readonly string[] = [];
+
+type ResolvedTestStep = Pick<WorkflowTestStepRequest, 'mockOutputs' | 'lastResults'>;
+
+export type WorkflowRunReuseChoice = 'repeat' | 'private';
+
+export type WorkflowRunReuseReview = Readonly<{
+  choice: WorkflowRunReuseChoice;
+  onChangeChoice: (choice: WorkflowRunReuseChoice) => void;
+  repeatAvailable: boolean;
+  audience: Readonly<{
+    kind: 'accepted';
+    visibleTeamId: string | null;
+    teamLabel: string | null;
+    discussion: Extract<WorkflowRunSummaryV1['origin'], { kind: 'direct' }>['discussion'];
+    sessionIds: readonly string[];
+    sessionLabels: readonly string[];
+  }> | Readonly<{ kind: 'private' }>;
+  privateStart: Omit<Extract<PrivateWorkflowRunStartReviewV1, { kind: 'ready' }>, 'prepared'>
+    | Extract<PrivateWorkflowRunStartReviewV1, { kind: 'unavailable' }>;
+}>;
+
 export type WorkflowRunComposerProps = Readonly<{
+  reuseReview?: WorkflowRunReuseReview;
   inputs: readonly WorkflowInputDefinition[];
   /** Discovery reopens this admitted descriptor; local field bags cannot grant a source read. */
   optionsConsumer?: Extract<InputOptionsConsumerV1, { kind: 'workflow' }>;
@@ -242,12 +297,22 @@ export type WorkflowRunComposerProps = Readonly<{
     visibleTeamId?: string,
     /** The committed repository folder after applying any unfinished text buffer. */
     directory?: string,
+    /** Which tests of a suite, when the person asked for less than all. */
+    testSelection?: WorkflowTestSelectionRequestV1,
+    resolvedTestStep?: ResolvedTestStep,
   ) => void;
   definition?: WorkflowDefinitionV1;
+  /** A draft can fail validation before it can produce a definition. */
+  draftIssue?: Readonly<{ issue: WorkflowValidationIssue; draft: WorkflowEditorDraft }> | null;
   sourceArtifactId?: string | null;
   privateTestStep?: boolean;
+  testStep?: WorkflowTestStepRequest;
   /** Accepted repeat facts: their presence makes targets and Roles read-only. */
   materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+  frozenChildren?: WorkflowAcceptedSnapshotV1['frozenChildren'];
+  agentOverride?: WorkflowReplayAgentOverrideV1;
+  /** The Run this start repeats: what goes along is what that Run brought. */
+  replayRunId?: string;
   roleOverrides?: readonly RoleOverrideV1[];
   onChangeRoleOverrides?: (overrides: readonly RoleOverrideV1[]) => void;
   visibleTeamId?: string;
@@ -263,8 +328,8 @@ export type WorkflowRunComposerProps = Readonly<{
   /**
    * Why the last Start was refused, from the canonical Workflow problem owner.
    */
-  startProblem?: (Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink'>
-    & Partial<Pick<WorkflowProblemPresentation, 'accessibilitySemantics' | 'declinedByAccountId'>>) | null;
+  startProblem?: (Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink' | 'inputField'>
+    & Partial<Pick<WorkflowProblemPresentation, 'accessibilitySemantics' | 'declinedByAccountId' | 'approval'>>) | null;
   startDisabled?: boolean;
   /** Why this start can't work whatever else is filled in: said first, before any press. */
   startRefusal?: string;
@@ -280,6 +345,8 @@ export type WorkflowRunComposerProps = Readonly<{
   autoFocusComposer?: boolean;
   /** Opened by a press on Run now: that press is the yes, so it starts by itself when there is nothing to fill in or choose. */
   startWhenNothingToChoose?: boolean;
+  /** Opened to choose tests of a suite: the sheet waits for Start, with that choice already open. */
+  choosingTests?: boolean;
   /** A host with its own gutter (the Start pane and phone sheet) sets the column's side inset; defaults to the conversation's. */
   contentPaddingHorizontal?: number;
   /** A host whose section sizes the card (Docked) passes `null`, as it does to its own composer. */
@@ -358,7 +425,7 @@ function WorkflowRunAgentSummary(props: Readonly<{
   const roleName = useRoleDisplayName(engineChoice && 'roleId' in engineChoice ? engineChoice.roleId : null,
     props.definition.roles, props.serverId ?? undefined);
   const summary = formatSessionAuthoringEngineLabel({ values,
-    engine: engineChoice, workflowRoles: props.definition.roles, roleName,
+    engine: engineChoice, workflowInputs: props.definition.inputs, workflowRoles: props.definition.roles, roleName,
     agentLabel: engine?.label ?? t('workflows.input.unavailable') });
   return <Item testID={props.testID} title={t('workflows.page.sections.agentTitle')}
     subtitle={summary} showChevron={false} subtitleLines={0} />;
@@ -379,6 +446,8 @@ export function WorkflowRunComposer(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const shortcutLabel = useKeyboardShortcutLabel('workflow.run');
+  const router = useRouter();
+  const invitationApproval = props.startProblem?.approval;
   // The key is said once: not beside a trigger that already names it, and not on a phone, which has no keys.
   const phone = useDeviceType() === 'phone';
   // In the phone Start sheet the one primary sits at the sheet's foot at full width (lab flows PSPEC),
@@ -389,20 +458,12 @@ export function WorkflowRunComposer(
   const prefix = props.testIDPrefix ?? 'workflow-run-inputs';
   const notice = props.notice ?? (props.testRun ? t('workflows.testRun.notice') : undefined);
   const acceptedRepeat = props.materializedLeaves !== undefined;
-  const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
-    definition: props.definition, materializedLeaves: props.materializedLeaves,
-  }), [props.definition, props.materializedLeaves]);
   // Replay admission validates the immutable accepted bindings, not today's authored defaults or catalog.
-  const definitionValidation = React.useMemo(
-    () =>
-      props.definition && !acceptedRepeat
-        ? validateWorkflowDefinition(props.definition)
-        : null,
-    [acceptedRepeat, props.definition],
-  );
-  const definitionIssue =
-    definitionValidation?.issues.find((issue) => issue.severity === 'error') ??
-    null;
+  const definitionIssue = React.useMemo(() => {
+    if (acceptedRepeat) return null;
+    if (props.draftIssue !== undefined) return props.draftIssue?.issue ?? null;
+    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition)) : null;
+  }, [acceptedRepeat, props.definition, props.draftIssue]);
   const roleIds = React.useMemo(
     () => (props.definition ? workflowUsedRoleIds(props.definition) : []),
     [props.definition],
@@ -417,6 +478,8 @@ export function WorkflowRunComposer(
   const agentReadinessCause = useWorkflowRunAgentReadiness({
     definition: definitionIssue === null ? reviewedDefinition : undefined,
     materializedLeaves: props.materializedLeaves,
+    frozenChildren: props.frozenChildren,
+    agentOverride: props.agentOverride,
     machineId: reviewedMachineId,
     serverId: props.serverId,
     enabled: retained === null,
@@ -437,9 +500,17 @@ export function WorkflowRunComposer(
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
   const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacement?.target,
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
-  const madeWithoutKey = useStartsWithoutAccountKey(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? null,
-    retained === null && startPlace.preset ? managedMachinePresetOrigin(startPlace.preset) : undefined);
-  const startRefusal = props.startRefusal ?? (madeWithoutKey ? t('managedMachines.creation.fullAccessAfterCreation') : undefined);
+  // The files are read from their own computer when the Run starts, so its being away is said before the press.
+  const copyTarget = startPlacement?.pool ?? startPlacement?.target;
+  const copyPlacement = copyTarget && 'sessionPlacement' in copyTarget ? copyTarget.sessionPlacement : undefined;
+  const copySource = retained === null && copyPlacement ? readSessionProjectFilesCopySourceOperandV1({
+    // A Pool's computer isn't known yet; only the files it will get matter here.
+    placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
+    projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
+  const startRefusal = props.startRefusal;
+  // A saved cloud computer or a Pool gets its computer at the start; only a computer already chosen can be offline.
+  const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
+    ? copyTarget?.machineId ?? reviewedMachineId : null;
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.code?.label ?? null;
   const startPlacementChips = React.useMemo(() => {
@@ -500,7 +571,7 @@ export function WorkflowRunComposer(
       ? retainedSource.kind === 'catalog' || retainedSource.kind === 'repo'
         ? null
         : (retainedSource.visibleTeamId ?? null)
-      : visibility.resolution.ok
+      : visibility.resolution?.ok
         ? visibility.resolution.visibleTeamId
         : null;
   const selectedTeam = visibility.teams.find(
@@ -527,13 +598,24 @@ export function WorkflowRunComposer(
     } : undefined,
   });
   const startRoleOverrides = roles.startOverrides;
+  const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
+    definition: reviewedDefinition, materializedLeaves: props.materializedLeaves, executionTarget: reviewedExecutionTarget,
+    roleSelection: roles.catalog.status === 'ready' ? {
+      workflowRoles: reviewedDefinition?.roles, runOverrides: startRoleOverrides,
+      settingsRoles: Object.fromEntries(roles.catalog.entries.map(entry => [entry.roleId, entry.role])),
+      settingsOverrides: Object.fromEntries(roles.catalog.entries.flatMap(entry =>
+        entry.override ? [[entry.roleId, entry.override] as const] : [])),
+    } : undefined,
+  }), [reviewedDefinition, props.materializedLeaves, reviewedExecutionTarget, roles.catalog, startRoleOverrides]);
   const [localRawTextValues, setLocalRawTextValues] = React.useState<
     Readonly<Record<string, string>>
   >({});
   // On a Pool the folder is that of the computer the Run gets, so there is nothing to change or ask for.
   const repositoryReview = reviewCompositionInputs?.kind === 'repository' ? reviewCompositionInputs : null;
   const pullRequestReview = reviewCompositionInputs?.kind === 'pullRequest' ? reviewCompositionInputs : null;
-  const directoryInput = retained === null && (props.onChangeDirectory || props.startPlacement?.pool) ? repositoryReview?.cwd : undefined;
+  const ownsPlacementDirectory = Boolean(props.onChangeDirectory || props.startPlacement?.pool);
+  const directoryInput = retained === null && (ownsPlacementDirectory || (!acceptedRepeat && props.directory))
+    ? repositoryReview?.cwd : undefined;
   const rawTextValues = retained
     ? EMPTY_RAW_TEXT
     : (props.rawTextValues ?? localRawTextValues);
@@ -541,17 +623,27 @@ export function WorkflowRunComposer(
   const authoredValues = retained
     ? (retained.input.inputs ?? EMPTY_VALUES)
     : props.values;
-  const values = React.useMemo(() => directoryInput
-    ? { ...authoredValues, [directoryInput]: props.directory ?? '' } : authoredValues,
-  [authoredValues, directoryInput, props.directory]);
+  const values = React.useMemo(() => directoryInput ? {
+    ...authoredValues,
+    [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
+  } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
+  const scopedRequesterMachineId = requesterDisclosure?.signIn === 'scoped' ? reviewedMachineId : null;
+  const { replayRunId, agentOverride } = props;
+  const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
+  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
+    request: { source: { kind: 'inline' as const, definition: toWorkflowRunDefinition(reviewedDefinition),
+      ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
+      inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
+    machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
+  } : null, [scopedRequesterMachineId, reviewedDefinition, retainedReplay, replayRunId, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
-    if (!directoryInput) { props.onChangeValues(next); return; }
+    if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
     if (typeof directory === 'string' && directory !== props.directory) props.onChangeDirectory?.(directory);
     const inputs = { ...next };
     delete inputs[directoryInput];
     props.onChangeValues(inputs);
-  }, [directoryInput, props.directory, props.onChangeDirectory, props.onChangeValues]);
+  }, [directoryInput, ownsPlacementDirectory, props.directory, props.onChangeDirectory, props.onChangeValues]);
   const changeReviewCompositionValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     changeValues(pullRequestReview ? { ...values, ...next } : next);
     const buffers = { ...rawTextValues };
@@ -565,6 +657,7 @@ export function WorkflowRunComposer(
   const fields = React.useMemo(() => {
     const projected = projectWorkflowRunInputFields({
       inputs: props.inputs, definition: props.definition, values, rawTextValues, originSession: props.originSession,
+      startsByHandAt: Date.now(),
     });
     if (!pullRequestReview || retained || values[pullRequestReview.composition] !== undefined
       || rawTextValues[pullRequestReview.composition] !== undefined) return projected;
@@ -596,6 +689,7 @@ export function WorkflowRunComposer(
     () => fields.filter((field) => isWorkflowPersonInput(field.definition)),
     [fields],
   );
+  const refusedInput = personFields.find((field) => field.definition.name === props.startProblem?.inputField);
   const mainName = findWorkflowMainInput(props.inputs)?.name;
   const main =
     personFields.find((field) => field.definition.name === mainName && field.definition.name !== directoryInput) ?? null;
@@ -621,20 +715,59 @@ export function WorkflowRunComposer(
   // The composer's own input (the Request) is said once, by the readiness row: the Inputs chip counts only its own fields.
   const inputsMissingFields = missingFields.filter((field) => remaining.includes(field));
   const blocked = fields.find((field) => field.blocking) ?? null;
+  // A suite runs all its tests until the person asks for less. A repeat and a single step keep what they came from.
+  const choosesTests = !acceptedRepeat && props.privateTestStep !== true && reviewedDefinition?.purpose === 'suite'
+    && listWorkflowSuiteTestsV1(reviewedDefinition).length > 1;
+  const accountLifetime = useWorkflowAccountLifetime();
+  const [chosenTests, setChosenTests] = React.useState<WorkflowTestChoice>(undefined);
+  const testChoice = retained ? retained.input.testSelection : choosesTests ? chosenTests : undefined;
+  const noTestChosen = testChoice?.kind === 'exact' && testChoice.tests.length === 0;
+  const lastSuiteRun = useWorkflowSuiteLastRun({ definition: reviewedDefinition, accountLifetime,
+    sourceArtifactId: props.sourceArtifactId ?? null, enabled: choosesTests && retained === null });
+  const calledTestNames = useCalledWorkflowNames(choosesTests ? reviewedDefinition ?? null : null, accountLifetime);
   // A retained request was reviewed when it was first sent; the canonical admission owner re-checks it.
+  const testStep = props.testStep;
+  const resultSelection = testStep?.resultSelection;
+  const submittedInputs = React.useMemo(() => buildWorkflowRunStartInputs(fields), [fields]);
+  const selection = React.useMemo(() => {
+    if (resultSelection === undefined || testStep === undefined) return undefined;
+    const planner = createWorkflowTestStepResultPlanner(resultSelection.draft, testStep.fromOccurrencePath);
+    return {
+      key: JSON.stringify(submittedInputs ?? {}),
+      plan: (read: Parameters<typeof planner.plan>[1]) => planner.plan(submittedInputs, read),
+      pins: testStep.mockOutputs,
+    };
+  }, [resultSelection, submittedInputs, testStep?.fromOccurrencePath, testStep?.mockOutputs]);
+  const selectedResults = useWorkflowTestStepResults({
+    enabled: selection !== undefined && blocked === null && retained === null,
+    selection,
+    runIds: resultSelection?.runIds ?? NO_TEST_RUN_IDS,
+    retained: testStep?.lastResults,
+    lifetime: resultSelection?.lifetime ?? null,
+  });
+  const resultReason = blocked !== null || selection === undefined ? null
+    : selectedResults.unavailable !== null ? formatWorkflowProblemMessage(selectedResults.unavailable.failure)
+      : selectedResults.searching ? t('common.loading')
+        : selectedResults.missing.length > 0 && resultSelection !== undefined
+          ? t('workflows.run.stepIo.testNeedsResult', { steps: joinList(selectedResults.missing.map(id => {
+            const block = findWorkflowBlock(resultSelection.draft, id);
+            return block === null ? id : workflowBlockCardName(block);
+          })) }) : null;
   const disabled =
     props.pending === true || props.pendingStop?.requested === true ||
     (retained === null &&
       (props.startDisabled === true ||
         startRefusal !== undefined ||
         props.startNeedsFolder === true ||
+        noTestChosen ||
         canChooseOwnMachine ||
         agentReadinessCause !== null ||
         blocked !== null ||
+        resultReason !== null ||
         definitionIssue !== null ||
         (!acceptedRepeat && roleDraft.status !== 'ready') ||
         visibility.status !== 'ready' ||
-        !visibility.resolution.ok));
+        !visibility.resolution?.ok));
   const hasMainInput = main !== null;
   const [focusRef] = React.useState(() => Symbol('workflow-run-input'));
   const focusRequestRef = React.useRef<(() => void) | null>(null);
@@ -672,11 +805,12 @@ export function WorkflowRunComposer(
   // A Team still to choose is one more thing Start needs: it is said in the one readiness line, as "Team needed to
   // start", beside a missing input ("Request and Team needed to start") or once nothing earlier holds Start.
   const teamUnavailable = retained === null && visibility.selectionUnavailable;
-  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution.ok && !teamUnavailable;
+  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution?.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
   const placeTitles = [
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
+    ...(retained === null && noTestChosen ? [t('workflows.start.tests.atLeastOne')] : []),
   ];
   const missingInput = blocked?.minimumItemsNeeded !== undefined
     ? t('workflows.start.minimumItems', { name: resolveWorkflowInputTitle(blocked.definition), count: blocked.minimumItemsNeeded })
@@ -691,6 +825,7 @@ export function WorkflowRunComposer(
         ? describeWorkflowCommandBlockedReason({
             reason: 'definition_invalid',
             blockingIssue: definitionIssue,
+            draft: props.draftIssue?.draft,
           })
         : agentReadinessCause;
   const needed = neededToStart ?? (blocked === null && earlierReason === null && placeTitles.length > 0 ? joinList(placeTitles) : null);
@@ -703,7 +838,7 @@ export function WorkflowRunComposer(
           ? t('workflows.start.addToStart', { name: needed })
           : blocked !== null
             ? t('workflows.issue.invalid_input')
-            : (earlierReason ?? props.startProblem?.message ?? null));
+            : (resultReason ?? earlierReason ?? props.startProblem?.message ?? null));
   // Hosted in a composer whose chip names the workflow (New, docked or full page): the chips already say the
   // workflow, its Machine, folder and Agent, so this owner adds only what they don't (owner 08).
   const composerHosted = props.workflowChip !== undefined;
@@ -717,7 +852,8 @@ export function WorkflowRunComposer(
     );
   // A refused Start is a sentence to read whole: it keeps its own line under the card. A hosted composer's status
   // line holds only what Start still needs, beside its other short facts.
-  const reasonInStatusLine = composerHosted && reason !== props.startProblem?.message && reason !== startRefusal;
+  const reasonInStatusLine = composerHosted && reason !== props.startProblem?.message && reason !== startRefusal
+    && selectedResults.unavailable === null;
   const neededMarked = retained === null && placementRefusal === null && startRefusal === undefined && needed !== null;
   const hostStatusBadges = props.statusBadges;
   const statusBadges = React.useMemo(() => {
@@ -736,8 +872,10 @@ export function WorkflowRunComposer(
     retained !== null || visibility.status === 'ready'
       ? undefined
       : visibility.status === 'failed'
-        ? visibilityProblem?.message ?? t('workflows.start.visibility.loadFailed')
+        ? visibilityProblem?.message ?? formatWorkflowVisibilityTeamFailure(visibility.teamFailure?.error?.code)
         : t('common.loading');
+  const canRetryVisibility = visibility.teamFailure
+    ? visibility.teamFailure.error?.retryable === true : !visibilityProblem || visibilityProblem.repair === 'retry';
   const changeText = React.useCallback(
     (name: string, text: string) => {
       // Raw buffers survive intermediate numbers and malformed JSON. Only FIN parses them.
@@ -756,9 +894,20 @@ export function WorkflowRunComposer(
   );
   const submit = React.useCallback(() => {
     if (disabled) return;
-    const inputs = buildWorkflowRunStartInputs(fields);
-    const directory = directoryInput ? inputs?.[directoryInput] : undefined;
-    if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
+    const inputs = submittedInputs;
+    const directory = directoryInput && ownsPlacementDirectory ? inputs?.[directoryInput] : undefined;
+    if (resultSelection !== undefined && testStep !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+      typeof directory === 'string' ? directory : undefined, testChoice, {
+        mockOutputs: filterWorkflowTestStepMockOutputs({
+          draft: resultSelection.draft,
+          fromOccurrencePath: testStep.fromOccurrencePath,
+          pins: [...testStep.mockOutputs, ...selectedResults.results],
+        }),
+        lastResults: selectedResults.results,
+      });
+    else if (testChoice !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+      typeof directory === 'string' ? directory : undefined, testChoice);
+    else if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
     else if (visibleTeamId !== null)
       props.onRun(inputs, startRoleOverrides, visibleTeamId);
     else if (props.definition) props.onRun(inputs, startRoleOverrides);
@@ -766,10 +915,15 @@ export function WorkflowRunComposer(
   }, [
     disabled,
     directoryInput,
-    fields,
+    ownsPlacementDirectory,
     props.definition,
     props.onRun,
+    resultSelection,
+    selectedResults.results,
     startRoleOverrides,
+    submittedInputs,
+    testChoice,
+    testStep,
     visibleTeamId,
   ]);
   useKeyboardShortcutHandlers({ 'workflow.run': submit });
@@ -778,7 +932,9 @@ export function WorkflowRunComposer(
   const poolScopes = React.useMemo(() => offersPools && props.serverId ? [{ serverId: props.serverId, machines: scopedPlacementMachines ?? [] }]
     : NO_POOL_SCOPES, [offersPools, props.serverId, scopedPlacementMachines]);
   const pools = useMachinePoolProjections(poolScopes)[0];
-  const settling = visibility.status === 'loading' || (!acceptedRepeat && roleDraft.status === 'loading')
+  // Where every Run makes its own computer, this sheet is the one place that says what that costs before the press.
+  const freshComputer = retained === null ? readWorkflowRunPresetPlacement(copyTarget) : null;
+  const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleDraft.status === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
     && personFields.length === 0
@@ -788,8 +944,9 @@ export function WorkflowRunComposer(
     // The computer and folder are known.
     && (props.startPlacement?.pool != null || (!!props.machineId && !!props.directory?.trim()))
     // What the sheet has to say first: a notice, a further choice, or whose computer this is.
-    && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null;
-  const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true);
+    && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null
+    && (freshComputer === null || startPlace.preset !== null && startPlace.preset.workflowRunEndEffect === undefined);
+  const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true || props.choosingTests === true);
   React.useEffect(() => {
     if (openingPressSettled.current || settling) return;
     // Decided once: a sheet that turned out to need the person never starts by itself later.
@@ -807,9 +964,9 @@ export function WorkflowRunComposer(
     const last = props.definition.blocks.at(-1);
     const route = first
       ? [
-          workflowBlockReferenceLabel(first),
+          workflowBlockCardName(first),
           ...(last && last !== first
-            ? [workflowBlockReferenceLabel(last)]
+            ? [workflowBlockCardName(last)]
             : []),
         ].join(' → ')
       : '';
@@ -827,7 +984,7 @@ export function WorkflowRunComposer(
   // A caller without a description passes the step names; the summary already says the route, so the lead
   // keeps only a real description.
   const stepNamesPreview = React.useMemo(
-    () => props.definition?.blocks.map((block) => workflowBlockReferenceLabel(block)).join('\n'),
+    () => props.definition && workflowStepNamesPreview(props.definition.blocks),
     [props.definition],
   );
   // The identity lead names the workflow; the fixed chip identifies its saved definition.
@@ -850,7 +1007,7 @@ export function WorkflowRunComposer(
         : [
             createExecutionRunStartContentChip({
               key: 'workflow-start-definition',
-              icon: 'git-branch',
+              icon: WORKFLOW_CONTROL_ICON,
               label: workflowLabel,
               controlId: 'workflow',
               placementId: 'workflow',
@@ -895,6 +1052,7 @@ export function WorkflowRunComposer(
               onChangeValue={changeValue}
               pending={locked}
               machineId={props.machineId ?? null}
+              directory={props.directory ?? undefined}
               serverId={props.serverId ?? null}
               prefix={prefix}
               optionsConsumer={props.optionsConsumer}
@@ -919,7 +1077,9 @@ export function WorkflowRunComposer(
                     })
                   : inputsMissingFields.length > 1
                     ? t('workflows.start.needed', { count: inputsMissingFields.length })
-                    : t('workflows.start.inputs'),
+                    // The month that was filled in is the one thing to check before Start, so the chip reads it.
+                    : remaining.length === 1 && remaining[0]!.value !== undefined && readPreviousMonthDefault(remaining[0]!.definition) !== null
+                      ? describePeriod(remaining[0]!.value) : t('workflows.start.inputs'),
               title: t('workflows.start.inputs'),
               testID: `${prefix}-inputs-chip`,
               revision: JSON.stringify([values, rawTextValues, locked]),
@@ -943,6 +1103,7 @@ export function WorkflowRunComposer(
                     onChangeValue={changeValue}
                     pending={locked}
                     machineId={props.machineId ?? null}
+                    directory={props.directory ?? undefined}
                     serverId={props.serverId ?? null}
                     prefix={prefix}
                     optionsConsumer={props.optionsConsumer}
@@ -953,6 +1114,10 @@ export function WorkflowRunComposer(
             }),
           ]),
       ...startPlacementChips,
+      ...(choosesTests && reviewedDefinition ? [createWorkflowTestChoiceChip({
+        definition: reviewedDefinition, calledNames: calledTestNames, lastRun: lastSuiteRun,
+        choice: testChoice, onChange: setChosenTests, locked, testID: `${prefix}-tests-chip`,
+      })] : []),
       ...(props.extraActionChips ?? []),
       ...(visibility.teams.length === 0
         ? []
@@ -1075,7 +1240,7 @@ export function WorkflowRunComposer(
                   {targetReview.map((leaf) => {
                     const block =
                       leaf.sourceKey === '$root' && props.definition
-                        ? walkWorkflowBlocks(props.definition.blocks).find(
+                        ? walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(props.definition)).find(
                             (candidate) => candidate.id === leaf.blockId,
                           )
                         : null;
@@ -1084,7 +1249,7 @@ export function WorkflowRunComposer(
                         key={JSON.stringify([leaf.sourceKey, leaf.blockId])}
                         label={
                           block
-                            ? workflowBlockReferenceLabel(block)
+                            ? workflowBlockCardName(block)
                             : t('workflows.start.workflow')
                         }
                       >
@@ -1112,6 +1277,11 @@ export function WorkflowRunComposer(
       participantLabels,
       prefix,
       startPlacementChips,
+      choosesTests,
+      reviewedDefinition,
+      calledTestNames,
+      lastSuiteRun,
+      testChoice,
       canChooseOwnMachine,
       props.extraActionChips,
       props.machineId,
@@ -1179,6 +1349,8 @@ export function WorkflowRunComposer(
       ) : null}
     </View>
   );
+  const reuseReview = props.reuseReview;
+  const reuseChoiceDisabled = props.pending === true || retained !== null || props.pendingApproval != null;
   const workflowSource = props.sourceArtifactId ? 'artifact' : parseWorkflowDefinitionRefV1(props.optionsConsumer?.workflow)?.kind;
   return (
     <View testID={prefix} style={[styles.root, phoneSheet ? styles.rootFill : null]}>
@@ -1187,7 +1359,7 @@ export function WorkflowRunComposer(
           <View style={columnInnerStyle}>
             {/* Hosted, the workflow's chip is its identity and the chip's popover previews it (description,
                 steps, inputs); a second header above the composer would repeat it (owner 08). */}
-            {props.definition && props.workflowName && !composerHosted && props.identityOnPage !== true ? <WorkflowStartDetailsLead
+            {(props.definition || reuseReview) && props.workflowName && !composerHosted && props.identityOnPage !== true ? <WorkflowStartDetailsLead
               name={props.workflowName} description={main === null || props.preview === stepNamesPreview ? undefined : props.preview} summary={summary}
               source={workflowSource === 'artifact' ? t('workflows.start.library')
                 : workflowSource === 'builtin' ? t('workflows.start.builtin')
@@ -1195,6 +1367,7 @@ export function WorkflowRunComposer(
               inputs={personFields.map(field => resolveWorkflowInputTitle(field.definition))}>
               {hasWhereChip ? null : props.leadContent}
             </WorkflowStartDetailsLead> : null}
+            {reuseReview ? <View style={styles.reuse}><WorkflowRunReuseChoiceView review={reuseReview} disabled={reuseChoiceDisabled} /></View> : null}
             {/* Hosted, the composer's own chips already say where and with what this starts. */}
             {reviewedDefinition && !composerHosted ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               {hasWhereChip ? null : <Item testID={`${prefix}-review-where`} title={t('workflows.page.sections.whereTitle')}
@@ -1215,7 +1388,7 @@ export function WorkflowRunComposer(
               serverId={props.serverId} disabled={locked || acceptedRepeat} testID={`${prefix}-review-composition`}
               title={compositionField ? resolveWorkflowInputTitle(compositionField.definition) : undefined} />
             </HappierPageSectionContext.Provider> : null}
-            {main === null ? (props.definition && props.workflowName ? null : (
+            {main === null ? ((props.definition || reuseReview) && props.workflowName ? null : (
               <Text
                 testID={`${prefix}-summary`}
                 selectable
@@ -1252,7 +1425,7 @@ export function WorkflowRunComposer(
                 : (rawTextValues[main.definition.name] ??
                   formatWorkflowInputValue(main.value))
             }
-            displayUnboundSessionReferences={main !== null}
+            displayUnboundReferences={main !== null}
             onChangeText={main === null ? undefined : (text) => changeText(main.definition.name, text)}
             placeholder={
               main === null
@@ -1278,7 +1451,7 @@ export function WorkflowRunComposer(
             openActionChipRequest={canChooseOwnMachine && machinePickerRequest > 0 ? {
               chipKey: WORKFLOW_START_WHERE_CHIP_KEY,
               key: String(machinePickerRequest),
-            } : null}
+            } : props.choosingTests === true && choosesTests ? TESTS_CHIP_OPEN : null}
             statusBadges={statusBadges}
             statusTrailingActions={props.statusTrailingActions}
             connectionStatus={props.connectionStatus}
@@ -1286,7 +1459,7 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure} />}
+        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && signInPurposes ? { ...requesterDisclosure, signInPurposes } : requesterDisclosure} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View
@@ -1331,14 +1504,30 @@ export function WorkflowRunComposer(
                       decidingAccountId={props.startProblem.declinedByAccountId}
                       fallback={reason}
                     />
-                  ) : reason}
+                  ) : reason === props.startProblem?.message && refusedInput
+                    ? [resolveWorkflowInputTitle(refusedInput.definition), ' · ', reason]
+                    : reason}
                 </Text>
               </View>
             )}
+            {invitationApproval ? (
+              <ActionApprovalPendingNotice presentation="line" testID={`${prefix}-start-problem-approval`}
+                message={t('approvals.waitingForYou')}
+                onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(invitationApproval.artifactId, invitationApproval.serverId))} />
+            ) : null}
+            {retained === null && selectedResults.unavailable !== null ? (
+              <RoundButton size="small" title={t('common.retry')} onPress={selectedResults.unavailable.retry} />
+            ) : null}
             {props.startProblem?.machineLink ? (
               <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
                 testID={`${prefix}-start-problem-machine`} />
             ) : null}
+            {/* A host's own composer already says it for its draft; after a refused press the refusal says it. */}
+            {runsOnMachineId && !composerHosted && !props.pending && !props.startProblem ? <WorkflowStartComputerOffline use="run" testID={`${prefix}-computer-offline`}
+              serverId={startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? ''} machineId={runsOnMachineId} /> : null}
+            {freshComputer && !props.pending ? <WorkflowRunComputerLine testID={`${prefix}-computer-cost`} placement={freshComputer} /> : null}
+            {copySource ? <WorkflowStartComputerOffline use="copy" testID={`${prefix}-copy-source-offline`}
+              serverId={copySource.serverId} machineId={copySource.machineId} /> : null}
             {notice ? (
               <Text style={styles.secondary}>{notice}</Text>
             ) : null}
@@ -1394,7 +1583,7 @@ export function WorkflowRunComposer(
                 >
                   {visibilityHint}
                 </Text>
-                {visibility.status === 'failed' && (!visibilityProblem || visibilityProblem.repair === 'retry') ? (
+                {visibility.status === 'failed' && canRetryVisibility ? (
                   <RoundButton
                     testID={`${prefix}-visibility-retry`}
                     size="small"
@@ -1456,6 +1645,9 @@ function readWorkflowSelection(value: unknown): JsonValue | undefined {
   });
 }
 
+/** One request per mount: closing the list leaves the start as it is. */
+const TESTS_CHIP_OPEN = { chipKey: WORKFLOW_START_TESTS_CHIP_KEY, key: 'choosing-tests' } as const;
+
 function isParticipantInput(definition: WorkflowInputDefinition): boolean {
   return (
     definition.inputType !== undefined &&
@@ -1510,16 +1702,21 @@ function WithReviewerOptions(
   );
 }
 
+const NO_SERVERS: readonly string[] = [];
+
 /** Only mounted while Inputs is open; option reads stay local to this leaf. */
 export function WorkflowRunInputs(
   props: Readonly<{
     fields: readonly WorkflowRunInputFieldState[];
     values: WorkflowRunComposerProps['values'];
     rawTextValues: Readonly<Record<string, string>>;
+    /** The schedule's next date, so a month taken from it can be named. */
+    nextRunAt?: number | null;
     onChangeText: (name: string, text: string) => void;
     onChangeValue: (name: string, value: JsonValue | undefined) => void;
     pending: boolean;
     machineId: string | null;
+    directory?: string;
     serverId: string | null;
     prefix: string;
     /** The fields stand on their surface's own text edge. */
@@ -1532,6 +1729,9 @@ export function WorkflowRunInputs(
   const { theme } = useUnistyles();
   const router = useRouter();
   const accountLifetime = useWorkflowAccountLifetime();
+  // A host that names no Account resolves the Home's own, as the input picker does for Browse.
+  const homeBindings = useServerCredentialAccountScopeBindings(accountLifetime === undefined && props.serverId ? [props.serverId] : NO_SERVERS);
+  const participantLifetime = accountLifetime ?? homeBindings.values().next().value;
   const selectTheme = usePluginUiTheme(theme);
   const participantPicker = useInlineExecutableParticipantPicker();
   // Every Run form (composer, trigger, Run again) shows only what a person is asked for.
@@ -1542,8 +1742,13 @@ export function WorkflowRunInputs(
       ),
     [props.fields],
   );
+  // Who does the work is chosen in place, without a Browse first: one picker at a time, for what the run
+  // still needs or for the one input this form was opened on.
+  const unanswered = props.pending || !participantLifetime || props.pickAgentParticipant ? undefined
+    : fields.find((field) => isParticipantInput(field.definition) && (field.definition.required || fields.length === 1)
+      && field.value === undefined && !field.filledByOriginSession)?.definition;
   const pick = props.pickAgentParticipant ?? participantPicker.pick;
-  const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request,
+  const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request, directory: props.directory,
     needsNewAgent: fields.some((field) => field.needsNewAgent && field.definition.name === request.field) });
   const requests = fields.map(({ definition }) => ({
     field: workflowInputToFieldHint(definition, resolveWorkflowInputCopy),
@@ -1613,6 +1818,29 @@ export function WorkflowRunInputs(
                     ? hint.description
                     : t('workflows.start.defaultValue', { value: formatWorkflowInputValue(definition.default) })
                 : hint.description;
+            const choiceSupportingText = repair && hint.description
+              ? `${repair} · ${hint.description}`
+              : repair ?? state;
+            if (participantLifetime && definition === unanswered) {
+              return (
+                <FieldItem key={definition.name} label={title} supportingText={choiceSupportingText}>
+                  <ExecutableParticipantPickerBody
+                    inPlace
+                    accountLifetime={participantLifetime}
+                    multiple={hint.widget === 'multiselect'}
+                    machineId={props.machineId}
+                    directory={props.directory}
+                    needsNewAgent={field.needsNewAgent}
+                    onResolve={(choice) => {
+                      if (choice !== null) props.onChangeValue(definition.name, readWorkflowSelection(choice));
+                    }}
+                  />
+                </FieldItem>
+              );
+            }
+            if (readPreviousMonthDefault(definition) !== null)
+              return <WorkflowMonthField key={definition.name} testID={id} hint={hint} field={field} nextRunAt={props.nextRunAt ?? null}
+                problem={repair} disabled={props.pending} theme={selectTheme} onChange={value => props.onChangeValue(definition.name, value)} />;
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession
@@ -1632,7 +1860,7 @@ export function WorkflowRunInputs(
                 <FieldItem
                   key={definition.name}
                   label={title}
-                  supportingText={repair ?? state}
+                  supportingText={choiceSupportingText}
                 >
                   <WithParticipantLabel
                     participant={isParticipantInput(definition)}

@@ -4,9 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { KeptAnswerPage, specimenCall } from '@/components/dev/keptAnswer/KeptAnswerPage';
 import { AgentInputPermissionRequests } from '@/components/sessions/agentInput/components/AgentInputPermissionRequests';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
@@ -18,7 +20,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -80,6 +82,13 @@ const SCENES: Record<
       INSTALL,
     ),
   },
+  ownWords: {
+    'dev-question-install': question(
+      'dev-turn-1',
+      { recommendation: 'Internal track' },
+      [{ ...INSTALL[0], freeform: {} }],
+    ),
+  },
   note: {
     'dev-question-install': question(
       'dev-turn-1',
@@ -90,6 +99,27 @@ const SCENES: Record<
       INSTALL,
     ),
   },
+  loading: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
+  waiting: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
+  waitingSet: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+    'dev-question-device': question('dev-turn-2', {}, DEVICE),
+  },
+  taken: {},
+  closed: {},
+  refused: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
+  asleep: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
+  asleepStays: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
   set: {
     'dev-question-install': question(
       'dev-turn-1',
@@ -98,12 +128,41 @@ const SCENES: Record<
     ),
     'dev-question-device': question('dev-turn-2', {}, DEVICE),
   },
+  freeText: {
+    'dev-question-device': question('dev-turn-2', {}, DEVICE),
+  },
+  secret: {
+    'dev-question-device': question('dev-turn-2', {}, [{ ...DEVICE[0], isSecret: true }]),
+  },
+  replacement: {
+    'dev-question-device': question('dev-turn-3', {}, DEVICE),
+  },
 };
+
+const ASLEEP = Object.freeze({ wakesOnAnswer: true });
+const ASLEEP_STAYS = Object.freeze({ wakesOnAnswer: false });
+const WAITING_ANSWER = {
+  id: 'dev-question-install',
+  turnId: 'dev-turn-1',
+  approved: true,
+  requestCreatedAt: 1,
+  answers: { [INSTALL[0]!.question]: ['Internal track'] },
+};
+
+const WAITING_IDS = Object.freeze([WAITING_ANSWER.id]);
+const NO_IDS: readonly string[] = Object.freeze([]);
+const NO_REQUESTS = Object.freeze({});
+const keepsAnswer = (scene: QuestionTrayScene) => scene === 'loading' || scene === 'waiting' || scene === 'waitingSet';
+/** The scenes that need the question's own row beside the composer. */
+const isKeptScene = (scene: QuestionTrayScene) => keepsAnswer(scene) || scene === 'taken' || scene === 'refused';
+type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscriptSource>['actions']>['answerUserAction'];
 
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
- * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
+ * choice the agent recommends, `ownWords` also takes the person's own answer, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
+ * with one Send, `loading` a kept answer that can't be read yet, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
+ * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
+ * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
  */
 export function QuestionTraySpecimen(
@@ -111,29 +170,64 @@ export function QuestionTraySpecimen(
     scene: QuestionTrayScene;
     roomPx: number | null;
     /** Where answers go; by default nowhere, so a sent question stays waiting. */
-    answerUserAction?: () => Promise<void>;
+    answerUserAction?: AnswerQuestion;
+    onSend?: (text: string) => void;
+    composerSendOptions?: Pick<React.ComponentProps<typeof AgentInput>, 'sendMenuModes' | 'newSessionAfterSendMode'>;
+    sessionId?: string;
+    /** The Home the tray belongs to; by default the active one. */
+    serverId?: string;
   }>,
 ) {
+  const sessionId = props.sessionId ?? SESSION_ID;
   const [draft, setDraft] = React.useState('');
-  const requests = SCENES[props.scene];
+  const [deviceAnswer, setDeviceAnswer] = React.useState<Parameters<AnswerQuestion>[0] | null>(null);
+  const recordedDeviceAnswer = props.scene === 'freeText' ? deviceAnswer : null;
+  const requests: (typeof SCENES)[QuestionTrayScene] = recordedDeviceAnswer ? NO_REQUESTS : SCENES[props.scene];
+  const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
+  const serverId = props.serverId ?? activeServerId;
   const { answerUserAction } = props;
+  const calls = React.useMemo(() => {
+    if (recordedDeviceAnswer) {
+      const { id, turnId, answers } = recordedDeviceAnswer;
+      return [specimenCall({ id, tool: 'AskUserQuestion', input: { questions: DEVICE },
+        permission: { id, status: 'approved', kind: 'user_action', turnId, questionAnswer: { id, answers } } as Parameters<typeof specimenCall>[0]['permission'] })];
+    }
+    if (!isKeptScene(props.scene)) return [];
+    if (props.scene === 'taken') return [specimenCall({ id: WAITING_ANSWER.id, tool: 'AskUserQuestion', input: { questions: INSTALL },
+      permission: { id: WAITING_ANSWER.id, status: 'approved', kind: 'user_action', turnId: WAITING_ANSWER.turnId,
+        questionAnswer: { id: WAITING_ANSWER.id, answers: WAITING_ANSWER.answers } } as Parameters<typeof specimenCall>[0]['permission'] })];
+    return Object.entries(requests).map(([id, request]) => specimenCall({ id, tool: request.tool, input: request.arguments,
+      permission: { id, status: 'pending', kind: 'user_action', turnId: request.turnId } }));
+  }, [props.scene, recordedDeviceAnswer, requests]);
   const source = React.useMemo(
-    () =>
-      createReadOnlySessionTranscriptSource({
-        sessionId: SESSION_ID,
-        messages: [],
+    () => ({
+      ...createReadOnlySessionTranscriptSource({
+        sessionId,
+        // The active Home, so the row and the tray share one form as they do in a Session.
+        serverId,
+        messages: calls,
         agentState: AgentStateSchema.parse({ requests }),
         metadata: null,
         reducerState: null,
         interaction: { canSendMessages: true, canApprovePermissions: true },
         actions: {
           respondToPermission: async () => {},
-          answerUserAction: answerUserAction ?? answerNowhere,
+          answerUserAction: async (answer) => {
+            const outcome = await (answerUserAction ?? answerNowhere)(answer);
+            if (props.scene === 'freeText' && outcome !== 'waiting') setDeviceAnswer(answer);
+            return outcome;
+          },
           abort: async () => {},
           submitMessage: async () => {},
         },
       }),
-    [requests, answerUserAction],
+      useWaitingAnswer: (request: Readonly<{ id: string }> | null) => keepsAnswer(props.scene) && request?.id === WAITING_ANSWER.id
+        ? props.scene === 'loading' ? 'loading' as const : WAITING_ANSWER : null,
+      useWaitingAnswerIds: () => keepsAnswer(props.scene) ? WAITING_IDS : NO_IDS,
+      useSleepingComputer: (enabled: boolean) => !enabled ? null : props.scene === 'asleep' ? ASLEEP
+        : props.scene === 'asleepStays' ? ASLEEP_STAYS : null,
+    }),
+    [calls, requests, answerUserAction, props.scene, serverId, sessionId],
   );
   const questionRequests = React.useMemo<readonly PendingPermissionRequest[]>(
     () =>
@@ -147,11 +241,13 @@ export function QuestionTraySpecimen(
       <View style={styles.tray}>
         <SessionTranscriptSourceProvider source={source}>
           {props.roomPx === null ? (
+            <KeptAnswerPage calls={calls} refusedId={props.scene === 'refused' ? WAITING_ANSWER.id : null}
+              refusal="question_answer_mismatch">
             <AgentInput
-              sessionId={SESSION_ID}
+              sessionId={sessionId}
               value={draft}
               onChangeText={setDraft}
-              onSend={noop}
+              onSend={props.onSend ? () => props.onSend?.(draft) : noop}
               placeholder="Message the agent…"
               autocompleteKinds={NO_KINDS}
               autocompleteSuggestions={noSuggestions}
@@ -160,11 +256,15 @@ export function QuestionTraySpecimen(
               engineControls="none"
               permissionRequests={NO_PERMISSIONS}
               questionRequests={questionRequests}
+              {...props.composerSendOptions}
+              questionReplyEnabled
               canApprovePermissions
             />
+            </KeptAnswerPage>
           ) : (
             <AgentInputPermissionRequests
-              sessionId={SESSION_ID}
+              sessionId={sessionId}
+              serverId={serverId ?? undefined}
               permissionRequests={NO_PERMISSIONS}
               questionRequests={questionRequests}
               permissionLocationsById={NO_LOCATIONS}

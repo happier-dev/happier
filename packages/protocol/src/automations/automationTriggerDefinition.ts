@@ -137,6 +137,14 @@ export const AutomationSessionLifecycleTriggerInputSchema = lazyZodSchema(() => 
 ]));
 export type AutomationSessionLifecycleTriggerInput = z.infer<typeof AutomationSessionLifecycleTriggerInputSchema>;
 
+/** An Account lifecycle event has no authored or structurally bound subject. */
+export function isAccountSessionLifecycleTriggerV1(trigger: Readonly<{
+    kind: string; subject?: unknown; subjectKind?: unknown; sourceSessionId?: string | null;
+}>): boolean {
+    return trigger.kind === 'sessionLifecycle' && trigger.subject === undefined
+        && trigger.subjectKind == null && trigger.sourceSessionId == null;
+}
+
 export function projectAutomationSessionLifecycleStructuralTrigger(
     trigger: AutomationSessionLifecycleTrigger,
 ): AutomationSessionLifecycleStructuralTrigger {

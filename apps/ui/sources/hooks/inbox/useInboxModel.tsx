@@ -8,14 +8,17 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
 
+import type { PendingOccurrenceOrder } from '@/activity/presentation/rankPendingOccurrences';
 import type { InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
-    type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+    type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { buildInboxItems, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
+import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
+import { readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
+import { useDeploymentVersionQuestionSubjects } from './useDeploymentVersionQuestionSubjects';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useWorkflowInlineLabelsById } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
@@ -26,7 +29,7 @@ import {
     type SessionBulkActionTarget,
 } from '@/components/sessions/actions/sessionBulkActionTypes';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { USAGE_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { USAGE_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, canAcknowledgeAccountNoticeV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import {
@@ -52,6 +55,7 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { registerMountedInboxReadOwner, type InboxActionReadSnapshot } from '@/sync/ops/actions/mountedWorkReadAction';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -62,14 +66,17 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 
 
 import { useInboxFriendRequests } from './useInboxFriendRequests';
+import { useManagedComputerNoticeNames } from './useManagedComputerNoticeNames';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
+import { useInboxSharedCauses } from './useInboxSharedCauses';
+import { withoutCausedStalls, type InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
 import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
 import { useInboxSessionReadMarking, type InboxSessionReadMarking } from './useInboxSessionReadMarking';
 import { useInboxMachineReachability, type InboxMachineReachabilityEntry } from './useInboxMachineReachability';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { projectExpectedHealthNotice } from '@/sync/domains/artifacts/projectExpectedHealthNotice';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from './useInboxMachineSignInItems';
+import { openInboxMachineSignInTarget, useInboxMachineSignInRead } from './useInboxMachineSignInItems';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
@@ -82,6 +89,7 @@ import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionCo
 import { executeSessionTriage, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
 import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
@@ -103,13 +111,16 @@ export type AutomationInboxItem = Readonly<{
 }>;
 
 export type InboxModel = Readonly<{
+    order?: PendingOccurrenceOrder;
     noticeInvestigation: ReturnType<typeof createAccountNoticeInvestigation>;
     artifactSource: InboxArtifactSource;
     invokePluginSessionControl: InboxPluginSessionControlInvoker;
     source: ReturnType<typeof useActivityOverview>['source'];
     openApprovals: readonly DecryptedArtifact[];
-    openUsageNotices: readonly OpenUsageNoticeArtifact[];
-    dismissUsageNotice: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+    /** Puts one failed step's row away on this device, and its card in the Session that asked. */
+    dismissFailedReceipt: (artifactId: string) => void;
+    openUsageNotices: readonly AccountNoticeArtifact[];
+    dismissUsageNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     /** Includes resolved records so an already-open detail can report its owner's current state. */
     accountNotices: readonly AccountNoticeArtifact[];
     openAccountNotices: readonly AccountNoticeArtifact[];
@@ -118,15 +129,19 @@ export type InboxModel = Readonly<{
         retryNoticeClassification?: () => Promise<void>;
     }>;
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
-    setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null) => Promise<void>;
+    setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     items: readonly InboxItem[];
+    /** The individual items before the UI folds any of them into shared causes. */
+    ungroupedItems: readonly InboxItem[];
+    sharedCauses: readonly InboxSharedCause[];
     /** Current canonical Activity facts, including Sessions that no longer need an answer. */
     sessionCandidates: readonly SessionActivityAttention[];
     discussionAttention: ReturnType<typeof useInboxDiscussionSource>;
     executionRunAttention: Pick<ReturnType<typeof useInboxExecutionRunSource>, 'loading' | 'failed' | 'retry'>;
     retrySessionList?: () => Promise<unknown>;
+    retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
-    markItemOpened: (item: InboxItem) => Promise<void>;
+    markItemOpened: (item: InboxItem, intent?: 'mark_all' | 'mark_read') => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
     targetBySessionAddress: ReadonlyMap<string, SessionBulkActionTarget>;
@@ -307,11 +322,12 @@ function useCreateInboxModel(
     eventProjections: ReadonlyMap<string, AutomationEventProjection>,
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
-    const { source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
+    const { order, source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
         executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
     const friends = useInboxFriendRequests();
-    const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
+    const { dismiss: dismissFailedReceipt } = useFailedApprovalDismissal();
+    const { openApprovals, failedReceipts, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
         header.signInId && isOpenAccountNotice(header) ? [header.signInId] : []), [storedAccountNotices]);
     const { signIns, loadFailure: signInsFailure, ready: signInsReady, refresh, signOut } = useAccountSignIns(
@@ -347,15 +363,18 @@ function useCreateInboxModel(
         return previousNotices.current;
     }, [storedAccountNotices, readableOperations, profileScope, signInNoticesPending, currentSignInId]);
     const openAccountNotices = React.useMemo(() => accountNotices.filter(entry => isOpenAccountNotice(entry.header)), [accountNotices]);
+    const managedComputerNoticeNames = useManagedComputerNoticeNames(openAccountNotices);
     const reviewRequesterPrincipals = React.useMemo(() => {
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
-            const principal = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId);
-            if (principal && principal.accountId !== profileScope?.accountId) ids.add(principal.accountId);
+            const accountId = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId)?.accountId
+                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId;
+            if (accountId && accountId !== profileScope?.accountId) ids.add(accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));
     }, [openAccountNotices, profileScope?.accountId, profileScope?.serverId]);
     const { names: reviewRequesterNames } = useSharePrincipalNames(reviewRequesterPrincipals, profileScope?.serverId ?? null);
+    const deploymentQuestionSubjects = useDeploymentVersionQuestionSubjects(openAccountNotices, profileScope?.serverId ?? null);
     const profilesGeneration = useServerProfilesGeneration();
     const appPlugins = useAppShellPluginUiProjection(value => ({
         accountLifetime: value.accountLifetime,
@@ -374,16 +393,20 @@ function useCreateInboxModel(
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();
-    const machineSignIns = useInboxMachineSignInRows(useInboxMachineSignInItems(signInLifetime), signInLifetime);
+    const signInOccurrences = useInboxMachineSignInRead(signInLifetime);
+    const machineSignIns = useInboxMachineSignInRows(signInOccurrences.items, signInLifetime);
     const confirmMachineSignIn = React.useCallback(async (target: InboxMachineSignInTarget): Promise<ActionExecuteResult> => signInLifetime
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
         : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [signInLifetime]);
 
-    const approvalSourceAddresses = React.useMemo(() => Object.values(openApprovalEntries).flatMap(entry => {
+    const approvalSourceAddresses = React.useMemo(() => [...openApprovalEntries.flatMap(entry => {
         const serverId = resolveApprovalHomeServerId(entry.source);
         const sessionId = entry.source.sessionId;
         return serverId && sessionId ? [{ serverId, sessionId, artifactId: entry.artifact.id }] : [];
-    }), [openApprovalEntries, profilesGeneration]);
+    }), ...failedReceipts.flatMap(artifact => {
+        const session = readFailedReceiptSession(artifact);
+        return session ? [{ ...session, artifactId: artifact.id }] : [];
+    })], [openApprovalEntries, failedReceipts, profilesGeneration]);
     // An approval names its source Session from encrypted content. Only the row that shows it demands that
     // content (InboxItemRow, ApprovalInboxCard); the whole backlog is never hydrated for a list.
     const approvalSourceTitles = useSessionDisplayNameProjections(approvalSourceAddresses, readableSessionDisplayTitle);
@@ -429,24 +452,37 @@ function useCreateInboxModel(
     const automationPresentation = React.useMemo(() => new Map(automationAttentionItems.map(item => [item.key, item])),
         [automationAttentionItems]);
     const previousItems = React.useRef<readonly InboxItem[]>([]);
-    const items = React.useMemo(() => {
-        const next = buildInboxItems({ workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
+    const projectedItems = React.useMemo(() => {
+        const next = buildInboxItems({ order, workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
-            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, signInDescriptions: signInPresentation.descriptions,
+            accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
-            machineDeletionEntries, machineSignIns,
+            machineDeletionEntries, machineSignIns, failedReceipts,
             pluginSessionRows: pluginSessionInbox.rows,
             sessionsById, sessionListRowsByServerId: source.sessionListRowsByServerId,
             sessionMessagesById: source.sessionMessagesById, attentionStandings,
             discussions: discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames,
-            reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
+            reviewRequesterNames, deploymentQuestionSubjects, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, deploymentQuestionSubjects, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
+    const sharedCauses = useInboxSharedCauses(overview.candidates, source.audienceScopes, projectedItems);
+    const items = React.useMemo(() => {
+        const visibleItems = withoutCausedStalls(projectedItems, workGroups, sharedCauses);
+        const representedFailures = new Set<string>();
+        for (const group of workGroups) for (const item of group.items) {
+            if (item.kind === 'session' && (item.failureRepresentedByRunKey || item.failureSeenInRun)) representedFailures.add(item.key);
+        }
+        return representedFailures.size === 0 ? visibleItems : visibleItems.filter(item =>
+            item.view !== 'updates' || !representedFailures.has(item.key));
+    }, [projectedItems, workGroups, sharedCauses]);
     const spansHomes = React.useMemo(
-        () => new Set(overview.candidates.map((candidate) => candidate.address?.serverId ?? candidate.serverId ?? '')).size > 1,
-        [overview.candidates],
+        () => new Set([
+            ...overview.candidates.map(candidate => candidate.address?.serverId ?? candidate.serverId),
+            ...openApprovalEntries.map(({ artifact }) => artifact.sourceServerId ?? profileScope?.serverId),
+        ].filter(Boolean)).size > 1,
+        [overview.candidates, openApprovalEntries, profileScope?.serverId],
     );
 
     const markAllReadTargets = sessionPresentation.markAllReadTargets;
@@ -458,6 +494,7 @@ function useCreateInboxModel(
         (friends.visible && !friendsLoaded)
         || artifactSource.phase === 'loading'
         || signInsLoading
+        || signInOccurrences.phase === 'reading'
         || (discussionAttention.loading && !discussionAttention.hasMore)
         || executionRuns.loading
         || sessionListLoading
@@ -467,6 +504,7 @@ function useCreateInboxModel(
         || pluginSessionInbox.loading
     );
     const hasPrimaryAttention = openApprovals.length > 0
+        || sharedCauses.length > 0
         || items.length > 0
         || openUsageNotices.length > 0
         || openAccountNotices.length > 0
@@ -479,15 +517,10 @@ function useCreateInboxModel(
         || machineReachabilityEntries.length > 0
         || machineDeletionEntries.length > 0;
     const isComplete = !isLoading
-        && !retrySessionList
-        && !sessionListHasMore
+        && projection.membership.isComplete
         && !signInNoticesPending
-        && artifactSource.phase === 'current'
-        && !executionRuns.failed
-        && (!discussionAttention.available || discussionAttention.coverage === 'complete')
-        && !pluginSessionInbox.failed
-        && ![workflowAttention, automationAttention].some((attention) => attention.available
-            && (attention.phase === 'failed' || attention.refreshFailed));
+        && signInOccurrences.phase === 'current'
+        && (!discussionAttention.available || discussionAttention.coverage === 'complete');
     const showCaughtUp = isComplete && !hasPrimaryAttention;
     const { pendingReadKeys, readUnavailableReasonBySessionAddress, markAllReadUnavailableReason, markAllPending, markRead } =
         useInboxSessionReadMarking(markAllReadTargets, source);
@@ -499,7 +532,7 @@ function useCreateInboxModel(
     }, []);
 
     const [noticeWrites] = React.useState(() => ({ current: new Map<string, Promise<void>>() }));
-    const updateNotice = React.useCallback((entry: OpenUsageNoticeArtifact | AccountNoticeArtifact, intent: 'read' | 'dismiss'): Promise<void> => {
+    const updateNotice = React.useCallback((entry: AccountNoticeArtifact, intent: 'read' | 'dismiss'): Promise<void> => {
         const key = JSON.stringify([profileScope?.serverId, profileScope?.accountId, entry.artifact.id,
             entry.artifact.headerVersion, entry.artifact.bodyVersion, intent]);
         const pending = noticeWrites.current.get(key);
@@ -533,7 +566,7 @@ function useCreateInboxModel(
         // The retained usage schema has no read acknowledgement. Its stored-read
         // presentation adapter must never become a kind/content migration writer.
         if (current.header.kind === USAGE_NOTICE_ARTIFACT_KIND_V1 || !isOpenAccountNotice(notice)
-            || notice.readAt !== undefined || ['decision', 'approval', 'blocked'].includes(notice.type)) return;
+            || notice.readAt !== undefined || !canAcknowledgeAccountNoticeV1(notice)) return;
         const settleRecovery = notice.healthPhase === 'recovered';
         const result = await executeInboxAction('artifact.update', {
             artifactId: current.artifactId, expectedRevision: current.revision,
@@ -553,32 +586,46 @@ function useCreateInboxModel(
         void write.then(clear, clear);
         return write;
     }, [profileScope]);
-    const dismissUsageNotice = React.useCallback((entry: OpenUsageNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
+    const dismissUsageNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
     const dismissAccountNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
-    const setAccountNoticeReminder = React.useCallback(async (entry: AccountNoticeArtifact, remindAt: number | null) => {
+    const setAccountNoticeReminder = React.useCallback(async (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => {
         const result = await executeInboxAction('inbox.notice.reminder.set', {
             artifactId: entry.artifact.id,
             expectedRevision: { headerVersion: entry.artifact.headerVersion, bodyVersion: entry.artifact.bodyVersion },
             remindAt,
         }, { surface: 'ui', authority: 'present_user', serverId: profileScope?.serverId,
-            expectedAccountId: profileScope?.accountId });
+            expectedAccountId: profileScope?.accountId, signal });
         if (!result.ok) throw createActionExecuteFailureError(result);
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();
-    const markItemOpened = React.useCallback(async (item: InboxItem) => {
-        if (item.view === 'needs_you' || item.read) return;
+    const markItemOpened = React.useCallback(async (item: InboxItem, intent?: 'mark_all' | 'mark_read') => {
+        if (item.read) return;
         try {
             if (item.producer === 'notice') {
                 const entry = accountNotices.find(entry => entry.artifact.id === item.source.id);
-                if (entry) await updateNotice(entry, 'read');
+                if (entry && canAcknowledgeAccountNoticeV1(entry.header)) await updateNotice(entry, 'read');
+            } else if (item.view === 'needs_you' && !(intent && item.discussion?.askedRequest)) {
+                return;
+            } else if (item.source.kind === 'approval_receipt') {
+                // Its Session keeps the failed card until that is dismissed: opening the Session must not take it away.
+                if (intent === 'mark_all' || !item.source.session) dismissFailedReceipt(item.source.id);
             } else if (item.source.kind === 'discussion') {
-                await discussionAttention.markOpened(item);
+                await discussionAttention.markOpened(item, intent ? 'explicit' : undefined);
             } else if (item.source.onceDeliveries?.length && (item.focus.kind === 'execution_run' || item.focus.kind === 'workflow_run' || item.focus.kind === 'automation_run')) {
                 const source = item.focus.kind !== 'execution_run' ? { kind: 'workflow_run' as const, runId: item.focus.id }
                     : item.focus.machineId !== undefined ? { kind: 'execution_run' as const, machineId: item.focus.machineId, runId: item.focus.id }
                         : { kind: 'execution_run' as const, sessionId: item.focus.sessionId, runId: item.focus.id };
                 if (!profileScope || !areServerProfileIdentifiersEquivalent(item.focus.serverId, profileScope.serverId)) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
                 await executionRuns.markOpened(source);
+            } else if (intent === 'mark_all' && item.source.workflowFailureSeen) {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime?.isCurrent() || !profileScope || lifetime.scope.accountId !== profileScope.accountId
+                    || !areServerProfileIdentifiersEquivalent(item.source.serverId, lifetime.scope.serverId)) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
+                }
+                const request = item.source.workflowFailureSeen;
+                const receipt = await createWorkflowRunDetailActions({ accountLifetime: lifetime }).markFailureSeen(request);
+                if (lifetime.isCurrent()) storage.getState().applyWorkflowRunFailureSeenReceipt(lifetime.scope, request, receipt);
             } else if (item.view === 'updates' && item.source.kind === 'session') {
                 const target = targetBySessionAddress.get(buildSessionOrganizationSessionKey(item.source.serverId, item.source.id));
                 if (target) await markRead([target]);
@@ -595,7 +642,7 @@ function useCreateInboxModel(
                 else Modal.alert(t('common.error'), fallbackMessage);
             }
         }
-    }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, profileScope]);
+    }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, dismissFailedReceipt, profileScope]);
 
     const settle = React.useCallback(async (session: Pick<Session, 'id' | 'serverId'>) => {
         const serverId = session.serverId ?? null;
@@ -625,6 +672,7 @@ function useCreateInboxModel(
         invokePluginSessionControl: pluginSessionInbox.invokeControl,
         source,
         openApprovals,
+        dismissFailedReceipt,
         openUsageNotices,
         dismissUsageNotice,
         accountNotices,
@@ -633,6 +681,9 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        ungroupedItems: projectedItems,
+        sharedCauses,
+        order,
         sessionCandidates: overview.candidates,
         discussionAttention,
         markItemOpened,
@@ -659,12 +710,14 @@ function useCreateInboxModel(
         workflowAttention,
         executionRunAttention: executionRuns,
         retrySessionList,
+        retryMachineSignIns: signInOccurrences.retry,
         sessionListHasMore,
         automationAttention,
         automationAttentionItems,
         settle,
         setReminder,
     }), [
+        order,
         noticeInvestigation,
         artifactSource,
         pluginSessionInbox.invokeControl,
@@ -677,6 +730,7 @@ function useCreateInboxModel(
         hasPrimaryAttention,
         isComplete,
         retrySessionList,
+        signInOccurrences.retry,
         sessionListHasMore,
         isLoading,
         markAllPending,
@@ -685,6 +739,7 @@ function useCreateInboxModel(
         markAllReadUnavailableReason,
         resolveActionOperation,
         openApprovals,
+        dismissFailedReceipt,
         openUsageNotices,
         dismissUsageNotice,
         accountNotices,
@@ -693,6 +748,8 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        projectedItems,
+        sharedCauses,
         overview.candidates,
         discussionAttention,
         markItemOpened,
@@ -757,19 +814,21 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
         });
     }, []);
     const model = useCreateInboxModel(props.projection, eventProjections);
-    const readModel = useEventCallback(() => model);
+    const readSnapshot = useEventCallback((): InboxActionReadSnapshot => ({
+        model, liveItemsIncomplete: props.projection.pluginSessionInbox.failed,
+    }));
     const admitsRead = lifetime !== null && props.projection.profileScope !== null
         && areServerAccountScopesEqual(props.projection.profileScope, lifetime.scope);
     // Keep the address registered while the Account lifetime stands. Reads still
     // see the latest committed Inbox as its sources settle.
     React.useLayoutEffect(() => {
         if (props.onActionReadSnapshot || !admitsRead || !lifetime?.isCurrent()) return;
-        return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readModel });
-    }, [admitsRead, lifetime, readModel, props.onActionReadSnapshot]);
+        return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readSnapshot });
+    }, [admitsRead, lifetime, readSnapshot, props.onActionReadSnapshot]);
     return (
         <InboxModelContext.Provider value={model}>
             {admitsRead && lifetime && props.onActionReadSnapshot && <InboxActionReadSnapshotPublisher
-                lifetime={lifetime} model={model} observed={props.projection.pluginSessionInbox.appliedBasis}
+                lifetime={lifetime} model={model} observed={props.projection.pluginSessionInbox}
                 onSnapshot={props.onActionReadSnapshot} />}
             {lifetime?.isCurrent() && automationAttention.serverId
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
@@ -784,7 +843,7 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
 function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapshot }: Readonly<{
     lifetime: NonNullable<ReturnType<typeof useActiveServerAccountScopeLifetime>>;
     model: InboxModel;
-    observed: NonNullable<ReturnType<typeof useInboxWorkProjection>>['pluginSessionInbox']['appliedBasis'];
+    observed: NonNullable<ReturnType<typeof useInboxWorkProjection>>['pluginSessionInbox'];
     onSnapshot: (snapshot: InboxActionReadSnapshot) => void;
 }>): null {
     const coverage = useInboxPluginDeclarationCoverage();
@@ -794,8 +853,9 @@ function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapsho
     }));
     React.useEffect(() => {
         if (!lifetime.isCurrent() || model.isLoading || coverage === 'pending'
-            || observed?.resources !== projection.resources || observed?.installations !== projection.installations) return;
-        onSnapshot({ model, liveItemsIncomplete: coverage === 'partial' });
+            || observed.appliedBasis?.resources !== projection.resources
+            || observed.appliedBasis?.installations !== projection.installations) return;
+        onSnapshot({ model, liveItemsIncomplete: observed.failed || coverage === 'partial' });
     }, [coverage, lifetime, model, observed, onSnapshot, projection]);
     return null;
 }

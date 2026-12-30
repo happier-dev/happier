@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/plugin-sdk/scm';
 import {
     normalizeScmOperationOutcome,
+    resolveScmReviewBranchPushTarget,
     SCM_OPERATION_ERROR_CODES,
 } from '@happier-dev/plugin-sdk/scm';
 
@@ -13,7 +14,6 @@ import { runGitPushWithConnectedAccount } from './connectedAccountPush.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { buildGitPublishArgs, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
-import { readFollowedReviewBranch } from '../reviewBranch.js';
 import { evaluateGitPushConfiguration, finalizeGitRemoteMutation, gitRemotePush } from './remoteOperations.js';
 
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
@@ -104,7 +104,7 @@ export async function gitRemotePublish(input: {
     }
 
     // A review folder's branch is on the service already, under the name it follows.
-    if (readFollowedReviewBranch(snapshot)?.remote === remote.remote) {
+    if (resolveScmReviewBranchPushTarget(snapshot)?.remote === remote.remote) {
         return gitRemotePush({ context: input.context, request: { remote: remote.remote }, signal: input.signal });
     }
 

@@ -299,6 +299,7 @@ function normalizeKnownStatus(
     case 'no_recovery_needed':
     case 'cancelled':
       return buildOkResult(status, raw, options);
+    case 'quota_proof_unavailable':
     case 'recovery_retry_scheduled':
       return buildOkResult('waiting', raw, options);
     case 'credential_refreshed':
@@ -315,7 +316,6 @@ function normalizeKnownStatus(
       return buildOkResult('switch_observed', raw, options);
     case 'no_eligible_member':
     case 'pool_used_up':
-    case 'quota_proof_unavailable':
     case 'exhausted':
       return buildErrorResult(
         'exhausted',

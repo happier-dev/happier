@@ -1,26 +1,50 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
-// The company's policy file is a machine-wide system path that a test can't write.
-const policy = vi.hoisted(() => ({ raw: '' }));
-vi.mock('@/configuration/organizationPolicy', () => ({ loadCliOrganizationPolicy: () => parseOrganizationPolicyV1(policy.raw) }));
+const policy = vi.hoisted(() => ({ path: '', read: (): Buffer<ArrayBuffer> => Buffer.from('') }));
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  // The installed policy lives at a machine-wide system path.
+  const readFileSync = vi.fn(fs.readFileSync).mockImplementation((path, options) =>
+    path === policy.path ? policy.read() : fs.readFileSync(path, options));
+  return { ...fs, default: { ...fs, readFileSync }, readFileSync };
+});
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+function policyDocument(required: readonly string[]): Buffer<ArrayBuffer> {
+  return Buffer.from(JSON.stringify({ schemaVersion: 4, organization: 'Example',
+    plugins: { catalog: { url: 'https://plugins.example.com/catalog.json' }, required } }));
+}
 
 it.each([
   { required: ['acme.ticket-tool'], missing: true },
   { required: [], missing: false },
-])('tells an administrator which required plugins are not on this computer ($required)', async ({ required, missing }) => {
-  policy.raw = JSON.stringify({ schemaVersion: 4, organization: 'Example',
-    plugins: { catalog: { url: 'https://plugins.example.com/catalog.json' }, required } });
-  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-  const output = captureStdoutJsonOutput();
-  try {
+])('gives plugin advice for the policy it showed ($required)', async ({ required, missing }) => {
+  await withTempDir('happier-policy-show-', async happyHomeDir => {
+    vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
+    const { reloadConfiguration } = await import('@/configuration');
+    reloadConfiguration();
     const { runOrganizationPolicyCli } = await import('./organizationPolicy');
-    await runOrganizationPolicyCli(['policy', 'show', '--json']);
-    expect(output.json()).toMatchObject({ ok: true, data: { status: 'loaded' } });
-    expect(stderr.mock.calls.some(([text]) => String(text).includes('acme.ticket-tool'))).toBe(missing);
-  } finally { output.restore(); }
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const output = captureStdoutJsonOutput();
+    policy.path = resolveOrganizationPolicyFilePath(process.platform);
+    const original = policyDocument(required);
+    const replacement = policyDocument(['acme.replacement']);
+    // An administrator replaces the file as the command prints its policy.
+    policy.read = () => output.chunks.length === 0 ? original : replacement;
+    try {
+      await runOrganizationPolicyCli(['policy', 'show', '--json']);
+      expect(output.json()).toMatchObject({ ok: true, data: { status: 'loaded', policy: { plugins: { required } } } });
+      const advice = stderr.mock.calls.map(([text]) => String(text)).join('');
+      expect(advice.includes('acme.ticket-tool')).toBe(missing);
+      expect(advice).not.toContain('acme.replacement');
+    } finally { output.restore(); }
+  });
 });

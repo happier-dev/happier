@@ -14,7 +14,7 @@ function readCapabilitySchema(): CapabilitySchema {
 }
 
 describe('MachineOperationProtocolCapabilitiesV1', () => {
-  it.each(['connectedAccountAuthentication', 'poolSelectionBatch', 'scmComparisonIndexPaging', 'scmStatusSnapshotPaging'] as const)('requires advertised %s support and isolates an unsupported leaf', (capability) => {
+  it.each(['connectedAccountAuthentication', 'poolSelectionBatch', 'scmComparisonIndexPaging', 'scmStatusSnapshotPaging', 'filesystemDirectoryPaging', 'guardActivityViewerDay', 'sessionHelperAccountLoans'] as const)('requires advertised %s support and isolates an unsupported leaf', (capability) => {
     const capabilities = { [capability]: { protocolVersions: [1] }, sessionSpawn: { protocolVersions: [1] } };
     expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse(capabilities).success).toBe(true);
     expect(protocol.supportsMachineOperationProtocolCapabilityV1(capabilities, capability)).toBe(true);
@@ -41,7 +41,10 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
     expect(protocol.MachineOperationProtocolCapabilitiesV1Schema.safeParse({ pluginWebhookClaim: { protocolVersions: [1, 2, 3] } }).success).toBe(false);
     expect(protocol.MachineOperationProtocolCapabilitiesV1StoredReadSchema.parse({ ...capabilities,
       sessionSpawn: { protocolVersions: [1, 2, 3, 4, 5] },
-    })).toMatchObject({ pluginWebhookClaim: capabilities.pluginWebhookClaim });
+    })).toEqual({ ...capabilities, sessionSpawn: { protocolVersions: [1, 2, 3, 4] } });
+    expect(protocol.supportsMachineSessionSpawnProtocolVersionV1({
+      sessionSpawn: { protocolVersions: [1, 2, 3, 4, 5] },
+    }, 4)).toBe(true);
   });
   it('advertises enforce-or-refuse requester execution without treating native readiness as support', () => {
     const capabilities = { requesterExecutionIsolation: { protocolVersions: [1] }, sessionSpawn: { protocolVersions: [1] } };
@@ -186,7 +189,7 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
     }).success).toBe(false);
   });
 
-  it('accepts only a complete strict replacement projection on the authenticated Machine socket', () => {
+  it('writes only an exact capability replacement projection', () => {
     const requestSchema = (protocol as Record<string, unknown>)
       .MachineUpdateOperationProtocolCapabilitiesRequestV1Schema as CapabilitySchema | undefined;
     expect(requestSchema).toBeDefined();
@@ -237,10 +240,57 @@ describe('MachineOperationProtocolCapabilitiesV1', () => {
       'futureCapability' as protocol.MachineOperationProtocolCapabilityNameV1,
     )).toBe(false);
     expect(protocol.MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.safeParse({ capabilities }).success).toBe(false);
+    expect(protocol.MachineRuntimeFactsPublicationRequestV1ReadSchema.parse({ capabilities })).toEqual({
+      capabilities: {
+        sessionSpawn: { protocolVersions: [1, 2] },
+        sessionInputAdmission: { protocolVersions: [1, 2] },
+        sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
+        irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) },
+      },
+    });
+  });
+
+  it('negotiates newer epochs against the same known versions at publication and retained reads', () => {
+    const capabilities = {
+      sessionSpawn: { protocolVersions: [1, 2, 3, 4, 5] },
+      sessionInputAdmission: { protocolVersions: [1, 2, 3, 4, 17] },
+      providerBrokerIngress: { protocolVersions: [1, 3, 4, 8] },
+      filesystemDirectoryPaging: { protocolVersions: [1, 2] },
+    };
+    const known = {
+      sessionSpawn: { protocolVersions: [1, 2, 3, 4] },
+      sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] },
+      providerBrokerIngress: { protocolVersions: [1, 3, 4] },
+      filesystemDirectoryPaging: { protocolVersions: [1] },
+    };
+    expect(protocol.MachineRuntimeFactsPublicationRequestV1ReadSchema.parse({ capabilities })).toEqual({ capabilities: known });
+    expect(protocol.MachineOperationProtocolCapabilitiesV1StoredReadSchema.parse(capabilities)).toEqual(known);
+    expect(protocol.MachineRuntimeFactsPublicationRequestV1Schema.safeParse({ capabilities }).success).toBe(false);
   });
 
   it.each([
-    { protocolVersions: [1, 2, 3, 99] },
+    { sessionSpawn: { protocolVersions: [1, '5'] } },
+    { sessionSpawn: { protocolVersions: [5] } },
+    { sessionSpawn: { protocolVersions: [1, 3, 5] } },
+    { sessionSpawn: { protocolVersions: [1, 5.5] } },
+    { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'not-an-endpoint' } },
+    { sessionFollow: { contextV1: false } },
+    { enrollmentRecovery: null },
+  ])('refuses a malformed or reserved capability inside a publication: %j', (invalid) => {
+    expect(protocol.MachineRuntimeFactsPublicationRequestV1ReadSchema.safeParse({
+      capabilities: { finiteTransferRpc: { protocolVersions: [1] }, ...invalid },
+    }).success).toBe(false);
+  });
+
+  it('preserves the separate recovery observation and exact mutation envelope', () => {
+    const schema = protocol.MachineRuntimeFactsPublicationRequestV1ReadSchema;
+    expect(schema.parse({ enrollmentRecovery: null })).toEqual({ enrollmentRecovery: null });
+    expect(schema.safeParse({ enrollmentRecovery: null, capabilities: {} }).success).toBe(false);
+    expect(schema.safeParse({ capabilities: {}, futureEnvelopeField: true }).success).toBe(false);
+  });
+
+  it.each([
+    { protocolVersions: [99] },
     { protocolVersions: [2] },
     { protocolVersions: '1' },
     {},

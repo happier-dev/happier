@@ -18,8 +18,12 @@ export type StorageMaintenanceDeps = Readonly<{
   isOnPower(): boolean | Promise<boolean>;
   subscribePower: Subscribe;
   getTrashStore(): Promise<TrashStore>;
-  logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void> }>): Promise<LogRetentionPassResult> }>;
-  recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'subscribeStorageChanges' | 'listStorageRecordings'>;
+  runAgentSessionCleanup?(periods: MachineStoragePolicyV1['agentSessionCleanup'], beforeEffect: () => Promise<void>): Promise<number>;
+  logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void>; protectedFolders?: readonly string[] }>): Promise<LogRetentionPassResult> }>;
+  recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'listStorageRecordings'> & Readonly<{
+    /** Says only that stored recordings changed; which one is the recording owner's business. */
+    subscribeStorageChanges(listener: () => void): () => void;
+  }>;
   runScheduledScan(): Promise<boolean>;
   activityLog: Pick<ActivityLog, 'append'>;
   actorAccountId: string;
@@ -34,9 +38,12 @@ function scheduledAt(policy: MachineStoragePolicyV1, nowMs: number): number | nu
   if (!policy.wholeDiskEnabled || !policy.scheduledScan) return null;
   const [hour, minute] = policy.scheduledScan.time.split(':').map(Number);
   const date = new Date(nowMs);
-  date.setHours(hour, minute, 0, 0);
   date.setDate(date.getDate() + (policy.scheduledScan.weekday - date.getDay() + 7) % 7);
-  if (date.getTime() < nowMs) date.setDate(date.getDate() + 7);
+  date.setHours(hour, minute, 0, 0);
+  if (date.getTime() < nowMs) {
+    date.setDate(date.getDate() + 7);
+    date.setHours(hour, minute, 0, 0);
+  }
   return date.getTime();
 }
 
@@ -73,6 +80,7 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
   // This store emits for reconciliation too. Its own writes are reread below rather
   // than scheduling another pass indefinitely; external owner edges still coalesce.
   const trashChanged = () => { if (running && !inPass) void requestPass().catch(deps.onError); };
+  let agentCleanupPending = false;
   const beforeEffect = async () => {
     if (!running) throw Object.assign(new Error('Storage maintenance stopped'), { name: 'AbortError' });
     if (!deps.readPolicy()) throw storagePolicyUnavailableError();
@@ -89,12 +97,15 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     if (key !== scheduleKey) { scheduleKey = key; nextScanAt = scheduledAt(policy, at); }
     if (nextScanAt !== null) releasePower ??= deps.subscribePower(changed);
     else { releasePower?.(); releasePower = undefined; }
-    const counts = { logs: 0, recordings: 0, trashEntries: 0 };
+    const runAgentCleanup = agentCleanupPending;
+    agentCleanupPending = false;
+    const counts = { logs: 0, recordings: 0, trashEntries: 0, agentSessions: 0 };
     let freedBytes = 0;
     async function recordHousekeeping() {
-      if (counts.logs || counts.recordings || counts.trashEntries) {
+      if (counts.logs || counts.recordings || counts.trashEntries || counts.agentSessions) {
         await deps.activityLog.append({ v: 1, id: randomUUID(), at, kind: 'housekeeping', rule: 'housekeeping',
-          subject: { kind: 'housekeeping', ...counts },
+          subject: { kind: 'housekeeping', logs: counts.logs, recordings: counts.recordings, trashEntries: counts.trashEntries,
+            ...(counts.agentSessions > 0 && { agentSessions: counts.agentSessions }) },
           freedBytes, outcome: 'done', attribution: { kind: 'unknown' } });
       }
     }
@@ -114,7 +125,8 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       const due = entries.filter(entry => entry.emptiesAt !== null && entry.emptiesAt <= at);
       if (due.length) {
         const result = await store.empty({ entryIds: due.map(entry => entry.entryId) }, { scheduled: true,
-          actorAccountId: deps.actorAccountId, custodianAccountId: deps.actorAccountId, canRunOwnerOperation: deps.isIdle, assertCurrentAuthority: beforeEffect });
+          actorAccountId: deps.actorAccountId, custodianAccountId: deps.actorAccountId, canRunOwnerOperation: deps.isIdle,
+          assertCurrentAuthority: beforeEffect, onAccountingError: deps.onError });
         counts.trashEntries = result.outcomes.filter(outcome => outcome.status === 'deleted').length;
         freedBytes += result.freedBytes;
         for (const outcome of result.outcomes) if (outcome.status === 'failed') deps.onError(Object.assign(new Error('Trash maintenance failed'), { outcome }));
@@ -122,7 +134,8 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     } catch { deps.onError(new Error('Trash maintenance failed')); }
     if (!running) { await recordHousekeeping(); return; }
     try {
-      const result = await deps.logs.run(policy.logRetentionDays, at, { beforeEffect });
+      const result = await deps.logs.run(policy.logRetentionDays, at, { beforeEffect,
+        protectedFolders: policy.protectedFolders.map(folder => folder.path) });
       counts.logs = result.pruned; freedBytes += result.freedBytes; nextLogAt = result.nextDueAtMs;
     } catch (error) { deps.onError(error); }
     if (!running) { await recordHousekeeping(); return; }
@@ -130,9 +143,14 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       const dueRecordings = deps.recordings.listStorageRecordings().filter(recording => !recording.active && recording.expiresAtMs !== undefined && recording.expiresAtMs <= at);
       let measured = new Map<string, number>();
       if (dueRecordings.length) {
-        const { measureNativeDisk } = await import('../measure/nativeDiskMeasure');
-        const result = await measureNativeDisk({ paths: dueRecordings.map(recording => recording.path), lowPower: true });
-        measured = new Map(result.perPath.map(path => [path.path, path.exclusiveBytes]));
+        try {
+          const { measureNativeDisk } = await import('../measure/nativeDiskMeasure');
+          const result = await measureNativeDisk({ paths: dueRecordings.map(recording => recording.path), lowPower: true });
+          measured = new Map(result.perPath.map(path => [path.path, path.exclusiveBytes]));
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          deps.onError(error);
+        }
       }
       await beforeEffect();
       const result = await deps.recordings.cleanupExpiredRecordings({ nowMs: at, beforeEffect });
@@ -142,9 +160,14 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       if (result.failedRecordingIds.length) deps.onError(Object.assign(new Error('Recording expiry failed'), { recordingIds: result.failedRecordingIds }));
     } catch (error) { deps.onError(error); }
     if (!running) { await recordHousekeeping(); return; }
+    if (runAgentCleanup && Object.keys(policy.agentSessionCleanup).length && deps.runAgentSessionCleanup) {
+      try { counts.agentSessions = await deps.runAgentSessionCleanup(policy.agentSessionCleanup, beforeEffect); }
+      catch (error) { deps.onError(error); }
+    }
     let receiptFailure: Readonly<{ error: unknown }> | undefined;
     try { await recordHousekeeping(); } catch (error) { receiptFailure = { error }; }
-    if (nextScanAt !== null && nextScanAt <= now() && await deps.isIdle() && running && await deps.isOnPower() && running) {
+    const scanCheckedAt = now();
+    if (nextScanAt !== null && nextScanAt <= scanCheckedAt && await deps.isIdle() && running && await deps.isOnPower() && running) {
       const current = deps.readPolicy();
       if (current?.wholeDiskEnabled && JSON.stringify([current.wholeDiskEnabled, current.scheduledScan]) === scheduleKey) {
         try { if (await deps.runScheduledScan()) nextScanAt = scheduledAt(current, now() + 1); }
@@ -154,9 +177,11 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     // A concurrent committed Trash mutation may have happened during log/recording
     // awaits; this final read consumes it without reacting to our own notifications.
     if (store) { try { entries = await store.list(); } catch { deps.onError(new Error('Trash listing failed')); } }
-    const candidates = [nextLogAt, deps.recordings.nextExpiryAtMs(), ...entries.map(entry => entry.emptiesAt),
-      nextScanAt !== null && nextScanAt > now() ? nextScanAt : null].filter((due): due is number => due !== null && due > now());
-    // Failed/blocked due work waits for a canonical change edge, not a retry interval or a zero-delay loop.
+    // Retention selected against the pass start. Rearm for deadlines crossed since selection.
+    // Work that was already due at its check waits for a change edge if failed or blocked.
+    const candidates = [nextLogAt, deps.recordings.nextExpiryAtMs(), ...entries.map(entry => entry.emptiesAt)]
+      .filter((due): due is number => due !== null && due > at);
+    if (nextScanAt !== null && nextScanAt > scanCheckedAt) candidates.push(nextScanAt);
     arm(deps.readPolicy() ? candidates.reduce<number | null>((first, due) => first === null ? due : Math.min(first, due), null) : null);
     if (receiptFailure) throw receiptFailure.error;
   }
@@ -178,6 +203,7 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     async start(): Promise<void> {
       if (running) return pending;
       running = true;
+      agentCleanupPending = true;
       subscriptions = [deps.subscribePolicy(changed), deps.subscribeVolumes(changed), deps.subscribeIdle(changed),
         deps.recordings.subscribeStorageChanges(changed)];
       await requestPass();

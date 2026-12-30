@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import { readIndexedBundledDeclarationManifest, renderIndexedBundledDeclaration } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -179,9 +179,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
     TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../cli/tsconfig.runtime.json', import.meta.url)),
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+  const phases = [];
   const prepare = (component, descriptor = revision, stack = 'qa') => prepareSourceTreeRuntimeComponents({
     repoDir, env, stackBaseDir: fixture.path(`stacks/${stack}`), descriptorPath: descriptor.descriptorPath,
-    components: [{ component }], logger: { error() {} },
+    components: [{ component }], logger: { error(message) { phases.push(message); } },
   });
   const { server } = await prepare('server');
   const manifestAt = tree => join(tree, 'packages/plugins/voice-one/dist/happier-plugin-ui/ui-artifacts.json');
@@ -190,6 +191,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const { daemon } = await prepare('daemon');
   assert.equal((await lstat(manifestAt(dirname(dirname(daemon.cliDir)))).catch(error => error.code))?.isFile?.(), true,
     'daemon preparation publishes the declared voice graph manifest');
+  assert.equal(phases.filter(message => message.includes('phase=base-plugin-ui ')).length, 1,
+    'one shared base publication resolves Plugin UI inputs once');
+  assert.equal(phases.some(message => /phase=tree-retention /.test(message)), false,
+    'a Home that starts leaves the clean-up to the end of its replacement');
   const unrelated = ['apps/cli/src/session/create.ts', 'apps/cli/src/session/describe.ts'];
   await mkdir(join(repoDir, 'apps/cli/src/session'), { recursive: true });
   for (const path of unrelated) await writeFile(join(repoDir, path), 'export const marker = "other commit";');
@@ -593,11 +598,11 @@ test('a placed daemon reload selects its overlay on the same worker without buil
     HAPPIER_STACK_STORAGE_DIR: fixture.path('worker/stacks'), HAPPIER_STACK_SOURCE_MIRROR: '1',
     HAPPIER_STACK_DAEMON: '1', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
-  const reload = async (label, overlay) => {
+  const reload = async (label, overlay, stackControl) => {
     const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: controllerTrees,
       rev: 'HEAD', overlay, outputDir: fixture.path(`controller/${label}`) });
     let daemonCapture;
-    await prepareSourceRuntimeReload({ repoDir, stackName, stackBaseDir, env, onHost: true,
+    await prepareSourceRuntimeReload({ repoDir, stackName, stackBaseDir, env, onHost: true, stackControl,
       args: ['--runtime=source', '--no-ui', '--no-server', '--server-url=http://127.0.0.1:3005',
         `--source-revision=${revision.descriptorPath}`],
       onPrepared: ({ sourceCaptures }) => { daemonCapture = sourceCaptures.daemon; } });
@@ -610,7 +615,41 @@ test('a placed daemon reload selects its overlay on the same worker without buil
   await writeFile(join(repoDir, 'docs/notes.md'), 'new committed notes');
   await gitIn('commit', '--quiet', '-m', 'update notes', '--', 'docs/notes.md');
   await writeFile(join(repoDir, launcher), 'export const marker = "declared overlay";');
-  const warm = await reload('warm', [launcher]);
+  const toolingRoot = fixture.path('worker/tooling');
+  await mkdir(toolingRoot, { recursive: true });
+  await writeFile(join(toolingRoot, 'control.txt'), 'retained control');
+  const probeStarted = Promise.withResolvers();
+  let probeOverlappedClone = false;
+  const spawnProcess = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const child = spawnProcess(command, args, options);
+    if (args.at(-2) === '--clone-tree' && JSON.parse(args.at(-1)).from === toolingRoot) {
+      // Hold the real clone's completion at the process boundary until the
+      // daemon probe starts. Release it even if the operations are serialized.
+      const subscribe = child.once.bind(child);
+      child.once = (event, listener) => subscribe(event, event === 'close' ? (...result) => {
+        let deadline;
+        const unavailable = new Promise(resolve => { deadline = setTimeout(resolve, 5000, false); });
+        Promise.race([probeStarted.promise.then(() => true), unavailable]).then(overlapped => {
+          clearTimeout(deadline);
+          probeOverlappedClone = overlapped;
+          listener(...result);
+        });
+      } : listener);
+    }
+    if (args.at(-2) === 'daemon' && args.at(-1) === '--help') probeStarted.resolve();
+    return child;
+  });
+  syncBuiltinESMExports();
+  let warm;
+  try {
+    warm = await reload('warm', [launcher], { root: toolingRoot,
+      revision: cold.daemonCapture.revision, dependencyRootDir: fixture.path('worker/installed') });
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.equal(probeOverlappedClone, true, 'the daemon probe waits for neither tooling cloning nor its publication');
+  const selectionPath = join(stackBaseDir, 'source-runtime', 'selected-daemon.json');
+  const { stackControl: retainedControl } = JSON.parse(await readFile(selectionPath, 'utf8'));
+  assert.equal(await readFile(join(retainedControl.root, 'control.txt'), 'utf8'), 'retained control');
   assert.equal(warm.daemonCapture.base, cold.daemonCapture.base);
   assert.match(cold.log, /component=daemon .*baseBuilt=true/u);
   assert.match(warm.log, /component=daemon .*baseBuilt=false/u);
@@ -830,6 +869,7 @@ test('a base is deleted after it leaves the two newest bases and loses its last 
   await gitIn('commit', '--quiet', '-am', 'third base');
   const third = await reload('d');
   assert.equal(third.baseBuilt, true);
+  await sweepSourceRevisionBases({ treesRoot, repoDir });
   assert.deepEqual(await bases(), [second.baseDir, third.baseDir].map(dir => dir.split(/[\\/]/).pop()).sort());
   assert.equal(await lstat(treeOf('b')).catch(error => error.code), 'ENOENT');
   await releaseStackSourceRevisionTree({ treesRoot, treeDir: treeOf('a') });
@@ -912,7 +952,7 @@ test('what a launcher that ends in the middle leaves of a base, its guest payloa
     const left = () => fs.readdirSync(treesRoot).filter(name => name.includes('.tmp-'));
     // The payload goes first, then the base, then native support that no tree names. The second run also clears up after the first.
     for (const [name, gone] of [['a'.repeat(40), `${base}.guest-payload`], ['b'.repeat(64), support('b')]]) {
-      const run = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', code(name)], { encoding: 'utf8', timeout: 60_000 });
+      const run = childProcess.spawnSync(process.execPath, [...process.execArgv, '--input-type=module', '-e', code(name)], { encoding: 'utf8', timeout: 60_000 });
       assert.equal(run.signal, 'SIGKILL', run.stderr);
       assert.deepEqual([fs.existsSync(gone), left().length], [false, 1], 'its name is free and its files are still there');
     }
@@ -939,20 +979,6 @@ test('a clone on another disk than the trees goes where it is, and the sweep goe
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   await sweepSourceRevisionBases({ treesRoot, stackCloneIsStopped: async () => true });
   assert.deepEqual([...clones, ...bases].filter(path => fs.existsSync(path)), []);
-});
-
-test('a cleanup that fails is reported and does not stop the preparation', async t => {
-  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
-  const treesRoot = fixture.path('trees');
-  const abandoned = join(treesRoot, 'a'.repeat(40));
-  for (const path of [abandoned, `${abandoned}.refs`]) await mkdir(path, { recursive: true });
-  await writeFile(join(`${abandoned}.refs`, 'stack.json'), '{');
-  const said = [];
-  t.mock.method(console, 'error', (...message) => { said.push(message.join(' ')); });
-  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay: [], outputDir: fixture.path('descriptor') });
-  const { treeDir } = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stacks/a/tree'), descriptorPath: revision.descriptorPath });
-  assert.equal(fs.existsSync(join(treeDir, SOURCE_REVISION_TREE_MARKER)), true);
-  assert.match(said.join('\n'), /\[source-revision\] cleanup failed, the next one tries again: /u);
 });
 
 // nl3 2026-11-15 (P03-INFRA-OPS run 1): a mirror host has no Git objects. Its base
@@ -1064,7 +1090,7 @@ test('a restart onto a new tree keeps the tree it selected; stop releases only t
   assert.equal(await lstat(replacement.entrypoint).then(() => true, () => false), true);
 });
 
-// 2026-11-17 (P03-ACTIVATION-SWAP): the PostgreSQL and MySQL deploy scripts run only
+// 2026-11-17 (P03-ACTIVATION-SWAP): the PostgreSQL and MySQL deploy scripts (and since 2026-12-29 the PGlite one) run only
 // when invoked as the process entry, so importing them from the tree's launcher
 // deployed nothing and exited 0. A bundle rewrites import.meta.url; a tree calls them.
 test('a source tree migration launcher runs the provider deploy, not only its import', { skip: process.platform === 'win32' }, async t => {
@@ -1073,7 +1099,7 @@ test('a source tree migration launcher runs the provider deploy, not only its im
   await gitIn('checkout', '--quiet', '--', '.');
   await gitIn('clean', '-fdq');
   const witness = fixture.path('deployed');
-  for (const [script, exported] of [['full', 'runPostgresMigrationDeploy'], ['mysql', 'runMysqlMigrationDeployMain']]) {
+  for (const [script, exported] of [['full', 'runPostgresMigrationDeploy'], ['mysql', 'runMysqlMigrationDeployMain'], ['light', 'runPgliteMigrationDeploy']]) {
     await writeFile(join(repoDir, `apps/server/scripts/migrate.${script}.deploy.ts`), `import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 export async function ${exported}() { appendFileSync(${JSON.stringify(witness)}, '${script}\\n'); }
@@ -1083,14 +1109,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await gitIn('add', '-A');
   await gitIn('commit', '--quiet', '-m', 'deploy scripts');
   const stackBaseDir = fixture.path('stacks-root/qa');
-  for (const dbProvider of ['postgres', 'mysql']) {
+  for (const dbProvider of ['postgres', 'mysql', 'pglite']) {
     const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir), rev: 'HEAD', overlay: [],
       outputDir: fixture.path(`descriptors-${dbProvider}`) });
     const { server } = await prepareSourceTreeRuntimeComponents({ repoDir, env: { ...process.env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') }, stackBaseDir, descriptorPath: revision.descriptorPath,
       components: [{ component: 'server', dbProvider }], logger: { error() {} } });
     await promisify(execFile)(process.execPath, [server.migration.command], { cwd: server.migration.cwd });
   }
-  assert.deepEqual((await readFile(witness, 'utf8')).trim().split('\n'), ['full', 'mysql']);
+  assert.deepEqual((await readFile(witness, 'utf8')).trim().split('\n'), ['full', 'mysql', 'light']);
 });
 
 // P03 ORCH 2026-11-17: a replacement that fails readiness after retirement restarts

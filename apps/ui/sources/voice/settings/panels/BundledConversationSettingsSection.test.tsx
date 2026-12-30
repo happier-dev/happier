@@ -234,7 +234,7 @@ describe('BundledConversationSettingsSection', () => {
   }
   function config() { return account.settings.voice.providers[providerId]?.config; }
 
-  it('persists all three visual defaults from the mounted Conversations settings', async ({ skip }) => {
+  it('keeps sharing defaults on this device and visual observation on the Account from the mounted Conversations settings', async ({ skip }) => {
     const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/screens/VoiceConversationsSettingsScreen');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
@@ -244,38 +244,68 @@ describe('BundledConversationSettingsSection', () => {
     });
     lookup.abort();
     if (!optional.available) return skip();
-    account.replaceVoice(voiceSettingsParse({}));
+    account.replaceVoice(voiceSettingsParse({ visual: { summonShare: 'front_window', observationMode: 'turn_snapshot' } }));
+    const writesBeforeOpening = account.writes.length;
+    const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+    const { LOCAL_SETTINGS_STORAGE_KEY } = await import('@/sync/domains/state/persistenceStorageKeys');
+    const { saveLocalSettingsDelta } = await import('@/sync/domains/state/settingsPersistence');
+    const { readVoiceVisualPreferences } = await import('@/voice/visual/readVoiceVisualPreferences');
+    const device = getPersistenceStorage();
+    const previous = device.getString(LOCAL_SETTINGS_STORAGE_KEY);
+    const legacy = { voiceSummonShare: 'active_browser_tab', voiceDefaultAccess: 'use', voicePointOnScreenEnabled: true };
+    const seeded = JSON.stringify({ ...JSON.parse(previous ?? '{}'), ...legacy });
+    device.set(LOCAL_SETTINGS_STORAGE_KEY, seeded);
+    disposals.push(() => {
+      if (previous === undefined) device.delete(LOCAL_SETTINGS_STORAGE_KEY);
+      else device.set(LOCAL_SETTINGS_STORAGE_KEY, previous);
+    });
     const screen = await render(account.settings.voice,
       <InjectedAuthProvider credentials={account.credentials}><VoiceConversationsSettingsScreen /></InjectedAuthProvider>);
     await flushHookEffects();
     expect(screen.getTextContent()).toContain('When you summon Happier');
-    expect(screen.getTextContent()).toContain('Nothing shared');
+    expect(screen.getTextContent()).toContain('Window in front');
     expect(screen.getTextContent()).toContain('See only');
     expect(screen.getTextContent()).toContain('Automatic');
+    expect(account.writes).toHaveLength(writesBeforeOpening);
+    expect(account.persistedSettings.voice.visual.observationMode).toBe('turn_snapshot');
+    expect(readVoiceVisualPreferences(account.scope)).toMatchObject({
+      summonShare: 'front_window', defaultAccess: 'see', pointOnScreenEnabled: false,
+    });
+    expect(device.getString(LOCAL_SETTINGS_STORAGE_KEY)).toBe(seeded);
 
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare');
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
-    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.summonShare).toBe('whole_display'));
+    await waitForTestEvent(screen.subscribe, () => expect(screen.getTextContent()).toContain('Whole display'));
 
     await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
-    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.defaultAccess).toBe('use'));
+    await vi.waitFor(() => expect(readVoiceVisualPreferences(account.scope)).toMatchObject({
+      summonShare: 'whole_display', defaultAccess: 'use',
+    }));
+    expect(device.getString(LOCAL_SETTINGS_STORAGE_KEY)).toBe(seeded);
+    saveLocalSettingsDelta({ voiceHoldToTalkEnabled: !storage.getState().localSettings.voiceHoldToTalkEnabled });
+    expect(JSON.parse(device.getString(LOCAL_SETTINGS_STORAGE_KEY)!)).toMatchObject(legacy);
 
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
     await flushHookEffects({ frames: 1 });
-    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:turn_snapshot');
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:live_watch');
+    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.observationMode).toBe('live_watch'));
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
+    await flushHookEffects({ frames: 1 });
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:auto');
     await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual).toEqual({
-      summonShare: 'whole_display', defaultAccess: 'use', observationMode: 'turn_snapshot',
+      summonShare: 'front_window', defaultAccess: 'see', observationMode: 'auto',
     }));
     await screen.unmount();
   });
+  const pictureDestination = 'Picture-capable voice';
   async function connectVoiceForSharing(seesPictures: boolean) {
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
     const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
     const { VOICE_AGENT_GLOBAL_SESSION_ID: sessionId } = await import('@/voice/agent/voiceAgentGlobalSessionId');
     const local = createLocalConversationVoiceAdapter();
-    const adapter = seesPictures ? { ...local, resolveVisualTurn: () => ({ nativeDestination: 'Voice' }) } : local;
+    const adapter = seesPictures ? { ...local, resolveVisualTurn: () => ({ nativeDestination: pictureDestination }) } : local;
     registerVoiceAdapters([adapter]);
     disposals.push(resetVoiceSessionStoreForTests, resetVoiceAdapterRegistryForTests);
     setVoiceSessionSnapshot({ adapterId: adapter.id, sessionId, status: 'connected', mode: 'idle', canStop: true },
@@ -385,7 +415,7 @@ describe('BundledConversationSettingsSection', () => {
     await act(() => connectVoiceForSharing(true));
     await screen.pressByTestIdAsync('computer-voice-share');
     await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
-    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent }));
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent: pictureDestination }));
     // Voice only looks unless the person turns this on.
     expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareUse'));
     expect(feature.readComputerShare()).toBeNull();

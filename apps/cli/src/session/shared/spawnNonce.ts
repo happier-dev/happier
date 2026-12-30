@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 
 import {
   SPAWN_SESSION_ERROR_CODES,
@@ -41,5 +42,5 @@ export function isAmbiguousSpawnSessionFailure(
 ): result is Extract<SpawnSessionResult, { type: 'error' }> & {
   errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
 } {
-  return result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
+  return result.type === 'error' && isSpawnSessionWebhookTimeout(result.errorCode);
 }

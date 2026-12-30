@@ -22,9 +22,9 @@ const UNIFIED_DIFF = [
 ].join('\n');
 
 const CAPTIONS: readonly WalkthroughLetteredCaption[] = [
-    { key: 'cap-a', letter: 'A', stopId: 's1', changeRef: 'c1', side: 'after', startLine: 2, endLine: 5, text: 'Caption A' },
-    { key: 'cap-b', letter: 'B', stopId: 's1', changeRef: 'c1', side: 'after', startLine: 7, endLine: 10, text: 'Caption B' },
-    { key: 'cap-c', letter: 'C', stopId: 's1', changeRef: 'c1', side: 'after', startLine: 12, endLine: 15, text: 'Caption C' },
+    { key: 'cap-a', letter: 'A', stopId: 's1', stopNumber: 1, stopTitle: 'Review the changes', path: PATH, hunkIndex: 0, changeRef: 'c1', side: 'after', startLine: 2, endLine: 5, text: 'Caption A' },
+    { key: 'cap-b', letter: 'B', stopId: 's1', stopNumber: 1, stopTitle: 'Review the changes', path: PATH, hunkIndex: 0, changeRef: 'c1', side: 'after', startLine: 7, endLine: 10, text: 'Caption B' },
+    { key: 'cap-c', letter: 'C', stopId: 's1', stopNumber: 1, stopTitle: 'Review the changes', path: PATH, hunkIndex: 0, changeRef: 'c1', side: 'after', startLine: 12, endLine: 15, text: 'Caption C' },
 ];
 
 describe('WalkthroughCaptionLane hover performance (L14)', () => {
@@ -52,7 +52,7 @@ describe('WalkthroughCaptionLane hover performance (L14)', () => {
                     <>
                         {lines.map((codeLine) => (
                             <React.Profiler key={codeLine.id} id={`line-${codeLine.newLine ?? 0}`} onRender={handleProfilerRender}>
-                                {lane.renderLeadingLane(codeLine)}
+                                {lane.renderLeadingLane?.(codeLine)}
                             </React.Profiler>
                         ))}
                     </>

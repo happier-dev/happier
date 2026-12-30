@@ -46,15 +46,17 @@ function readText(value: unknown, fallback: string): string {
 }
 
 const EMPTY_TASK_ROWS: PluginUiCollectionQuerySnapshot['rows'] = Object.freeze([]);
-type CompletionNotice = Readonly<{ tone: 'success' | 'danger'; label: string }>;
+type CompletionNotice = Readonly<{ tone: 'success' | 'warning' | 'danger'; label: string }>;
 
 function completionFailureNotice(error: unknown): CompletionNotice {
-    if (
-        typeof error === 'object'
-        && error !== null
-        && 'code' in error
-        && error.code === 'plugin_collection_conflict'
-    ) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (code === 'plugin_collection_outcome_unknown') {
+        return {
+            tone: 'warning',
+            label: 'Task completion could not be confirmed. Refresh tasks to check its status.',
+        };
+    }
+    if (code === 'plugin_collection_conflict') {
         return {
             tone: 'danger',
             label: 'Task changed before it could be completed. Refresh tasks and try again.',
@@ -107,6 +109,46 @@ type OpenProjectTasksListProps = Readonly<{
     completionNotice?: CompletionNotice;
     onCompletionNoticeChange: (notice: CompletionNotice | undefined) => void;
 }>;
+
+function OpenTaskItem({
+    row,
+    tasks,
+    signal,
+    busyTaskId,
+    onComplete,
+}: Readonly<{
+    row: PluginUiCollectionQuerySnapshot['rows'][number];
+    tasks: OpenProjectTasksListProps['tasks'];
+    signal: AbortSignal;
+    busyTaskId: string | null;
+    onComplete: (rowId: string) => Promise<void>;
+}>) {
+    const { rowId, revision } = row.context;
+    const [openedTitle, setOpenedTitle] = React.useState<string>();
+    React.useEffect(() => {
+        let mounted = true;
+        void tasks.get(rowId, { signal }).then((opened) => {
+            if (mounted && !signal.aborted) setOpenedTitle(readText(opened?.value.title, rowId));
+        }).catch(() => {
+            // The existing query metadata remains useful if opening a row fails.
+        });
+        return () => { mounted = false; };
+    }, [rowId, revision, signal, tasks]);
+
+    const title = openedTitle ?? rowId;
+    const dueDate = readText(row.fields.dueAt, 'date unavailable');
+    return (
+        <List.Item
+            title={title}
+            subtitle="Tap to mark complete"
+            detail={`Due ${dueDate}`}
+            accessibilityLabel={`Mark ${title} complete`}
+            busy={busyTaskId === rowId}
+            disabled={busyTaskId !== null && busyTaskId !== rowId}
+            onPress={() => onComplete(rowId)}
+        />
+    );
+}
 
 function OpenProjectTasksList({
     signal,
@@ -237,26 +279,21 @@ function OpenProjectTasksList({
             footer={query.rows.length > 0 && query.status !== 'error' ? (
                 <Stack gap="medium">
                     {query.hasMore ? (
-                        <Button title="Load more tasks" variant="secondary" onPress={query.loadMore} />
+                        <Button title="Next page of tasks" variant="secondary" onPress={query.loadMore} />
                     ) : null}
                     {refreshAction}
                 </Stack>
             ) : undefined}
-            renderItem={(row) => {
-                const title = readText(row.fields.title, 'Untitled task');
-                const dueDate = readText(row.fields.dueAt, 'date unavailable');
-                return (
-                    <List.Item
-                        title={title}
-                        subtitle="Tap to mark complete"
-                        detail={`Due ${dueDate}`}
-                        accessibilityLabel={`Mark ${title} complete`}
-                        busy={busyTaskId === row.context.rowId}
-                        disabled={busyTaskId !== null && busyTaskId !== row.context.rowId}
-                        onPress={() => completeTask(row.context.rowId)}
-                    />
-                );
-            }}
+            renderItem={(row) => (
+                <OpenTaskItem
+                    key={row.context.rowId}
+                    row={row}
+                    tasks={tasks}
+                    signal={signal}
+                    busyTaskId={busyTaskId}
+                    onComplete={completeTask}
+                />
+            )}
         />
     );
 }
@@ -272,6 +309,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
     const dataClient = usePluginUiDataClient();
     const accountKv = usePluginAccountKv();
     const tasks = React.useMemo(() => dataClient.collection(Tasks), [dataClient]);
+    const projectEdited = React.useRef(false);
     const [projectDraft, setProjectDraft] = React.useState<Record<string, unknown>>({ projectId: '' });
     const [selectedProjectId, setSelectedProjectId] = React.useState('');
     const [projectIssue, setProjectIssue] = React.useState<string | undefined>();
@@ -282,7 +320,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         void (async () => {
             try {
                 const entry = await accountKv.get(LAST_PROJECT_KEY, { signal });
-                if (!current || !entry || 'deleted' in entry) return;
+                if (!current || projectEdited.current || !entry || 'deleted' in entry) return;
                 if (typeof entry.value !== 'string' || entry.value.length === 0) return;
                 setProjectDraft({ projectId: entry.value });
                 setSelectedProjectId(entry.value);
@@ -316,7 +354,12 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         }
     }, [accountKv, signal]);
 
+    const changeProjectDraft = React.useCallback((value: Record<string, unknown>) => {
+        projectEdited.current = true;
+        setProjectDraft(value);
+    }, []);
     const chooseProject = React.useCallback((value: Record<string, unknown>) => {
+        projectEdited.current = true;
         const projectId = typeof value.projectId === 'string' ? value.projectId.trim() : '';
         if (projectId.length === 0) {
             setProjectIssue('Enter an existing Project ID.');
@@ -333,7 +376,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         <ProjectTasksHeader
             projectDraft={projectDraft}
             projectIssue={projectIssue}
-            onProjectDraftChange={setProjectDraft}
+            onProjectDraftChange={changeProjectDraft}
             onProjectSubmit={chooseProject}
         />
     );

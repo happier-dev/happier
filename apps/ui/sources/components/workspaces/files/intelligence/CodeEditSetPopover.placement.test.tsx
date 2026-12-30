@@ -73,7 +73,10 @@ function createNodeMock(
   };
 }
 
-async function openFromCommand(stageSetup: 'unsaved' | 'refused') {
+const propertyLine = 'left.size + right.size';
+const rightPropertyColumn = propertyLine.lastIndexOf('size');
+
+async function openFromCommand(stageSetup: 'unsaved' | 'refused', op: 'format' | 'rename' | 'fixes' = 'format') {
   machine.preview.mockResolvedValue({
     status: 'error',
     errorCode: 'file_changed',
@@ -94,17 +97,17 @@ async function openFromCommand(stageSetup: 'unsaved' | 'refused') {
         <CodeEditSetPopover
           // Format from the File menu or its key: a command, so no name on the page anchors it.
           request={{
-            op: 'format',
+            op,
             anchor: null,
             line: 0,
-            character: 0,
-            symbol: '',
+            character: op === 'format' ? 0 : rightPropertyColumn,
+            symbol: op === 'format' ? '' : 'size',
           }}
           scope={{ serverId: 's', machineId: 'm1', rootPath: '/repo' }}
           accountId="a"
           filePath="src/a.ts"
           languageId="typescript"
-          readText={() => 'const a = 1;'}
+          readText={() => op === 'format' ? 'const a = 1;' : propertyLine}
           isUnsaved={() => stageSetup === 'unsaved'}
           save={async () => false}
           syncDocument={async () => null}
@@ -125,6 +128,25 @@ async function openFromCommand(stageSetup: 'unsaved' | 'refused') {
   });
   return screen;
 }
+
+it('keeps the selected property column when preparing and previewing a rename', async () => {
+  machine.preview.mockResolvedValueOnce({ status: 'ok', kind: 'prepareRename', targets: [{ placeholder: 'size' }] });
+  const screen = await openFromCommand('refused', 'rename');
+  const input = screen.findAllByTestId('code-rename-input')[0]!;
+  await act(async () => input.props.onChangeText('width'));
+  await act(async () => screen.findAllByTestId('code-rename-input')[0]!.props.onSubmitEditing());
+  expect(machine.preview.mock.calls.map(([, action, address]) => [action, address])).toEqual([
+    ['code.rename.preview', { rootPath: '/repo', path: 'src/a.ts', line: 1, character: rightPropertyColumn, languageId: 'typescript' }],
+    ['code.rename.preview', { rootPath: '/repo', path: 'src/a.ts', line: 1, character: rightPropertyColumn, languageId: 'typescript', newName: 'width' }],
+  ]);
+});
+
+it('requests Quick Fix for the selected property column', async () => {
+  await openFromCommand('refused', 'fixes');
+  expect(machine.preview.mock.calls.map(([, action, address]) => [action, address])).toEqual([
+    ['code.codeActions.list', { rootPath: '/repo', path: 'src/a.ts', line: 1, character: rightPropertyColumn, languageId: 'typescript' }],
+  ]);
+});
 
 function cardBox(screen: Awaited<ReturnType<typeof openFromCommand>>) {
   const [card] = findHostNodesByTestId(screen, 'code-edit-set-card');

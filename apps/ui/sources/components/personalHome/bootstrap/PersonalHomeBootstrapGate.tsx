@@ -53,6 +53,51 @@ type PersonalHomeBootstrapPresentation = Readonly<{
 const PersonalHomeBootstrapPresentationContext = React.createContext<PersonalHomeBootstrapPresentation | null>(null);
 const PersonalHomeBootstrapCoverContext = React.createContext(false);
 
+type BootstrapProjection = Readonly<{
+    readiness: PersonalHomeBootReadiness;
+    presentation: PersonalHomeBootstrapPresentation;
+    recovery: React.ReactNode;
+}>;
+const PublishBootstrapProjectionContext = React.createContext<React.Dispatch<BootstrapProjection | null> | null>(null);
+
+/** The shell always occupies the same slot. Only the sibling runtime owns bootstrap work. */
+export function PersonalHomeBootstrapFrame(props: Readonly<{
+    runtime: React.ReactElement | null;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    const [projection, publish] = React.useState<BootstrapProjection | null | undefined>(
+        props.runtime ? undefined : null,
+    );
+    const current = props.runtime ? projection : null;
+    return (
+        <PublishBootstrapProjectionContext.Provider value={publish}>
+            {props.runtime}
+            <PersonalHomeBootReadinessContext.Provider value={current?.readiness ?? BOOT_BYPASSED}>
+                <PersonalHomeBootstrapPresentationContext.Provider value={current?.presentation ?? null}>
+                    <View style={shellStyle}>
+                        {current === undefined ? null : props.children}
+                        {current?.recovery}
+                    </View>
+                </PersonalHomeBootstrapPresentationContext.Provider>
+            </PersonalHomeBootReadinessContext.Provider>
+        </PublishBootstrapProjectionContext.Provider>
+    );
+}
+
+const shellStyle = { flex: 1 };
+
+function BootstrapProjectionPublisher({ value }: Readonly<{ value: BootstrapProjection | null }>): null {
+    const publish = React.useContext(PublishBootstrapProjectionContext);
+    // Publish before the shell paints. On first launch the shell waits for the first projection.
+    React.useLayoutEffect(() => { publish?.(value); }, [publish, value]);
+    React.useLayoutEffect(() => () => { publish?.(null); }, [publish]);
+    return null;
+}
+
+export function PersonalHomeBootstrapBypass(): React.ReactElement {
+    return <BootstrapProjectionPublisher value={null} />;
+}
+
 /** The held setup frame stays in front until the bootstrap content owner releases it. */
 export function usePersonalHomeBootstrapCovered(): boolean {
     return React.useContext(PersonalHomeBootstrapCoverContext);
@@ -178,7 +223,15 @@ function passThroughFacts(): Promise<PersonalHomeFacts> {
  * Desktop main-window-only bootstrap lifecycle. It projects setup into Home content while the
  * shell/navigation stays mounted. Overlay/callback windows and mobile/web hosts bypass setup.
  */
-export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps): React.ReactElement {
+export function PersonalHomeBootstrapGate({ children, ...props }: PersonalHomeBootstrapGateProps): React.ReactElement {
+    return (
+        <PersonalHomeBootstrapFrame runtime={<PersonalHomeBootstrapGateRuntime {...props} />}>
+            {children}
+        </PersonalHomeBootstrapFrame>
+    );
+}
+
+export function PersonalHomeBootstrapGateRuntime(props: Omit<PersonalHomeBootstrapGateProps, 'children'>): React.ReactElement {
     const firstRun = useFirstRunPersonalHome();
     const runtimeHost = isPersonalHomeBootstrapRuntimeHost();
     const isDesktop = props.isDesktopHost ?? runtimeHost;
@@ -291,29 +344,22 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
     const startHome = React.useMemo(() => stoppedProfile
         ? () => { presentPersonalHomeStartSheet({ homeLabel: resolveHomeNameOrHost(stoppedProfile), onRunning: controller.retry }); }
         : undefined, [controller.retry, stoppedProfile]);
-    return (
-        <PersonalHomeBootReadinessContext.Provider value={!enabled ? BOOT_BYPASSED : controller.snapshot.homeReady ? BOOT_READY : BOOT_STARTING}>
-            <PersonalHomeBootstrapPresentationContext.Provider value={presentationValue}>
-                <View style={{ flex: 1 }}>
-                    {props.children}
-                    {showPostShellPending ? (
-                        <PersonalHomeRecoveryStrip
-                            pending
-                            kind={controller.facts?.completedPersonalHomeProfile ? 'computer' : 'profile'}
-                        />
-                    ) : null}
-                    {showPostShellRecovery ? (
-                        <PersonalHomeRecoveryStrip
-                            kind={controller.facts?.completedPersonalHomeProfile ? 'computer' : 'profile'}
-                            activeTask={activeTask}
-                            detail={controller.snapshot.detail}
-                            onOpenDetails={props.onOpenDetails}
-                            onRetry={controller.retry}
-                            onStartHome={startHome}
-                        />
-                    ) : null}
-                </View>
-            </PersonalHomeBootstrapPresentationContext.Provider>
-        </PersonalHomeBootReadinessContext.Provider>
-    );
+    const recovery = showPostShellPending ? (
+        <PersonalHomeRecoveryStrip key="pending" pending kind={completedProfile ? 'computer' : 'profile'} />
+    ) : showPostShellRecovery ? (
+        <PersonalHomeRecoveryStrip
+            key="recovery"
+            kind={completedProfile ? 'computer' : 'profile'}
+            activeTask={activeTask}
+            detail={controller.snapshot.detail}
+            onOpenDetails={props.onOpenDetails}
+            onRetry={controller.snapshot.action === 'choose-existing-runtime' ? handleUseExisting : controller.retry}
+            onStartHome={startHome}
+        />
+    ) : null;
+    return <BootstrapProjectionPublisher value={enabled ? {
+        readiness: controller.snapshot.homeReady ? BOOT_READY : BOOT_STARTING,
+        presentation: presentationValue,
+        recovery,
+    } : null} />;
 }

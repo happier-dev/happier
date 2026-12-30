@@ -6,6 +6,7 @@ import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protoco
 
 import { bindToHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { confineWorkspaceTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { isWorkspaceDisplayEnvKey } from '@/workspaces/source/holderWorkspaceCommand';
 import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { AcpPermissionHandler } from '../permissions/acpPermissionHandler';
 import type { AcpClientTerminalHandlers } from './types';
@@ -187,8 +188,9 @@ export function createAcpWorkspaceTerminal(input: Readonly<{
       authority?.assertCurrent();
 
       const limit = Math.min(requestedLimit, TERMINAL_OUTPUT_BYTES);
-      // The holder filters its environment overlay. Keep values out of the approval record.
-      const env = Object.fromEntries((request.env ?? []).map(({ name, value }) => [name, value]));
+      const env = Object.fromEntries((request.env ?? [])
+        .filter(({ name }) => isWorkspaceDisplayEnvKey(name))
+        .map(({ name, value }) => [name, value]));
       try {
         terminals.set(terminalId, trackTerminal(request.sessionId, input.source.spawn({ ...command, env }), limit));
       } catch (error) {

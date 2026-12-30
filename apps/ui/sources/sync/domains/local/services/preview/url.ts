@@ -25,7 +25,8 @@ export function isLocalServicePreviewAddress(rawUrl: string, addressLabel: strin
     const serviceHost = addressLabel?.split('/')[0]?.trim();
     if (!requested || !serviceHost || (requested.protocol !== 'http:' && requested.protocol !== 'https:')) return false;
     const service = parsePreviewUrl(`${requested.protocol}//${serviceHost}`);
-    return service !== null && requested.host === service.host;
+    return service !== null && (requested.host === service.host
+        || (requested.port === service.port && isLoopbackHostname(requested.hostname) && isLoopbackHostname(service.hostname)));
 }
 
 /** A preview may navigate to an ordinary site; that document keeps its own address. */

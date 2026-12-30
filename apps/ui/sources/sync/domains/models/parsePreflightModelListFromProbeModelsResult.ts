@@ -29,6 +29,7 @@ export function parsePreflightModelListFromProbeModelsResult(raw: unknown): Pref
                 ...(Array.isArray(m.modelOptions) && m.modelOptions.length > 0
                     ? { modelOptions: m.modelOptions as readonly AcpConfigOption[] }
                     : {}),
+                ...(m.preflightOnly === true ? { preflightOnly: true as const } : {}),
                 ...(descriptor.data.capabilities ? { capabilities: descriptor.data.capabilities } : {}),
                 ...(descriptor.data.costTier ? { costTier: descriptor.data.costTier } : {}),
                 ...(descriptor.data.upstreamRef ? { upstreamRef: descriptor.data.upstreamRef } : {}),

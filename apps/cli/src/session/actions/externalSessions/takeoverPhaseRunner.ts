@@ -4,6 +4,7 @@ import { canCancelExternalSessionOperationV1, isRetryableExternalLinkedAdmission
 import { resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1, ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionsAgentId } from '@happier-dev/protocol';
+import type { ExternalSessionOperationStatusResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -71,9 +72,13 @@ import {
 import {
   ExternalSessionOperationRecordReadError,
   mutateExternalSessionOperationRecordAtRevision,
+  projectExternalSessionTerminalReceiptStatus,
   readExternalSessionOperationRecord,
+  readExternalSessionOperationStoredEntry,
   captureExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountAdmission,
+  type ExternalSessionOperationStoredEntry,
+  type ExternalSessionOperationTerminalReceiptV1,
   resolveExternalSessionOperationRecordsDirectory,
   type ExternalSessionOperationAccountScope,
 } from './operationRecordStore';
@@ -188,7 +193,7 @@ type ExternalLinkedTakeoverPhaseRunnerDependencies = Readonly<{
     spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
   }>): Promise<ExternalTakeoverFencedSpawnResult>;
   spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
-  admissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'register'>;
+  admissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'register' | 'getRegistration'>;
   reconcileRuntimeBindingFailure(input: Readonly<{
     mode: 'external_linked';
     sessionId: string;
@@ -210,8 +215,8 @@ const EXTERNAL_LINKED_ADMISSION_ACK_AMBIGUOUS =
   'external_linked_takeover_admission_ack_ambiguous';
 
 export type ExternalSessionExternalLinkedTakeoverPhaseRunner = Readonly<{
-  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
-  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
+  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationStatusResponseV1>;
+  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationStatusResponseV1>;
   cancel(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
 }>;
 
@@ -232,6 +237,27 @@ function operationSuccess(
     ok: true,
     progress: projectExternalSessionOperationProgressV1(record),
   };
+}
+
+export function replayCompletedExternalLinkedTakeover(
+  receipt: ExternalSessionOperationTerminalReceiptV1,
+  raw: unknown,
+): ExternalSessionOperationStatusResponseV1 | undefined {
+  if (
+    receipt.presentation.kind !== 'takeover_external_linked'
+    || receipt.presentation.status !== 'completed'
+  ) return undefined;
+  const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
+  if (!parsed.success) {
+    return operationFailure('invalid_state', 'Invalid external-linked takeover continuation request.');
+  }
+  if (receipt.reference.sessionId !== parsed.data.sessionId) {
+    return operationFailure('operation_not_found', 'External-linked takeover operation was not found.');
+  }
+  return projectExternalSessionTerminalReceiptStatus(
+    receipt,
+    Math.max(parsed.data.revision, receipt.reference.revision),
+  );
 }
 
 export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
@@ -375,6 +401,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       'retryable' | 'runtimeIssueV1' | 'failureCause'
     >>>,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
+    const failureCode = code === 'admission_failed' && phase === 'spawning' ? 'spawn_failed' : code;
     const failed = await mutate(record, (fresh) => {
       const {
         terminalResult: _terminalResult,
@@ -389,7 +416,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         updatedAtMs: nowMs(),
         retryTargetPhase: phase,
         error: {
-          code,
+          code: failureCode,
           message,
           retryable: true,
           ...failureDetails,
@@ -398,7 +425,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       };
     }, admission);
     if (failed) return operationSuccess(failed);
-    if (code === 'admission_failed') {
+    if (failureCode === 'admission_failed') {
       // The admission owner commits refreshed authority evidence at
       // `revision + 1` before the Server command, so a definitive pre-commit
       // rejection always leaves this CAS stale. Recover at the canonical owner
@@ -516,7 +543,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     raw: unknown,
     intent: 'resume' | 'retry',
     captured?: ExternalSessionOperationAccountAdmission,
-  ): Promise<ExternalSessionOperationActionResponseV1> => {
+  ): Promise<ExternalSessionOperationStatusResponseV1> => {
     const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
     if (!parsed.success) {
       return operationFailure(
@@ -524,13 +551,13 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         'Invalid external-linked takeover continuation request.',
       );
     }
-    let current: ExternalSessionOperationRecordV1 | null;
+    let stored: ExternalSessionOperationStoredEntry | null;
     let admission: CapturedTakeoverAdmission;
     try {
       // Resolve the Account partition once at this natural continuation
       // boundary. Every admitted phase keeps that exact partition.
       admission = await captureAdmission(parsed.data.operationId, captured);
-      current = await readExternalSessionOperationRecord(
+      stored = await readExternalSessionOperationStoredEntry(
         admission.recordsDirectory,
         parsed.data.operationId,
       );
@@ -543,11 +570,35 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       }
       throw error;
     }
+    if (intent === 'retry' && stored?.kind === 'terminal_receipt') {
+      const replay = replayCompletedExternalLinkedTakeover(stored.receipt, raw);
+      if (replay) return replay;
+    }
+    const current = stored?.kind === 'full_record' ? stored.record : null;
     if (!current || current.request.sessionId !== parsed.data.sessionId) {
       return operationFailure(
         'operation_not_found',
         'External-linked takeover operation was not found.',
       );
+    }
+    if (
+      intent === 'retry'
+      && parsed.data.revision <= current.revision
+      && isExternalLinkedTakeoverRecord(current)
+    ) {
+      const attemptId = current.bindings.targetRuntimeAttemptId;
+      if (current.status === 'completed' || (
+        current.status === 'running'
+        && current.phase === 'spawning'
+        && attemptId
+        && dependencies.admissionWaiter?.getRegistration({
+          mode: 'external_linked',
+          operationId: current.operationId,
+          attemptId,
+        })
+      )) {
+        return operationSuccess(current);
+      }
     }
     if (current.revision !== parsed.data.revision) {
       return operationFailure(
@@ -879,7 +930,8 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         return operationSuccess(await publishBestEffort(admittedRecord, admission));
       }
       if (
-        admissionOutcome?.status === 'failed'
+        active.phase === 'admitting'
+        && admissionOutcome?.status === 'failed'
         && admissionOutcome.errorCode === EXTERNAL_LINKED_ADMISSION_ACK_AMBIGUOUS
       ) {
         const reconciliation = await awaitAdmissionReconciliation(active, attemptId, admission);

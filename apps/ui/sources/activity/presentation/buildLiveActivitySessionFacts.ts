@@ -1,9 +1,11 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { projectLiveActivityAsk, projectLocalActivityAskFacts, selectLiveActivityPermissionChoices,
     type LiveActivityAsk, type LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readSessionAwarenessWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
-import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
@@ -21,7 +23,7 @@ import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAn
 import {
     resolveSessionPermissionChoices,
 } from '@/sync/ops/sessionPermissionChoices';
-import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 
 export type LiveActivityPendingAction = Readonly<{
@@ -60,17 +62,16 @@ function readIdentity(candidate: SessionActivityAttention): LiveActivitySessionF
 export function readLiveActivityAskRequest(candidate: SessionActivityAttention): SessionPendingRequest | null {
     if (candidate.workStatus.bucket !== 'needs_you') return null;
     const { session, presentationSource } = candidate;
-    return selectOldestPendingRequest(presentationSource
-        ? listSessionListPresentationPendingRequests(presentationSource)
-        : 'agentState' in session ? listPendingSessionRequests(session) : []);
+    const machineAway = candidate.requestMachineReachability === 'unreachable';
+    return selectFirstSessionPendingRequest(presentationSource
+        ? listSessionListPresentationPendingRequests(presentationSource, undefined, machineAway)
+        : 'agentState' in session ? listPendingSessionRequests(withRequestsHeldByAwayMachine(session, machineAway)) : []);
 }
 
 function readPermissionOffers(candidate: SessionActivityAttention, request: SessionPendingRequest) {
     const { session, presentationSource } = candidate;
-    if (!deriveTranscriptInteractionFromSession({
-        access: session.access,
-        active: presentationSource?.lifecycle.active ?? session.active,
-    }).canApprovePermissions) return [];
+    if (!isTranscriptPendingRequestAnswerable({ ...session, active: presentationSource?.lifecycle.active ?? session.active },
+        request, candidate.requestMachineReachability)) return [];
     const metadata = presentationSource
         ? readSessionListPresentationOwnerMetadata(presentationSource)
         : readSessionOwnerMetadataView(session);

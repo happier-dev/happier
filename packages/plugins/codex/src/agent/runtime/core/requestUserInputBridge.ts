@@ -1,7 +1,7 @@
 import type { SessionPermissionsService as SessionPermissionsServiceV1 } from '@happier-dev/plugin-sdk/sessions';
 
 import {
-  looksLikeCodexApprovalRequestUserInput,
+  isCodexApprovalRequestUserInput,
   buildCodexApprovalQuestionChoices,
   resolveCodexApprovalQuestionChoice,
   type CodexApprovalOutcome,
@@ -93,7 +93,7 @@ export function createCodexRequestUserInputBridge(opts: {
       const questions = message.questions;
       const context = toolContextByCallId.get(callId) ?? null;
       const toolName = context?.toolName ?? 'mcp_tool_call';
-      if (!looksLikeCodexApprovalRequestUserInput({ toolName, questions })) return;
+      if (!isCodexApprovalRequestUserInput(questions)) return;
       if (inFlightToolApprovals.has(callId)) return;
 
       if (!opts.requestPermissionDecision) {

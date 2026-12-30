@@ -30,6 +30,23 @@ describe('selected setup recipe input review', () => {
         expect(readMachineSetupRecipeInputState(setup, suppliedProjection).valid).toBe(false);
     });
 
+    it('asks a nested input as its own fields: a required input requires each, a supplied one asks none', () => {
+        const nestedRecipe = { ...recipe, definition: MachineRecipeV1Schema.parse({ ...recipe.definition,
+            inputSchema: { type: 'object', properties: {
+                endpoint: { type: 'object', properties: { host: { type: 'string', minLength: 1 }, port: { type: 'integer' } },
+                    required: ['host', 'port'], additionalProperties: false },
+                sender: { type: 'object', properties: { host: { type: 'string', minLength: 1 } }, required: ['host'], additionalProperties: false },
+            }, required: ['sender'], additionalProperties: false },
+            inputHints: { fields: [{ path: 'endpoint.host', title: 'Address', widget: 'text' }, { path: 'endpoint.port', title: 'Port', widget: 'integer' },
+                { path: 'sender.host', title: 'Sender', widget: 'text', required: true }] },
+        }) };
+        const state = readMachineSetupRecipeInputState({ items: [{ kind: 'setupRecipe', selection: { ref, inputs: {} } }] },
+            { ...projection, machineRecipesById: { [recipe.id]: nestedRecipe } },
+            { suppliedInputKeys: ['sender'], requiredInputKeys: ['endpoint'] });
+        expect(state.rows[0]?.fields.map(field => [field.path, field.required])).toEqual([['endpoint.host', true], ['endpoint.port', true]]);
+        expect(state.rows[0]?.missing).toBe('Address');
+    });
+
     it('uses the selected pinned recipe schema to require explicit input before planning, without seeding values', () => {
         const setup = { items: [{ kind: 'setupRecipe' as const, selection: { ref, inputs: {} } }] };
         const state = readMachineSetupRecipeInputState(setup, projection);

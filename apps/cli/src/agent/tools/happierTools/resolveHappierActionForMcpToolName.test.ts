@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { isWorkspaceWriteDeniedByRole } from '@/agent/permissions/workspaceWritePolicy';
 import {
   resolveHappierActionForMcpToolName,
   resolveProviderPermissionForHappierAction,
@@ -129,63 +131,78 @@ describe('resolveProviderPermissionForHappierAction', () => {
     },
   );
 
-  it('keeps plan mode reversible through its own session mode and goal controls', () => {
+  it('reads a tester’s call the same whether the Agent sends its input as an object or as JSON text', () => {
+    const view = { browserSessionId: 'tester-session', viewId: 'admitted-view' };
+    const ask = (input: Readonly<Record<string, unknown>>, reviewVerification = { reviewId: 'review', verify: true as const,
+      tryIt: { browserSessionId: view.browserSessionId, viewIds: [view.viewId], origin: 'http://localhost:39430' } }) => [input, JSON.stringify(input)]
+      .map(sent => resolveProviderPermissionForHappierAction({ toolName: 'mcp__happier__action_execute', permissionMode: 'read-only',
+        input: { actionId: 'browser.automation.navigate', input: sent }, reviewVerification }).decision);
+    expect(ask({ ...view, url: 'http://localhost:39430/' })).toEqual(['approved', 'approved']);
+    expect(ask({ ...view, viewId: 'another-view', url: 'http://localhost:39430/' })).toEqual(['denied', 'denied']);
+  });
+
+  it('refuses a workspace write sent as JSON text like the same write sent as an object', () => {
+    const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const input = { sessionId: 'mine', targetMachineId: 'other', workspaceAction: { kind: 'copy_once',
+      contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) } } };
+    const denied = (sent: unknown) => isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName: 'mcp__happier__action_execute',
+      toolInput: { actionId: 'session.handoff', input: sent } });
+    expect([input, JSON.stringify(input)].map(denied)).toEqual([true, true]);
+  });
+
+  it('blocks the held Session’s own mode and goal changes while allowing them outside Plan', () => {
     const callerSession = { sessionId: 'caller-session', serverId: 'home' };
     for (const actionId of ['session.mode.set', 'session.goal.set', 'session.goal.clear'] as const) {
-      expect(resolveProviderPermissionForHappierAction({
+      const call = {
         toolName: 'happier_action_execute',
-        input: { actionId, input: { sessionId: callerSession.sessionId } },
-        permissionMode: 'plan',
+        input: { actionId, input: { sessionId: callerSession.sessionId, modeId: 'default' } },
         callerSession,
-      })).toEqual({ decision: 'approved', actionId });
-
-      const otherSession = { toolName: 'happier_action_execute',
-        input: { actionId, input: { sessionId: 'other-session' } }, callerSession };
-      expect.soft(resolveProviderPermissionForHappierAction({ ...otherSession, permissionMode: 'plan' }))
+        callerIsSession: true,
+      };
+      expect(resolveProviderPermissionForHappierAction({ ...call, permissionMode: 'plan', sessionModeKind: 'plan' }))
         .toMatchObject({ decision: 'denied', actionId, reasonCode: 'permission_exceeds_ceiling' });
-      expect(resolveProviderPermissionForHappierAction({ ...otherSession, permissionMode: 'default' }))
+      expect(resolveProviderPermissionForHappierAction({ ...call, permissionMode: 'default' }))
         .toEqual({ decision: 'approved', actionId });
-
-      expect(resolveProviderPermissionForHappierAction({
-        toolName: 'happier_action_execute',
-        input: { actionId },
-        permissionMode: 'read-only', callerSession,
-      })).toMatchObject({ decision: 'denied', actionId, reasonCode: 'permission_exceeds_ceiling' });
+      expect(resolveProviderPermissionForHappierAction({ ...call, permissionMode: 'read-only' }))
+        .toMatchObject({ decision: 'denied', actionId, reasonCode: 'permission_exceeds_ceiling' });
     }
   });
 
-  it('preserves contextual self targeting and checks alternate Plan tool operands', () => {
+  it('admits only own Session Plan entry across supported tool operands', () => {
     const callerSession = { sessionId: 'caller-session', serverId: 'home' };
-    const decide = (toolName: string, input: unknown) =>
-      resolveProviderPermissionForHappierAction({ toolName, input, callerSession, permissionMode: 'plan' });
+    const decide = (toolName: string, input: unknown, callerIsSession = true) =>
+      resolveProviderPermissionForHappierAction({
+        toolName, input, callerSession, callerIsSession, permissionMode: 'read-only',
+      });
 
-    expect(decide('mcp__happier__session_mode_set', { modeId: 'default' })).toMatchObject({ decision: 'approved' });
-    expect(decide('mcp__happier__session_mode_set', { sessionId: 'self', modeId: 'default' })).toMatchObject({ decision: 'approved' });
-    const explicit = { selector: 'sessions', addresses: [callerSession] };
-    expect(decide('happier_action_execute', {
-      actionId: 'session.mode.set', input: { sessionId: explicit, modeId: 'default' },
-    })).toMatchObject({ decision: 'approved' });
-    expect(decide('happier_action_execute', {
-      actionId: 'session.mode.set', input: JSON.stringify({ sessionId: { ...explicit,
-        addresses: [{ ...callerSession, serverId: 'other-home' }] }, modeId: 'default' }),
-    })).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+    expect(decide('mcp__happier__session_mode_set', { modeId: 'plan' })).toMatchObject({ decision: 'approved' });
+    expect(decide('mcp__happier__session_mode_set', { sessionId: 'self', modeId: 'plan' })).toMatchObject({ decision: 'approved' });
+    const target = { selector: 'sessions', addresses: [callerSession] };
+    const execute = (sessionId: typeof target) => ({
+      actionId: 'session.mode.set', input: JSON.stringify({ sessionId, modeId: 'plan' }),
+    });
+    expect(decide('happier_action_execute', execute(target))).toMatchObject({ decision: 'approved' });
+    expect(decide('happier_action_execute', execute({ ...target, addresses: [{ ...callerSession, serverId: 'other-home' }] })))
+      .toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
 
     expect(decide('Bash', { command: buildHappierToolsShellBridgeCommand([
       'call', '--source', 'happier', '--tool', 'session_mode_set',
-      '--args-json', '{"sessionId":"other-session","modeId":"default"}', '--json',
+      '--args-json', '{"sessionId":"other-session","modeId":"plan"}', '--json',
     ]) })).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
-    expect(resolveProviderPermissionForHappierAction({
-      toolName: 'mcp__happier__session_mode_set', input: { sessionId: callerSession.sessionId, modeId: 'default' },
-      permissionMode: 'plan',
-    })).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+    expect(decide('mcp__happier__session_mode_set', { sessionId: callerSession.sessionId, modeId: 'plan' }, false))
+      .toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
   });
 
-  it('leaves unknown and non-Happier provider tools with the provider permission owner', () => {
+  it('distinguishes an unknown Action from a non-Happier provider tool', () => {
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'happier_action_execute',
       input: { actionId: 'unknown.action' },
       permissionMode: 'default',
-    })).toEqual({ decision: null, actionId: null });
+    })).toMatchObject({
+      decision: null,
+      actionId: null,
+      unavailable: { reason: 'unknown_action', actionId: 'unknown.action', surface: 'agent' },
+    });
 
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'mcp__custom__session_list',

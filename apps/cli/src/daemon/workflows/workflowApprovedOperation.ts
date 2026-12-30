@@ -194,7 +194,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           const slots = new Map<string, Promise<Row | undefined>>();
           const producer = createWorkflowProducerBinding({ runId, frame: structure.frame,
             resolveIndex: reference => resolveWorkflowValueReference(reference, runtime), store: {
-            readCurrent: async ({ blockId, scope, parentKey, memberOrdinal }) => {
+            readCurrent: async ({ blockId, parentKey, memberOrdinal }) => {
               const parentRecordId = parentKey ?? structure.rootConversationOwnerRecordId;
               const slotKey = JSON.stringify([parentRecordId, memberOrdinal]);
               let selected = slots.get(slotKey);
@@ -212,7 +212,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
                 slots.set(slotKey, selected);
               }
               const row = await selected;
-              return row?.progress.invocationPath.blockId === blockId && sameStrictJsonValue(row.path.scope, scope) ? row : undefined;
+              // The exact slot selects the body row, whose scope includes its iteration.
+              return row?.path.blockId === blockId ? row : undefined;
             },
           } });
           const runtime: Parameters<typeof resolveWorkflowValueReference>[1] = {

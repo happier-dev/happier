@@ -4,8 +4,6 @@ import type { MachinePublishedQuotaAutomationStatusV1 } from '@happier-dev/proto
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 
-import { ConnectedServiceCurrentSourceHydrationConflictError } from './currentSourceHydration';
-
 type PartialQuotaAutomationStatus = Extract<MachinePublishedQuotaAutomationStatusV1, { status: 'partial' }>;
 type UnavailableQuotaAutomationStatus = Extract<MachinePublishedQuotaAutomationStatusV1, { status: 'unavailable' }>;
 
@@ -79,12 +77,6 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
           hydration = await input.hydrate({ accounts });
         } catch (error) {
           assertCurrent();
-          if (error instanceof ConnectedServiceCurrentSourceHydrationConflictError
-            && (unsubscribe || input.retryIntervalMs !== undefined)) {
-            // A source link can settle without an inventory push. Use the quota loop's cadence.
-            await waitForChange(input.retryIntervalMs);
-            continue;
-          }
           const failure = classifyServerEndpointError(error, { allowMessageHeuristics: false });
           // A timeout already waited for Home. Other failures can return immediately
           // while the Machine connection stays online, so reuse the quota cadence.

@@ -8,10 +8,11 @@ import {
 
 describe('transcript leading row', () => {
     it('counts a row as above the viewport only when it precedes the leading visible row', () => {
-        expect(isTranscriptRowAboveViewport(3, 5)).toBe(true);
-        expect(isTranscriptRowAboveViewport(5, 5)).toBe(false);
-        expect(isTranscriptRowAboveViewport(9, 5)).toBe(false);
-        expect(isTranscriptRowAboveViewport(null, 5)).toBe(false);
+        const leading = { position: 5, newestFirst: false };
+        expect(isTranscriptRowAboveViewport(3, leading)).toBe(true);
+        expect(isTranscriptRowAboveViewport(5, leading)).toBe(false);
+        expect(isTranscriptRowAboveViewport(9, leading)).toBe(false);
+        expect(isTranscriptRowAboveViewport(null, leading)).toBe(false);
         expect(isTranscriptRowAboveViewport(3, null)).toBe(false);
     });
 
@@ -24,7 +25,7 @@ describe('transcript leading row', () => {
         publishTranscriptLeadingRow({ store, readVisibleSourceRange: () => ({ startIndex: 4, endIndex: 9 }) });
         publishTranscriptLeadingRow({ store, readVisibleSourceRange: () => ({ startIndex: 4, endIndex: 12 }) });
         publishTranscriptLeadingRow({ store, readVisibleSourceRange: () => null });
-        expect(store.get()).toBe(4);
+        expect(store.get()).toEqual({ position: 4, newestFirst: false });
         expect(notifications).toBe(1);
         unsubscribe();
     });

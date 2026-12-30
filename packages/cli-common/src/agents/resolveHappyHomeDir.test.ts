@@ -2,7 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { homedir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 
-import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
+import { resolveHappyHomeDirFromEnvironment, setHappyHomeReleaseRing } from './resolveHappyHomeDir.js';
+
+it.each([
+  ['stable', '.happier'],
+  ['preview', '.happier'],
+  ['publicdev', '.happier'],
+  ['alpha', '.happier-alpha'],
+] as const)('uses the %s program folder with the supplied HOME and preserves explicit targets and overrides', (ring, folder) => {
+  const previous = setHappyHomeReleaseRing(ring);
+  const memberHome = join(homedir(), 'fixture-member');
+  const env = { HOME: memberHome, USERPROFILE: memberHome };
+  try {
+    expect(resolveHappyHomeDirFromEnvironment(env)).toBe(join(memberHome, folder));
+    expect(resolveHappyHomeDirFromEnvironment(env, 'stable')).toBe(join(memberHome, '.happier'));
+    expect(resolveHappyHomeDirFromEnvironment(env, 'alpha')).toBe(join(memberHome, '.happier-alpha'));
+    const override = join(memberHome, 'custom');
+    expect(resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override })).toBe(override);
+    expect(resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_STACK_CLI_HOME_DIR: override })).toBe(override);
+  } finally {
+    setHappyHomeReleaseRing(previous);
+  }
+});
 
 function resolveOriginalPlatformDescriptor(): PropertyDescriptor {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -47,6 +68,22 @@ describe('resolveHappyHomeDirFromEnvironment', () => {
         HAPPIER_HOME_DIR: 'C:\\Users\\tester\\.happier-custom',
         USERPROFILE: 'C:\\Users\\tester',
       })).toBe('C:\\Users\\tester\\.happier-custom');
+    });
+  });
+
+  it('keeps alpha separate from the stock stable home inherited by Windows terminals', () => {
+    withPlatform('win32', () => {
+      const env = {
+        HAPPIER_HOME_DIR: 'c:/users/tester/.HAPPIER/',
+        USERPROFILE: 'C:\\Users\\tester',
+      };
+      expect(resolveHappyHomeDirFromEnvironment(env, 'stable')).toBe(env.HAPPIER_HOME_DIR);
+      expect(resolveHappyHomeDirFromEnvironment(env, 'publicdev')).toBe(env.HAPPIER_HOME_DIR);
+      expect(resolveHappyHomeDirFromEnvironment(env, 'alpha')).toBe('C:\\Users\\tester\\.happier-alpha');
+      expect(resolveHappyHomeDirFromEnvironment({
+        ...env,
+        HAPPIER_HOME_DIR: 'C:\\Users\\tester\\.happier-alpha-local',
+      }, 'alpha')).toBe('C:\\Users\\tester\\.happier-alpha-local');
     });
   });
 

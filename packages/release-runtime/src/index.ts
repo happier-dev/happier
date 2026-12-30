@@ -43,6 +43,7 @@ export {
   normalizePublicReleaseRingId,
   normalizeReleaseRingId,
   resolveCliInvokerNameForPublicRing,
+  resolveNpmDistTagForChannel,
   resolvePublicReleaseRingIdForAnyRingId,
   resolvePublicReleaseRingIdForCliInvokerName,
   resolvePublicReleaseRingIdForLabel,

@@ -86,7 +86,8 @@ export function createDeploymentTargetOptionsResource(
                 const error = new PluginError({
                     code,
                     ...(message !== undefined ? { message } : {}),
-                    failureCause: projectActionFailureCauseV1(result, phase),
+                    failureCause: result.failureCause ?? projectActionFailureCauseV1(result, phase),
+                    ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
                     ...(code === 'missing_option_dependency' && typeof requiredDraftPath === 'string'
                         ? { details: { requiredDraftPath } } : {}),
                 });

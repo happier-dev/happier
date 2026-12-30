@@ -5,6 +5,8 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 import { readDeploymentActionOperationRequestIdV1, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { Platform } from 'react-native';
+import { reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -36,6 +38,15 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema, type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
+import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { prepareInstalledBrokerEntry, signInstalledDeploymentTargetClaim } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { plainInstalledBrokerSignerKey } from '@/sync/ops/actions/plainInstalledBrokerSigner';
+import { removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
+import { randomUUID } from '@/platform/randomUUID';
+import * as appConfig from '@/sync/runtime/appConfig';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -122,6 +133,86 @@ it('uses the Environment telemetry Action on a collectorless Environment and car
         ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-analytics-refusal',
     });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
+});
+
+it('refuses to save a hosted variable whose Saved Secret has no Broker entry', async ({ onTestFinished }) => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    account?.dispose();
+    const homeId = 'srv_hosted_variable_broker';
+    const homeOrigin = 'https://hosted-variable-broker.test';
+    const accountId = 'owner';
+    serverId = await homes.addHome({ name: 'Installed Broker variables', serverUrl: homeOrigin, serverIdentityId: homeId,
+        accountId, currentAccount: true, active: false, accountEncryptionMode: 'plain' });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const signerKey = await plainInstalledBrokerSignerKey(homeId, accountId);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(17));
+    secretKey.fill(0);
+    const wrappingKey = { keyId: 'broker-key', publicKey: encodeBase64(publicKey, 'base64url') };
+    const brokerId = 'variable-broker';
+    const pin = { v: 1 as const, homeOrigin, homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+        callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.example.test/oauth/connected-account/callback' };
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: pin });
+    onTestFinished(async () => { config.mockRestore(); await removeDeviceLocalStorageString(signerKey); });
+
+    const hostedCredential = { resourceId: 'target-token', resourceRevision: 1 };
+    const authority = { homeId, accountId, encryptionMode: 'plain' as const, credentials: writer.credentials,
+        isCurrent: () => writer.accountLifetime.isCurrent() };
+    const prepared = await prepareInstalledBrokerEntry(authority, {
+        brokerId, wrappingKey, secret: 'fixture-target-token',
+        entry: { entryVersion: 1, entryId: randomUUID(), ref: { savedSecret: hostedCredential.resourceId, revision: 1 },
+            authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, settings: {}, destination: null },
+    });
+    if (!prepared) throw new Error('Expected the App to enroll a Broker entry');
+
+    const environmentId = 'hosted-env';
+    const targetLinkId = 'hosted-link';
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+        sourceMethod: 'gitIntegration', credentialPrincipal: { kind: 'account', accountId,
+            purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'project', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } },
+    });
+    const targetClaim = await signInstalledDeploymentTargetClaim(authority, { environmentId, targetLinkId,
+        target: `${contribution.pluginId}/vercel`, targetLocalId: contribution.localId, provider });
+    if (!targetClaim) throw new Error('Expected a signed target claim');
+    const writeArtifact = async (kind: string, value: unknown) => {
+        const stored = await writer.createArtifactDocument({ header: { kind, title: 'Production' }, body: JSON.stringify(value) });
+        return { contentArtifactId: stored.artifactId, contentHeaderVersion: stored.revision.headerVersion,
+            contentBodyVersion: stored.revision.bodyVersion };
+    };
+    const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, runtimeTargetLinkId: targetLinkId,
+        owner: { kind: 'account', accountId }, controllerMachineId: null,
+        ...await writeArtifact(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'Production', retainPreviousDeployments: 1,
+            definition: { kind: 'repository', ref: 'main' }, bindings: [] }) });
+    const targetLink = createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId,
+        source: { kind: 'plugin', contribution }, targetKind: 'vercel', machines: [], members: [],
+        ...await writeArtifact(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, { ...provider, targetClaim }) });
+    const environmentPath = `/v1/deployments/environments/${environmentId}`;
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+
+    const getMaterial = (resourceId: string, brokerEntry?: Pick<typeof prepared, 'entryDigest' | 'signedEntry'>) => {
+        const name = resourceId;
+        const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+        const storedContent = sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId,
+            content: { v: 4, name, kind: 'token', ...(brokerEntry ? { brokerEntry } : {}) } });
+        homes.answer(serverId, `GET /v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=1`, { body: {
+            resources: [{ resourceId, encryptionMode: 'plain', storedContent, recipientEnvelope: null,
+                entry: { ref, source: 'shared_resource', relationship: 'owner', name, kind: 'token', ownerAccountId: accountId,
+                    revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }],
+        } });
+        return ref;
+    };
+    getMaterial(hostedCredential.resourceId, { entryDigest: prepared.entryDigest, signedEntry: prepared.signedEntry });
+    const ref = getMaterial('variable-token');
+    await expect(createUiDeploymentActionDeps(writer).deploymentAction!('deployments.bindings.set', {
+        serverId, environmentId, expectedRevision: environment.revision, remove: [],
+        set: [{ purpose: 'variable', name: 'SERVICE_TOKEN', phase: 'runtime', source: { kind: 'secret', ref, resourceRevision: 1 } }],
+    }, uiHost)).resolves.toMatchObject({ ok: false, errorCode: 'secret_use_client_required' });
+    expect(homes.requestsFor(`${environmentPath}/bindings`)).toHaveLength(0);
 });
 
 it('refuses telemetry reads and writes for an erased Environment without looking up an Artifact', async () => {
@@ -275,15 +366,17 @@ it('deploys an enrolled Environment grant from the web Environment target withou
         return { body: receipt };
     } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const result = await createDefaultActionExecutor().executeConfirmed('deployments.deploy',
+    const presentUserActionConfirmation = vi.fn(async () => false);
+    const result = await createDefaultActionExecutor({ presentUserActionConfirmation }).execute('deployments.deploy',
         { serverId, environmentId: environment.id, ...target, branch }, {
             ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'grant-deploy',
         });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: receipt });
     expect(homes.requestsFor(deployPath)).toHaveLength(1);
+    expect(presentUserActionConfirmation).not.toHaveBeenCalled();
 });
 
-it('signs the reviewed native deploy through the installed Action and refuses a substituted project before Home submission', async () => {
+it('signs the native deploy of a confirmed target and refuses a substituted project before Home submission', async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     account?.dispose();
     const secret = new Uint8Array(32).fill(27);
@@ -311,8 +404,14 @@ it('signs the reviewed native deploy through the installed Action and refuses a 
     try {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const effect = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target', expectedTargetLinkRevision: 2, branch: 'main' } as const;
-        const input = { serverId, environmentId: effect.environmentId, targetLinkId: effect.targetLinkId, branch: effect.branch,
-            hostedCredential, brokerReview: { target, effect } };
+        const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+        const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+            credentialPrincipal: { kind: 'account', accountId: writer.accountId,
+                purpose: { consumer: { ...contribution, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                target: { kind: 'hosted', hostedCredential } },
+            providerIdentity: { providerAccountId: target.providerAccountId, providerResourceId: target.providerProjectId, providerEnvironment: 'production' },
+            providerEnvironment: target.providerEnvironment, repositoryAccess: { status: 'ready', repository: target.repository },
+        });
         const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';
         const environmentPath = `/v1/deployments/environments/${effect.environmentId}`;
         const path = `${environmentPath}/deploy`;
@@ -326,14 +425,29 @@ it('signs the reviewed native deploy through the installed Action and refuses a 
         homes.answer(serverId, `POST ${path}`, { select: payload => {
             expect(payload).not.toHaveProperty('brokerReview');
             captured = SignedPrivateBrokerEffectV1Schema.parse((payload as { brokerEffect?: unknown }).brokerEffect);
-            expect(captured.request).toMatchObject({ ...effect, ...target, homeId, sourceRevision: 3, operationId });
+            expect(captured.request).toMatchObject({ ...effect, targetLinkId, ...target, homeId, sourceRevision: 3, operationId });
             return { body: receipt };
         } });
         const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: operationId };
         const executor = createDefaultActionExecutor();
-        const substituted = await executor.executeConfirmed('deployments.deploy', { ...input,
-            brokerReview: { target: { ...target, providerProjectId: 'prj_substituted' }, effect } }, context);
-        expect(substituted, JSON.stringify(substituted)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        const requestKey = 'confirm-target';
+        const { deriveDeploymentTargetLinkIdV1 } = await import('@happier-dev/protocol/deployments/deploymentDeployIntentV1');
+        const targetLinkId = deriveDeploymentTargetLinkIdV1(effect.environmentId, requestKey);
+        homes.answer(serverId, `POST ${environmentPath}/targets`, { body: { ok: true, environmentId: effect.environmentId,
+            revision: 2, targetLinkId, targetLinkRevision: 2 } });
+        const linked = await executor.executeConfirmed('deployments.targets.link', { serverId, environmentId: effect.environmentId,
+            expectedRevision: 1, requestKey, role: 'runtime', targetId: contribution.localId, targetKind: 'vercel', machines: [],
+            source: { kind: 'plugin', contribution }, hostedProvider: { t: 'plain', v: provider } }, { ...context, actionRequestId: requestKey });
+        const answer = linked.ok ? DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result) : null;
+        if (!answer?.ok || !('targetClaim' in answer) || !answer.targetClaim) throw new Error(`Expected a signed target: ${JSON.stringify(linked)}`);
+        const input = { serverId, environmentId: effect.environmentId, targetLinkId, branch: effect.branch, hostedCredential,
+            brokerReview: { target, effect: { ...effect, targetLinkId } },
+            hostedReview: { environmentRevision: 2, targetLinkRevision: 2, target: `${contribution.pluginId}/vercel`,
+                targetLocalId: contribution.localId, claim: { ...provider, targetClaim: answer.targetClaim } } };
+        const substituted = await executor.executeConfirmed('deployments.deploy', { ...input, hostedReview: { ...input.hostedReview,
+            claim: { ...input.hostedReview.claim, providerIdentity: { ...provider.providerIdentity, providerResourceId: 'prj_substituted' } } } }, context);
+        expect(substituted, JSON.stringify(substituted)).toMatchObject({ ok: false, errorCode: 'client_required',
+            details: { requiredFact: 'targetLinkedForEnvironment' } });
         expect(homes.requestsFor(path)).toHaveLength(0);
         const deployed = await executor.executeConfirmed('deployments.deploy', input, context);
         expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });
@@ -886,7 +1000,7 @@ it.each([true, false])('routes current health through the selected native Machin
     });
     expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.health.current', input,
         { ...uiHost, actionRequestId: 'current-health' })).toEqual(admitted ? result
-            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false });
     expect(homes.requestsFor('/v1/actions/deployments.health.current')).toHaveLength(admitted ? 1 : 0);
     expect(homes.requestsFor('/v1/machines/different-controller')).toHaveLength(0);
 });
@@ -1166,7 +1280,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         const actual = await createUiDeploymentActionDeps(requireAccount()).deploymentAction!(actionId, input,
             { ...uiHost, actionRequestId: `native-${kind}` });
         expect(actual).toEqual(admitted ? result
-            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false });
         expect(environmentReads).toBe(1);
         expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(admitted ? 1 : 0);
         expect(homes.requestsFor('/v1/machines/different-controller')).toHaveLength(0);
@@ -1584,11 +1698,13 @@ it.each(['historical own UI', 'web terminal Session'] as const)('consumes one ap
     const caller = { kind: 'session' as const, sessionId: 'create-agent-session', starterDepth: 0, turnDepth: 0 };
     const target = { kind: 'machine' as const, machineId: input.controllerMachineId! };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'agent-create-proposal', target, input });
+    const { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'create-agent-source', binding: {
         accountId: writer.accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: encryption ? 'e2ee' : 'plain',
         serverIdentityId: writer.serverIdentityId, machineId: target.machineId, custodianAccountId: writer.accountId,
         installationId: boundary.machine.installationId ?? undefined, actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope }),
         sessionActionOrigin: { v: 1, caller, sourceTurnId: 'create-agent-turn', callerPermissionMode: 'default', requestId: envelope.requestId },
         sessionActionSource: { machineId: target.machineId, installationId: boundary.machine.installationId },
     } });
@@ -2020,7 +2136,7 @@ it('tears down a person’s own UI Environment under Account Ask after confirmat
 });
 
 it.each(['catalog Create', 'Deploy after reinstall'] as const)(
-    'returns the approved %s outcome as uncertain when its response is lost before operation publication', async scenario => {
+    'preserves uncertainty for approved %s when observation ends without an operation', async scenario => {
         const create = scenario === 'catalog Create';
         const actionId = create ? 'deployments.environments.create' : 'deployments.deploy';
         const writer = requireAccount();
@@ -2064,7 +2180,8 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
                 method: `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`,
                 params: { requestIdentity: { actionId, requestId: retainedRequestId } },
             })));
-            await vi.waitFor(() => expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' }));
+            if (!create) controller.abort();
+            await expect(run).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } finally {
@@ -2073,15 +2190,27 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'restore front door', 'restore failure front door'] as const)(
+it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy after reconnect front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore terminal update during lost read front door', 'restore missing after lookup front door', 'restore front door', 'restore failure front door', 'backup terminal update during lost read front door', 'backup verification front door'] as const)(
     'recovers a lost native Action response from its retained result (%s)', async scenario => {
     const writer = requireAccount();
     const detail = createDeploymentEnvironmentDetailV1();
     const machineId = detail.environment.controllerMachineId;
     const template = scenario.startsWith('template');
-    const actionId = template ? 'deployments.templates.instantiate'
+    const interruptedRead = scenario.includes('after reconnect');
+    const interruptedWait = scenario.includes('terminal update during lost read');
+    const missingOperation = scenario === 'restore missing after lookup front door';
+    const { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1: backupActionId, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1: verifyActionId } =
+        await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const verify = scenario === 'backup verification front door';
+    const backup = scenario === 'backup terminal update during lost read front door';
+    const actionId = verify ? verifyActionId : backup ? backupActionId : template ? 'deployments.templates.instantiate'
         : scenario.startsWith('restore') ? 'deployments.backups.restore' : 'deployments.deploy';
-    const input = DeploymentActionInputSchemasV1[actionId].parse(template ? {
+    const verification = { backupOperationId: 'backup', snapshotId: 'a'.repeat(64), level: 'repositoryCheck' } as const;
+    const input = DeploymentActionInputSchemasV1[actionId].parse(verify || backup ? {
+        ...(verify ? verification : {}), serverId: writer.serverIdentityId, environmentId: detail.environment.id, machineId,
+        installationId: `installation-${machineId}`, targetLinkId: 'target', deploymentId: 'capture',
+        expectedRevision: 1, configRevision: 1,
+    } : template ? {
         mode: 'apply', serverId: writer.serverIdentityId, machineId, projectSourceId: detail.environment.projectSourceId,
         templateRef: { sourceId: 'apps', itemId: 'database', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
         environment: { kind: 'create', name: 'Database', requestKey: `lost-template-${scenario}`, protection: 'nonProduction',
@@ -2092,12 +2221,23 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
         installationId: `installation-${machineId}`, targetLinkId: 'target', deploymentId: 'capture',
         source: { kind: 'repository', snapshotId: 'backup' }, expectedRevision: 1,
         prepareOperationId: `prepared-restore-${scenario}`,
-    } : { serverId: writer.serverIdentityId, environmentId: detail.environment.id, expectedRevision: 1, requestKey: 'lost-deploy',
+    } : { serverId: writer.serverIdentityId, environmentId: detail.environment.id, expectedRevision: 1, requestKey: `lost-${scenario}`,
+        ...(scenario.startsWith('database start') ? { services: ['db'] } : {}),
         targetLinkId: 'target', expectedTargetLinkRevision: 1, ...content });
     const partial = scenario === 'template partial' || scenario === 'template reviewed partial';
     const reviewedPartial = scenario === 'template reviewed partial';
     const restoreFailure = scenario === 'restore failure front door';
-    const result = DeploymentActionOutputSchemasV1[actionId].parse(template ? partial
+    const result = DeploymentActionOutputSchemasV1[actionId].parse(verify ? {
+        ...verification, kind: 'verified', verified: true, operationId: `retained-native-${scenario}`,
+        environmentId: detail.environment.id, configRevision: 1, repositoryId: 'd'.repeat(64),
+    } : backup ? {
+        kind: 'verified', operationId: `retained-native-${scenario}`, manifests: [{
+            schemaVersion: 1, kind: 'dump', environmentId: detail.environment.id, sourceId: 'database', configRevision: 1,
+            repositoryId: 'd'.repeat(64), snapshot: { snapshotId: 'a'.repeat(64), treeId: 'b'.repeat(64),
+                hostname: 'database', time: '2026-12-01T10:00:00Z', paths: ['/backup'], tags: [] },
+            totalBytesProcessed: 10, totalFilesProcessed: 1, producerChecksumSha256: 'c'.repeat(64),
+        }],
+    } : template ? partial
         ? { kind: 'partial', phase: 'generation', environmentId: detail.environment.id, revision: 2,
             savedSecrets: [], errorCode: 'deployment_content_unavailable' }
         : { kind: 'applied', environmentId: detail.environment.id, revision: 2, targetLinkId: 'runtime',
@@ -2125,34 +2265,78 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
         ...(failure ? { error: failure } : {}),
     });
     const observations: string[] = [];
+    let reconnected = false;
+    let loseWaitReply: (() => void) | undefined;
+    const pending = ActionOperationSnapshotV1Schema.parse({
+        version: 1, operationId: operation.operationId, revision: 1, actionId, requestId: retainedRequestId,
+        state: 'running', scope: operation.scope, title: operation.title, createdAt: 1, startedAt: 1, cancellation: 'supported',
+    });
     operationSocketBoundary = installDisconnectedServerSocketBoundary(socket => {
         configureConnectedServerSocketBoundary(socket);
         socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected socket event: ${event}`);
             observations.push(request.method);
             if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`) {
+                if (interruptedWait && loseWaitReply) {
+                    expect(request.params).toEqual({});
+                    const { result: _result, ...summary } = operation;
+                    return { ok: true, result: { items: [summary], nextCursor: null } };
+                }
                 expect(request.params).toEqual({ requestIdentity: { actionId, requestId: retainedRequestId } });
+                if (interruptedRead && !reconnected) throw new TypeError('Failed to fetch');
                 const { result: _result, ...summary } = operation;
-                return { ok: true, result: { items: [summary], nextCursor: null } };
+                return { ok: true, result: { items: [interruptedWait || missingOperation ? pending : summary], nextCursor: null } };
             }
             if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`) {
+                if (missingOperation) return { ok: true, result: { kind: 'not_found' } };
+                if (interruptedWait && !loseWaitReply) {
+                    await new Promise<void>(resolve => { loseWaitReply = resolve; });
+                    throw new TypeError('Failed to fetch');
+                }
                 return { ok: true, result: { kind: 'found', operation } };
             }
             throw new Error(`Unexpected Machine method: ${request.method}`);
         });
     }, { serverUrl: writer.endpointUrl, token: writer.credentials.token });
-    const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: requestId };
-    const recovered = scenario.endsWith('front door')
-        ? await (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor().executeConfirmed(actionId, input, context)
-        : await createUiDeploymentActionDeps(writer).deploymentTemplateInstantiate!(
+    const controller = new AbortController();
+    const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: requestId, signal: controller.signal };
+    const run = scenario.endsWith('front door')
+        ? (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor().executeConfirmed(actionId, input, context)
+        : createUiDeploymentActionDeps(writer).deploymentTemplateInstantiate!(
             DeploymentActionInputSchemasV1['deployments.templates.instantiate'].parse(input), context);
-    const expected = failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
-        steps: [{ id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' }] } } : {}) }
-        : scenario.endsWith('front door') ? { ok: true, result } : result;
-    expect(recovered, JSON.stringify({ recovered, observations })).toEqual(expected);
-    expect(effects).toEqual([input]);
-    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
-    expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
+    try {
+        if (interruptedRead) {
+            await vi.waitFor(() => expect(observations).toEqual([`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`]));
+            reconnected = true;
+            publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+            await vi.waitFor(() => expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`));
+        }
+        let observed: Awaited<typeof run> | undefined;
+        void run.then(value => { observed = value; });
+        if (interruptedWait) {
+            await vi.waitFor(() => expect(loseWaitReply).toBeDefined());
+            await reconcileActionOperationsOnce({
+                scope: { serverId: writer.serverId, accountId: writer.accountId, machineId },
+            });
+            loseWaitReply?.();
+            await vi.waitFor(() => expect(observed).toMatchObject({ ok: true, result }));
+        }
+        if (missingOperation) {
+            await vi.waitFor(() => expect(observed).toMatchObject({ ok: false, errorCode: 'outcome_unknown' }));
+        }
+        const recovered = await run;
+        const expected = missingOperation ? expect.objectContaining({ ok: false, errorCode: 'outcome_unknown' }) : failure ? { ok: false, ...failure, ...(restoreFailure ? { details: {
+            steps: [{ id: 'safety', status: 'completed' }, { id: 'restore', status: 'failed' }] } } : {}) }
+            : scenario.endsWith('front door') ? { ok: true, result } : result;
+        expect(recovered, JSON.stringify({ recovered, observations })).toEqual(expected);
+        expect(effects).toEqual([input]);
+        expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+        expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
+    } finally {
+        loseWaitReply?.();
+        controller.abort();
+        await run;
+    }
 });
 
 it('scopes the knownControllerMachineId fast-path strictly to deployments.data.size when externalActionTarget matches input.machineId', async () => {

@@ -90,16 +90,34 @@ function installBoxModel(): () => void {
     };
 }
 
-function Column() {
+type SessionRecord = ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>;
+
+function Column({ pathname }: { pathname: string }) {
     const filterController = useSessionListViewFilterController('active');
     return <SessionsListViewWithFilterController corpusStorage="active" filterController={filterController}
-        pathname="/" surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, interactive: true }} />;
+        pathname={pathname} surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, interactive: true }} />;
 }
 
-it('reveals the retained Sessions column without redrawing a Session row when no Session changed', async () => {
+async function withColumn(
+    rows: (now: number) => { listed: readonly SessionRecord[]; byId?: readonly SessionRecord[] },
+    check: (column: {
+        container: HTMLElement;
+        serverId: string;
+        render: (shown: boolean, pathname?: string) => Promise<void>;
+        settle: () => Promise<void>;
+        open: (id: string) => Promise<unknown>;
+        listReads: readonly string[];
+        counter: ReturnType<typeof createCommittedFiberRenderCounter>;
+    }) => Promise<void>,
+) {
     const { storage } = await import('@/sync/domains/state/storage');
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     const restoreBoxModel = installBoxModel();
+    const { Dimensions } = await import('react-native');
+    const readDimensions = Dimensions.get.bind(Dimensions);
+    const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(name => name === 'window'
+        ? { width: 1440, height: 900, scale: 1, fontScale: 1 }
+        : readDimensions(name));
     vi.stubGlobal('__DEV__', true);
     vi.stubGlobal('self', globalThis);
     await initializeRealAppRuntimeForTests();
@@ -113,14 +131,9 @@ it('reveals the retained Sessions column without redrawing a Session row when no
         encryption: { plaintextStorage: { enabled: true } },
     } });
     const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'viewer-template' }));
-    const now = Date.now();
-    const records = Array.from({ length: 13 }, (_, index) => ({
-        ...createPlainSessionCurrentProjectionRecordFixture({ id: `column-${index}`, createdAt: now - index * 1000,
-            updatedAt: now - index * 1000, activeAt: now - index * 1000, archivedAt: null,
-            metadata: { path: `/repo/project-${index % 3}`, host: 'host', name: `Session ${index}` } }),
-        viewer,
-    }));
-    const page = { sessions: records, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false };
+    const { listed, byId } = rows(Date.now());
+    const page = { sessions: listed.map(record => ({ ...record, viewer })), nextCursor: null, hasNext: false,
+        attentionNextCursor: null, attentionHasNext: false };
     const listReads: string[] = [];
     const account = await restoreServerAccountForTest({
         serverUrl, accountId, configureSocket: configureConnectedServerSocketBoundary,
@@ -137,6 +150,8 @@ it('reveals the retained Sessions column without redrawing a Session row when no
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (pathname === '/v2/sessions/query') { listReads.push('query'); return Response.json(page); }
             if (pathname === '/v2/sessions') { listReads.push('ordinary'); return Response.json({ ...page, observationCursor: 1 }); }
+            const detail = byId?.find(record => pathname === `/v2/sessions/${record.id}`);
+            if (detail) return Response.json({ session: { ...detail, viewer } });
             // My work's other kinds are known and empty, so neither draws a line of its own.
             if (pathname === '/v1/reviews/list') return Response.json({ items: [], cursor: null });
             if (pathname === '/v1/discussions') return Response.json({ discussions: [], nextCursor: null });
@@ -147,14 +162,14 @@ it('reveals the retained Sessions column without redrawing a Session row when no
     document.body.appendChild(container);
     const root = createRoot(container);
     const counter = createCommittedFiberRenderCounter();
-    const render = (shown: boolean) => act(async () => root.render(
+    const render = async (shown: boolean, pathname = '/') => act(async () => root.render(
         <React.Profiler id="sessions-column" onRender={() => counter.onCommit(container)}>
             <div style={{ display: 'flex', width: 368, height: 540, flexDirection: 'column' }}>
                 <InjectedAuthProvider credentials={account.credentials}>
                     <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
                         {/* As the shell does while another destination's column shows. */}
                         <RetainedActivity visible={shown}>
-                            <CollectionShellColumnScope><Column /></CollectionShellColumnScope>
+                            <CollectionShellColumnScope><Column pathname={pathname} /></CollectionShellColumnScope>
                         </RetainedActivity>
                     </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
                 </InjectedAuthProvider>
@@ -164,11 +179,35 @@ it('reveals the retained Sessions column without redrawing a Session row when no
     const settle = async () => {
         for (let turn = 0; turn < 30; turn += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     };
+    const open = async (id: string) => {
+        const { sync } = await import('@/sync/sync');
+        return sync.ensureSessionVisibleForMessageRoute(id, { serverId: account.serverId, hydrateMessages: false });
+    };
     try {
+        await check({ container, serverId: account.serverId, render, settle, open, listReads, counter });
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        await account.dispose();
+        storage.setState(storage.getInitialState(), true);
+        dimensions.mockRestore();
+        restoreBoxModel();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    }
+}
+
+it('reveals the retained Sessions column without redrawing a Session row when no Session changed', async () => {
+    await withColumn(now => ({
+        listed: Array.from({ length: 13 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({
+            id: `column-${index}`, createdAt: now - index * 1000, updatedAt: now - index * 1000, activeAt: now - index * 1000,
+            metadata: { path: `/repo/project-${index % 3}`, host: 'host', name: `Session ${index}` },
+        })),
+    }), async ({ container, render, settle, listReads, counter }) => {
         await render(true);
         await settle();
         // The loaded query corpus is drawn: every Session row of the window is mounted.
-        expect(container.querySelectorAll('[data-testid^="session-list-item-session:"]')).toHaveLength(records.length);
+        expect(container.querySelectorAll('[data-testid^="session-list-item-session:"]')).toHaveLength(13);
         expect(listReads).toContain('query');
         const before = readPublishedListInputs(container);
         const readsBeforeHide = [...listReads];
@@ -190,16 +229,67 @@ it('reveals the retained Sessions column without redrawing a Session row when no
             rowBodyRenders: counts.rendersFor(SessionRowLayoutBody),
             headerRenders: counts.rendersFor(SessionListHeaderItemWithFacts),
         }).toEqual({ changedRowFacts: [], changedNodes: 0, nodeCount: before.nodes.length, rowRenders: 0, rowBodyRenders: 0, headerRenders: 0 });
-        expect(container.querySelectorAll('[data-testid^="session-list-item-session:"]')).toHaveLength(records.length);
+        expect(container.querySelectorAll('[data-testid^="session-list-item-session:"]')).toHaveLength(13);
         // The settled corpus is adopted again; an unchanged Home is not read a second time.
         expect(listReads).toEqual(readsBeforeHide);
-    } finally {
-        await act(async () => root.unmount());
-        container.remove();
-        await account.dispose();
-        storage.setState(storage.getInitialState(), true);
-        restoreBoxModel();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
-    }
+    });
+});
+
+it.each(['folded', 'archived'] as const)('shows the lead as the selected row when opening a %s Crew member', async (kind) => {
+    const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+    await withColumn(now => {
+        const session = (id: string, facts: Partial<SessionRecord> = {}) => ({
+            ...createPlainSessionCurrentProjectionRecordFixture({
+                id, createdAt: now, updatedAt: now, activeAt: now, active: facts.archivedAt == null,
+                metadata: { path: '/repo/crew', host: 'host', name: id },
+            }),
+            ownerAccountId: 'u1', origin: { kind: 'none' } as const, ...facts,
+        });
+        const lead = session('crew-lead');
+        const other = session('other-session');
+        const member = session('crew-member', {
+            origin: { kind: 'session' }, manager: { sessionId: lead.id }, archivedAt: kind === 'archived' ? now : null,
+        });
+        return { listed: kind === 'archived' ? [lead, other] : [lead, other, member], byId: [member] };
+    }, async ({ container, serverId, render, settle, open, counter }) => {
+        const rows = () => [...container.querySelectorAll('[data-testid^="session-list-item-session:"]')];
+        const nodeId = (sessionId: string) => buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
+        const testId = (element: Element) => element.getAttribute('data-testid');
+        const row = (id: string) => rows().find(element => testId(element) === `session-list-item-${nodeId(id)}`);
+        const disclosure = () => [...container.querySelectorAll('[data-testid^="session-row-reports-disclosure:"]')]
+            .find(element => testId(element) === `session-row-reports-disclosure:${nodeId('crew-lead')}`);
+        const selected = () => rows().filter(element => element.getAttribute('data-state') === 'selected');
+        await render(true);
+        await settle();
+        expect(row('crew-lead')).toBeDefined();
+        expect(row('other-session')).toBeDefined();
+        if (kind === 'folded') expect(disclosure()?.getAttribute('aria-expanded')).toBe('false');
+        expect(row('crew-member')).toBeUndefined();
+        expect(selected()).toEqual([]);
+        await render(true, '/session/other-session');
+        await settle();
+        expect(selected().map(testId)).toEqual([`session-list-item-${nodeId('other-session')}`]);
+        await render(true);
+        await settle();
+        expect(selected()).toEqual([]);
+
+        const before = readPublishedListInputs(container);
+        counter.start();
+        await render(true, '/session/crew-member');
+        if (kind === 'archived') {
+            await act(async () => {
+                expect(await open('crew-member')).toMatchObject({ kind: 'available' });
+            });
+        }
+        await settle();
+        counter.stop();
+
+        expect(selected().map(testId)).toEqual([`session-list-item-${nodeId('crew-lead')}`]);
+        expect(row('crew-member')).toBeUndefined();
+        if (kind === 'folded') {
+            expect(disclosure()?.getAttribute('aria-expanded')).toBe('false');
+            expect(readPublishedListInputs(container).nodes).toBe(before.nodes);
+            expect(counter.read().rendersFor(SessionListSessionRowWithFacts)).toBe(1);
+        }
+    });
 });

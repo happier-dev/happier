@@ -2,6 +2,8 @@ package dev.happier.terminal
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -62,8 +64,33 @@ class HappierTerminalNativeModule : Module() {
       }
     }.runOnQueue(Queues.DEFAULT)
 
+    AsyncFunction("writeDisplayText") { surfaceId: String, text: String, promise: Promise ->
+      val bytes = text.toByteArray(Charsets.UTF_8)
+      mainHandler.post {
+        try {
+          promise.resolve(TermuxBridge.writeDisplayBytes(surfaceId, bytes))
+        } catch (error: Throwable) {
+          promise.reject("terminal_write_failed", error.message, error)
+        }
+      }
+    }.runOnQueue(Queues.DEFAULT)
+
     AsyncFunction("sendInputBytes") { surfaceId: String, base64Bytes: String ->
       return@AsyncFunction TermuxBridge.sendInputBytes(surfaceId, base64Bytes)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendArrow") { surfaceId: String, direction: String, ctrl: Boolean, alt: Boolean ->
+      val keyCode = when (direction) {
+        "up" -> KeyEvent.KEYCODE_DPAD_UP
+        "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+        "left" -> KeyEvent.KEYCODE_DPAD_LEFT
+        "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+        else -> return@AsyncFunction false
+      }
+      val metaState = (if (ctrl) KeyEvent.META_CTRL_ON else 0) or (if (alt) KeyEvent.META_ALT_ON else 0)
+      val now = SystemClock.uptimeMillis()
+      val event = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
+      TermuxBridge.sendKeyEvent(surfaceId, keyCode, event)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("resizeSurface") { surfaceId: String, cols: Int, rows: Int ->

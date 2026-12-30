@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
+import { registerSessionSidechainTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -97,7 +98,9 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
     loadSidechain?: ((sidechainId: string) => ReturnType<typeof sync.ensureSidechainMessagesLoaded>) | null;
 }>): SidechainHydrationSnapshot {
     const { enabled, sessionId, sidechainIds, loadSidechain } = params;
+    const canLoad = loadSidechain !== null;
     const normalizedSessionId = React.useMemo(() => normalizeSessionId(sessionId), [sessionId]);
+    const [demandedKeysRef] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     const [requestedKeysRef] = React.useState<{ current: Set<string> }>(() => ({ current: new Set() }));
     const [retryTimeoutsRef] = React.useState<{ current: Map<string, ReturnType<typeof setTimeout>> }>(() => ({ current: new Map() }));
     const [retryCountsRef] = React.useState<{ current: Map<string, number> }>(() => ({ current: new Map() }));
@@ -123,6 +126,11 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
             sidechainId,
         }));
     }, [enabled, normalizedSessionId, normalizedSidechainIds]);
+
+    React.useEffect(() => {
+        if (!enabled || !normalizedSessionId || normalizedSidechainIds.length === 0 || !canLoad) return;
+        return registerSessionSidechainTranscriptConsumer(normalizedSessionId, normalizedSidechainIds);
+    }, [enabled, normalizedSessionId, normalizedSidechainIds, canLoad]);
 
     const clearRetry = React.useCallback((requestKey: string) => {
         const existing = retryTimeoutsRef.current.get(requestKey);
@@ -183,9 +191,17 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
     }, []);
 
     React.useEffect(() => {
-        if (!enabled || requests.length === 0) return;
+        const previouslyDemandedKeys = demandedKeysRef.current;
+        demandedKeysRef.current = new Set(requests.map((request) => request.key));
+        if (requests.length === 0) return;
 
         const pendingRequests = requests.filter((request) => {
+            // Asked for again after a pause: a settled answer is old, so ask anew. Sync skips the read when nothing is newer.
+            if (!previouslyDemandedKeys.has(request.key) && entryState[request.key]?.status !== 'loading') {
+                resetRetryState(request.key);
+                requestedKeysRef.current.delete(request.key);
+                return true;
+            }
             if (requestedKeysRef.current.has(request.key)) return false;
             const existingStatus = entryState[request.key]?.status;
             if (!existingStatus || existingStatus === 'idle') return true;
@@ -247,7 +263,7 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
         fireAndForget(runTasksWithLimit(tasks, readSidechainDemandHydrationConcurrencyLimit()), {
             tag: 'useEnsureSidechainsLoaded',
         });
-    }, [enabled, entryState, loadSidechain, requests, resetRetryState, retryTick, scheduleRetry, updateEntryStatus]);
+    }, [entryState, loadSidechain, requests, resetRetryState, retryTick, scheduleRetry, updateEntryStatus]);
 
     return React.useMemo(() => {
         const entries = requests.map((request): SidechainHydrationEntry => (

@@ -5,6 +5,7 @@ import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../../deployments/deploymentApprovalScopeV1.js';
+import { readDeploymentFailureRecoveryV1 } from '../../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentEnvironmentExecutionPlacementV1, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import tweetnacl from 'tweetnacl';
@@ -126,6 +127,25 @@ describe('Deployment Action front door', () => {
     );
     const configRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'configuration');
     expect(configRow?.technical).toBe(true);
+  });
+  it('discloses receiver setup and Saved Secrets before testing another Machine', () => {
+    const spec = getActionSpec('deployments.backups.configure');
+    const input = {
+      serverId: 'home', environmentId: 'environment', expectedRevision: 1, intent: 'test',
+      configuration: { configRevision: 1, destinationRef: { pluginId: 'example.backup', localId: 'open' },
+        occurrenceId: 'destination', config: {}, credentialBindings: [],
+        sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
+        ownership: { environmentId: 'environment', prefix: 'owner-prefix' } },
+    };
+    const summarize = (args: unknown) => spec.approvalPresentation?.summary?.(spec.inputSchema.parse(args));
+    const ordinary = summarize(input);
+    expect(ordinary).toContain('Nothing is saved.');
+    const anotherMachine = { ...input, destinationSetup: { kind: 'anotherMachine', machineId: 'receiver',
+      expectedInstallationId: 'receiver-installation', receiverInputs: { endpoint: { host: '100.100.1.2', port: 22 } } } };
+    expect(summarize(anotherMachine)).toContain('Sets up the other Machine to receive backups and gets the Saved Secrets ready.');
+    expect(summarize(anotherMachine)).toContain('Saving the Environment’s backup settings is a separate step.');
+    expect(summarize({ ...anotherMachine, intent: 'save' })).toContain('Saves where this Environment’s backups go.');
+    expect(summarize({ ...anotherMachine, intent: 'initializeAndSave' })).toContain('Creates a backup repository');
   });
   it('admits the destination write/read/delete probe as a mutation', () => {
     // Plan 45 §3.4: the exact owned probe writes and removes its own test snapshot.
@@ -440,6 +460,18 @@ describe('Deployment Action front door', () => {
       projectSourceId: 'source', sourceRevision: 1, templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
         ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }).success).toBe(true);
   });
+  it('parses the generated Saved Secret audience on template instantiation', () => {
+    const audience = { accountGrants: ['colleague'], teamGrants: ['studio'], groupGrants: ['operators'] };
+    const input = DeploymentTemplateInstantiateInputV1Schema.parse({
+      mode: 'preview', serverId: 'home', machineId: 'target', projectSourceId: 'source',
+      templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+      environment: { kind: 'create', name: 'App', requestKey: 'create-app', protection: 'nonProduction',
+        purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'target' },
+      target: { kind: 'new', installationId: 'installed' }, destination: { kind: 'stored' }, bindings: [],
+      generatedSecretAudience: audience,
+    });
+    expect(input.generatedSecretAudience).toEqual(audience);
+  });
   it.each(['deploy', 'target', 'authoredDeploy'] as const)('refuses template preparation that changes an unreviewed %s operand', async mutation => {
     const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: 'home', machineId: 'target', projectSourceId: 'source',
       templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
@@ -624,10 +656,11 @@ describe('Deployment Action front door', () => {
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account', actionCaller: { kind: 'host' as const } };
     expect(await executor.execute('deployments.templates.instantiate', input, context))
-      .toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: partial });
+      .toEqual({ ok: false, errorCode: 'outcome_unknown',
+        error: readDeploymentFailureRecoveryV1('outcome_unknown', partial).remedy, details: partial });
     failBeforeEffect = true;
     expect(await executor.execute('deployments.templates.instantiate', input, context))
-      .toEqual({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+      .toEqual({ ok: false, errorCode: 'target_mismatch', error: readDeploymentFailureRecoveryV1('target_mismatch').remedy });
   });
 
   it.each(['terminal', 'session'] as const)('keeps the original %s deployment root and signed prepared inputs distinct through durable Ask', async actor => {
@@ -962,11 +995,12 @@ describe('Deployment Action front door', () => {
     expect(dispatched).toEqual(reviewed);
   });
   it.each([
-    { name: 'code only', restore: false, ask: false, surface: 'ui', questions: 0 },
-    { name: 'restore data', restore: true, ask: false, surface: 'ui', questions: 1 },
-    { name: 'explicit Ask', restore: false, ask: true, surface: 'ui', questions: 1 },
-    { name: 'agent policy', restore: false, ask: false, surface: 'agent', questions: 0 },
-  ] as const)('counts rollback confirmations for $name', async ({ restore, ask, surface, questions }) => {
+    { name: 'code only, cancel', restore: false, ask: false, surface: 'ui', accept: false, questions: 1 },
+    { name: 'code only, confirm', restore: false, ask: false, surface: 'ui', accept: true, questions: 1 },
+    { name: 'restore data', restore: true, ask: false, surface: 'ui', accept: true, questions: 1 },
+    { name: 'explicit Ask', restore: false, ask: true, surface: 'ui', accept: true, questions: 1 },
+    { name: 'agent policy', restore: false, ask: false, surface: 'agent', accept: false, questions: 0 },
+  ] as const)('counts rollback confirmations for $name', async ({ restore, ask, surface, accept, questions }) => {
     const actionId = 'deployments.rollback';
     const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'rollback-press',
       targetLinkId: 'runtime', expectedTargetLinkRevision: 1, deploymentId: 'retained',
@@ -978,7 +1012,7 @@ describe('Deployment Action front door', () => {
     const executor = createActionExecutor({
       prepareDeploymentAction: async () => ({ input, preview: { rollbackData: restore ? 'restoreBackup' : 'keep' } }),
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
-      presentUserActionConfirmation: async () => { prompts++; return true; },
+      presentUserActionConfirmation: async () => { prompts++; return accept; },
       approvalsCreate: async () => { approvalRequests++; return { artifactId: 'agent-review' }; },
       deploymentAction: async () => {
         effects++;
@@ -998,10 +1032,14 @@ describe('Deployment Action front door', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(approvalRequests).toBe(1);
       expect(effects).toBe(0);
-    } else {
+    } else if (accept) {
       expect(result).toMatchObject({ ok: true });
       expect(approvalRequests).toBe(0);
       expect(effects).toBe(1);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(approvalRequests).toBe(0);
+      expect(effects).toBe(0);
     }
   });
 
@@ -1011,6 +1049,20 @@ describe('Deployment Action front door', () => {
     expect(receipt.inputSchema.safeParse({ serverId: 'home', deploymentId: 'candidate' }).success).toBe(true);
     expect(receipt.inputSchema.safeParse({ serverId: 'home', environmentId: 'staging', deploymentId: 'candidate' }).success).toBe(true);
     expect(receipt.inputSchema.safeParse({ serverId: 'home', deploymentId: 'candidate', projectSourceId: 'forged' }).success).toBe(false);
+  });
+
+  it('returns the deployment recovery sentence with a typed Environment creation refusal', async () => {
+    const executor = createActionExecutor({
+      deploymentAction: async () => ({ ok: false, error: 'credential_scope_denied' }),
+      presentUserActionConfirmation: async () => true,
+    } as ActionExecutorDeps);
+    const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'create',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'guest',
+      contentArtifactId: 'private-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    expect(await executor.execute('deployments.environments.create', input, {
+      surface: 'cli', serverId: 'home', authority: 'present_user',
+    })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      error: readDeploymentFailureRecoveryV1('credential_scope_denied').remedy });
   });
 
   it('executes storage and deployment intents through the registered strict Action family', async () => {

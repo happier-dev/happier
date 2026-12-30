@@ -175,6 +175,10 @@ describe('PromptCollectionIndex', () => {
                 owner: { kind: 'team', teamId: 'release-team' }, ownerDisplayName: 'Release', access: 'view' },
             { ...base, id: 'personal-doc', title: 'Personal notes', header: { kind: 'prompt_doc.v2', title: 'Personal notes' },
                 access: 'owner' },
+            ...Array.from({ length: 10 }, (_, index) => ({
+                ...base, id: `journal-${index}`, title: `Journal ${index}`,
+                header: { kind: 'prompt_doc.v2', title: `Journal ${index}` }, access: 'owner' as const,
+            })),
         ]);
         pathnameState.value = '/settings/prompts/docs';
         const rail = await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split');
@@ -186,6 +190,49 @@ describe('PromptCollectionIndex', () => {
             await screen.pressByTestIdAsync(key + '.ownerFilter:team:release-team');
             expect(screen.findByTestId(key + '.row.release-doc')).not.toBeNull();
             expect(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            const search = (value: string) => act(async () => {
+                const input = screen.find(node => node.props?.testID === key + '.search'
+                    && typeof node.props.onChangeText === 'function');
+                input.props.onChangeText(value);
+            });
+            await search('Personal');
+            expect.soft(screen.findByTestId(key + '.ownerFilter')).not.toBeNull();
+            expect.soft(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            expect.soft(screen.getTextContent()).toContain(t('common.noMatches'));
+            await search('');
+            expect.soft(screen.findByTestId(key + '.row.release-doc')).not.toBeNull();
+            expect.soft(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            await screen.unmount();
+        }
+        await act(async () => storage.getState().deleteArtifact('release-doc'));
+        const personalRail = await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split');
+        const personalPage = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
+        for (const screen of [personalRail, personalPage]) {
+            expect(screen.findByTestId(key + '.ownerFilter')).toBeNull();
+            expect(screen.findByTestId(key + '.row.personal-doc')).not.toBeNull();
+            await screen.unmount();
+        }
+    });
+
+    it('names the person who shared a prompt on its row, and nobody on own or Team rows', async () => {
+        const { PromptCollectionIndex, PromptCollectionRail } = await import('./PromptCollectionList');
+        const base = { isDecrypted: true as const, body: '', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const doc = (id: string) => ({ ...base, id, title: id, header: { kind: 'prompt_doc.v2', title: id } });
+        storage.getState().applyArtifacts([
+            { ...doc('own-doc'), access: 'owner', ownerDisplayName: 'Leeroy' },
+            { ...doc('shared-doc'), access: 'view', owner: { kind: 'account', accountId: 'maya' }, ownerDisplayName: 'Maya Rowan' },
+            { ...doc('team-doc'), access: 'view', owner: { kind: 'team', teamId: 'release-team' }, ownerDisplayName: 'Release' },
+        ]);
+        pathnameState.value = '/settings/prompts/docs';
+        for (const screen of [
+            await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split'),
+            await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked'),
+        ]) {
+            const subtitle = (id: string) => screen.find(node => node.props?.testID === `promptLibrary.collection.doc.row.${id}`
+                && node.props.title === id).props.subtitle;
+            expect(subtitle('shared-doc')).toBe('Maya Rowan');
+            expect(subtitle('own-doc')).toBeUndefined();
+            expect(subtitle('team-doc')).toBeUndefined();
             await screen.unmount();
         }
     });
@@ -200,6 +247,27 @@ describe('PromptCollectionIndex', () => {
         await act(async () => { storage.setState({ artifactsLoaded: true }); });
         expect(screen.findByTestId('promptLibrary.collection.doc.empty')).not.toBeNull();
         expect(screen.findByTestId('promptLibrary.collection.doc.empty-scene')).not.toBeNull();
+    });
+
+    it('keeps an unresolved Documents collection open until its first membership is known', async () => {
+        const { PROMPT_LIBRARY_ARTIFACT_KINDS } = await import('@/sync/domains/artifacts/artifactInventory');
+        const { PromptCollectionIndex } = await import('./PromptCollectionList');
+        storage.setState({ artifactsLoaded: false, artifactBrowserLoaded: false,
+            artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: PROMPT_LIBRARY_ARTIFACT_KINDS });
+        pathnameState.value = '/settings/prompts/docs';
+        const screen = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
+        const collection = 'promptLibrary.collection.doc';
+        expect(screen.findByTestId(`${collection}.empty`)).toBeNull();
+        expect(screen.findByTestId(`${collection}.readState`)).not.toBeNull();
+
+        await act(async () => {
+            storage.getState().applyArtifacts([{ id: 'revealed-doc', title: 'Revealed', isDecrypted: true,
+                header: { kind: 'prompt_doc.v2', title: 'Revealed' }, body: '', headerVersion: 1, bodyVersion: 1,
+                seq: 1, createdAt: 1, updatedAt: 1 }], storage.getState().artifacts, PROMPT_LIBRARY_ARTIFACT_KINDS);
+        });
+        expect(screen.findByTestId(`${collection}.row.revealed-doc`)).not.toBeNull();
+        expect(screen.findByTestId(`${collection}.readState`)).toBeNull();
+        await screen.unmount();
     });
 
     it('says an empty rail is empty once the collection is known, as the MCP and Skills rails do', async () => {

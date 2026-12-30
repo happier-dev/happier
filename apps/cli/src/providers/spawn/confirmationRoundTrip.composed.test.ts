@@ -1,7 +1,9 @@
 import { createRuntimeProviderModelManagementServices } from '../modelManagement/runtimeServices';
 import { createProviderProbeHttpClient } from '../probe/client';
 import { createProviderRuntimeStateStore } from '../runtimeState';
+import * as dns from 'node:dns/promises';
 import { createServer } from 'node:http';
+import * as pinnedHttp from '@/network/pinnedHttp';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, ProviderConnectionIdSchema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
@@ -20,6 +22,7 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createProviderLaunchResourceScope } from '../lifecycle/resourceScope';
+import { prepareDirectProviderLaunch } from '../lifecycle/prepareDirectLaunch';
 import { withRealForegroundAdmissionFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
@@ -34,6 +37,8 @@ import { createRuntimeProviderSpawnAuthorizationAttempt, type ProviderSpawnMater
 import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
 import { applySessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+
+vi.mock('node:dns/promises', { spy: true });
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -359,6 +364,66 @@ it.each([
               attempt = undefined;
               const providers = vercelPublic ? ['bedrock', 'anthropic'] : ['openai', 'azure'];
               const fallback = vercelPublic ? 'anthropic/claude-opus-5' : 'openai/gpt-4.1';
+              const routing = vercelPublic ? {
+                providerOptions: { gateway: { order: providers, only: providers, models: [fallback] } },
+              } : {
+                provider: { order: providers, only: providers, ignore: ['example-provider'], allow_fallbacks: false },
+                models: [fallback],
+              };
+              const responseOutput = [{ type: 'message', content: [{ type: 'output_text', text: 'Task result' }] }];
+              const responseBody = JSON.stringify({ status: 'completed', output: responseOutput });
+              const streamBody = 'data: {"type":"response.output_text.delta","delta":"Task result"}\n\n'
+                + `data: ${JSON.stringify({ type: 'response.completed', response: { output: responseOutput } })}\n\n`;
+              const observedBodies: unknown[] = [];
+              const observedUrls: string[] = [];
+              vi.mocked(dns.lookup).mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+              const openPinnedHttpStream = pinnedHttp.openPinnedHttpStream;
+              const openStream = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
+                const body = JSON.parse(Buffer.from(request.body ?? []).toString('utf8'));
+                observedBodies.push(body);
+                observedUrls.push(request.url);
+                const bytes = Buffer.from(body.stream ? streamBody : responseBody);
+                return { status: 200, headers: { 'content-type': body.stream ? 'text/event-stream' : 'application/json' },
+                  contentLength: bytes.length, read: vi.fn<() => Promise<Uint8Array | null>>().mockResolvedValueOnce(bytes).mockResolvedValue(null),
+                  cancel: () => {} };
+              });
+              const generateDirect = async (executionRunId: string, stream: boolean, refusal?: Record<string, unknown>) => {
+                const scope = { kind: 'execution_run', executionRunId } as const;
+                const launch = await prepareDirectProviderLaunch({
+                  signal: cancellation.signal, selection: initialSelection,
+                  machineId: 'machine-a', agentId, backendTarget: { kind: 'backend', backendId: agentId },
+                  scope, previousBinding: null, connectedServices: null, featureEnabled: true, backgroundTaskDirect: true,
+                }, {
+                  resolvePrerequisites: async () => ({ ok: true }),
+                  createAuthorizationAttempt: context => createRuntimeProviderSpawnAuthorizationAttempt({
+                    ...context, signal: cancellation.signal, scope, backgroundTaskDirect: true, lease: runtime.lease,
+                    runtimeStateStore: launchStore, readModelProjection: (request, signal) => services.projectModels(request, signal),
+                    getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+                    resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: runtime.happyHomeDir,
+                  }),
+                });
+                if (!launch.ok || launch.kind !== 'backgroundTask') throw new Error(JSON.stringify(launch));
+                try {
+                  const generate = launch.generateBackgroundTaskText;
+                  if (refusal) {
+                    await expect.soft(generate('Task prompt', cancellation.signal)).rejects.toMatchObject(refusal);
+                  } else if (stream) {
+                    const send = generate.createStreaming?.([]);
+                    if (!send) throw new Error('Expected a streaming generator');
+                    await expect(send({ text: 'Task prompt', signal: cancellation.signal })).resolves.toMatchObject({ text: 'Task result' });
+                  } else {
+                    await expect(generate('Task prompt', cancellation.signal)).resolves.toBe('Task result');
+                  }
+                } finally {
+                  await launch.cleanupOnExit?.();
+                }
+              };
+              await generateDirect('default-routing', false);
+              expect(observedBodies[0]).toMatchObject({ model: model.id, input: 'Task prompt', stream: false });
+              for (const field of ['provider', 'providerOptions', 'models']) {
+                expect(observedBodies[0]).not.toHaveProperty(field);
+              }
+
               const update = await execute(parseProviderActionRequestV1('providers.connections.update', {
                 action: 'update', connectionId, expectedRevision: materialized.sessionBindingMetadata.connectionRevision,
                 modelSettings: {
@@ -370,6 +435,37 @@ it.each([
                 },
               }), { surface: 'cli' });
               expect(update).toMatchObject({ ok: true });
+              await generateDirect('configured-routing', false);
+              await generateDirect('streaming-routing', true);
+              expect(observedUrls).toEqual(Array(3).fill(vercelPublic
+                ? `${vercelPublicBase}/responses` : 'https://openrouter.ai/api/v1/responses'));
+              expect.soft(observedBodies[1]).toMatchObject({ model: model.id, input: 'Task prompt', stream: false, ...routing });
+              expect.soft(observedBodies[2]).toMatchObject({ model: model.id, stream: true, ...routing });
+
+              if (vercelPublic) {
+                const upstream = createServer((_request, response) => {
+                  response.writeHead(502, { 'x-happier-provider-broker-error-code': 'broker_unavailable' });
+                  response.end('Fixture upstream unavailable');
+                });
+                await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+                const address = upstream.address();
+                if (!address || typeof address === 'string') throw new Error('Expected a loopback port');
+                const openLoopback: typeof openPinnedHttpStream = request => openPinnedHttpStream({
+                  ...request, url: `http://127.0.0.1:${address.port}/responses`, validatedAddresses: ['127.0.0.1'],
+                });
+                try {
+                  openStream.mockImplementationOnce(openLoopback);
+                  await generateDirect('upstream-502', false, { code: 'provider_endpoint_unavailable' });
+                } finally {
+                  await new Promise<void>(resolve => upstream.close(() => resolve()));
+                }
+
+                openStream.mockImplementationOnce(openLoopback);
+                await generateDirect('refused-socket', false, {
+                  code: 'broker_unavailable', failureCause: { errorCode: 'ECONNREFUSED' },
+                });
+              }
+
               const assertNativeRouting = (result: ProviderSpawnMaterializationResult) => {
                 if (!result.ok) throw new Error(JSON.stringify(result.error));
                 const config = result.materialization.providerEnvironmentOverlay.find(
@@ -381,12 +477,7 @@ it.each([
                   provider: { [result.sessionBindingMetadata.adapterBindingKey!]: {
                     npm: '@ai-sdk/openai',
                     ...(vercelPublic ? { options: { baseURL: vercelPublicBase } } : {}),
-                    models: { [model.id]: { options: { extraBody: vercelPublic ? {
-                      providerOptions: { gateway: { order: providers, only: providers, models: [fallback] } },
-                    } : {
-                      provider: { order: providers, only: providers, ignore: ['example-provider'], allow_fallbacks: false },
-                      models: [fallback],
-                    } } } },
+                    models: { [model.id]: { options: { extraBody: routing } } },
                   } },
                 });
               };

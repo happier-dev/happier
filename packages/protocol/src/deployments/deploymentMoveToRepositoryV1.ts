@@ -20,11 +20,20 @@ const source = lazyZodSchema(() => z.strictObject({ id, revision }));
 export const DeploymentMoveToRepositoryCreateRepositoryV1Schema = lazyZodSchema(() => z.strictObject(z.omit(ScmHostingRepositoryPublishRequestSchema,
   { cwd: true, backendPreference: true, outcomeVersion: true }).shape));
 
+export const DeploymentMoveToRepositoryResolvedRepositoryV1Schema = lazyZodSchema(() => z.strictObject({
+  repository: ScmHostingRepositoryIdentityV1Schema, baseCommit: ScmCommitOidSchema,
+  baseBranch: id, workspace: ProjectAccountWorkspaceRefKeyV1Schema,
+}));
+
 export const DeploymentMoveToRepositoryContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   pullRequest: ScmPullRequestSummarySchema, headCommit: ScmCommitOidSchema,
   document, definition: pin, source, path: ScmRepositoryContainedSubdirV1Schema,
   publicFiles: DeploymentStoredDefinitionV1Schema.shape.publicFiles,
   selectors: z.optional(DeploymentComposeSelectorsV1Schema),
+  provisionedRepository: z.optional(z.strictObject({
+    ...z.omit(DeploymentMoveToRepositoryResolvedRepositoryV1Schema, { workspace: true }).shape,
+    sourceRepository: ProjectSourceRepositorySelectorV1Schema,
+  })),
 }));
 export type DeploymentMoveToRepositoryContinuationV1 = z.infer<typeof DeploymentMoveToRepositoryContinuationV1Schema>;
 
@@ -91,11 +100,6 @@ export const DeploymentMoveToRepositoryReviewV1Schema = lazyZodSchema(() => z.st
   files: z.optional(z.array(z.strictObject({ path: ScmRepositoryContainedSubdirV1Schema, before: z.nullable(z.string()), content: z.string() }))),
 }));
 export type DeploymentMoveToRepositoryReviewV1 = z.infer<typeof DeploymentMoveToRepositoryReviewV1Schema>;
-
-export const DeploymentMoveToRepositoryResolvedRepositoryV1Schema = lazyZodSchema(() => z.strictObject({
-  repository: ScmHostingRepositoryIdentityV1Schema, baseCommit: ScmCommitOidSchema,
-  baseBranch: id, workspace: ProjectAccountWorkspaceRefKeyV1Schema,
-}));
 
 export const DeploymentMoveToRepositoryResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('preview'), review: DeploymentMoveToRepositoryReviewV1Schema }),

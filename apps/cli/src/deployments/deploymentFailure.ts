@@ -3,6 +3,7 @@ import { carryActionFailureDiagnostic, withActionFailureDiagnostic, withActionFa
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { logger } from '@/ui/logger';
 import { readDeploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { readDeploymentSystemToolFailure } from './deploymentSystemToolFailure';
@@ -16,10 +17,11 @@ import type { DeploymentContentV1, DeploymentStageLogV1 } from '@happier-dev/pro
 import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Schema, DeploymentNativeComposeFailureV1Schema,
     type DeploymentNativeComposeFailureV1, describeDeploymentImageResolutionFailureV1,
     DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1,
-    projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+    projectDeploymentFailureRecoveryV1, readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBuildSupportV1Schema, DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { ManagedMachineControllerError, readManagedNativeFailureDetails } from '@/machines/managed/controllerErrors';
@@ -28,16 +30,27 @@ import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemo
 import type { DeploymentTargetRoleResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 /** Home storage refusals use its HTTP error envelope outside Deployment route outputs. */
-export function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>, errorCode = 'action_failed'): ActionExecuteFailure | null {
+export function readHomeStorageRefusal(response: Readonly<{ status: number; data: unknown }>,
+    errorCode = 'action_failed', priorEffectAttempted = false): ActionExecuteFailure | null {
     if (response.status !== 503) return null;
-    const fallback: ActionExecuteFailure = { ok: false, errorCode, error: errorCode };
+    const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
+    if (rollback) {
+        const details = { ...rollback.details, requiredFact: 'transaction_commit' };
+        return { ok: false, errorCode: rollback.code, error: rollback.code, effectAttempted: priorEffectAttempted,
+            details: { ...details, remedy: priorEffectAttempted
+                ? readDeploymentFailureRecoveryV1(rollback.code, details).remedy
+                : 'Retry the action; the Home rolled back its database transaction.' },
+            failureCause: projectActionFailureCauseV1({ code: rollback.code, status: response.status }, 'home.database.transaction') };
+    }
+    const fallback: ActionExecuteFailure = { ok: false, errorCode, error: errorCode,
+        ...(priorEffectAttempted ? { effectAttempted: true } : {}) };
     const projected = projectConfirmedActionHttpRefusal(fallback, response.status, response.data);
     return projected === fallback ? null : projected;
 }
 
 /** A write whose rollback the Home didn't confirm may have been saved, so its outcome is unknown; the storage cause stays. */
-export const readHomeStorageWriteRefusal = (response: Readonly<{ status: number; data: unknown }>) =>
-    readHomeStorageRefusal(response, 'outcome_unknown');
+export const readHomeStorageWriteRefusal = (response: Readonly<{ status: number; data: unknown }>, priorEffectAttempted?: boolean) =>
+    readHomeStorageRefusal(response, 'outcome_unknown', priorEffectAttempted);
 
 /** Throwing host readers retain the Artifact owner's code-only validation cause. */
 export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFailureV1): never {
@@ -49,7 +62,7 @@ export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFail
  * are not reclassified as service-forward failures. */
 export function privateServiceForwardAcquisitionError(error: unknown): Error & { code: string } {
     const original = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
-    const code = original === 'machine_carrier_unavailable' ? original
+    const code = original === 'machine_carrier_unavailable' || original === 'transport_identity_mismatch' ? original
         : original === 'tcp_connect_failed' || original === 'ECONNREFUSED' || original === 'ENETUNREACH'
             || original === 'EHOSTUNREACH' || original === 'ETIMEDOUT' ? 'private_service_destination_unreachable'
         : error instanceof MachineCarrierError ? 'private_service_forward_refused' : original ?? 'private_service_destination_unreachable';
@@ -128,6 +141,9 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     const validation = readDeploymentOutputValidation(result);
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data
         ?? (result.errorCode === 'provider_request_failed' ? DeploymentFailureRecoveryV1Schema.safeParse(authorDetails).data : undefined);
+    const savedContentKind = result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && isRecord(result.details)
+        ? DeploymentFailureRecoveryV1Schema.shape.savedContentKind.safeParse(result.details.savedContentKind).data
+        : undefined;
     const rawNativeCompose = recovery?.nativeCompose
         ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
     const nativeCompose = rawNativeCompose ? stripDeploymentNativeComposeStderrTail(rawNativeCompose) : undefined;
@@ -135,6 +151,7 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
         phase: phase.success ? phase.data : fallbackPhase,
         ...recovery,
         ...(nativeCompose ? { nativeCompose } : {}),
+        ...(savedContentKind ? { savedContentKind } : {}),
         ...(validation ? { validation } : {}),
         ...(sourceAdmission.success ? { sourceAdmission: sourceAdmission.data } : {}),
         failureCause: result.failureCause ?? normalizeActionExecutorThrownError(result, `deployment.${fallbackPhase}`).failureCause,
@@ -251,8 +268,11 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
         ?? (!isPluginError(error) && normalized?.errorCode === errorCode ? normalizedDetails : undefined);
     const authoredRecovery = isRecord(normalizedDetails) && normalizedDetails.name === 'PluginError'
         && PluginDiagnosticRemediationV1Schema.safeParse(normalizedDetails.remediation).success;
+    const ownerChangeRemedy = errorCode === 'source_unavailable'
+        && normalized?.error === AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1;
     const failure: ActionExecuteFailure = { ...(normalized?.errorCode === errorCode ? normalizedMetadata : {}),
-        ok: false, errorCode, error: normalized?.errorCode === errorCode && (authoredRecovery || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
+        ok: false, errorCode, error: normalized?.errorCode === errorCode
+            && (authoredRecovery || ownerChangeRemedy || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
             ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };

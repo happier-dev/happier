@@ -47,7 +47,7 @@ import { verifyRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/r
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
@@ -154,11 +154,10 @@ export function assertRunnerMaterializationCurrentnessV1(input: Readonly<{
  * Opens the creator's device-local activation signing key for this exact
  * activation.
  *
- * The creator generated this identity at package creation and retains it
- * through proof publication, so the Machine-content-key proof needs no Account
- * signing private key and a DataKey or token-only creator produces the same
- * binding. Custody whose public half does not match the published activation
- * identity is refused rather than used.
+ * The creator retains this identity through settlement because both review and
+ * encrypted materialization require its signature. The scoped Machine-content-key
+ * proof does not need an Account signing private key. The public half of the
+ * retained key must match the published activation identity.
  */
 async function openRunnerActivationSigningSecretKeyV1(
     binding: RunnerActivationBindingV1,
@@ -234,7 +233,6 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     credentialSelectionBinding: RunnerCredentialSelectionBindingV1;
     reviewedProviderModel: RunnerLaunchManifestV1['reviewedProviderModel'];
     displayFacts: RunnerLaunchManifestV1['displayFacts'];
-    connectedServiceReviewBindings: RunnerLaunchManifestV1['connectedServiceReviewBindings'];
     credentials: AuthCredentials;
     encryption: Encryption | null;
     accountOwnerContent?: SessionOwnerWriteContent;
@@ -314,7 +312,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
         credentialSelectionBinding: input.credentialSelectionBinding,
         reviewedProviderModel: input.reviewedProviderModel,
         displayFacts: input.displayFacts,
-        connectedServiceReviewBindings: input.connectedServiceReviewBindings,
+        connectedServiceReviewBindings: { v: 1, bindings: [] },
     });
     const launchManifestCommitment = computeRunnerLaunchManifestCommitmentV1(launchManifest);
     const sealedLaunchManifest = await sealRunnerPacketV1({
@@ -353,7 +351,6 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
         && exactJson(candidate.review.credentialSelectionBinding, input.credentialSelectionBinding)
         && exactJson(candidate.review.displayFacts, input.displayFacts)
         && exactJson(candidate.launchManifest.reviewedProviderModel, input.reviewedProviderModel)
-        && exactJson(candidate.launchManifest.connectedServiceReviewBindings, input.connectedServiceReviewBindings)
         && exactJson(candidate.review.endpointFactsProof, {
             activationSignature: projection.endpointFacts.facts.activationSignature,
             installationSignature: projection.endpointFacts.facts.installationSignature,
@@ -492,7 +489,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
             material: input.accountOwnerContent.material,
             writePolicy: input.accountOwnerContent.writePolicy,
-            ownerMetadata: { ...owner.ownerMetadata, sessionId: binding.sessionId },
+            ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(binding.sessionId, sessionKey) },
             randomBytes: getRandomBytes,
         });
         await input.encryption.initializeMachines(new Map([[binding.machineId, input.custody.machineContentKey]]));

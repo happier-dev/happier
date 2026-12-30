@@ -7,14 +7,20 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions
 import { assertProjectAccountRowsWritable, createProjectAccountSnapshotMutation, readChangedProjectRequestRows, readProjectAccountRows, readProjectAccountRowsObservation, mutateProjectAccountOrganization,
   getActiveProjectAccountRowsSnapshot, holdSessionProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
 import { updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type ProjectContextActionOwnerDepsV1 } from '@happier-dev/protocol/projects/projectContextV1';
+import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
+import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
+import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readWorkspaceSyncWorkerTargetSnapshot } from './sync/workspaceSyncPreparation';
@@ -542,8 +548,11 @@ describe('Project snapshot refresh availability', () => {
 });
 
 describe('Project checkout retirement', () => {
-  const createOwner = () => createProjectWorkspaceRetirement({ authority: { credentials, serverId: ref.serverId, publication: 'installed' },
-    serverId: ref.serverId, machineId: ref.machineId, assertCurrentAuthority: async () => {} });
+  const createOwner = (serverId = ref.serverId) => {
+    const target = { serverId, machineId: ref.machineId, readHomeServerIdentityId: () => ref.serverId };
+    return createProjectWorkspaceRetirement({ ...target, authority: { credentials, serverId, publication: 'installed' },
+      assertCurrentAuthority: async () => {} });
+  };
   const row = (value: WorkspaceRefV1 = ref, revision = 2) => {
     const rowKey = { ...key, serverId: value.serverId, id: value.id };
     return { key: rowKey, revision, content: { t: 'plain', v: { key: rowKey, value } } };
@@ -560,30 +569,35 @@ describe('Project checkout retirement', () => {
       ['/v1/account/project-rows/list', { kinds: ['workspace-ref', 'relationship-graph'] }],
     ]);
   });
-  it('retires the reviewed main and dependent refs together and exactly restores their identities through Undo', async () => {
+  it.each([ref.serverId, 'local-config-profile'])('retires and restores the exact reviewed ref keys from profile %s', async serverId => {
     const dependent = { ...ref, id: 'external-worktree', rootPath: '/other/branch', projectKey: 'retained-project' };
     const nested = { ...ref, id: 'nested-project', rootPath: '/work/a/nested' };
+    const alias = { ...ref, serverId, rootPath: '/work/a/legacy-checkout' };
+    const reviewed = serverId === ref.serverId ? [ref, dependent, nested] : [ref, dependent, nested, alias];
     const unrelated = { ...ref, id: 'unrelated', rootPath: '/work/a2' };
     const ancestor = { ...ref, id: 'ancestor', rootPath: '/work' };
     const foreignMachine = { ...ref, id: 'other-machine', machineId: 'machine-b' };
+    const foreignHome = { ...ref, id: 'other-home', serverId: 'other-home-server' };
     const independent = { ...ref, id: 'independent-repository', rootPath: `${dependent.rootPath}/nested` };
     const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'retained-project' };
-    const rows = [row(), row(dependent), row(nested), row(unrelated), row(ancestor), row(foreignMachine), row(independent),
+    const rows = [...reviewed.map(value => row(value)), row(unrelated), row(ancestor), row(foreignMachine), row(foreignHome), row(independent),
       { key: organizationKey, revision: 3, content: { t: 'plain', v: { key: organizationKey, value: { pinned: true } } } }];
     boundary(rows);
-    const owner = createOwner();
+    const owner = createOwner(serverId);
     const prepared = await owner.prepare({ rootPath: ref.rootPath, dependentWorktreePaths: [dependent.rootPath] });
     // The real producer must survive the existing JSON-only Trash owner-data boundary.
     const retained = JSON.parse(JSON.stringify(prepared.ownerData));
     await owner.assertCurrent(retained);
     await owner.retire(retained);
-    expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
-    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
+    if (serverId === ref.serverId) {
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, foreignHome, independent]);
+    }
+    expect((await readProjectAccountRows({ credentials, serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, foreignHome, independent]);
     await owner.retire(retained);
     await owner.reinstate(retained, ref.rootPath);
     await owner.reinstate(retained, ref.rootPath);
-    const restored = await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref', 'project-organization'] } });
-    expect(restored.workspaceRefs).toEqual([ref, dependent, nested, unrelated, ancestor, foreignMachine, independent]);
+    const restored = await readProjectAccountRows({ credentials, serverId, selection: { kinds: ['workspace-ref', 'project-organization'] } });
+    expect(restored.workspaceRefs).toEqual([...reviewed, unrelated, ancestor, foreignMachine, foreignHome, independent]);
     expect(restored.organizations).toMatchObject([{ key: organizationKey, revision: 3, value: { pinned: true } }]);
   });
   it('rejects reviewed state changes and never overwrites a ref recreated after retirement', async () => {
@@ -609,10 +623,30 @@ describe('Project checkout retirement', () => {
       createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
     const post = boundary([row(), row(other), { key: graphKey, revision: 2,
       content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);
-    await expect(createOwner().prepare({ rootPath: ref.rootPath })).rejects.toMatchObject({
+    await expect(createOwner('local-config-profile').prepare({ rootPath: ref.rootPath })).rejects.toMatchObject({
       code: 'workspace_ref_in_use', relationshipIds: ['paused-sync'],
     });
-    expect(post.mock.calls.filter(([url]) => url.endsWith('/mutate'))).toHaveLength(0);
+    post.mockClear();
+    const freeRoot = '/work/unrelated';
+    const owner = createOwner();
+    const items = await readStorageWorktreeItems({
+      deps: { happyHomeDir: '/happier-test', activeServerDir: '/happier-test/server', checkoutReferences: owner },
+      projects: [], sessions: [], discoveryIssues: [], inUse: { paths: [], reliable: true },
+      worktrees: [ref.rootPath, freeRoot].map(path => ({
+        path, repositoryRoot: path, isMain: true, retentionSupported: true, fingerprint: path,
+        facts: { path, retention: { kind: 'main', commonDirPath: path, fingerprint: path,
+          losses: { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] } } },
+      })),
+    });
+    expect(items).toEqual([
+      expect.objectContaining({ path: ref.rootPath, reason: expect.objectContaining({ detail: {
+        cause: 'workspace_ref_in_use', path: ref.rootPath,
+      } }) }),
+      expect.objectContaining({ path: freeRoot, referenceOwnerData: expect.objectContaining({ refs: [] }) }),
+    ]);
+    expect(post.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([expect.stringMatching(/\/list$/)]);
+    await owner.assertCurrent(items[1]!.referenceOwnerData!);
+    expect(post).toHaveBeenCalledTimes(2);
   });
   it('settles lost retirement and Undo replies from the exact retained rows without repeating their writes', async () => {
     const rows: unknown[] = [row()];
@@ -1087,6 +1121,55 @@ describe('Project Account row transport', () => {
     expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [ref] })))
       .toEqual({ status: 'outcomeUnknown', lastKnownVersion: -1 });
   });
+  it.each(['returned 401', 'signed 403'] as const)('keeps a %s of a Project save as a refusal without a write', async kind => {
+    const rows: unknown[] = [];
+    const post = boundary(rows);
+    const send = post.getMockImplementation()!;
+    // The credential transport throws the Home's answer to a signed request and returns every other 401 or 403.
+    const signed = readSignedHomeAuthorizationHttpError(403,
+      { error: 'credential_scope_denied', authorizationRefusal: 'verification_purpose' })!;
+    post.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/mutate')) return send(...args);
+      if (kind === 'signed 403') throw signed;
+      return { status: 401, data: { error: 'Invalid authentication token' } };
+    });
+    const refusal = await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [ref] }))
+      .then(result => result, (error: unknown) => error);
+    if (kind === 'signed 403') expect(refusal).toBe(signed);
+    else expect(refusal).toMatchObject({ code: 'project_account_rows_unavailable', effectAttempted: false,
+      failureCause: { phase: 'project_rows.write', httpStatus: 401 } });
+    expect(rows).toEqual([]);
+  });
+  it.each(['organization', 'visibility', 'context'] as const)('carries a pre-write refusal through %s and keeps a lost acknowledgement unknown', async kind => {
+    const target = { serverId: 'home-a', projectKey: 'project-a' };
+    const key = { kind: 'project-organization' as const, ...target };
+    const value = { promptStack: [PromptStackEntryV1Schema.parse({ id: 'entry', ref: { kind: 'doc', artifactId: 'entry' } })] };
+    const rows: unknown[] = [{ key, revision: 4, content: { t: 'plain', v: { key, value } } }];
+    const post = boundary(rows);
+    const send = post.getMockImplementation()!;
+    let rejectBeforeWrite = true;
+    post.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/mutate')) return send(...args);
+      if (rejectBeforeWrite) return { status: 400, data: { error: 'invalid-params' } };
+      await send(...args);
+      throw new Error('Reply lost after commit');
+    });
+    const deps = { accountScope: () => ({ serverId: target.serverId, accountId: 'account-a' }),
+      readArtifact: async () => { throw new Error('A budget edit must not load document content'); },
+      mutateOrganization: (input: Parameters<ProjectContextActionOwnerDepsV1['mutateOrganization']>[0]) => mutateProjectAccountOrganization({ ...input, credentials }),
+    };
+    const save = () => kind === 'organization'
+      ? updateProjectOrganizationV1(deps, { projectRef: target, expectedRevision: 4, label: 'New label' })
+      : kind === 'visibility' ? setProjectVisibilityV1(deps, { target, expectedRevision: 4, hidden: true })
+        : updatePersonalProjectContextV1(deps, { target, expectedRevision: 4, intent: { kind: 'set_budget', entryId: 'entry', maxChars: 120 } });
+    await expect(save()).rejects.toMatchObject({ code: 'invalid-params',
+      failureCause: { phase: 'project_rows.write', errorCode: 'invalid-params', httpStatus: 400 } });
+    expect(rows[0]).toMatchObject({ revision: 4 });
+    rejectBeforeWrite = false;
+    await expect(save()).rejects.toMatchObject({ code: 'project_account_row_outcome_unknown' });
+    expect(rows[0]).toMatchObject({ revision: 5 });
+  });
+
   it('writes only the selected context entry under caller revision and preserves Hide/pin while refusing a stale basis', async () => {
     const organizationKey = { kind: 'project-organization' as const, serverId: 'home-a', projectKey: 'project-a' };
     const entry = (id: string) => PromptStackEntryV1Schema.parse({ id, ref: { kind: 'doc', artifactId: id } });
@@ -1159,6 +1242,28 @@ describe('Project Account row transport', () => {
     expect(writes[0]?.[1]).toMatchObject({ topologyChange: false, expectedRefs: [], mutations: [
       { key: { ...key, id: first.id }, expectedRevision: 3 },
     ] });
+  });
+
+  it('asks the paired computer to reconnect when a Project row uses the replacement Account key', async () => {
+    const { original, contentRoot, locator, currentness } = await createTwiceReplacedRecoveryAccount({
+      homeId: 'srv_project_rotation', accountId: 'project-rotation-account',
+    });
+    const cipher = createProjectAccountRowCipherV1({
+      mode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+      writePolicy: admitAccountWritePolicy(currentness), randomBytes: n => new Uint8Array(n).fill(5),
+    });
+    boundary([{ key, revision: 1, content: cipher.seal({ key, value: ref }) }]);
+    vi.mocked(axios.get).mockImplementation(async url => ({
+      status: 200, data: url.endsWith('/currentness') ? currentness : { mode: 'e2ee', updatedAt: 1 },
+    }));
+
+    const read = { serverId: ref.serverId, selection: { key } };
+    await expect(readProjectAccountRows({ ...read, credentials: {
+      token: 'project-old-pairing', encryption: { type: 'legacy', secret: original },
+    } })).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
+    await expect(readProjectAccountRows({ ...read, credentials: {
+      token: 'project-reconnected-pairing', encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator },
+    } })).resolves.toMatchObject({ workspaceRefs: [ref] });
   });
 
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {

@@ -4,6 +4,7 @@ import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 }
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import type { ForgeCiDeploymentApprovalV1, ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { isGithubDeploymentWaitingRunV1 } from './useGithubDeploymentReview.js';
 
 export type GithubDeploymentBannerEntryV1 = Readonly<{ run: ForgeCiRunV1; approval: ForgeCiDeploymentApprovalV1 }>;
 export type GithubDeploymentBannerUnavailableV1 = Readonly<{
@@ -70,7 +71,7 @@ function createBannerDemand(reads: ForgeCiReadsV1 | null, repository: ScmHosting
     setRuns(runs: readonly ForgeCiRunV1[], enabled: boolean) {
       const candidates = new Map<string, ForgeCiRunV1>();
       if (enabled && !signal.aborted && reads) for (const run of runs) {
-        if (run.state.phase === 'waiting' && sameScmHostingRepositoryIdentity(repository, run.ref.repository)) candidates.set(forgeCiRunKeyV1(run.ref), run);
+        if (isGithubDeploymentWaitingRunV1(run) && sameScmHostingRepositoryIdentity(repository, run.ref.repository)) candidates.set(forgeCiRunKeyV1(run.ref), run);
       }
       for (const [key, demand] of demands) if (!candidates.has(key)) {
         demand.unsubscribe(); demand.lease.release(); demands.delete(key);

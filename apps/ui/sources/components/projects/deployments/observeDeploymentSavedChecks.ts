@@ -69,7 +69,13 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     const sharedKv: typeof kv = {
         ...kv,
         transaction(operation, options) {
-            const run = () => kv.transaction(operation, options);
+            const run = async () => {
+                const capability = readPluginAccountAvailability(lifetime.scope).readCurrentAccountKvCapability?.({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 });
+                if (capability && capability.kind !== 'available') {
+                    await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { signal });
+                }
+                return kv.transaction(operation, options);
+            };
             const result = kvTail.then(run, run);
             kvTail = result.then(() => undefined, () => undefined);
             return result;
@@ -176,7 +182,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         if (toFetch.length === 0) return Promise.all(inFlight).then(() => undefined);
         const healthSource = toFetch.length === 1
             ? { environmentId: toFetch[0]![1].environmentId }
-            : { sourceInstanceIds: toFetch.map(([id]) => id) };
+            : { environmentIds: toFetch.map(([, target]) => target.environmentId) };
         const pending = listWorkflowTriggerPage({ healthSource }, { accountLifetime: lifetime, signal }).then(page => {
             if (signal.aborted) return;
             const allSources = page.healthSources ?? EMPTY;
@@ -189,18 +195,20 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 }
                 return;
             }
-            const bySource = new Map<string, Source[]>();
+            const byEnvironment = new Map<string, Source[]>();
             for (const source of allSources) {
-                let list = bySource.get(source.sourceInstanceId);
+                const { subject } = source.source;
+                if (subject.kind !== 'environment') continue;
+                let list = byEnvironment.get(subject.environmentId);
                 if (!list) {
                     list = [];
-                    bySource.set(source.sourceInstanceId, list);
+                    byEnvironment.set(subject.environmentId, list);
                 }
                 list.push(source);
             }
             for (const [id, target] of toFetch) {
                 if (targets.get(id) === target) {
-                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: bySource.get(id) ?? EMPTY,
+                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: byEnvironment.get(target.environmentId) ?? EMPTY,
                         homeChecks: homeChecks(target) } });
                 }
             }
@@ -247,12 +255,6 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 if (selected.length === 0) break;
                 let results: Awaited<ReturnType<typeof readHealthResultProjectionsForSources>>;
                 try {
-                    const kvCapability = readPluginAccountAvailability(lifetime.scope)
-                        .readCurrentAccountKvCapability?.({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 });
-                    if (kvCapability && kvCapability.kind !== 'available') {
-                        await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
-                        if (signal.aborted) break;
-                    }
                     results = await readHealthResultProjectionsForSources(sharedKv, selected.map(([id]) => id), signal);
                     storageUnavailable = false;
                 } catch (failure) {

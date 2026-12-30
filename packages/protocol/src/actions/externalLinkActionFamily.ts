@@ -14,7 +14,7 @@ function createExternalLinkActionSpecs() {
   return [{
   id: 'links.openExternal', approval: { result: 'required' }, approvalPolicy: { agentDefault: 'egress', uiConfirmation: 'direct', requiredSurfaces: ['voice'] },
   title: 'Open an external link',
-  description: 'Open an HTTP(S) URL in the answering client’s system browser. clientId selects an exact connected app. URLs stay private to this live invocation; an unavailable client or opener refuses without a headless fallback.',
+  description: 'Open an HTTP(S) URL in the answering client’s system browser. clientId selects an exact connected app. URLs stay private to this live invocation; an unavailable client or opener refuses without a headless fallback. In a web browser, “opened” means the browser was asked to open the link: it doesn’t report a blocked pop-up.',
   safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'client',
   placements: [], bindings: { mcpToolName: 'links_open_external', voiceClientToolName: 'links_open_external' },
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

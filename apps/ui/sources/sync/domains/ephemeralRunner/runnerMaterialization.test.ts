@@ -1,5 +1,12 @@
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
+import { act } from 'react-test-renderer';
+import { renderHook } from '@/dev/testkit';
+import { useTemporaryComputerLaunch } from '@/components/sessions/new/hooks/useTemporaryComputerLaunch';
+import { ephemeralRunnerActivationPathV1, ephemeralRunnerMaterializationPathV1 } from '@happier-dev/protocol/ephemeralRunner/routes';
+import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
+import { RunnerMaterializationRequestV1Schema, type RunnerMaterializationRequestV1 } from '@happier-dev/protocol/ephemeralRunner/materialization';
 import tweetnacl from 'tweetnacl';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -29,17 +36,20 @@ import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/acco
 import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionDisplayProjectionV1Schema, openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions';
 import type { RunnerActivationBindingV1, RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerRuntimeBootstrapV1Schema } from '@happier-dev/protocol/ephemeralRunner/bootstrap';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
-import { acceptRunnerCreatorActivationBinding, getOrCreateRunnerMaterializationRequest, readAcceptedRunnerCreatorActivationBinding, writePreparedRunnerCreatorLaunchCustody, writeReviewedRunnerCreatorLaunchCustody } from './runnerCreatorLaunchCustody';
+import { acceptRunnerCreatorActivationBinding, getOrCreateRunnerMaterializationRequest, readAcceptedRunnerCreatorActivationBinding, RunnerCreatorLaunchCustodyUnavailableError, writePreparedRunnerCreatorLaunchCustody, writeReviewedRunnerCreatorLaunchCustody } from './runnerCreatorLaunchCustody';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
+import { removeRunnerCreatorCustodyForActivation } from './runnerCreatorDraftRemoval';
+import { createRunnerActivationClient, RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import {
     createRunnerActivationKeyCustody,
+    openRunnerActivationKeyCustody,
+    RunnerActivationKeyUnavailableError,
     readRunnerActivationSigningKey,
 } from './runnerActivationKeyCustody';
 import {
@@ -103,10 +113,8 @@ const displayFacts = {
     homeName: 'Acme Home',
     requesterId: 'creator',
     requesterName: 'Alice Example',
-    teamId: 'team-a',
-    teamName: 'Platform 🌍',
+    credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform 🌍' },
 };
-const connectedServiceReviewBindings = { v: 1 as const, bindings: [] };
 
 const runnerXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
 
@@ -127,6 +135,7 @@ function claimedFixture(
     creatorActivation?: Readonly<{ activationId: string; key: tweetnacl.SignKeyPair }>,
     encryptedContent: unknown = endpointFactsContent,
     sealFacts?: (binding: RunnerActivationBindingV1) => string,
+    submittedAuthoring = preparedAuthoring,
 ) {
     const activationKey = creatorActivation?.key ?? tweetnacl.sign.keyPair();
     const installationKey = tweetnacl.sign.keyPair();
@@ -136,7 +145,7 @@ function claimedFixture(
         creatorAccountId: 'creator', creatorTokenEpoch: 1, activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' as const },
         sessionId: 'session-a', machineId: 'machine-a',
         activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
-        authoringCommitment: computeRunnerAuthoringCommitmentV1(preparedAuthoring),
+        authoringCommitment: computeRunnerAuthoringCommitmentV1(submittedAuthoring),
         artifact: { product: 'happier-runner' as const, version: '0.3.0', target: 'linux-x64' as const, sha256: 'a'.repeat(64) },
         endpointFactsRecipient: recipient,
     };
@@ -157,7 +166,7 @@ function claimedFixture(
         activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
     });
     return { activationKey, installationKey, binding, claim, projection: {
-        ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null,
+        ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null, progressPhase: null,
         claim, endpointFacts: { status: 'available' as const, facts }, review: null, consent: null, readiness: null, materialization: null,
     } };
 }
@@ -214,12 +223,28 @@ async function claimedFixtureWithCreatorCustody(
     }, encryptedContent);
 }
 
+async function signCurrentRecipient(fixture: ReturnType<typeof claimedFixture>, signing: tweetnacl.SignKeyPair, xWingPublicKey: Uint8Array) {
+    const mlDsaSeed = new Uint8Array(32).fill(95);
+    const recipientEd25519Pk = encodeBase64(signing.publicKey, 'base64url');
+    const binding = {
+        v: 1 as const, homeId: fixture.binding.homeServerIdentityId, accountId: fixture.binding.creatorAccountId,
+        ed25519Pk: recipientEd25519Pk, predecessorInstallations: [],
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(xWingPublicKey, 'base64url'),
+    };
+    return { recipientEd25519Pk, signedXWingRecipient: { binding,
+        incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), mlDsaSeed, tweetnacl.randomBytes), 'base64url'),
+    } };
+}
+
 const noRecipientRequest = async () => {
     throw new Error('Unexpected initial recipient request');
 };
 
 describe('creator Runner review and materialization', () => {
     let storedValues: Map<string, string>;
+    const testPlatform = Platform.OS;
     beforeEach(() => {
         storedValues = new Map();
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
@@ -230,6 +255,7 @@ describe('creator Runner review and materialization', () => {
         } });
     });
     afterEach(() => {
+        Reflect.set(Platform, 'OS', testPlatform);
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
         vi.unstubAllGlobals();
     });
@@ -250,16 +276,17 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
         });
         expect(prepared.custody.launchManifest.endpointFacts).toEqual(endpointFactsContent);
+        expect(prepared.custody.launchManifest.connectedServiceReviewBindings).toEqual({ v: 1, bindings: [] });
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: { ...fixture.projection, endpointFacts: { ...fixture.projection.endpointFacts,
                 facts: { ...fixture.projection.endpointFacts.facts, activationSignature: 'A'.repeat(86) } } },
             expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
     });
@@ -275,7 +302,7 @@ describe('creator Runner review and materialization', () => {
             const scope = { serverId: 'srv_runner', accountId: 'creator' };
             const prepared = await prepareRunnerActivationReviewV1({
                 projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-                credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+                credentialSelectionBinding, reviewedProviderModel, displayFacts,
                 credentials: { token: 'token' }, encryption: null,
             });
             expect(prepared.review.endpointFactsProof).toEqual({
@@ -309,7 +336,7 @@ describe('creator Runner review and materialization', () => {
             await prepareRunnerActivationReviewV1({
                 projection: { ...fixture.projection, endpointFacts: null },
                 expectedBinding: fixture.binding, preparedAuthoring,
-                credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+                credentialSelectionBinding, reviewedProviderModel, displayFacts,
                 credentials: { token: 'token' }, encryption: null,
             });
         } catch (error) {
@@ -370,7 +397,7 @@ describe('creator Runner review and materialization', () => {
         const accountOwnerContent = { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }) };
         const prepareInput = {
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption, accountOwnerContent,
         };
         await expect(prepareRunnerActivationReviewV1({
@@ -382,6 +409,7 @@ describe('creator Runner review and materialization', () => {
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
         const prepared = await prepareRunnerActivationReviewV1(prepareInput);
         expect(prepared.custody.launchManifest.endpointFacts).toEqual(endpointFactsContent);
+        expect(prepared.custody.launchManifest.connectedServiceReviewBindings).toEqual({ v: 1, bindings: [] });
         const binding = prepared.review.machineContentKeyBinding;
         expect(openRunnerMachineContentKeyVerifierFactV1({
             ciphertext: binding?.creatorVerifierFactCiphertext, material,
@@ -421,6 +449,93 @@ describe('creator Runner review and materialization', () => {
         expect(request.accountRecipientAdmission?.activationSignature).toBeTruthy();
     });
 
+    it('materializes a reviewed encrypted launch, replays a failed write and releases creator custody at settlement', async () => {
+        const accountSecret = new Uint8Array(32).fill(73);
+        const credentials = { token: 'token', secret: encodeBase64(accountSecret, 'base64url') };
+        const encryption = await Encryption.create(accountSecret);
+        const accountOwnerContent = createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials);
+        const signing = tweetnacl.sign.keyPair.fromSeed(accountSecret);
+        const fixture = await claimedFixtureWithCreatorCustody({
+            mode: 'e2ee', creatorAccountId: creatorScope.accountId,
+            accountSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'),
+            contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64url'),
+            contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: encryption.contentDataKey }), 'base64url'),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
+        });
+        const { activationId, sessionId, machineId } = fixture.binding;
+        await writePreparedRunnerCreatorLaunchCustody({ scope: creatorScope, activationId, preparedAuthoring });
+        await acceptRunnerCreatorActivationBinding(creatorScope, fixture.projection);
+        const prepared = await prepareRunnerActivationReviewV1({
+            accountOwnerContent, projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts, credentials, encryption,
+        });
+        await writeReviewedRunnerCreatorLaunchCustody({ scope: creatorScope, activationId, custody: prepared.custody });
+        let published: RunnerActivationProjectionV1 = { ...fixture.projection, review: prepared.review };
+        const writes: RunnerMaterializationRequestV1[] = [];
+        const client = createRunnerActivationClient(async (path, init) => {
+            if (path === ephemeralRunnerActivationPathV1(activationId)) return Response.json(published);
+            expect(path).toBe(ephemeralRunnerMaterializationPathV1(activationId));
+            expect(init?.method).toBe('PUT');
+            writes.push(RunnerMaterializationRequestV1Schema.parse(JSON.parse(String(init?.body))));
+            if (writes.length === 1) return new Response(null, { status: 503 });
+            return Response.json({ status: 'materialized', result: { v: 1, activationId, sessionId, machineId } });
+        });
+        const existingPublicRef = { v: 1, activationId, createdOnDeviceLabel: 'Creator device' } as const;
+        const hook = await renderHook(() => useTemporaryComputerLaunch({
+            client,
+            serverId: creatorScope.serverId,
+            draftId: fixture.projection.draftId,
+            existingPublicRef,
+            prepareActivation: async () => { throw new Error('Already created'); },
+            persistPublicRef: () => { throw new Error('Already persisted'); },
+            materialize: async (projection) => client.materialize(await getOrCreateRunnerMaterializationRequest({
+                scope: creatorScope, activationId, projection,
+                build: (custody) => buildRunnerMaterializationRequestV1({
+                    projection, custody, credentials, encryption, accountOwnerContent,
+                    tag: 'runner-session', agentState: null, request: noRecipientRequest, assertCurrent: () => {},
+                }),
+            })),
+            onMaterialized: () => removeRunnerCreatorCustodyForActivation(creatorScope, activationId),
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('waiting_for_approval'));
+        const { contentRoot } = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+        const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot!));
+        published = {
+            ...published,
+            state: 'consented',
+            accountRecipient: await signCurrentRecipient(fixture, signing, xWing.publicKey),
+            consent: signRunnerConsentV1({
+                payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload, launchManifestCommitment: prepared.review.launchManifestCommitment },
+                activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            }),
+            readiness: signRunnerReadinessV1({
+                payload: {
+                    v: 1, purpose: 'happier.ephemeral-session-runner.readiness', claim: fixture.claim.payload,
+                    launchManifestCommitment: prepared.review.launchManifestCommitment,
+                    installation: { agentTarget: preparedAuthoring.authoring.agentTarget!, agentRuntimeId: 'codex', executablePath: '/runner/agent', authoritativeVersion: null },
+                    credentialSelectionBinding: prepared.review.credentialSelectionBinding,
+                    brokerReadinessRequest: brokerReadinessRequest(fixture, prepared.review, reviewedProviderModel.selection.modelId),
+                },
+                activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
+            }),
+        };
+        await act(async () => { await hook.getCurrent().refresh(); });
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('failed'));
+        expect(hook.getCurrent().error).toBeInstanceOf(RunnerActivationClientError);
+        expect(hook.getCurrent().error).toMatchObject({ status: 503, retryable: true });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.accountRecipientAdmission?.activationSignature).toBeTruthy();
+        await expect(openRunnerActivationKeyCustody(creatorScope, activationId)).resolves.toMatchObject({
+            activationSigningPublicKey: fixture.binding.activationSigningPublicKey,
+        });
+
+        await act(async () => { await hook.getCurrent().retry(); });
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('succeeded'));
+        expect(writes).toEqual([writes[0], writes[0]]);
+        await expect(openRunnerActivationKeyCustody(creatorScope, activationId)).rejects.toBeInstanceOf(RunnerActivationKeyUnavailableError);
+        await expect(readAcceptedRunnerCreatorActivationBinding(creatorScope, activationId, published)).rejects.toBeInstanceOf(RunnerCreatorLaunchCustodyUnavailableError);
+    });
+
     it.each(['before', 'after'] as const)('uses the admitted Account material in runner storage %s rotation', async (rotation) => {
         const accountSecret = new Uint8Array(32).fill(73);
         const encryption = await Encryption.create(accountSecret);
@@ -447,7 +562,7 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption,
         });
         expect(prepared.custody.machineContentKey).toHaveLength(32);
@@ -489,22 +604,10 @@ describe('creator Runner review and materialization', () => {
             } : { kind: 'unavailable', recipientAccountId, reason: 'encryption_setup_required' });
         });
         const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(material.contentRoot!));
-        let accountRecipient;
-        if (xWing) {
-            const mlDsaSeed = new Uint8Array(32).fill(95);
-            const recipientEd25519Pk = encodeBase64(signing.publicKey, 'base64url');
-            const binding = { v: 1 as const, homeId: fixture.binding.homeServerIdentityId, accountId: fixture.binding.creatorAccountId,
-                ed25519Pk: recipientEd25519Pk, predecessorInstallations: [],
-                mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), 'base64url'),
-                xWingDraft11Pk: encodeBase64(xWing.publicKey, 'base64url') };
-            accountRecipient = { recipientEd25519Pk, signedXWingRecipient: { binding,
-                incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey), 'base64url'),
-                possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), mlDsaSeed, tweetnacl.randomBytes), 'base64url'),
-            } };
-        }
+        const accountRecipient = await signCurrentRecipient(fixture, signing, xWing.publicKey);
         const input = {
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness,
-                ...(accountRecipient ? { accountRecipient } : {}) },
+                accountRecipient },
             custody: prepared.custody, credentials: materializationCredentials, encryption, accountOwnerContent, tag: 'runner-session',
             agentState: null,
             initialAccess: undefined,
@@ -559,8 +662,8 @@ describe('creator Runner review and materialization', () => {
             expect(readEncryptedDataKeyEnvelopeV1Tag(sessionEnvelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
             expect(readEncryptedDataKeyEnvelopeV1Tag(machineEnvelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
             const kem = await loadXWingDraft11();
-            expect(await openEncryptedDataKeyEnvelopeV1({ envelope: sessionEnvelope, recipient: xWing!, purpose: 'session', kem })).toEqual(sessionKey);
-            expect(await openEncryptedDataKeyEnvelopeV1({ envelope: machineEnvelope, recipient: xWing!, purpose: 'machine', kem })).toEqual(prepared.custody.machineContentKey);
+            expect(await openEncryptedDataKeyEnvelopeV1({ envelope: sessionEnvelope, recipient: xWing, purpose: 'session', kem })).toEqual(sessionKey);
+            expect(await openEncryptedDataKeyEnvelopeV1({ envelope: machineEnvelope, recipient: xWing, purpose: 'machine', kem })).toEqual(prepared.custody.machineContentKey);
             expect(prepareRecipient).not.toHaveBeenCalled();
             const sharedRequest = await buildRunnerMaterializationRequestV1({ ...input, initialAccess: { grants: [
                 { subject: { kind: 'account', accountId: 'ready-reader' }, accessLevel: 'view', canApprovePermissions: false },
@@ -584,7 +687,8 @@ describe('creator Runner review and materialization', () => {
             ]);
         }
         expect(await new AES256Encryption(sessionKey).decrypt([decodeBase64(request.session.metadata, 'base64')])).toEqual([{ v: 1 }]);
-        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/work/project' } } });
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { sessionId: fixture.binding.sessionId,
+            sessionKeyDigest: computeSessionKeyDigestV1(fixture.binding.sessionId, sessionKey), workspace: { path: '/work/project' } } });
         expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material: { type: 'legacy', secret: sessionKey, contentRoot: sessionKey } })).toMatchObject({ ok: false });
         const display = SessionDisplayProjectionV1Schema.parse(request.session.displayProjectionV1);
         expect(display).toMatchObject({ sourceMetadataVersion: 0, metadataLayoutVersion: 1,
@@ -640,7 +744,7 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption,
         });
 
@@ -702,7 +806,7 @@ describe('creator Runner review and materialization', () => {
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') },
             encryption,
         })).rejects.toMatchObject({ code: 'runner_activation_signing_custody_unavailable' });
@@ -714,7 +818,7 @@ describe('creator Runner review and materialization', () => {
             projection: fixture.projection,
             expectedBinding: fixture.binding,
             preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' },
             encryption: null,
         });
@@ -771,7 +875,7 @@ describe('creator Runner review and materialization', () => {
             projection: fixture.projection,
             expectedBinding: fixture.binding,
             preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' },
             encryption: null,
         });
@@ -846,19 +950,21 @@ describe('creator Runner review and materialization', () => {
             projection: { ...fixture.projection, claim, endpointFacts: { status: 'available',
                 facts: { ...facts, payload: { ...facts.payload, claim: claim.payload } } } },
             expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' }, encryption: null,
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
         expect(storeReview).not.toHaveBeenCalled();
     });
 
     it('stores one sealed reviewed manifest, then builds the strict plain materialization request', async () => {
-        const fixture = claimedFixture();
+        const file = { id: 'notes', name: 'notes.txt', mimeType: 'text/plain', sizeBytes: 8, sha256: 'a'.repeat(64) };
+        const submittedAuthoring = { ...preparedAuthoring, files: [file] };
+        const fixture = claimedFixture(undefined, undefined, undefined, undefined, submittedAuthoring);
         const storeReview = vi.fn(async (activationId, review) => review);
         const prepared = await prepareAndStoreRunnerActivationReviewV1({
             client: { storeReview } as never,
-            projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring: submittedAuthoring,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' }, encryption: null,
         });
         expect((prepared.review as unknown as Record<string, unknown>).agentTargetKey)
@@ -957,16 +1063,45 @@ describe('creator Runner review and materialization', () => {
         expect(request.accessKeyData).toMatch(/^session-machine-control:/);
 
         const values = new Map<string, string>();
+        let rejectNextWrite = false;
+        Reflect.set(Platform, 'OS', 'web');
         vi.stubGlobal('window', { localStorage: {
             getItem: (key: string) => values.get(key) ?? null,
-            setItem: (key: string, value: string) => { values.set(key, value); },
+            setItem: (key: string, value: string) => {
+                if (rejectNextWrite) {
+                    rejectNextWrite = false;
+                    throw new Error('device storage rejected replacement');
+                }
+                values.set(key, value);
+            },
             removeItem: (key: string) => { values.delete(key); },
         } });
         const scope = { serverId: 'srv_runner', accountId: 'creator' };
-        await writePreparedRunnerCreatorLaunchCustody({ scope, activationId: fixture.binding.activationId, preparedAuthoring });
-        await acceptRunnerCreatorActivationBinding(scope, fixture.projection);
-        await writeReviewedRunnerCreatorLaunchCustody({ scope, activationId: fixture.binding.activationId, custody: prepared.custody });
+        const activationId = fixture.binding.activationId;
+        await writePreparedRunnerCreatorLaunchCustody({ scope, activationId, preparedAuthoring: submittedAuthoring,
+            attachmentUpload: {
+                attachmentMessageLocalId: 'attachment-message', firstTurnLocalId: 'first-turn', maxFileBytes: 1024,
+                files: [{ ...file, custody: { kind: 'native_cache_file', fileUri: 'file:///runner-stage/notes.txt' } }],
+            },
+        });
+        expect([...values.values()].some(value => value.includes('file:///runner-stage/notes.txt'))).toBe(true);
         const currentProjection = { ...fixture.projection, state: 'consented' as const, review: prepared.review, consent, readiness };
+        const steps = [
+            () => acceptRunnerCreatorActivationBinding(scope, fixture.projection),
+            () => writeReviewedRunnerCreatorLaunchCustody({ scope, activationId, custody: prepared.custody }),
+            () => getOrCreateRunnerMaterializationRequest({ scope, activationId, projection: currentProjection, build: async () => request }),
+        ] as const;
+        for (const [index, replace] of steps.entries()) {
+            const incumbent = new Map(values);
+            rejectNextWrite = true;
+            await expect(replace()).rejects.toMatchObject({ code: 'runner_creator_launch_custody_unavailable' });
+            expect.soft(values, `replacement ${index + 1} must preserve the prior bytes and staged locator`).toEqual(incumbent);
+            // Keep the remaining transitions testable if an earlier replacement erased the record.
+            for (const [key, value] of incumbent) {
+                if (values.get(key) !== value) values.set(key, value);
+            }
+            if (index < steps.length - 1) await replace();
+        }
         const build = vi.fn(async () => request);
         const [first, concurrent] = await Promise.all([
             getOrCreateRunnerMaterializationRequest({ scope, activationId: fixture.binding.activationId, projection: currentProjection, build }),
@@ -1017,7 +1152,6 @@ describe('creator Runner review and materialization', () => {
             credentialSelectionBinding,
             reviewedProviderModel,
             displayFacts,
-            connectedServiceReviewBindings,
             credentials: { token: 'token' },
             encryption: null,
             readRetainedCustody: async () => retained,

@@ -3,10 +3,13 @@ import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/se
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isProfileSecretEnvironmentValuePresent, resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, SAVED_SECRET_REASON_PROVIDER_CODES } from '@happier-dev/protocol/providers/errors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
-import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
+import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretExternalAcquisitionV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
 
 export type LaunchSecretReferenceOverlayFailureReasonV1 = 'undeclared_requirement' | SavedSecretOperationAdmissionFailureReason;
 
@@ -31,14 +34,27 @@ export function createLaunchSecretReferenceOverlayProviderErrorV1(
     connectionId?: string;
     machineId?: string;
     sourceProfileId?: string;
+    presetName?: string;
     failureCause?: ActionFailureCauseV1;
   }> = {},
 ): ProviderErrorV1 {
   const reason = typeof refusal === 'string' ? refusal : refusal.reason;
   const failureCause = typeof refusal === 'string' ? undefined : refusal.failureCause;
-  const details = failureCause ? { ...context, failureCause } : context;
-  return reason === 'undeclared_requirement' ? createProviderErrorV1('provider_settings_invalid', details)
-    : createSavedSecretProviderErrorV1(reason, details);
+  const { presetName, ...providerContext } = context;
+  const details = {
+    ...providerContext,
+    ...(failureCause ? { failureCause } : {}),
+  };
+  if (reason === 'undeclared_requirement') return createProviderErrorV1('provider_settings_invalid', details);
+  return createSavedSecretProviderErrorV1(reason, {
+    ...details,
+    ...(SAVED_SECRET_REASON_PROVIDER_CODES[reason] === 'provider_secret_missing'
+      && refusal instanceof LaunchSecretReferenceOverlayError && providerContext.sourceProfileId !== undefined
+      ? { missingPresetSecret: {
+        requirementName: refusal.requirementName,
+        ...(reason === 'reference_missing' && presetName !== undefined ? { presetName } : {}),
+      } } : {}),
+  });
 }
 
 /** Thrown-refusal carrier: keeps the projected code and adds the typed Provider error as details. */
@@ -49,11 +65,15 @@ export function attachLaunchSecretReferenceOverlayProviderError<
   return Object.assign(error, { code: providerError.code, details: { providerError } });
 }
 
+type SecretReferenceBindingMaterializer = Pick<SavedSecretMaterializerV1, 'readSharedResourceRevisionRefusal'> & Readonly<{
+  resolve(ref: string): SavedSecretExternalAcquisitionV1;
+}>;
+
 /** Shared exact-reference behavior; Profile default/recovery policy stays in its owner. */
 export function materializeSavedSecretReferenceBinding(params: Readonly<{
   requirementName: string;
   binding: Readonly<{ ref: string; revision?: number }>;
-  materializer: SavedSecretMaterializerV1;
+  materializer: SecretReferenceBindingMaterializer;
   exactReference: boolean;
   required?: boolean;
 }>): string | null {
@@ -90,7 +110,7 @@ export type SecretReferenceOverlayEnvironmentInput = Readonly<{
   accountSettings: Readonly<Record<string, unknown>>;
   settingsSecretsReadKeys: readonly Uint8Array[];
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
-  savedSecretMaterializer: SavedSecretMaterializerV1 | null;
+  savedSecretMaterializer: SecretReferenceBindingMaterializer | null;
   secretReferenceOverlay: SecretReferenceOverlayV1;
 }>;
 
@@ -108,8 +128,63 @@ export function resolveSecretReferenceOverlayEnvironment(params: SecretReference
   return Object.freeze(environment);
 }
 
-export type ProjectSecretReferenceEnvironmentInput = Omit<SecretReferenceOverlayEnvironmentInput, 'secretReferenceOverlay'> & Readonly<{
+/** Materialize just the Preset bindings using the launch's admitted Account and native source. */
+export async function readLaunchSecretReferenceOverlayEnvironment(params: Readonly<{
+  resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
+  requesterOperation?: SavedSecretOperationContextV1;
+  secretReferenceOverlay: SecretReferenceOverlayV1;
+  signal?: AbortSignal;
+}>): Promise<Readonly<Record<string, string>>> {
+  const {
+    acquireSavedSecretMaterializerForOperation,
+    readRequestedSavedSecretOperationReferences,
+    readSavedSecretMaterializerForOperation,
+    SavedSecretOperationAdmissionError,
+  } = await import('./savedSecretCatalogRead');
+  const { resolveAccountSettingsSnapshot, requesterOperation, secretReferenceOverlay, signal } = params;
+  try {
+    let snapshot;
+    let materializer;
+    if (requesterOperation) {
+      const expectedScopeKey = requesterOperation.readSnapshot()?.scopeKey;
+      if (!expectedScopeKey) throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
+      ({ snapshot, materializer } = await runWithServerHttpBaseUrl(requesterOperation.serverHttpBaseUrl,
+        () => readSavedSecretMaterializerForOperation({
+          expectedScopeKey, operationContext: requesterOperation, secretReferenceOverlay, signal,
+        })));
+    } else {
+      snapshot = await resolveAccountSettingsSnapshot?.({ secretReferenceOverlay, signal });
+      if (!snapshot) throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
+      const operationContext = resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
+      // Readers that hand back a detached snapshot without Account custody can only open its inline material.
+      const detachedSnapshot = !operationContext && snapshot !== getActiveAccountSettingsSnapshot();
+      materializer = await acquireSavedSecretMaterializerForOperation({
+        snapshot, operationContext, signal,
+        references: readRequestedSavedSecretOperationReferences({ secretReferenceOverlay }),
+        secretSources: operationContext?.secretSources ?? resolveAccountSettingsSnapshot?.savedSecretSources,
+        ...(detachedSnapshot ? { sourceKind: 'inline', isCurrent: () => true } : {}),
+      });
+    }
+    return resolveSecretReferenceOverlayEnvironment({
+      accountSettings: snapshot.settings,
+      settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+      savedSecretResources: snapshot.savedSecretResources,
+      savedSecretMaterializer: materializer,
+      secretReferenceOverlay,
+    });
+  } catch (error) {
+    if (error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError) {
+      attachLaunchSecretReferenceOverlayProviderError(error);
+    }
+    throw error;
+  }
+}
+
+export type ProjectSecretReferenceEnvironmentInput = Omit<
+  SecretReferenceOverlayEnvironmentInput, 'secretReferenceOverlay' | 'savedSecretMaterializer'
+> & Readonly<{
   requirements: readonly (Pick<EnvVarRequirement, 'name'> & Partial<Pick<EnvVarRequirement, 'kind' | 'required'>>)[];
+  savedSecretMaterializer: SavedSecretMaterializerV1 | null;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
 }>;
 
@@ -139,13 +214,18 @@ export function assertProjectSecretReferenceRequirements(
   }
 }
 
-/** Project requirement policy over the same exact body used by Runs and Profiles. */
-export function resolveProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput): Readonly<Record<string, string>> {
+/** The exact binding and required-name owners share the same review for setup and native effects. */
+export function readProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput) {
   assertProjectSecretReferenceRequirements(params.requirements, params.secretReferenceOverlay);
   const environment = params.secretReferenceOverlay
     ? resolveSecretReferenceOverlayEnvironment({ ...params, secretReferenceOverlay: params.secretReferenceOverlay })
     : Object.freeze({});
-  const missing = listMissingProjectSecretRequirements(params.requirements, new Set(Object.keys(environment)));
-  if (missing.length > 0) throw new LaunchSecretReferenceOverlayError('reference_missing', missing[0]!);
+  const missingRequiredNames = listMissingProjectSecretRequirements(params.requirements, new Set(Object.keys(environment)));
+  return { environment, missingRequiredNames };
+}
+
+export function resolveProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput): Readonly<Record<string, string>> {
+  const { environment, missingRequiredNames } = readProjectSecretReferenceEnvironment(params);
+  if (missingRequiredNames.length > 0) throw new LaunchSecretReferenceOverlayError('reference_missing', missingRequiredNames[0]!);
   return environment;
 }

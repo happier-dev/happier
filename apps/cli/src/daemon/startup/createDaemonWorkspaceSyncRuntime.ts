@@ -108,6 +108,7 @@ export type DaemonWorkspaceSyncRuntimeDependencies = Readonly<{
   assertConflictResolutionAuthorized?: WorkspaceSyncConflictResolutionAuthorizationAssert;
   getProjectSnapshot?: () => ActiveProjectAccountRowsSnapshot | null;
   subscribeProjectSnapshot?: (listener: ProjectAccountRowsSnapshotListener) => () => void;
+  subscribeMachineAvailable?: (listener: (machineId: string) => void) => () => void;
   resolveInstalledComponentPaths?: (input: Readonly<{ componentId: 'mutagen-engine'; channel: PublicReleaseRingId }>) => InstalledPaths;
   ensureInstalledComponent?: typeof ensureInstalledFirstPartyComponent;
   resolveArtifactPaths?: (payloadRoot: string, targetTriple: MutagenEngineArtifactTarget) => ArtifactPaths;
@@ -269,6 +270,7 @@ export function createDaemonWorkspaceSyncRuntime(
     ...(dependencies.observeEntryAtTarget ? { observeEntryAtTarget: dependencies.observeEntryAtTarget } : {}),
     ...(dependencies.assertConflictResolutionAuthorized ? { assertConflictResolutionAuthorized: dependencies.assertConflictResolutionAuthorized } : {}),
     ...(dependencies.onStatusPublished ? { onStatusPublished: dependencies.onStatusPublished } : {}),
+    onRelationshipOwnershipLost: () => { void applySnapshot(getSnapshot()); },
   });
   const handoffAdapter = createWorkspaceSyncHandoffAdapter({
     sync: controller,
@@ -316,8 +318,15 @@ export function createDaemonWorkspaceSyncRuntime(
     return relationships;
   };
 
-  const applySnapshot = (snapshot: ActiveProjectAccountRowsSnapshot | null, force = false): Promise<void> => {
+  const applySnapshot = (
+    observed: ActiveProjectAccountRowsSnapshot | null,
+    options?: Readonly<{ force?: boolean; availableMachineId?: string }>,
+  ): Promise<void> => {
     const next = projectTail.catch(() => undefined).then(async () => {
+      const { force, availableMachineId } = options ?? {};
+      if (availableMachineId !== undefined
+        && (stopped || !await controller.hasOfflineRelationshipWith(availableMachineId))) return;
+      const snapshot = availableMachineId === undefined ? observed : getSnapshot();
       // Account refreshes also contain other controllers' relationships. Only
       // an empty local controller can settle equal inputs without native work;
       // installed relationships still need their bootstrap/custody lifecycle.
@@ -349,14 +358,23 @@ export function createDaemonWorkspaceSyncRuntime(
     void next.catch(() => undefined);
     return next;
   };
-  reconcileAfterSidecarRestart = async () => await applySnapshot(getSnapshot(), true);
+  reconcileAfterSidecarRestart = async () => await applySnapshot(getSnapshot(), { force: true });
 
   const start = (): Promise<void> => {
     if (started) return Promise.resolve();
     if (stopped) return Promise.reject(new Error('Daemon workspace sync runtime is stopped'));
     if (startPromise) return startPromise;
     const pending = (async () => {
-      unsubscribe ??= subscribeSnapshot((_previous, next) => { void applySnapshot(next); });
+      if (!unsubscribe) {
+        const unsubscribeSnapshot = subscribeSnapshot((_previous, next) => { void applySnapshot(next); });
+        const unsubscribeMachine = dependencies.subscribeMachineAvailable?.(availableMachineId => {
+          void applySnapshot(null, { availableMachineId });
+        });
+        unsubscribe = () => {
+          unsubscribeMachine?.();
+          unsubscribeSnapshot();
+        };
+      }
       await applySnapshot(getSnapshot());
       started = true;
     })();
@@ -468,7 +486,7 @@ export function createDaemonWorkspaceSyncRuntime(
         : undefined;
       return { executablePath: resolved.agentPath, ...(sha256 ? { sha256 } : {}) };
     },
-    reconcilePrivateRelationships: async () => await applySnapshot(getSnapshot(), true),
+    reconcilePrivateRelationships: async () => await applySnapshot(getSnapshot(), { force: true }),
     adoptLocalServerId: serverId => { controller.adoptLocalServerId(serverId); },
     readProcessRoots: () => lifecycle.readProcessRoots(),
     start,

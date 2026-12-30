@@ -1,14 +1,20 @@
 /** @moduleRealm any */
+import { z } from 'zod/mini';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ScmHostingOperationSchemasV1 } from '@happier-dev/protocol/scm/hostingProviderOperations';
+import { ScmRepositoryProvisioningRemediationSchema } from '@happier-dev/protocol/scm/repositoryProvisioning';
 import type { ScmHostingOperationActionsV1, ScmHostingOperationV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginAccountActionContext } from '../actions/contracts.js';
+import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { PluginActionDeclaration, PluginActionDefinition } from '../definePlugin.js';
 import type { PluginContributionRef } from '../identity.js';
-import { PluginError, isPluginError } from '../errors.js';
+import { ActionFailureCauseV1Schema, PluginError, isPluginError } from '../errors.js';
 import type { HostingProviderRuntimeAdapter, HostingProviderRuntimeServices } from './hostingProvider.js';
 import type { ScmHostingProviderRef } from './hostingProvider.js';
 import { readScmHostingBearerToken, readScmHostingBasicCredentials } from './hostingCredentials.js';
+
+const publicRemediationSchema = lazyZodSchema(() => z.object(ScmRepositoryProvisioningRemediationSchema.shape));
 
 /** Same method owner for legacy in-process hosting and declared remote Actions. */
 function readHostingProviderOperationHandler(adapter: HostingProviderRuntimeAdapter, operation: ScmHostingOperationV1):
@@ -75,14 +81,32 @@ export function createHostingProviderOperationActions<const TOperations extends 
       resultSchema: schemas.result.jsonSchema,
       async run(raw, context: PluginAccountActionContext) {
         const operationInput = operationInputSchema.parse(raw);
-        const binding = await context.services.connectedAccounts.getBinding(input.purpose, { signal: context.signal });
-        const materializeHeaders = async (provider: ScmHostingProviderRef, signal: AbortSignal) =>
-          await context.services.connectedAccounts.materialize(input.purpose,
-            { kind: 'httpHeaders', origin: new URL(provider.baseUrl).origin, headerNames: ['authorization'] },
-            { signal, ...(binding ? { expectedAccount: binding.account } : { nativeService: input.service }) });
+        // The native and portable hosts forward their service intact. Older hosts may omit selection.
+        const connectedAccounts: PluginAccountActionContext['services']['connectedAccounts']
+          & Pick<ConnectedAccountsService, 'resolveSelection'> = context.services.connectedAccounts;
+        const selection = operation === 'describeCloneTargets'
+          ? await connectedAccounts.resolveSelection?.(input.purpose, { signal: context.signal })
+          : undefined;
+        const binding = selection
+          ? (selection.credentialSource === 'connectedAccount' ? selection.binding : null)
+          : await connectedAccounts.getBinding(input.purpose, { signal: context.signal });
+        const materializeHeaders = async (provider: ScmHostingProviderRef, signal: AbortSignal) => {
+          try {
+            return await connectedAccounts.materialize(input.purpose,
+              { kind: 'httpHeaders', origin: new URL(provider.baseUrl).origin, headerNames: ['authorization'] },
+              { signal, ...(binding ? { expectedAccount: binding.account } : { nativeService: input.service }) });
+          } catch (error) {
+            // Only a positively unselected clone can proceed without credentials.
+            if (selection?.credentialSource === 'machineLogin' && isPluginError(error)
+              && (error.code === 'plugin_connected_account_native_unavailable'
+                || error.code === 'plugin_connected_account_binding_out_of_scope')) return null;
+            throw error;
+          }
+        };
         const runtimeServices: HostingProviderRuntimeServices = {
           async resolveScmHostingTokenMaterialization(request, options) {
             const material = await materializeHeaders(request.provider, options?.signal ?? context.signal);
+            if (!material) return { kind: 'missing', reason: 'account_unbound' };
             if (material.kind !== 'httpHeaders') return { kind: 'missing', reason: 'unsupported_materialization' };
             const token = readScmHostingBearerToken(material.headers);
             return token ? { kind: 'available', token, ...(binding ? { account: binding.account } : {}) }
@@ -90,6 +114,7 @@ export function createHostingProviderOperationActions<const TOperations extends 
           },
           async resolveScmHostingBasicAuthMaterialization(request, options) {
             const material = await materializeHeaders(request.provider, options?.signal ?? context.signal);
+            if (!material) return { kind: 'missing', reason: 'account_unbound' };
             if (material.kind !== 'httpHeaders') return { kind: 'missing', reason: 'unsupported_materialization' };
             const credentials = readScmHostingBasicCredentials(material.headers);
             return credentials ? { kind: 'available', ...credentials } : { kind: 'missing', reason: 'credential_unavailable' };
@@ -105,9 +130,13 @@ export function createHostingProviderOperationActions<const TOperations extends 
           if (typeof errorCode !== 'string') throw error;
           const effectNotApplied: unknown = Reflect.get(error, 'effectNotApplied');
           const retryNotBeforeMs: unknown = Reflect.get(error, 'retryNotBeforeMs');
-          throw new PluginError({ code: errorCode, message: error instanceof Error ? error.message : errorCode,
+          const failureCause = ActionFailureCauseV1Schema.safeParse(Reflect.get(error, 'failureCause')).data;
+          const remediation = publicRemediationSchema.safeParse(Reflect.get(error, 'remediation')).data;
+          throw new PluginError({ code: errorCode, message: error.message,
+            ...(failureCause ? { failureCause } : {}),
             details: { ...(effectNotApplied === true ? { effectNotApplied: true } : {}),
-              ...(typeof retryNotBeforeMs === 'number' ? { retryNotBeforeMs } : {}) } }, { cause: error });
+              ...(typeof retryNotBeforeMs === 'number' ? { retryNotBeforeMs } : {}),
+              ...(remediation ? { remediation: projectNativeJsonValueForTransport(remediation) } : {}) } }, { cause: error });
         }
       },
     };

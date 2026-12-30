@@ -1422,6 +1422,7 @@ function ingressAdmissionDecision(input: Readonly<{
     allowBotSenders: binding.payload.allowBotSenders,
     targetKind: binding.payload.target.kind,
     approvalCommandsEnabled,
+    approvalsOfferedToOthers: approvalPolicy.kind === 'enabled',
     newSessionEnabled,
     senderFeedback: binding.payload.senderFeedback,
     audience: shell.endpoint.audience,
@@ -1770,18 +1771,31 @@ async function bindingsForThreadObservation(input: Readonly<{
   const all = input.source.kind === 'checkpointedPoll' && input.source.bindingRows !== undefined
     ? input.source.bindingRows
     : await readBindingsForConnection({ context, connectionId: connection.value.id });
+  const candidates = bindingsForEndpoint(all, shell.endpoint);
+  const principalId = shell.actor.principalId;
+  const isDirectThread = shell.endpoint.kind === 'thread' && shell.endpoint.audience === 'direct';
+  const directSession = (binding: ChannelBindingRecord) => binding.payload.endpoint.kind === 'direct'
+    && binding.payload.target.kind === 'session';
+  const senderConfigured = (binding: ChannelBindingRecord) => principalId !== null
+    && binding.payload.allowedPrincipalIds.includes(principalId);
+  const hasActiveRouter = isDirectThread && candidates.some(({ value: { payload } }) => (
+    payload.target.kind === 'threadRouter' && payload.enabled && payload.deletionState === 'none'
+  ));
+  const hasDirectSessionForSender = hasActiveRouter && candidates.some(({ value }) => (
+    directSession(value) && value.payload.enabled && value.payload.deletionState === 'none' && senderConfigured(value)
+  ));
   const matches: ThreadObservationBinding[] = [];
-  for (const router of bindingsForEndpoint(all, shell.endpoint)) {
+  for (const router of candidates) {
     if (!(router.value.payload.enabled || isRetainedPullRequestTerminalObservation(router.value, ingress))
       || router.value.payload.deletionState !== 'none') continue;
     if (router.value.payload.target.kind !== 'threadRouter') {
-      matches.push(router);
+      if (!hasActiveRouter || !directSession(router.value) || senderConfigured(router.value)) matches.push(router);
       continue;
     }
-    if (shell.endpoint.kind !== 'thread' || shell.endpoint.parentId !== router.value.payload.endpoint.id) continue;
+    if (hasDirectSessionForSender || shell.endpoint.kind !== 'thread'
+      || shell.endpoint.parentId !== router.value.payload.endpoint.id) continue;
     const decision = threadRouterAdmission(router.value, ingress);
     if (decision.kind === 'rejected') { matches.push({ ...router, routingRejection: decision.reason }); continue; }
-    const principalId = shell.actor.principalId;
     if (principalId === null) throw pluginError('channels_thread_actor_unavailable', 'Thread admission requires a verified originating principal.');
     if (!isChannelSessionSpawnRecipeAuthorableV1(decision.route.recipe)) {
       throw pluginError('channels_session_recipe_attestation_forbidden', 'Session recipes cannot supply host-attested birth facts.');
@@ -3546,6 +3560,7 @@ type ApprovalControlResponseText =
   (typeof APPROVAL_CONTROL_RESPONSE_TEXT)[keyof typeof APPROVAL_CONTROL_RESPONSE_TEXT];
 
 const USER_ACTION_CONTROL_RESPONSE_TEXT = {
+  answered: 'Answered the pending question.',
   settled: 'That question is no longer pending.',
   refused: 'That answer could not be accepted.',
 } as const;
@@ -4026,7 +4041,7 @@ async function dispatchUserActionAnswerMediation(input: Readonly<{
     obligation,
     disposition: 'userActionConsumed',
     controlKind: 'userAction',
-    content: USER_ACTION_CONTROL_RESPONSE_TEXT.settled,
+    content: USER_ACTION_CONTROL_RESPONSE_TEXT.answered,
   });
 }
 
@@ -4037,6 +4052,7 @@ const REFUSAL_RESPONSE_TEXT: Partial<Record<ConversationNonAdmissionReason, stri
   targetUnavailable: 'Your trusted Machine needs to be online to continue. Bring it online and reopen the session in Happier, then send your message again.',
   messageTooLarge: 'Your message wasn’t delivered, because it’s too long. Please send it in shorter parts.',
   malformedCommand: 'I couldn’t read that command, so nothing happened. Check how it’s written and send it again.',
+  commandNotAuthorized: 'Your answer wasn’t used, because you aren’t one of the people who may decide this request.',
   notAddressed: 'Your message wasn’t delivered, because it doesn’t mention me. Mention me or reply to one of my messages.',
 };
 
@@ -4574,6 +4590,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       try {
         if (prUpdate === undefined) throw pluginError('channels_pr_notification_unavailable', 'The retained PR update is unavailable.');
         await notifyRetainedSessionPullRequestUpdateForInvocation({ update: prUpdate,
+          watchMode: readSessionPullRequestWatchPolicy(currentBinding.value.payload).mode,
           retainedLeaderId: obligation.value.id, sessionId }, input.context);
       } catch (error) {
         if (!isPluginError(error) || error.retryable === true) {
@@ -4863,10 +4880,15 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       : target.approvalProfileId;
     const text = forgeEvidence === undefined ? prepared.text
       : renderSessionInputContextPromptV1({ transformedUserText: carried.length ? prepared.text : transformedUserText, forgeEvidence });
-    assertNotAborted(input.context.signal);
-    const result = await session.send({
+    const needsOwnTurn = await needsOwnConversationTurn({
+      stateCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION),
+      connectionId: input.connectionId, bindingId: input.bindingId, sessionId: target.sessionId,
+      obligationId: obligation.value.id, endpoint: fullText.endpoint, signal: input.context.signal,
+    });
+    const send = (ownTurn: boolean) => session.send({
       kind: 'userText',
       text,
+      ...(ownTurn ? { needsOwnTurn: true } : {}),
       ...(forgeEvidence === undefined ? {} : { forgeEvidence }),
       idempotencyKey: target.idempotencyKey,
       ...(attachments.length ? { attachments } : {}),
@@ -4886,6 +4908,15 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       if (fullText.endpoint.kind === 'thread' && isPluginError(error) && error.code === 'machine_admission_transport_unavailable') return null;
       throw error;
     });
+    assertNotAborted(input.context.signal);
+    let result = await send(needsOwnTurn);
+    if (obligation.value.payload.lifecycle.attemptCount > 1
+      && result?.status === 'rejected' && result.code === 'session_input_idempotency_conflict') {
+      // Replies may have been projected since this send's outcome became unknown.
+      // Rejoin the original Pending input with its other possible policy and the
+      // same content and key. Pending still rejects any real intent mismatch.
+      result = await send(!needsOwnTurn);
+    }
     if (result?.status === 'accepted' || result?.status === 'alreadyAccepted') {
       const carriedAskerPrincipalIds = [...new Set(carried.flatMap(({ observation }) =>
         observation.actor.principalId === null ? [] : [observation.actor.principalId]))];
@@ -4898,9 +4929,10 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         } } },
         disposition: 'admitted',
       });
-      if (obligation.value.payload.prUpdate !== undefined) {
+      if (obligation.value.payload.prUpdate !== undefined && currentBinding !== undefined) {
         try {
           await notifyRetainedSessionPullRequestUpdateForInvocation({ update: obligation.value.payload.prUpdate,
+            watchMode: readSessionPullRequestWatchPolicy(currentBinding.value.payload).mode,
             retainedLeaderId: obligation.value.id, sessionId: target.sessionId }, input.context);
         } catch (error) {
           // Accepted Session custody is already terminal. Best-effort push
@@ -4916,7 +4948,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     }
     const retryOutcome = input.source.kind === 'providerObservation' && fullText.transport.kind === 'socket'
       ? 'socketCustodyDeferred' : 'unsettled';
-    if (result?.status === 'rejected' && result.code === 'session_input_cancelled') {
+    if (result?.status === 'rejected' && (result.code === 'session_input_cancelled'
+      || (result.code === 'session_input_storage_unavailable' && fullText.endpoint.kind !== 'thread'))) {
       await putIngressObligationLifecycle({
         context: input.context,
         obligation,
@@ -5113,6 +5146,7 @@ async function ingestConversationObservationForInvocation(
           endpoint: fullText.endpoint,
           actor: fullText.actor,
           contentProvenance: fullText.message.contentProvenance,
+          fromWebhook: fullText.transport.kind === 'webhook',
           command,
         });
         if (command.kind === 'pair' || (command.kind === 'malformedCommand' && command.command === 'pair')
@@ -5884,10 +5918,51 @@ async function dispatchThreadResume(input: Readonly<{
   return settleTerminalRefusalCustody({ context, obligation: terminal });
 }
 type SessionInputReplyRelation = Readonly<{
+  localId: string;
   row: StateRow;
   value: IngressObligationRecord;
   replyContext: ConversationDeliveryReplyContextV1;
 }>;
+
+/** Separate destinations only while an input is still awaiting a reply. */
+async function needsOwnConversationTurn(input: Readonly<{
+  stateCollection: Pick<SessionReplyStateCollection, 'query'>;
+  connectionId: string;
+  bindingId: string;
+  sessionId: string;
+  obligationId: string;
+  endpoint: ConversationObservationV1['endpoint'];
+  signal: AbortSignal;
+}>): Promise<boolean> {
+  let cursor: string | undefined;
+  // The binding index does not sort ingress obligations by creation time.
+  let latestAnsweredAt = -1;
+  let latestUnansweredOtherDestinationAt: number | undefined;
+  do {
+    const page = await input.stateCollection.query({
+      index: CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1,
+      prefix: [input.sessionId, CHANNEL_STATE_RECORD_KIND.ingressObligation, input.bindingId],
+      order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, { signal: input.signal });
+    for (const raw of page.rows) {
+      const prior = asIngressObligation(readStateRow(raw) ?? null)?.value;
+      if (prior === undefined || prior.id === input.obligationId || prior['connection-id'] !== input.connectionId) continue;
+      const accepted = prior.payload.sessionInput;
+      if (accepted?.sessionId !== input.sessionId) continue;
+      const createdAt = prior['created-at'];
+      if (accepted.projectedReplySeq !== null) {
+        latestAnsweredAt = Math.max(latestAnsweredAt, createdAt);
+      } else if (createdAt >= latestAnsweredAt && createdAt > (latestUnansweredOtherDestinationAt ?? -1)
+        && !areConversationEndpointIdentitiesEqual(prior.payload.observationShell.endpoint, input.endpoint)) {
+        latestUnansweredOtherDestinationAt = createdAt;
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  // A shared millisecond does not establish that the unanswered input came first.
+  return latestUnansweredOtherDestinationAt !== undefined && latestUnansweredOtherDestinationAt >= latestAnsweredAt;
+}
 
 /** Exact accepted-input correlation stays with ingress, after terminal body compaction. */
 export async function readConversationSessionInputReplyRelations(input: Readonly<{
@@ -5928,7 +6003,7 @@ export async function readConversationSessionInputReplyRelations(input: Readonly
         if (prior !== undefined && !pluginJsonValuesEqual(prior.replyContext, replyContext)) {
           throw pluginError('channels_session_reply_input_conflict', 'An accepted Session input has contradictory external message relations.');
         }
-        byLocalId.set(localId, { ...obligation, replyContext });
+        byLocalId.set(localId, { ...obligation, localId, replyContext });
       }
     }
     // Admission keys each ordinary or /new Session input by its sole

@@ -8,6 +8,7 @@ import type { NpmArtifactCompatibilitySelection } from '@/plugins/distribution/n
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/projectConnectedAccountPurpose';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
+import { displayPluginArchiveLocator } from '@/plugins/store/install/archiveUrl';
 
 import { projectPluginInstallationReviewRequestInterceptor } from './changeContract';
 
@@ -187,14 +188,18 @@ export function projectConnectedAccountPurposeAccess(
   )) });
 }
 
+function projectRequiredHostAccess(manifest: CanonicalPluginManifest): PluginInstallationReview['requiredHostAccess'] {
+  return [
+    ...projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
+    ...projectConnectedAccountPurposeAccess(manifest.id, connectedAccountPurposeRequestsByKey(manifest).values()),
+  ];
+}
+
 /** What a person reads before installing: what the plugin adds, may use and may install. */
 export function projectPluginInstallSummary(manifest: CanonicalPluginManifest) {
   return {
     contributions: projectContributions(manifest),
-    requiredHostAccess: [
-      ...projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
-      ...projectConnectedAccountPurposeAccess(manifest.id, connectedAccountPurposeRequestsByKey(manifest).values()),
-    ],
+    requiredHostAccess: projectRequiredHostAccess(manifest),
     optionalHostAccess: projectOptionalHostAccess(manifest.id, manifest.hostAccess.optional),
     managedDependencies: projectManagedDependencyTitles(manifest),
     requestInterceptors: projectRequestInterceptors(manifest),
@@ -251,7 +256,7 @@ function projectUpdateChannel(
     });
   }
   if (source.kind === 'archive') {
-    return Object.freeze({ kind: 'archive', locator: source.locator });
+    return Object.freeze({ kind: 'archive', locator: displayPluginArchiveLocator(source.locator) });
   }
   return Object.freeze({
     kind: 'npm',
@@ -278,7 +283,7 @@ function projectInstallationReviewSource(
   if (source.kind === 'archive') {
     return Object.freeze({
       kind: 'archive',
-      locator: source.locator,
+      locator: displayPluginArchiveLocator(source.locator),
       integrity: source.integrity,
       integrityBasis: source.integrityBasis,
     });
@@ -424,10 +429,7 @@ export function projectPluginInstallationReview(params: Readonly<{
         : params.uiArtifacts.verification,
       contributionIds,
     }),
-    requiredHostAccess: projectPluginInstallationReviewHostAccess({
-      pluginId: params.manifest.id,
-      requests: params.manifest.hostAccess.required,
-    }),
+    requiredHostAccess: projectRequiredHostAccess(params.manifest),
     optionalHostAccess: projectOptionalHostAccess(params.manifest.id, params.manifest.hostAccess.optional),
     rawCredentialAccess,
     compatibility: Object.freeze({

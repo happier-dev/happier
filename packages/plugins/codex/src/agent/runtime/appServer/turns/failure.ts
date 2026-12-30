@@ -1,6 +1,7 @@
 import { projectPluginFailureText, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   classifyJsonRpcSubmissionFailure,
   readJsonRpcApplicationRejection,
@@ -34,10 +35,14 @@ import {
 
 import {
   classifyCodexConnectedServiceAuthFailure,
+  isCodexNativeBillingQuotaFailure,
   isCodexWorkspaceRoutingUnauthorizedFailure,
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
+import { isFirstPartyHappierMcpBridgeServerName, normalizeCodexMcpServerName } from '../../../mcp/serverKeys.js';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
+import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
@@ -48,6 +53,7 @@ export type CodexAppServerTurnFailureAuthContext = Readonly<{
 }>;
 
 export type CodexAppServerTurnFailureSourceAccountIdentity = Readonly<{
+  serviceId?: 'openai-codex' | typeof CODEX_OPENAI_API_KEY_SERVICE_ID;
   providerAccountId?: string | null;
   accountLabel?: string | null;
   profileId?: string | null;
@@ -89,6 +95,7 @@ const CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES = new Set([
   'CyberPolicy',
   'ContextWindowExceeded',
   'UsageLimitExceeded',
+  'billing_error',
   'Unauthorized',
   'Other',
   'HttpConnectionFailed',
@@ -259,11 +266,19 @@ function projectCodexAppServerFailureCause(
   startupDetails: AgentStartupFailureDetails | null,
   vendorMessage?: string | null,
   structuredTurnResponse = false,
+  providerResponseMessage?: string | null,
 ): CodexFailureCause {
   const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
   const typedTurnResponse = structuredTurnResponse || (cause.phase === 'turn' && cause.failureReason === 'usage_limit');
-  const vendorPreview = vendorMessage
-    ? projectPluginFailureText(new Error(vendorMessage)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
+  const spendLimit = cause.phase === 'turn' && cause.failureReason === 'usage_limit'
+    && readCodexSpendLimitCode(cause.providerErrorCode) !== undefined;
+  const turnResponseMessage = cause.phase === 'turn'
+    ? spendLimit ? (providerResponseMessage ?? vendorMessage)?.split(/[\r\n\u2028\u2029]/u, 1)[0] : providerResponseMessage
+    : undefined;
+  const startupTransportFailure = isCodexAppServerStartupPhase(cause.phase) && cause.code === 'agent_startup_transport_failed';
+  const message = turnResponseMessage ?? vendorMessage ?? (startupTransportFailure ? cause.providerErrorMessage : undefined);
+  const vendorPreview = message
+    ? projectPluginFailureText(new Error(message)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : undefined;
   if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !typedTurnResponse) {
     return vendorPreview ? { ...cause, providerErrorMessage: vendorPreview } : cause;
@@ -275,6 +290,7 @@ function projectCodexAppServerFailureCause(
     typeof reportedCode === 'number' ||
     (typeof reportedCode === 'string' && (
       CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES.has(reportedCode) ||
+      readCodexSpendLimitCode(reportedCode) !== undefined ||
       readCodexUpstreamDiagnosticCode(reportedCode) !== undefined ||
       readAgentStartupFailureCode(reportedCode) ||
       readSessionPreparationFailureCode(reportedCode) ||
@@ -286,7 +302,7 @@ function projectCodexAppServerFailureCause(
   const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
     : rpcRefusal ? (isCodexAppServerStartupPhase(cause.phase) && vendorPreview)
       || `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
-      : undefined;
+      : turnResponseMessage || startupTransportFailure ? vendorPreview : undefined;
   return {
     ...facts,
     ...(typedTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
@@ -323,6 +339,13 @@ export function readCodexAppServerFailureCause(
     ...startupDetails,
     ...(submissionRejection ? { providerErrorCode: submissionRejection.providerErrorCode } : {}),
   }), rejection, startupDetails);
+}
+
+export function readCodexAppServerFailureLogFacts(error: unknown): CodexFailureCause {
+  const cause = readCodexAppServerFailureCause(error);
+  if (cause.code !== 'agent_startup_transport_failed') return cause;
+  const { providerErrorMessage: _providerErrorMessage, ...facts } = cause;
+  return facts;
 }
 
 export function readCodexAppServerFailureCode(error: unknown): string | null {
@@ -423,7 +446,8 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
     CODEX_APP_SERVER_RUNTIME_AUTH_LIMIT_CATEGORIES,
   );
   const serviceId =
-    classification.serviceId === 'openai-codex' ? 'openai-codex' : null;
+    classification.serviceId === 'openai-codex' || classification.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID
+      ? classification.serviceId : null;
   const profileId = readBoundedString(classification.profileId);
   const groupId = readBoundedString(classification.groupId);
   const resetsAtMs = readNonNegativeInteger(classification.resetsAtMs);
@@ -481,8 +505,8 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
       : retryAfterMs === null
         ? {}
         : { retryAfterMs }),
-    ...(classification.connectedServiceRecovery === 'available'
-      ? { connectedServiceRecovery: 'available' }
+    ...(classification.connectedServiceRecovery === 'available' || classification.connectedServiceRecovery === 'unavailable'
+      ? { connectedServiceRecovery: classification.connectedServiceRecovery }
       : {}),
     ...(classification.quotaScope === 'provider' ||
     classification.quotaScope === 'model' ||
@@ -753,7 +777,7 @@ export function createCodexAppServerTurnFailure(
     classifyCodexConnectedServiceAuthFailure({
       providerErrorPath: true,
       error,
-      serviceId: 'openai-codex',
+      serviceId: params.sourceAccountIdentity?.serviceId ?? 'openai-codex',
       profileId: authContext.profileId,
       groupId: authContext.groupId,
       turnRateLimits: params.turnRateLimits,
@@ -808,12 +832,20 @@ export function createCodexAppServerTurnFailure(
     !isCodexWorkspaceRoutingUnauthorizedFailure(params.value) &&
     !authContext.profileId &&
     !authContext.groupId;
-  const sanitizedClassification =
-    sanitizeCodexAppServerRuntimeAuthClassification(runtimeAuthClassification);
+  // Codex can flatten OpenAI's insufficient_quota into this native enum and
+  // sentence. The same enum also represents renewable ChatGPT plan limits.
+  const creditExhausted = params.sourceAccountIdentity?.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID
+    && runtimeAuthClassification?.kind === 'usage_limit'
+    && (upstreamDiagnosticCode === 'insufficient_quota'
+      || isCodexNativeBillingQuotaFailure(payload?.codexErrorInfo ?? null, payload?.message ?? null));
+  const sanitizedClassification = sanitizeCodexAppServerRuntimeAuthClassification(creditExhausted
+    ? { ...runtimeAuthClassification, quotaScope: 'account', resetsAtMs: null, retryAfterMs: null }
+    : runtimeAuthClassification);
   const refusedModelId = readCodexAppServerRefusedModelId({ runtimeAuthClassification });
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
-    upstreamDiagnosticCode ??
+    readCodexSpendLimitCode(payload?.codexErrorInfo) ??
+    (creditExhausted ? 'billing_error' : upstreamDiagnosticCode) ??
     [...CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES].find(
       (code) =>
         normalizeCodexErrorInfo(code) ===
@@ -830,22 +862,62 @@ export function createCodexAppServerTurnFailure(
       : null);
   const retainedCause = readRetainedFailureCause(params.value, params.phase ?? 'turn');
   const phase = retainedCause?.phase ?? params.phase ?? 'turn';
-  const providerFailureReason = phase === 'turn'
-    ? readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
+  const nativeError = normalizeCodexErrorInfo(payload?.codexErrorInfo ?? null);
+  // Keep the capacity preview when Codex gives up on a native server fault.
+  // A connected account retains its own recovery policy.
+  const exhaustedNativeCapacity = phase === 'turn' && runtimeAuthClassification?.kind === 'capacity'
+    && !authContext.profileId && !authContext.groupId
+    && nativeError !== 'serveroverloaded'
+    && (nativeError === 'internalservererror' || (payload?.httpStatus ?? 0) >= 500);
+  // Codex app-server 0.180 reports the parser's private diagnostic after this fixed prefix.
+  const configurationRefusal = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32600 && params.value instanceof Error
+    && params.value.message.startsWith('failed to load configuration:');
+  // Codex 0.180.0 reports required MCP startup failures as INTERNAL_ERROR without error data.
+  // Exec preserves the correlated reply as the cause. The public message is already redacted.
+  const nativeRpcMessage = params.value instanceof Error
+    ? trimStringValue(readRecord(params.value.cause)?.message) ?? params.value.message
+    : undefined;
+  const failedMcpServer = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32603 && nativeRpcMessage !== undefined
+    ? /^error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: ([A-Za-z0-9_-]+): /u
+      .exec(nativeRpcMessage)?.[1]
+    : undefined;
+  // Use the raw reply only for classification. Publish the name only if it survived exec redaction.
+  const mcpServerName = failedMcpServer && params.value instanceof Error
+    && params.value.message.includes(`MCP servers failed to initialize: ${failedMcpServer}: `)
+    ? normalizeCodexMcpServerName(failedMcpServer)
+    : undefined;
+  const requiredMcpFailure = failedMcpServer ? {
+    ...projectActionFailureCauseV1(params.value, 'codex.required_mcp_server_startup'),
+    ...(mcpServerName ? { nativeErrorReason: isFirstPartyHappierMcpBridgeServerName(mcpServerName) ? 'happier' : mcpServerName } : {}),
+  } : undefined;
+  const providerFailureReason = configurationRefusal ? 'session_configuration_invalid' : phase === 'turn'
+    ? exhaustedNativeCapacity
+      ? 'capacity'
+      : readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
     : undefined;
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
   const failedNativeTurn = readRecord(readRecord(params.value)?.turn)?.status === 'failed';
-  const vendorMessage = startRejection?.method === 'thread/start'
+  const startupFailure = readCodexAppServerStartupFailure(params.value);
+  const stderr = nativeStartup && (rawCode === 'PLUGIN_EXEC_CLIENT_EXITED'
+    || (startupFailure?.phase === 'socket_wait' && startupFailure.reason === 'process_exited'))
+    ? readRecord(params.value)?.stderrPreview : undefined;
+  const configurationPreview = configurationRefusal
+    ? readSessionStartupFailurePreview('agent_startup_rpc_rejected', null, { failureReason: 'session_configuration_invalid' })
+    : null;
+  const vendorMessage = configurationPreview ?? (startRejection?.method === 'thread/start'
     ? projectPluginFailureText(params.value)
-    : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
-      ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined;
+    : typeof stderr === 'string'
+      ? stderr.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]
+      : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
+        ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined);
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
   const preparationCause = retainedCause?.preparationCause
     ?? (daemonPreparationCause.success ? daemonPreparationCause.data : undefined);
-  const startupFailure = readCodexAppServerStartupFailure(params.value);
   const nativeClientFailure = rawCode === 'PLUGIN_EXEC_CLIENT_EXITED' || rawCode === 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR';
   const phaseCode =
     nativeStartup
@@ -866,7 +938,7 @@ export function createCodexAppServerTurnFailure(
   const failure = new CodexAppServerTurnFailure(
     nativeAuthenticationRequired
       ? 'Sign in to Codex or choose a Codex account.'
-      : (readSessionStartupFailurePreview(code) ??
+      : (configurationPreview ?? readSessionStartupFailurePreview(code) ??
           CODEX_APP_SERVER_TURN_FAILURE_MESSAGE),
     {
       ...(code ? { code } : {}),
@@ -886,8 +958,8 @@ export function createCodexAppServerTurnFailure(
         ? readCodexAppServerContextWindowExhaustionEvidence(payload)
         : null,
       isTemporaryRecoverableTurnFailure:
-        runtimeAuthClassification?.kind === 'capacity',
-      runtimeAuthClassification: providerError ? null : sanitizedClassification,
+        runtimeAuthClassification?.kind === 'capacity' && !exhaustedNativeCapacity,
+      runtimeAuthClassification: providerError || exhaustedNativeCapacity ? null : sanitizedClassification,
       isWorkspaceRoutingUnauthorized:
         isCodexWorkspaceRoutingUnauthorizedFailure(params.value),
       isRejectedStartModelEntitlement:
@@ -914,9 +986,10 @@ export function createCodexAppServerTurnFailure(
       failureCause: { ...projectCodexAppServerFailureCause({
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
+        ...(requiredMcpFailure ? { actionCause: requiredMcpFailure } : {}),
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
-      }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse),
+      }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse, payload?.providerResponseMessage),
         ...(refusedModelId ? { providerErrorMessage: `The connected account cannot use model '${refusedModelId}'.` } : {}) },
       ...(providerError ? { providerError } : {}),
     },

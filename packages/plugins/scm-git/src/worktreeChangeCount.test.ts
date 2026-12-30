@@ -67,7 +67,8 @@ async function enrich(repo: string, path: string, gitWorktreeChangeStatuses?: Re
     const statuses: { cwd: string; args: readonly string[] }[] = [];
     const real = createRealGitScmBackendRuntimeServices();
     const response = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async input => {
-        if (input.args[0] === 'status') statuses.push({ cwd: input.cwd, args: input.args });
+        const statusIndex = input.args.indexOf('status');
+        if (statusIndex >= 0) statuses.push({ cwd: input.cwd, args: input.args.slice(statusIndex) });
         return 'stdoutConsumer' in input ? real.runCommandStreaming!(input) : real.runCommand(input);
     }, () => getGitWorktreesEnrichment({
         context: { cwd: repo, projectKey: repo, detection: { isRepo: true, rootPath: repo, mode: '.git' } },
@@ -96,12 +97,15 @@ describe('worktree change count', { timeout: 60_000 }, () => {
         await mkdir(join(repo, 'drafts', 'deep'), { recursive: true });
         await writeFile(join(repo, 'drafts', 'one'), '1');
         await writeFile(join(repo, 'drafts', 'deep', 'two'), '2');
+        git(path, 'update-index', '--skip-worktree', 'src/keep');
+        await writeFile(join(path, 'src', 'keep'), 'edited despite skip-worktree');
         const { entry, statuses } = await enrich(repo, repo);
 
         // The main checkout's losses also cover its linked worktree; each checkout is listed once.
         expect(statuses).toEqual([repo, path].map(cwd => ({ cwd, args: [...GIT_WORKTREE_CHANGES_STATUS_ARGS] })));
         expect(entry?.changeCount).toBe(defaultListingCount(repo));
         expect(entry?.changeCount).toBe(2);
+        expect(entry?.retention?.losses?.changes).toContainEqual({ path: 'src/keep', untracked: false, worktreePath: path });
         expect(entry?.retention?.losses?.changes.filter(change => change.worktreePath === repo)).toEqual([
             { path: 'file', untracked: false, worktreePath: repo },
             { path: 'drafts/deep/two', untracked: true, worktreePath: repo },

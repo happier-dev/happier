@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
-import { createCliTaskResourceOptions } from './taskResourceTransport';
+import { createCliTaskResourceClient, createCliTaskResourceOptions } from './taskResourceTransport';
 import { createCliTasksActionDeps } from '@/session/actions/cliActionDeps/tasks';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
@@ -217,6 +217,28 @@ function accountKvHttp(initial: readonly { key: string; encoded: string }[],
         serverBaseUrl: 'https://task-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }) });
     return { rows, post, transport };
 }
+
+it('opens a retained Account Task at its stored revision and refuses mismatched Todo content', async () => {
+    accountKvHttp(legacyAccountKvVectors);
+    const retained = legacyAccountKvVectors.find(row => row.key === 'todo.fx51-legacy')!;
+    const ownerAccountId = 'todo-account';
+    const taskId = 'fx51-legacy';
+    vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+        expect(method).toBe('GET');
+        return { status: 200, data: { ownerAccountId, taskId: new URL(url!).pathname.split('/').at(-1),
+            access: 'owner', version: 6, encryptionMode: 'e2ee', encryptedDataKey: null,
+            content: { t: 'encrypted', c: retained.encoded } } };
+    });
+    const client = createCliTaskResourceClient({ credentials: legacy, accountId: ownerAccountId,
+        serverBaseUrl: 'https://task-home.test', requireCurrent: () => undefined,
+        resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }) });
+
+    await expect(client.read({ ownerAccountId, taskId })).resolves.toMatchObject({
+        resource: { taskId, version: 6 }, todo: retained.value, dataKey: null,
+    });
+    await expect(client.read({ ownerAccountId, taskId: 'different-task' }))
+        .rejects.toMatchObject({ code: 'task_content_invalid' });
+});
 
 it('uses admitted currentness to write switched Account KV and still opens released rows', async () => {
     const http = accountKvHttp(legacyAccountKvVectors, { accountScopedWriteV2At: 1 });

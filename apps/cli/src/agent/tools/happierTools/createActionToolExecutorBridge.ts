@@ -1,3 +1,4 @@
+import { projectWorkflowHomeDisabledActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
   type ActionId,
   type ActionExecuteResult,
@@ -23,12 +24,13 @@ import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/ex
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readWorkspacePathSpellingV1, resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { bindContextualActionToolInput, normalizeActionExecuteInput } from './actionToolContext';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type ActionExecutorResult = ActionExecuteResult;
+type RuntimeRunContext = Pick<ActionExecutorContext, 'runtimeRunId' | 'runtimeRunOccurrenceId'>;
 
 type ActionExecutorLike = Readonly<{
   execute: (
@@ -47,6 +49,7 @@ type ActionExecutorLike = Readonly<{
       sessionInputSource?: unknown;
       sessionAgentSpawnPolicyV1?: unknown;
       runtimeRunId?: string;
+      runtimeRunOccurrenceId?: string;
       actionsSettings?: ActionsSettingsV1 | null;
       actionRequestId?: string | null;
       signal?: AbortSignal;
@@ -147,7 +150,7 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionInputVia?: 'action' | 'mcp';
   sessionAgentSpawnPolicyV1?: unknown;
   getSessionAgentSpawnPolicyV1?: ((signal?: AbortSignal) => unknown) | null;
-  resolveRuntimeRunId?: () => string | undefined;
+  resolveRuntimeRunContext?: () => RuntimeRunContext | undefined;
   actionsSettings?: ActionsSettingsV1 | null;
   expectedContributorOccurrenceId?: string;
   sessionListAccess?: 'current_session' | 'led_subtree';
@@ -168,6 +171,7 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionAgentSpawnPolicyV1?: unknown;
   actionsSettings?: ActionsSettingsV1 | null;
   runtimeRunId?: string;
+  runtimeRunOccurrenceId?: string;
   actionRequestId?: string | null;
   expectedContributorOccurrenceId?: string;
   sessionListAccess?: 'current_session' | 'led_subtree';
@@ -186,6 +190,7 @@ async function buildActionExecutorContext(params: Readonly<{
   let activeDiscussionAddressing: unknown;
   let activeTurnId: string | null = null;
   let activeInputId: string | null = null;
+  let requestLocalId: string | undefined;
   let nativeRealtimeInput = false;
   let admissionSignal: AbortSignal | undefined;
   const [resolvedCallerPermissionMode, witnessOutcome, reviewActor] = await Promise.all([
@@ -196,12 +201,13 @@ async function buildActionExecutorContext(params: Readonly<{
           .then((value) => ({ ok: true as const, value }))
           .catch(() => ({ ok: false as const }))
       : null,
-    params.surface !== 'cli' ? params.resolveReviewCommentActor?.() ?? null : null,
+    params.surface !== 'cli' ? params.resolveReviewCommentActor?.(params.defaultSessionId) ?? null : null,
   ]);
   callerPermissionMode = resolvedCallerPermissionMode;
   if (witnessOutcome) {
     if (witnessOutcome.ok) {
       const witness = isInputRecord(witnessOutcome.value) ? witnessOutcome.value : null;
+      requestLocalId = typeof witness?.requestLocalId === 'string' ? witness.requestLocalId : undefined;
       nativeRealtimeInput = isInputRecord(witness?.nativeRealtimeAdmission);
       admissionSignal = witness?.signal instanceof AbortSignal ? witness.signal : undefined;
       if (nativeRealtimeInput) callerPermissionMode = typeof witness?.callerPermissionMode === 'string'
@@ -230,7 +236,9 @@ async function buildActionExecutorContext(params: Readonly<{
       ? await params.getSessionAgentSpawnPolicyV1(signal)
       : params.sessionAgentSpawnPolicyV1;
   const origin = params.options?.approvalOrigin;
-  const runtimeRunId = (params.surface === 'agent' || params.surface === 'voice') ? params.resolveRuntimeRunId?.() : undefined;
+  const runtimeRunContext = (params.surface === 'agent' || params.surface === 'voice')
+    ? params.resolveRuntimeRunContext?.()
+    : undefined;
   const explicitActionRequestId = params.options?.actionRequestId;
   const actionRequestId = typeof explicitActionRequestId === 'string'
     && explicitActionRequestId.trim().length > 0
@@ -242,7 +250,7 @@ async function buildActionExecutorContext(params: Readonly<{
       : null;
   return {
     defaultSessionId: params.defaultSessionId,
-    ...(runtimeRunId ? { runtimeRunId } : {}),
+    ...runtimeRunContext,
     ...(params.defaultSessionMachineId ? { defaultSessionMachineId: params.defaultSessionMachineId } : {}),
     ...(params.defaultSessionProjectIds ? { defaultSessionProjectIds: params.defaultSessionProjectIds } : {}),
     surface: params.surface,
@@ -268,6 +276,7 @@ async function buildActionExecutorContext(params: Readonly<{
             sourceSessionId: params.defaultSessionId,
             sourceTurnId: activeTurnId,
             ...(activeInputId ? { sourceInputId: activeInputId } : {}),
+            ...(requestLocalId ? { requestLocalId } : {}),
             ...(activeDiscussionAddressing !== undefined ? { discussionAddressing: activeDiscussionAddressing } : {}),
             via: params.sessionInputVia ?? 'action',
           },
@@ -361,7 +370,7 @@ function validateContextualActionInput(actionId: string, actionInput: unknown): 
   if (actionId !== 'projects.compute.exec' || !isInputRecord(actionInput)) return null;
   const cwd = actionInput.cwd;
   const workspace = isInputRecord(actionInput.workspace) ? actionInput.workspace : null;
-  const rootPath = workspace && typeof workspace.rootPath === 'string' ? workspace.rootPath.trim() : '';
+  const rootPath = readWorkspacePathSpellingV1(workspace?.rootPath);
   if (typeof cwd !== 'string' || !rootPath) return null;
   const resolved = resolveWorkspaceSubpathV1(rootPath, cwd);
   if (!resolved.ok) {
@@ -389,7 +398,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
   sessionInputVia?: 'action' | 'mcp';
   sessionAgentSpawnPolicyV1?: unknown;
   getSessionAgentSpawnPolicyV1?: ((signal?: AbortSignal) => unknown) | null;
-  resolveRuntimeRunId?: () => string | undefined;
+  resolveRuntimeRunContext?: () => RuntimeRunContext | undefined;
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   requiredDirectActionIds?: readonly ActionId[];
@@ -399,6 +408,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
   getActionToolNameToId?: (() => ReadonlyMap<string, string> | undefined) | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
+  defaultSessionServerId?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
   getDefaultSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
   /** The Session's Project as its host already holds it. */
@@ -443,6 +453,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
       const defaultSessionWorkspace = readDefaultSessionWorkspace();
       const currentActionsSettings = readActionsSettings();
       const toolContext = { ...(surface === 'voice' ? {} : { defaultSessionId }),
+        defaultSessionServerId: params.defaultSessionServerId,
         defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath,
         defaultSessionWorkspace };
       if (toolName === 'action_execute') {
@@ -470,7 +481,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionInputVia: params.sessionInputVia,
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
-          resolveRuntimeRunId: params.resolveRuntimeRunId,
+          resolveRuntimeRunContext: params.resolveRuntimeRunContext,
           actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
@@ -490,7 +501,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
               actionDefinition: definition,
             });
             if (!availability.available) {
-              return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+              return projectWorkflowHomeDisabledActionFailureV1(availability.featureDecision)
+            ?? { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
             }
             return { ok: true, input: bindContextualActionToolInput({
               actionId, input: authoredInput, contextualDefaults: definition.contextualDefaults,
@@ -514,7 +526,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
         }
         const availability = resolveAvailability(actionId, undefined, executorContext.actionsSettings);
         if (!availability.available) {
-          return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+          return projectWorkflowHomeDisabledActionFailureV1(availability.featureDecision)
+            ?? { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
         }
         const actionInput = bindContextualActionToolInput({
           actionId,
@@ -582,7 +595,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionInputVia: params.sessionInputVia,
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
-          resolveRuntimeRunId: params.resolveRuntimeRunId,
+          resolveRuntimeRunContext: params.resolveRuntimeRunContext,
           actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId:

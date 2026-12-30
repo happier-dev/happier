@@ -46,6 +46,7 @@ import { createExecutionRunProviderRefusal } from './errors';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const parentResume = { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: 'parent-conversation' } };
 const replay = { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 4000, transcriptAccess: false } as const;
@@ -127,6 +128,7 @@ it('retains the authenticated local root when a child Run cannot reconstruct req
         stopSession: async () => { throw new Error('Unexpected Session stop'); },
         spawnSession: async () => { throw new Error('Parent Session is already hosted'); },
         requestShutdown: () => {}, onHappySessionWebhook: () => {}, externalActionApi: {
+          receivingCustody: testAccountActionCustody,
           currentServerId: installation.serverId, currentAccountId: installation.accountId,
           currentServerHttpBaseUrl: fixture.serverHttpBaseUrl, executor,
           resolvePluginExecutionOriginContext: async () => ({ serverIdentityId, machineId: installation.machineId }),

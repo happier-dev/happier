@@ -25,17 +25,6 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
 
   const daemonState = stateResult.state;
   const pid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
-  let daemonRunning = false;
-  let publishedPresence: Awaited<ReturnType<typeof import('@/daemon/controlLiveness').inspectPublishedDaemonPresence>> | null = null;
-  if (pid != null) {
-    const { isPidPresent } = await import('@happier-dev/cli-common/process');
-    daemonRunning = isPidPresent(pid);
-    if (daemonRunning && daemonState?.controlToken && daemonState.machineControlReady === true) {
-      const { inspectPublishedDaemonPresence } = await import('@/daemon/controlLiveness');
-      publishedPresence = await inspectPublishedDaemonPresence(daemonState).catch(() => null);
-    }
-  }
-
   const daemonServiceLabel = typeof daemonState?.serviceLabel === 'string' ? daemonState.serviceLabel : null;
   const daemonServiceManaged = isLightweightDaemonServiceManaged(daemonState?.startupSource, daemonServiceLabel);
   if (daemonServiceManaged && daemonServiceLabel !== null) {
@@ -43,19 +32,17 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
     return null;
   }
 
-  const currentPublication = publishedPresence?.status === 'running' && publishedPresence.controlVerified
-    ? publishedPresence
-    : null;
-  let daemonHealthy: boolean | null = daemonRunning ? daemonState?.machineControlReady ?? null : false;
-  if (daemonHealthy === true) daemonHealthy = currentPublication?.machineControlReady ?? null;
+  const { running: daemonRunning, healthy: daemonHealthy } = daemonState
+    ? await (await import('@/daemon/controlLiveness')).readPublishedDaemonRunState(daemonState)
+    : { running: false, healthy: false };
 
   const localServerUrl = ctx.apiServerUrl !== ctx.serverUrl ? ctx.apiServerUrl : null;
   const rawComparableInput = ctx.publicServerUrl || ctx.serverUrl;
   let comparableKey: string | null = null;
   if (rawComparableInput) {
     try {
-      const { createServerUrlComparableKey } = await import('@happier-dev/protocol/server/urls/serverUrlComparableKey');
-      comparableKey = createServerUrlComparableKey(rawComparableInput);
+      const { createServerAddressComparableKey } = await import('@happier-dev/protocol/server/urls/serverUrlComparableKey');
+      comparableKey = createServerAddressComparableKey(rawComparableInput);
     } catch {
       comparableKey = null;
     }
@@ -214,6 +201,10 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
     const lightStateMod = state ? await import('@/daemon/lightweightLocalState') : null;
     const lightCtx = lightStateMod?.resolveLightweightActiveServerContext() ?? null;
 
+    const routeStatus = state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')
+      ? await import('@/daemon/homeRouteStatus') : undefined;
+    const homeRoute = routeStatus?.readPublishedDaemonHomeRoute(state?.homeRoute);
+
     if (inspection.status === 'running') {
       const runningState = inspection.state;
       const { formatRelayAccountIdentity } = await import('@/auth/formatRelayAccountIdentity');
@@ -239,7 +230,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
         accountId = readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null;
       }
       console.log(chalk.green('✓ Daemon is running'));
-      console.log(`  Connected to ${formatRelayAccountIdentity({
+      console.log(`  Configured Home: ${formatRelayAccountIdentity({
         serverUrl,
         accountLabel,
         accountId,
@@ -249,7 +240,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(`  CLI Version: ${runningState.startedWithCliVersion}`);
       if (runningState.startedWithRuntimeEntrypoint) {
         console.log(`  Runtime: ${runningState.startedWithRuntimeEntrypoint}`);
-        console.log(`  Runtime Built: ${runningState.startedWithRuntimeBuiltAt ?? '(unverified)'}`);
+        console.log(`  Runtime Built: ${runningState.startedWithRuntimeBuiltAt ?? '(unknown)'}`);
       }
       if (runningState.httpPort) {
         console.log(`  HTTP Port: ${runningState.httpPort}`);
@@ -260,7 +251,9 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
           ? chalk.red(unregisteredMachineMessage)
           : chalk.gray('(unknown — readiness unconfirmed)')}`);
     } else if (inspection.status === 'starting') {
-      console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
+      console.log(chalk.yellow('processPresent' in inspection && inspection.processPresent && homeRoute?.carrier === null && routeStatus
+        ? routeStatus.daemonWaitingForHomeMessage
+        : '⚠️  Daemon is starting or control status is unknown'));
       console.log(`  PID: ${'pid' in inspection ? inspection.pid : inspection.state.pid}`);
     } else if (state) {
       console.log(chalk.yellow('⚠️  Daemon state exists but process not running (stale)'));
@@ -268,10 +261,8 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(chalk.red('❌ Daemon is not running'));
     }
 
-    if (state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')) {
-      const { readPublishedDaemonHomeRoute, formatPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
-      const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
-      if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
+    if (routeStatus && homeRoute) {
+      console.log(`  Home connection: ${await routeStatus.formatPublishedDaemonHomeRoute(homeRoute)}`);
     }
 
     if (state) {

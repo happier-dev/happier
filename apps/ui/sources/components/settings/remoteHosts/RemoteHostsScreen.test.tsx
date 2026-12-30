@@ -51,6 +51,9 @@ const systemTaskState = vi.hoisted(() => ({
 }));
 const startMock = vi.hoisted(() => vi.fn(async (spec: { kind?: string }) => {
     const taskId = `task_${systemTaskState.nextTaskNumber++}`;
+    if (spec.kind === 'local.ssh.trustedHostKeys.list.v1') {
+        systemTaskState.snapshots.set(taskId, { result: { protocolVersion: 1, taskId, ok: true, data: { status: 'listed', keys: [] } } });
+    }
     if (spec.kind === 'daemon.sshTunnel.list.v1') {
         systemTaskState.snapshots.set(taskId, {
             taskId,
@@ -207,7 +210,7 @@ const nativeTunnelState = vi.hoisted(() => ({
         nativeTunnelState.listener?.();
         return lease;
     }),
-    releaseTunnel: vi.fn(async (leaseId: string) => {
+    retireTunnel: vi.fn(async (leaseId: string) => {
         nativeTunnelState.leases = nativeTunnelState.leases.filter((lease) => lease.leaseId !== leaseId);
         nativeTunnelState.listener?.();
     }),
@@ -304,7 +307,7 @@ vi.mock('@/sync/runtime/nativeSshTunnels/runtime', () => ({
     getNativeSshTunnelRuntime: () => ({
         ensureTunnel: nativeTunnelState.ensureTunnel,
         listTunnels: () => ({ leases: nativeTunnelState.leases, platformLimitations: [] }),
-        releaseTunnel: nativeTunnelState.releaseTunnel,
+        retireTunnel: nativeTunnelState.retireTunnel,
         markSuspended: vi.fn(),
         markForeground: vi.fn(async () => undefined),
         subscribe: vi.fn((listener: () => void) => {
@@ -372,7 +375,7 @@ vi.mock('@/components/systemTasks/nativeSshBridgeInterruptionStore', () => ({
             nativeTunnelState.listener = null;
             nativeTunnelState.startLifecycle.mockClear();
             nativeTunnelState.ensureTunnel.mockClear();
-            nativeTunnelState.releaseTunnel.mockClear();
+            nativeTunnelState.retireTunnel.mockClear();
             nativeTunnelState.hostKeyPromptResolver = null;
             nativeTunnelState.setHostKeyPromptResolver.mockClear();
             nativeTunnelState.authPromptResolver = null;
@@ -418,10 +421,9 @@ async function seedRemoteHostCatalog() {
     // These cases exercise execution after the Account's user-configured
     // approval policy admits it; policy/approval routing has its own owner suite.
     const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
-        'remote_hosts.add': ['ui'], 'remote_hosts.save': ['ui'], 'remote_hosts.delete': ['ui'], 'remote_hosts.connect': ['ui'],
-        'remote_hosts.setup_as_machine': ['ui'], 'remote_hosts.relay.use': ['ui'],
-        'remote_hosts.relay.configure': ['ui'], 'remote_hosts.relay.test': ['ui'],
-        'remote_hosts.tunnel.list': ['ui'], 'remote_hosts.tunnel.stop': ['ui'],
+        'remote_hosts.delete': ['ui'],
+        'remote_hosts.relay.configure': ['ui'],
+        'remote_hosts.tunnel.stop': ['ui'],
     } } };
     storage.setState({ profileScope: catalogScope, settingsScope: catalogScope, settings: settingsParse(settings) });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
@@ -498,6 +500,7 @@ await import('./collection/remoteHostsCollectionController');
 
 	describe('RemoteHosts collection', () => {
     it('explains when reviewed trusted host keys changed and shows the current keys', async () => {
+        systemTaskState.mode = 'native';
         await loadRemoteHostsScreen();
         const { storage } = await import('@/sync/domains/state/storage');
         const { settingsParse } = await import('@/sync/domains/settings/settings');
@@ -511,6 +514,7 @@ await import('./collection/remoteHostsCollectionController');
         store.trust({ host: 'reviewed.example', port: 22, algorithm: 'ssh-ed25519', fingerprintSha256: 'SHA256:reviewed' });
         const screen = await renderScreen(<TrustedHostKeysSection />);
         try {
+            await vi.waitFor(() => expect(screen.findByTestId('settings.remoteHosts.trustedHostKeys.clear')).toBeTruthy());
             store.trust({ host: 'new.example', port: 22, algorithm: 'ssh-ed25519', fingerprintSha256: 'SHA256:new' });
             await screen.pressByTestIdAsync('settings.remoteHosts.trustedHostKeys.clear');
             await vi.waitFor(() => expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure'));
@@ -529,6 +533,22 @@ await import('./collection/remoteHostsCollectionController');
 
 	        expect(screen.findByTestId('settings.remoteHosts.desktopOnly')).toBeTruthy();
 	    });
+
+    it('shows the unsupported desktop state when opened directly on Electron', async () => {
+        setTauriDesktop(true); // Electron's preload publishes the same command bridge.
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Electron/39.0.0' });
+        try {
+            const { RemoteHostsScreen } = await loadRemoteHostsScreen();
+            const screen = await renderScreen(<RemoteHostsScreen />);
+            try {
+                expect(screen.findByTestId('settings.remoteHosts.desktopOnly')).toBeTruthy();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
 
 	    it('renders a management-disabled notice when the gate is disabled', async () => {
 	        setTauriDesktop(true);
@@ -756,7 +776,7 @@ await import('./collection/remoteHostsCollectionController');
             id: 'host-b',
             name: 'Build box',
         };
-        await act(async () => { await controller.saveHost({ remoteHost: addedHost, localOverrides: null }); });
+        await act(async () => { await controller.saveHost({ remoteHost: addedHost, expectedRevision: controller.catalogRevision, localOverrides: null }); });
 
         const afterUpsert = remoteHostsState.value;
         expect(afterUpsert).toHaveLength(3);
@@ -966,6 +986,53 @@ await import('./collection/remoteHostsCollectionController');
         }));
     });
 
+    it('names native SSH tunnel cards and stops the selected host’s lease', async () => {
+        setTauriDesktop(false);
+        systemTaskState.mode = 'native';
+        systemTaskState.nativeSshAvailable = true;
+        featureGateState.managementEnabled = true;
+
+        remoteHostsState.value = [
+            { id: 'host-b', name: 'Build server', target: 'dev@10.0.0.2' },
+            { id: 'host-a', name: 'Dev box', target: 'dev@10.0.0.1' },
+        ].map(({ id, name, target }) => ({
+            id,
+            name,
+            ssh: { target, port: 2222, authMode: 'password' },
+            linkedMachineId: null,
+            linkedRelayProfileId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            lastUsedAt: null,
+        }));
+        nativeTunnelState.leases = [
+            { remoteHostId: 'host-a', key: 'key-a', leaseId: 'lease-102', localUrl: 'http://127.0.0.1:49153' },
+            { remoteHostId: 'host-b', key: 'key-b', leaseId: 'lease-101', localUrl: 'http://127.0.0.1:49154' },
+        ].map(lease => ({
+            ...lease,
+            channelMode: 'loopback-port',
+            purpose: 'server-http',
+            status: 'ready',
+            startedAt: '2026-05-06T10:00:00.000Z',
+        }));
+
+        const { RemoteHostsScreen } = await loadRemoteHostsScreen();
+        const screen = await renderSettingsView(React.createElement(RemoteHostsScreen));
+        const firstCardId = 'settings.server.accessEndpoints.channel:access-channel:ssh-tunnel-native:host-a:key-a';
+        const secondCardId = 'settings.server.accessEndpoints.channel:access-channel:ssh-tunnel-native:host-b:key-b';
+
+        expect.soft(screen.findRow(firstCardId)?.props.subtitle).toBe('Dev box');
+        expect.soft(screen.findRow(secondCardId)?.props.subtitle).toBe('Build server');
+
+        const stop = screen.findByTestId(`${secondCardId}.action:ssh-tunnel-native:lease-101:stop`);
+        expect(stop).toBeTruthy();
+        stop!.props.onPress();
+        await vi.waitFor(() => {
+            expect(nativeTunnelState.retireTunnel).toHaveBeenCalledExactlyOnceWith('lease-101');
+        });
+        expect(nativeTunnelState.leases.map(({ leaseId }) => leaseId)).toEqual(['lease-102']);
+    });
+
     it('shows native SSH tunnel access channels after connecting from this device', async () => {
         setTauriDesktop(false);
         systemTaskState.mode = 'native';
@@ -1025,7 +1092,7 @@ await import('./collection/remoteHostsCollectionController');
             status: 'failed',
             startedAt: '2026-05-06T10:00:00.000Z',
         }];
-        if (failure === 'native-error') nativeTunnelState.releaseTunnel.mockRejectedValueOnce(new Error('native_stop_failed'));
+        if (failure === 'native-error') nativeTunnelState.retireTunnel.mockRejectedValueOnce(new Error('native_stop_failed'));
 
         const { RemoteHostsScreen } = await loadRemoteHostsScreen();
         if (failure === 'policy-off') {
@@ -1047,10 +1114,10 @@ await import('./collection/remoteHostsCollectionController');
 
         if (failure === 'policy-off') {
             await vi.waitFor(() => expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage'));
-            expect(nativeTunnelState.releaseTunnel).not.toHaveBeenCalled();
+            expect(nativeTunnelState.retireTunnel).not.toHaveBeenCalled();
             return;
         }
-        expect(nativeTunnelState.releaseTunnel).toHaveBeenCalledWith('native-lease-failed');
+        expect(nativeTunnelState.retireTunnel).toHaveBeenCalledWith('native-lease-failed');
         expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'errors.operationFailed');
     });
 

@@ -14,6 +14,8 @@ import {
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 
+import { DeviceCertificateSpecimen } from './DeviceCertificateSpecimen';
+
 export type CertificateSpecimenScene = 'new' | 'on' | 'restart' | 'locked';
 
 const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
@@ -54,6 +56,7 @@ function certificateEntries(scene: CertificateSpecimenScene): HomeSettingEntryV1
         locked: {
             [`${MTLS}IDENTITY_SOURCE`]: deployment('san_email'),
             [`${MTLS}TRUST_FORWARDED_HEADERS`]: deployment(true),
+            [`${MTLS}AUTO_PROVISION`]: deployment(true),
             HAPPIER_SERVER_TRUST_PROXY: { ...deployment('10.20.0.4'), applied: { value: '10.20.0.4', pending: false } },
         },
     };
@@ -108,6 +111,7 @@ export function CertificateSpecimen(props: Readonly<{ viewer: 'edit' | 'view'; s
             <HomeCertificateReachContext.Provider value={reach}>
                 <HomeSignInPlatformsSection context={context} home={home} />
             </HomeCertificateReachContext.Provider>
+            <DeviceCertificateSpecimen />
         </ItemList>
     );
 }

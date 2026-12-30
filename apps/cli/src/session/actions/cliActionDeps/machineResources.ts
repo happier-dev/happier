@@ -11,7 +11,7 @@ import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/proto
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
 import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1, MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/agentIsolation';
 import { resolveMachineAgentIsolationOperationTimeoutMs } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_STORAGE_ACTION_INPUT_SCHEMAS, MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/storage';
@@ -21,6 +21,8 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, c
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliProjectAdmission, CliProjectAdmissionFailure } from './projectAdmission';
@@ -103,6 +105,11 @@ export function createCliMachineResourceActionDeps(
       ...(installationId ? { hostExecutionTarget: { machineId, installationId } } : {}) });
     return { context, root, custodianAccountId, installationId, identity };
   };
+  const canReadIncompleteServiceOutput = async (context: ActionExecutorContext,
+    requester: ReturnType<typeof selectServiceRequester>['identity']) => {
+    const { canReadIncompleteSecretMaskingForHost } = await import('@/plugins/runtime/invocation/services/managedServiceNativeLogs');
+    return canReadIncompleteSecretMaskingForHost(context) && requester.kind === 'owner_person';
+  };
   const admitMachineService = async (serverId: string, actionContext: ActionExecutorContext, machineId: string,
     method: string): Promise<CliProjectAdmissionFailure | null> => {
     const denied = await projectAccountAdmission(serverId, actionContext);
@@ -125,8 +132,8 @@ export function createCliMachineResourceActionDeps(
       root?.admittedMachineRole) ? null : refused();
   };
   const canReadServiceEnvironments = async (serverId: string, environmentIds: readonly string[],
-    context: ActionExecutorContext, actionId: string): Promise<ReadonlySet<string>> => {
-    const result = await readEnvironmentAccess({ serverId, environmentIds }, context, actionId);
+    context: ActionExecutorContext, actionId: string, bindServiceWatch?: true): Promise<ReadonlySet<string>> => {
+    const result = await readEnvironmentAccess({ serverId, environmentIds, ...(bindServiceWatch ? { bindServiceWatch } : {}) }, context, actionId);
     if (result.ok) return new Set(result.items.map(item => item.environmentId));
     // Genuine forbidden membership is empty; a failed access read is not an authoritative empty list.
     if ('errorCode' in result) throw result;
@@ -150,6 +157,8 @@ export function createCliMachineResourceActionDeps(
     machineServiceExec: createMachineServiceExecAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       serverId: projectHomeId, callMachineAction, admit: admitMachineService,
+      canReadIncompleteOutput: (context, machineId) =>
+        canReadIncompleteServiceOutput(context, selectServiceRequester(context, machineId).identity),
       assertCurrent: async context => {
         context.signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
@@ -286,31 +295,43 @@ export function createCliMachineResourceActionDeps(
           throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
         }
       };
-      const read = async (machineId: string, method: string, request: unknown, effectActionId = actionId) => {
+      const read = async (machineId: string, method: string, request: unknown, effectActionId = actionId, workflowActionInput?: unknown) => {
         const { executeCapturedMachineAction } = await import('@/api/machine/capturedMachineAction');
         return executeCapturedMachineAction({ actionId, assertCurrent,
           invoke: options => callMachineAction({ machineId, serverId, method, request, authority: context.authority,
-            context, effectActionId, exactMachine: true, ...(signal ? { signal } : {}), ...options }) });
+            context, effectActionId, exactMachine: true, workflowActionInput,
+            ...(method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET ? {
+              serviceHistoryEnvironmentRead: (environmentIds: readonly string[]) => canReadServiceEnvironments(serverId, environmentIds, context, effectActionId),
+            } : {}),
+            ...(signal ? { signal } : {}), ...options }) });
       };
       const execute = async () => {
         if (actionId !== MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1) {
           const target = actionId === MACHINE_VITALS_GET_ACTION_ID_V1
             ? MACHINE_VITALS_ACTION_INPUT_SCHEMAS[MACHINE_VITALS_GET_ACTION_ID_V1].parse(input)
             : MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'].parse(input);
-          return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId });
+          return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId }, actionId,
+            { ...target, serverId: params.serverIdentityId });
         }
         const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
         const { ApiClient } = await import('@/api/api');
         const authorization = context.externalActionExecutionAuthorization;
+        const publicationCredentials = !authorization && !params.readOwnedMachine && params.credentials?.token === params.token
+          && readRestrictedMachineCredentialScope(params.token) === undefined && parseAccountApiTokenBearerV1(params.token) === null
+          ? params.credentials : undefined;
         await assertCurrent();
         const inventory = await listCurrentAccountMachines({ token: params.token, ...(authorization ? { authorization } : {}),
+          ...(publicationCredentials ? { projection: 'fullPublication' } : {}),
           effectActionId: actionId, ...(signal ? { signal } : {}) });
-        const readOwnedMachine = authorization ? null : await resolveOwnedMachineReader();
+        const publicationApi = publicationCredentials ? await ApiClient.create(publicationCredentials) : null;
+        const readOwnedMachine = authorization || publicationApi ? null : await resolveOwnedMachineReader();
         const machines = await Promise.all(inventory.filter(row => row.revokedAt === null && row.replacedByMachineId === null).map(async row => {
           try {
             const opened = authorization
               ? await ApiClient.getRequesterMachine(row.id, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) })
-              : await readOwnedMachine?.(row.id, { ...(signal ? { signal } : {}) });
+              : publicationApi
+                ? row.publication && await publicationApi.openCurrentAccountMachinePublication(row.publication, signal)
+                : await readOwnedMachine?.(row.id, { ...(signal ? { signal } : {}) });
             await assertCurrent();
             return { machineId: row.id, name: opened?.metadata?.displayName ?? opened?.metadata?.host ?? row.label,
               online: row.active, monitoringMode: readMachineVitalsMonitoringModeV1(opened?.metadata),
@@ -367,6 +388,9 @@ export function createCliMachineResourceActionDeps(
             ? direct.machineServiceAction({ actionId, input, context, ...(signal ? { signal } : {}),
               requesterAccountId: readServiceRequesterAccountId(context),
               canReadEnvironments: environmentIds => canReadServiceEnvironments(input.serverId, environmentIds, context, actionId),
+              ...(context.machineServicesListResource?.homeOwnsEnvironmentWatch ? {
+                admitEnvironmentWatch: (environmentIds: readonly string[]) => canReadServiceEnvironments(input.serverId, environmentIds, context, actionId, true),
+              } : {}),
               observeEnvironmentAccessChanges: listener => observeEnvironmentAccessChanges({ serverId: input.serverId }, context, listener) })
             : machineServiceAdmissionFailure('service.runtime.port');
         }
@@ -404,10 +428,7 @@ export function createCliMachineResourceActionDeps(
         serverId: input.serverId, method: RPC_METHODS.MACHINES_SERVICE_LOGS_READ, request: input,
         authority: context.authority, context, effectActionId: 'machines.services.logs.read', exactMachine: true,
         ...(signal ? { signal } : {}) });
-      const [{ withMachineServiceLogTarget }, { canReadIncompleteSecretMaskingForHost }] = await Promise.all([
-        import('@/daemon/local/services/launch/machineServiceTarget'),
-        import('@/plugins/runtime/invocation/services/managedServiceNativeLogs'),
-      ]);
+      const { withMachineServiceLogTarget } = await import('@/daemon/local/services/launch/machineServiceTarget');
       const resource = context.machineServiceLogsResource;
       const logRequester = selectServiceRequester(context, direct.machineId).identity;
       return withMachineServiceLogTarget({ request: { ...input, ...(resource ? { expectedGeneration: resource.expectedGeneration } : {}) }, machineId: direct.machineId, serverId: projectHomeId,
@@ -438,9 +459,8 @@ export function createCliMachineResourceActionDeps(
             const allowed = await canReadServiceEnvironment(input.serverId, environmentId, context);
             if (allowed !== true) return allowed;
           }
+          const allowIncompleteSecretMasking = await canReadIncompleteServiceOutput(context, logRequester);
           observation?.signal.throwIfAborted();
-          const allowIncompleteSecretMasking = canReadIncompleteSecretMaskingForHost(context)
-            && logRequester.kind === 'owner_person';
           const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(signal ? { signal } : {}),
             ...(allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true as const } : {}) })
             ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });
@@ -476,15 +496,13 @@ export function createCliMachineResourceActionDeps(
       });
     },
     machineReachabilityAction: async ({ actionId, input, context, signal }) => {
-      const parsed = MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
-      if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      const serverId = parsed.data.serverId ?? context.serverId ?? projectHomeId;
+      const serverId = input.serverId ?? context.serverId ?? projectHomeId;
       const admission = await admitCapturedMachineAccount(serverId, context, signal);
       if (!admission.ok) return admission;
       return withProjectHome(async () => {
         const raw = await executeCapturedMachineAction({ actionId, ...admission.checks,
-          invoke: options => callMachineAction({ machineId: parsed.data.machineId, serverId,
-            method: getActionSpec(actionId).bindings!.rpcMethod!, request: { ...parsed.data, serverId },
+          invoke: options => callMachineAction({ machineId: input.machineId, serverId,
+            method: getActionSpec(actionId).bindings!.rpcMethod!, request: { ...input, serverId },
             authority: context.authority, context, effectActionId: actionId, exactMachine: true,
             ...(signal ? { signal } : {}), ...options }) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
@@ -664,6 +682,8 @@ export function createCliMachineResourceActionDeps(
         ...(usageSourceDismissalTransport ? {
           dismissalTransport: (key, context) => usageSourceDismissalTransport(key, action, context),
         } : {}),
+        wasNotSent: async error =>
+          (await import('@/session/transport/rpc/machineRpc')).readMachineRpcRequestDisposition(error) === 'notSent',
         rpc: async (request, context) => {
           if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
           const call = () => callMachineAction({ machineId: request.input.machineId, serverId: request.input.serverId,

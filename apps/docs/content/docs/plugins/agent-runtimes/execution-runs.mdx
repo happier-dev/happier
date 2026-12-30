@@ -281,32 +281,42 @@ not activate their views, and missing contributions leave the core finding
 and its decision controls usable. The bundled clawpatch engine uses one
 Resource for these three presentations without a separate UI runtime.
 
-## Per-start cost acknowledgement (development source)
+## Start a Run with a Session preset and a Run profile (0.3 development source)
 
-For an optional per-start cost acknowledgement, name an existing boolean option
-with `metadata.reviewCostConsentOption` on the profile:
+Use the host Action from a daemon handler running on the Machine where the
+Run should start. In this example, the caller provides `cwd` and `presetId`,
+the ID of a saved Session preset for the requesting Account. It also provides
+`runProfile`, an available `plan` profile with non-null `sourceCustody` from
+that Machine’s `executionRunProfiles` inventory. Choose a preset whose Agent
+is compatible with that Run profile.
 
 ```ts
-metadata: { reviewCostConsentOption: 'acceptCost' },
-optionsSchema: {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    acceptCost: {
-      type: 'boolean',
-      title: 'Accept cost warning',
-      description: 'Some review scopes can be expensive. Consent applies to this start only.',
-    },
+return context.services.actions.execute(
+  'execution.run.start',
+  {
+    sessionId: null,
+    presetId,
+    profileId: runProfile.id,
+    profileSourceCustody: runProfile.sourceCustody,
+    cwd,
+    intent: 'plan',
+    instructions: 'Draft a plan for testing the release candidate.',
+    retentionPolicy: 'ephemeral',
+    runClass: 'bounded',
+    ioMode: 'request_response',
   },
-},
+  { signal: context.signal },
+);
 ```
 
-In matching 0.3 development hosts, Review inventory exposes `costConsent` with
-that option's `optionKey`, `title` and optional `description`. This declares
-presentation, not whether consent is required. Your engine decides that once at
-start before launching vendor work. The caller passes the chosen value through
-`intentInput.engines[agentId][optionKey]` for this start only; never save it as a
-preference or treat an unchecked option as a refusal for every scope.
+`presetId` selects the saved Session setup, including the Agent and permission
+mode. Pass `profileId` and `profileSourceCustody` from the same inventory entry
+to select the installed Run profile and its exact source. The host resolves the
+setup before invoking the Run runtime. An explicit `sessionId: null` starts a
+detached Run. The host's [Action approval flow](/plugins/api/actions-tools-commands#calling-host-actions)
+still applies. If approval is requested, the handler returns that result to its caller.
+
+[Session presets](/agents/profiles) · [Start execution run Action](/plugins/api/host-actions#executionrunstart)
 
 ## Related
 

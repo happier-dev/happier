@@ -1,0 +1,29 @@
+/* Home, five computers dressed for the snow, on one sledge. */
+.sc--five { --sky: #1c3560; --hill: #35568a; --snow: #a9bddb; --near: #c6d5ea; --pine: #1f4d4b; --sun: #f4ecd2; color: #f3f7fd; background: linear-gradient(var(--sky), var(--sky) calc(100% - 240px), var(--near) calc(100% - 240px)); }
+:root[data-theme="light"] .sc--five { --sky: #a9d6f2; --hill: #d3e8f6; --snow: #eef6fc; --near: #fff; --pine: #2f7a63; --sun: #ffe27a; color: #10263c; }
+.scenes .sc--five :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--five .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: 6px; overflow-x: clip; }
+.sc--five .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--five .five__s { transform-origin: 0 406px; }
+.sc--five .five__puff { transform-origin: 0 330px; }
+.sc--five .five__joy, .sc--five .five__k[data-on] .five__brr { opacity: 0; }
+.sc--five .five__k[data-on] .five__joy { opacity: 1; }
+.sc--five .five__tail { transform-box: fill-box; transform-origin: 100% 0; transform: rotate(calc(var(--v, 0) * 34deg)); }
+/* What the first one has on by now. */
+.sc--five .five__l { position: absolute; left: calc(50% - 430px * var(--k, 1)); top: calc(96 * var(--u)); translate: -100% 0; display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.sc--five .five__l li { justify-self: end; padding: 7px 14px 8px; border-radius: 12px; background: #fff; color: #17202e; font-size: 16px; font-weight: 500; line-height: 1.3; opacity: 0; transform: translateX(-14px); transition: opacity .2s, transform .3s cubic-bezier(.3, 1.6, .5, 1); }
+.sc--five .five__l li[data-on] { opacity: 1; transform: none; }
+.sc--five .five__do { position: relative; display: flex; align-items: center; justify-content: center; gap: 22px; padding: 0 20px clamp(44px, 6vh, 76px); color: #14202f; }
+.sc--five .five__do p { width: 180px; margin: 0; font-size: 17px; line-height: 1.4; text-align: right; }
+.sc--five .five__do b { font-weight: 600; }
+.sc--five .five__do button { min-width: 236px; height: 46px; padding: 0 22px; border-radius: 13px; background: #17202e; color: #fff; font-size: 15.5px; font-weight: 500; transition: transform .12s; }
+.sc--five .five__do button:active { transform: scale(.97); }
+@media (max-width: 819px) {
+  .sc--five .crw { --u: .4px; height: 282px; margin-top: 26px; }
+  .sc--five .crw__d { height: calc(var(--h) * var(--u)); top: 50px; }
+  .sc--five .five__l { left: 50%; top: 0; translate: -50% 0; display: flex; gap: 6px; }
+  .sc--five .five__l li { padding: 5px 9px 6px; font-size: 14px; white-space: nowrap; }
+  .sc--five .five__do { flex-direction: column-reverse; gap: 10px; }
+  .sc--five .five__do p { width: auto; text-align: center; }
+}
+@media (prefers-reduced-motion: reduce) { .sc--five .five * { transition: none; } }

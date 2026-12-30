@@ -36,6 +36,7 @@ export type FetchedMachineRow = Readonly<{
     id: string;
     managedMachineRef?: Machine['managedMachineRef'];
     managedInputRuntime?: Machine['managedInputRuntime'];
+    rentalWakeOwnerAccountId?: Machine['rentalWakeOwnerAccountId'];
     deploymentApp?: Machine['deploymentApp'];
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     kind?: Machine['kind'];
@@ -46,6 +47,7 @@ export type FetchedMachineRow = Readonly<{
     dataEncryptionKey?: string | null;
     keyBasis?: Machine['keyBasis'];
     access?: Machine['access'];
+    pairingRequired?: Machine['pairingRequired'];
     isShared?: boolean;
     historicalContentOmitted?: true;
     recipientWorkPending?: boolean;
@@ -103,11 +105,13 @@ export function readMachinePublishedContext(machine: FetchedMachineRow) {
     return {
         ...(machine.managedMachineRef !== undefined ? { managedMachineRef: machine.managedMachineRef } : {}),
         ...(machine.managedInputRuntime !== undefined ? { managedInputRuntime: machine.managedInputRuntime } : {}),
+        ...(machine.rentalWakeOwnerAccountId !== undefined ? { rentalWakeOwnerAccountId: machine.rentalWakeOwnerAccountId } : {}),
         ...(machine.deploymentApp !== undefined ? { deploymentApp: machine.deploymentApp } : {}),
         dataEncryptionKey: machine.dataEncryptionKey ?? null,
         ...(machine.keyBasis !== undefined ? { keyBasis: machine.keyBasis } : {}),
         ...(machine.access !== undefined ? { access: machine.access } : {}),
         ...(machine.isShared !== undefined ? { isShared: machine.isShared } : {}),
+        pairingRequired: machine.pairingRequired === true ? true as const : undefined,
     };
 }
 

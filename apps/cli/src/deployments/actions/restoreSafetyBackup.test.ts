@@ -5,7 +5,7 @@ import { DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployme
 import { readDeploymentBackupReceiptV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentBackupFailureResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createDeploymentBackupActionForHost } from './backups';
 import { createDeploymentRestoreActionForHost } from './restore';
 
@@ -15,7 +15,7 @@ const manifest = (id: string, time: string) => ({ schemaVersion: 1 as const, env
   totalBytesProcessed: 10, totalFilesProcessed: 1 });
 
 it('offers the copy a restore saved first as a restore point, and restores exactly that copy', async () => {
-  const { installationId } = readOrCreateInstallationIdentitySync();
+  const { installationId } = await readOrCreateInstallationIdentity();
   const target = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,
     targetLinkId: 'runtime', deploymentId: 'deployment', expectedRevision: 1 };
   const configuration = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'folder' }, occurrenceId: 'storage',
@@ -25,15 +25,19 @@ it('offers the copy a restore saved first as a restore point, and restores exact
   const safety = manifest('c', '2026-12-24T03:36:00Z');
   const store = createActionOperationStore();
   const prepare = { ...target, mode: 'prepare' as const, source: { kind: 'repository' as const, snapshotId: scheduled.snapshot.snapshotId } };
-  store.create({ operationId: 'first-restore', scope: { accountId: 'account', machineId: 'machine' },
-    actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, title: 'Restore', cancellation: 'unsupported', inputIdentity: JSON.stringify(prepare) });
-  store.succeed('first-restore', { kind: 'prepared', operationId: 'first-restore', evidence: { input: prepare, native: { configuration, prepared: {
-    kind: 'prepared', operationId: 'first-restore', source: scheduled, sourceFormat: 'volume', repository: { repository: '/repository' },
-    destination: { adapter: 'volume-v1', service: 'db', volume: 'data', environmentId: 'environment', revision: 1,
-      currentVolume: 'current', stagingVolume: 'staging', hasMeaningfulData: true, writerServices: [], runningServices: ['db'] },
+  const destination = { adapter: 'volume-v1', service: 'db', volume: 'data', environmentId: 'environment', revision: 1,
+    currentVolume: 'current', stagingVolume: 'staging', hasMeaningfulData: true, writerServices: ['db'], runningServices: ['db'] };
+  const begin = (operationId: string, input: unknown) => store.create({ operationId, scope: { accountId: 'account', machineId: 'machine' },
+    actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, title: 'Restore', cancellation: 'unsupported', inputIdentity: JSON.stringify(input) });
+  begin('first-check', prepare);
+  store.succeed('first-check', { kind: 'prepared', operationId: 'first-check', evidence: { input: prepare, native: { configuration, prepared: {
+    kind: 'prepared', operationId: 'first-check', source: scheduled, sourceFormat: 'volume', repository: { repository: '/repository' }, destination,
+  } } } });
+  begin('first-restore', { ...prepare, mode: 'confirm', prepareOperationId: 'first-check' });
+  store.succeed('first-restore', { kind: 'restored', verified: true, nextAction: 'none', evidence: { source: scheduled, destination,
     // Another service wasn't running when this copy was saved; the copy of the replaced data is still complete.
     safetyBackup: { kind: 'verified', manifests: [safety], missingServices: ['cache'] },
-  } } } });
+  } });
   const host = { serverId: 'home', machineId: 'machine', assertCurrent: async () => {},
     readBackupOperations: async () => store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target) };
   const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' };
@@ -81,8 +85,9 @@ it('offers the copy a restore saved first as a restore point, and restores exact
     'details' in refused ? refused.details : undefined)).toEqual({ steps: [{ id: 'safety', status: 'failed' }], missingServices: ['db'] });
 
   // Whoever approves "Replace data" reads which kept copy it removes.
-  const reviewed = { ...prepare, source: prepare.source, mode: 'confirm' as const, prepareOperationId: 'first-restore' };
-  const operation = store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target)[0]!.snapshot;
+  const reviewed = { ...prepare, source: prepare.source, mode: 'confirm' as const, prepareOperationId: 'first-check' };
+  const operation = store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target)
+    .find(({ snapshot }) => snapshot.operationId === 'first-check')!.snapshot;
   const announced = structuredClone(operation) as typeof operation & { result: { evidence: { native: { prepared: { earlierCopies?: unknown } } } } };
   announced.result.evidence.native.prepared.earlierCopies = [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }];
   const confirming = (snapshot: typeof operation) => createDeploymentRestoreActionForHost({ ...host,
@@ -97,4 +102,28 @@ it('offers the copy a restore saved first as a restore point, and restores exact
   const history = await backups('deployments.backups.history', { ...target, configRevision: 1 }, context);
   expect(history).toMatchObject({ kind: 'history', history: { entries: [] } });
   expect(history).not.toHaveProperty('lastSuccessfulBackup');
+
+  // A restore that broke off left damaged data behind, so retention keeps the only good copy. A finished one's may go.
+  const record = (operationId: string, actionId: string, input: unknown, result: unknown) => {
+    store.create({ operationId, scope: { accountId: 'account', machineId: 'machine' }, actionId, title: 'Backup',
+      cancellation: 'unsupported', inputIdentity: JSON.stringify(input) });
+    store.succeed(operationId, result);
+  };
+  const lastGood = manifest('e', '2026-12-25T03:12:00Z');
+  record('scheduled', 'deployments.backups.run', { ...target, configRevision: 1 },
+    { kind: 'verified', operationId: 'scheduled', manifests: [scheduled] });
+  const checked = { backupOperationId: 'scheduled', snapshotId: scheduled.snapshot.snapshotId, level: 'manifestReadBack', configRevision: 1 };
+  record('checked', 'deployments.backups.verify', { ...target, ...checked }, { kind: 'verified', verified: true, operationId: 'checked',
+    environmentId: 'environment', repositoryId: scheduled.repositoryId, ...checked });
+  record('broken-off', DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, { ...prepare, mode: 'confirm', prepareOperationId: 'second-check' },
+    { kind: 'recoveryRequired', verified: false, nextAction: 'checkServiceHealth', evidence: { source: scheduled, destination,
+      safetyBackup: { kind: 'verified', manifests: [lastGood] } } });
+  let kept: readonly string[] | undefined;
+  await createDeploymentBackupActionForHost({ ...host, backup: async request => {
+    if (request.actionId === 'deployments.backups.prune') kept = request.protectedSnapshotIds;
+    throw new Error('native boundary');
+  } })('deployments.backups.prune', { ...target, configRevision: 1, retention: { kind: 'keep', last: 1 } },
+    { ...context, operationAcceptance: { actionId: 'deployments.backups.prune', operationId: 'prune', accept() {} } });
+  expect(kept).toContain(lastGood.snapshot.snapshotId);
+  expect(kept).not.toContain(safety.snapshot.snapshotId);
 });

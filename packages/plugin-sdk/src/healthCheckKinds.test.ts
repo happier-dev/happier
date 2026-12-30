@@ -4,9 +4,10 @@ import { createExternalHealthKind } from '../examples/public-authoring/healthChe
 import { parsePluginManifest } from './manifest.js';
 import { assertDefinePluginCatalogFamilyPolicyClosure, DEFINE_PLUGIN_FAMILY_POLICY_V2 } from './definePlugin.js';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '@happier-dev/protocol/plugins/contributions/catalog';
-import type { HealthCheckSubjectV1 } from './healthCheckKinds.js';
+import { createHealthCheckSourceInstanceIdV1, HealthCheckSourceConfigV1ProtocolSchema,
+    type HealthCheckSubjectV1 } from './healthCheckKinds.js';
 
-it('admits and invokes an external author kind for both subjects through the public Action owner', async () => {
+it('observes the selected saved check for both subjects through the public Action owner', async () => {
     const observed: HealthCheckSubjectV1[] = [];
     const plugin = createExternalHealthKind(async (subject, expected) => {
         observed.push(subject);
@@ -19,18 +20,42 @@ it('admits and invokes an external author kind for both subjects through the pub
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
     expect(parsed.manifest.contributes.healthCheckKinds).toMatchObject([{ id: 'endpoint', action: 'observe-health' }]);
     expect(() => assertDefinePluginCatalogFamilyPolicyClosure(PLUGIN_CONTRIBUTION_CATALOG_V2, DEFINE_PLUGIN_FAMILY_POLICY_V2)).not.toThrow();
-    const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const subjects: HealthCheckSubjectV1[] = [
+        { kind: 'environment', environmentId: 'env-1' },
+        { kind: 'machineService', machineId: 'machine-1', serviceId: 'service-1' },
+    ];
+    const savedCheck = { kind: { pluginId: plugin.manifest.id, localId: 'endpoint' },
+        binding: { kind: 'healthCheck' }, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 };
+    const sources = new Map(subjects.map(subject => [createHealthCheckSourceInstanceIdV1(subject),
+        HealthCheckSourceConfigV1ProtocolSchema.parse({ v: 1, subject, checks: [
+            { ...savedCheck, checkId: 'decoy', config: { expected: 'offline' } },
+            { ...savedCheck, checkId: 'selected', config: { expected: 'ready' } },
+        ] })]));
+    const unexpectedHealthCall = async () => { throw new Error('Unexpected health check service call'); };
+    const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        healthChecks: {
+            listKinds: unexpectedHealthCall,
+            manageHeartbeat: unexpectedHealthCall,
+            setup: unexpectedHealthCall,
+            read: unexpectedHealthCall,
+            readSource: async ({ sourceInstanceId }) => {
+                const source = sources.get(sourceInstanceId);
+                if (!source) throw new Error(`Unexpected health check source ${sourceInstanceId}`);
+                return source;
+            },
+        },
+    } });
     try {
-        const subjects: HealthCheckSubjectV1[] = [
-            { kind: 'environment', environmentId: 'env-1' },
-            { kind: 'machineService', machineId: 'machine-1', serviceId: 'service-1' },
-        ];
-        for (const subject of subjects) {
-            await expect(testkit.invokeAction('observe-health', { subject, config: { expected: 'ready' } })).resolves.toMatchObject({ status: 'up' });
+        for (const sourceInstanceId of sources.keys()) {
+            await expect(testkit.invokeAction('observe-health', { sourceInstanceId, checkId: 'selected' }))
+                .resolves.toMatchObject({ status: 'up' });
         }
-        expect(observed).toHaveLength(2);
-        await expect(testkit.invokeAction('observe-health', { subject: { kind: 'machineService', machineId: 'machine-1' }, config: { expected: 'ready' } })).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
-        expect(observed).toHaveLength(2);
+        await expect(testkit.invokeAction('observe-health', { subject: subjects[0], config: { expected: 'ready' } }))
+            .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+        await expect(testkit.invokeAction('observe-health', {
+            sourceInstanceId: createHealthCheckSourceInstanceIdV1(subjects[0]!), checkId: 'missing',
+        })).rejects.toMatchObject({ code: 'health_check_kind_unavailable' });
+        expect(observed).toEqual(subjects);
     } finally {
         await testkit.dispose();
     }

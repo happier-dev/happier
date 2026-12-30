@@ -7,12 +7,17 @@ import tweetnacl from "tweetnacl";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
 import { SessionForkRpcResultSchema } from "@happier-dev/protocol/sessions/fork";
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
 import { evaluateAccountStoredContentSocketCompatibility } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { eventRouter } from "@/app/events/eventRouter";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -20,6 +25,8 @@ import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.
 
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "../../testkit/socketHarness";
 import { registerSocketRpcHandlers } from "./registerSocketRpcHandlers";
+import { sessionPendingRoutes } from "../../routes/session/pendingRoutes";
+import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 
 describe("explicit machine stop RPC on SQLite", () => {
     let harness: LightSqliteHarness;
@@ -30,10 +37,154 @@ describe("explicit machine stop RPC on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" },
         });
     });
     beforeEach(() => harness.resetEnv());
     afterAll(async () => await harness.close());
+
+    it.each(["guest with a usage-limit refusal", "owner of an idle Session", "owner with a non-limit failure"] as const)(
+        "routes an undelivered turn Stop for the %s", async scenario => {
+            const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
+            const session = await db.session.create({
+                data: { accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadata: '{"t":"plain","v":{}}' },
+            });
+            const turnId = randomUUID();
+            const isGuest = scenario === "guest with a usage-limit refusal";
+            const callerAccount = isGuest
+                ? await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } })
+                : owner;
+            if (isGuest) {
+                await db.sessionGrant.create({
+                    data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id,
+                        accountId: callerAccount.id, accessLevel: "edit", canApprovePermissions: false },
+                });
+            }
+            if (scenario !== "owner of an idle Session") {
+                const turn = { v: 1, sessionId: session.id, turnId } as const;
+                const mutate = async (mutation: unknown) => {
+                    expect(await applySessionTurnMutation({
+                        actorUserId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), mutation,
+                    })).toMatchObject({ ok: true, didApply: true });
+                };
+                await mutate({ ...turn, action: "begin", provider: "claude", mutationId: "begin", observedAt: 100 });
+                await mutate({ ...turn, action: "fail", mutationId: "refusal", observedAt: 200, issue: {
+                    v: 1, scope: "primary_session", status: "failed", occurredAt: 200,
+                    ...(isGuest ? { code: "usage_limit", source: "usage_limit" } : { code: "test_failure", source: "unknown" }),
+                } });
+            }
+
+            const pendingInput = {
+                actorUserId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
+                localId: randomUUID(), content: { t: "plain", v: { role: "user", content: { type: "text", text: "My next message" } } },
+            } as const;
+            if (isGuest) {
+                await db.session.update({ where: { id: session.id }, data: { active: true } });
+                const queued = await enqueuePendingMessage({ ...pendingInput, requestedAction: { v: 1, kind: "enqueue" } });
+                expect(queued, JSON.stringify(queued)).toMatchObject({ ok: true, didWrite: true });
+                await db.session.update({ where: { id: session.id }, data: { active: false } });
+            }
+            const readTurn = () => db.session.findUniqueOrThrow({
+                where: { id: session.id }, select: { latestTurnId: true, latestTurnStatus: true, lastRuntimeIssue: true },
+            });
+            const countReceipts = () => db.sessionTurnMutationReceipt.count({ where: { sessionId: session.id } });
+            const beforeStop = await readTurn();
+            const receiptsBeforeStop = await countReceipts();
+
+            const caller = createFakeSocket({ data: {
+                clientType: "user-scoped", authAuthority: "present_user", authTokenAuthenticationEvidence: [],
+            } });
+            registerSocketRpcHandlers({
+                userId: callerAccount.id, socket: caller as unknown as Socket,
+                io: createSocketRoomDiscoveryHarness(async () => []),
+                sessionPublisherPresence: createSessionPublisherPresence(),
+            });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method: `${session.id}:abort`, params: {},
+                authorization: { kind: "session.write", sessionId: session.id },
+            }, callback);
+
+            expect(callback).toHaveBeenCalledOnce();
+            const latest = await readTurn();
+            if (isGuest) {
+                expect(callback).toHaveBeenCalledWith({ ok: true, result: null });
+                expect(latest).toMatchObject({ latestTurnId: turnId, latestTurnStatus: "cancelled", lastRuntimeIssue: null });
+                const readPending = () => db.sessionPendingMessage.findMany({
+                    where: { sessionId: session.id }, orderBy: { position: "asc" },
+                    select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true },
+                });
+                const stoppedInput = {
+                    localId: pendingInput.localId, status: "queued", deliveryState: "blocked",
+                    deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                    deliveryFailure: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ }),
+                };
+                expect(await readPending()).toEqual([stoppedInput]);
+
+                const laterLocalId = randomUUID();
+                await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                    const continuationLocalId = `connected-service-continuation:${randomUUID().replaceAll("-", "")}`;
+                    const postPending = (payload: Record<string, unknown>) => app.inject({
+                        method: "POST",
+                        url: `/v2/sessions/${session.id}/pending`,
+                        headers: { "x-test-user-id": owner.id },
+                        payload,
+                    });
+                    const continueAfterStop = () => postPending({
+                        localId: continuationLocalId,
+                        messageRole: "user", requestedAction: { v: 1, kind: "send_now" },
+                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
+                    });
+
+                    const refusal = await continueAfterStop();
+                    expect(refusal.statusCode, refusal.body).toBe(400);
+                    expect(refusal.json()).toMatchObject({ code: "session_input_cancelled" });
+
+                    const queued = await postPending({
+                        localId: laterLocalId, messageRole: "user", requestedAction: { v: 1, kind: "enqueue" },
+                        content: pendingInput.content,
+                    });
+                    expect(queued.statusCode, queued.body).toBe(200);
+
+                    const takeover = await continueAfterStop();
+                    expect(takeover.statusCode, takeover.body).toBe(200);
+                    expect(takeover.json()).toMatchObject({ suppressed: true });
+                    const readActivation = () => db.session.findUniqueOrThrow({
+                        where: { id: session.id },
+                        select: { pendingActivationRequestId: true, pendingActivationStatus: true, pendingActivationRequestedAt: true },
+                    });
+                    const activation = await readActivation();
+                    expect(activation).toMatchObject({
+                        pendingActivationRequestId: laterLocalId, pendingActivationStatus: "waiting",
+                    });
+
+                    const replay = await continueAfterStop();
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ suppressed: true });
+                    expect(await readActivation()).toEqual(activation);
+
+                    const conditional = await enqueuePendingMessage({
+                        ...pendingInput,
+                        localId: `connected-service-continuation:${randomUUID().replaceAll("-", "")}`,
+                        requestedAction: { v: 1, kind: "send_now" },
+                        admissionMode: "continuation_if_no_queued_user_input",
+                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
+                    });
+                    expect(conditional).toMatchObject({ ok: true, suppressed: true, didWrite: false });
+                    expect(await readActivation()).toEqual(activation);
+                });
+                expect(await readPending()).toEqual([stoppedInput, {
+                    localId: laterLocalId, status: "queued", deliveryState: null, deliveryBlockedReason: null, deliveryFailure: null,
+                }]);
+            } else {
+                expect(callback).toHaveBeenCalledWith(expect.objectContaining({
+                    ok: false, errorCode: "target_unavailable", effectAttempted: false,
+                }));
+                expect(latest).toEqual(beforeStop);
+                expect(await countReceipts()).toBe(receiptsBeforeStop);
+            }
+        },
+    );
 
     it.each([RPC_METHODS.SESSION_FORK, RPC_METHODS.SESSION_FORK_PROVIDER_SAFE,
         RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY, RPC_METHODS.SESSION_AGENT_TRANSITION])(
@@ -72,7 +223,7 @@ describe("explicit machine stop RPC on SQLite", () => {
         },
     );
 
-    it("marks the exact session inactive only after the daemon proves it stopped", async () => {
+    it.each(["available", "unavailable"] as const)("acknowledges Stop after durable close when realtime publication is %s", async publication => {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}` },
             select: { id: true },
@@ -134,14 +285,23 @@ describe("explicit machine stop RPC on SQLite", () => {
             io,
             sessionPublisherPresence: presence,
         });
-        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
-            method,
-            params: "opaque-encrypted-stop-request",
-            authorization: {
-                kind: "session.write",
-                sessionId: session.id,
-            },
-        }, callback);
+        const emitActivity = vi.spyOn(eventRouter, "emitEphemeral");
+        if (publication === "unavailable") emitActivity.mockImplementationOnce(() => {
+            throw new Error("Realtime transport disconnected");
+        });
+        try {
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method,
+                params: "opaque-encrypted-stop-request",
+                authorization: {
+                    kind: "session.write",
+                    sessionId: session.id,
+                },
+            }, callback);
+            expect(emitActivity).toHaveBeenCalled();
+        } finally {
+            emitActivity.mockRestore();
+        }
 
         expect(targetEmitWithAck).toHaveBeenCalledOnce();
         expect(targetEmitWithAck).toHaveBeenCalledWith(

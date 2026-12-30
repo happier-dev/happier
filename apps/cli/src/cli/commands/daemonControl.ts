@@ -1,14 +1,31 @@
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
-import type { DaemonRunningInspection, DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
+import { getReleaseRingPublicLabel, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { DaemonRunningInspection, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
+import type { DaemonStopIncompleteError } from '@/daemon/controlClientCore';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
+import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken } from './shared/argvFlags';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
+const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
+const signInUnusableMessage = () => `This computer has no valid sign-in for this Home. Run \`${readCliToolName()} auth login --force\` to sign in, then start the daemon again.`;
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
+
+function formatDaemonStopIncomplete(error: DaemonStopIncompleteError) {
+  return {
+    error: error.code,
+    reason: error.reason,
+    ...(error.pid === undefined ? {} : { pid: error.pid }),
+    ...(error.survivors?.length ? { survivors: error.survivors } : {}),
+    ...(error.incompleteSessions?.length ? { incompleteSessions: error.incompleteSessions } : {}),
+    message: error.message,
+  };
+}
 
 async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
@@ -31,29 +48,6 @@ function flattenDaemonMessage(title: string, lines: readonly string[]): string {
   return [title, ...lines].join(' ').trim();
 }
 
-type DaemonSessionIdOption =
-  | Readonly<{ kind: 'absent' }>
-  | Readonly<{ kind: 'present'; sessionId: string }>
-  | Readonly<{ kind: 'invalid'; message: string }>;
-
-function parseDaemonSessionIdOption(args: readonly string[]): DaemonSessionIdOption {
-  const index = args.indexOf('--session-id');
-  if (index < 0) return { kind: 'absent' };
-  const value = args[index + 1];
-  if (typeof value !== 'string' || !value.trim() || value.trim().startsWith('-')) {
-    return {
-      kind: 'invalid',
-      message: 'Session id is required after --session-id.',
-    };
-  }
-  return { kind: 'present', sessionId: value.trim() };
-}
-
-function parseDaemonSessionRunnerRestartMode(args: readonly string[]): DaemonSessionRunnerRestartMode {
-  if (args.includes('--force-current-cli')) return 'force_current_cli';
-  return 'if_stale';
-}
-
 function printRestartAllSessionRunnersText(result: RestartAllDaemonSessionRunnersResult): void {
   console.log(ok('Session runner restart request completed'));
   console.log(`  ${kv('Requested:', String(result.requestedCount))}`);
@@ -67,8 +61,8 @@ function formatSessionRunnerRestartResultLine(result: RestartSessionRunnerResult
   return `${result.sessionId}: ${result.status}${reason ? ` (${reason})` : ''}`;
 }
 
-function printRestartAllSessionRunnersFailureAfterDaemonRestart(result: RestartAllDaemonSessionRunnersResult): void {
-  console.error(errorFrame('Session runner restart failed after daemon restart', [
+function printRestartAllSessionRunnersFailure(result: RestartAllDaemonSessionRunnersResult, message: string): void {
+  console.error(errorFrame(message, [
     `${kv('Session runners:', `${result.restartedCount} restarted, ` +
       `${result.skippedCount} skipped, ${result.failedCount} failed`)}`,
     ...result.results.map(formatSessionRunnerRestartResultLine),
@@ -94,7 +88,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     return;
   }
 
-  if (shouldPrintDaemonHelp(args)) {
+  const optionArgs = argvBeforeOptionTerminator(args);
+  if (shouldPrintDaemonHelp(optionArgs)) {
     printDaemonHelp();
     return;
   }
@@ -104,7 +99,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const sessions = await listDaemonSessions();
 
     if (sessions.length === 0) {
-      console.log(neutral('This daemon has no tracked active sessions. Use `happier session list --active` to list active sessions on the relay.'));
+      console.log(neutral(`This daemon has no tracked active sessions. Use \`${readCliToolName()} session list --active\` to list active sessions on the relay.`));
     } else {
       console.log(sectionTitle('Active sessions'));
       await writeJsonStdout(sessions, { pretty: true });
@@ -251,7 +246,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
       daemonWaitMod,
       { inspectDaemonRunningStateAndCleanupStaleState },
-      { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
+      { daemonWaitingForHomeMessage, formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
     ] = await Promise.all([
       import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
       import('@/daemon/startupWaitDefaults'),
@@ -264,6 +259,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     steps.start('Starting daemon');
     let started = false;
     let latestInspection: DaemonRunningInspection | undefined;
+    let reportedHomeWait: string | undefined;
     let startProcessExited = () => false;
     try {
       const child = await spawnDetachedDaemonStartSync(spawnOptions);
@@ -277,8 +273,24 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           latestInspection = await inspectDaemonRunningStateAndCleanupStaleState();
           return latestInspection.status === 'running' && latestInspection.machineControlReady === true;
         },
-        shouldAbort: () => startProcessExited()
-          || (latestInspection !== undefined && readDaemonStartBlockedByHome(latestInspection) !== undefined),
+        shouldAbort: async () => {
+          if (startProcessExited()) return true;
+          if (!latestInspection) return false;
+          if (readDaemonStartBlockedByHome(latestInspection)) return true;
+          // This command can report a pending start while the daemon retries Home.
+          const route = latestInspection.status === 'starting' && 'state' in latestInspection
+            ? latestInspection.state.homeRoute : undefined;
+          if (route?.carrier !== null) return false;
+          if ('readinessRefusal' in route) return true;
+          // A closed handshake can recover like an unreachable Home. Show the
+          // published reason now and keep the usual startup checkpoint.
+          if (!jsonRequested && reportedHomeWait === undefined
+            && 'certificateReason' in route && route.certificateReason === 'handshake_closed') {
+            reportedHomeWait = await formatPublishedDaemonHomeRoute(route);
+            steps.info(`  ${reportedHomeWait}`);
+          }
+          return false;
+        },
         // Source loading may outlast the checkpoint before ownership is published.
         // Once it is published, a pending Home connection returns at the checkpoint.
         isStillStarting: () => latestInspection?.status === 'not-running'
@@ -339,9 +351,9 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
             ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
           });
         } else {
-          console.log(warn(homeWait ? 'The daemon is running and waits for its Home' : 'Daemon is still starting in the background'));
+          console.log(warn(homeWait ? daemonWaitingForHomeMessage : 'Daemon is still starting in the background'));
           console.log(`  ${kv('Home:', configuration.serverUrl)}`);
-          if (homeWait) console.log(`  ${homeWait}`);
+          if (homeWait && homeWait !== reportedHomeWait) console.log(`  ${homeWait}`);
           if (latestDaemonLog?.path) {
             console.log(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
           }
@@ -349,15 +361,29 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         process.exit(0);
       }
 
+      const [{ resolveCurrentCliHomeTargetWithProfile }, { readMissingIrohForHome }] = await Promise.all([
+        import('@/server/homeTarget'), import('@/daemon/startup/prepareDaemonMachineIrohRuntime')]);
+      const missingIrohReason = startProcessExited()
+        ? await resolveCurrentCliHomeTargetWithProfile()
+          .then(async ({ profile }) => await readMissingIrohForHome(profile?.homeConnectionDescriptor)).catch(() => undefined)
+        : undefined;
+      const signInUnusable = startProcessExited() && !missingIrohReason
+        ? await import('@/auth/resolveActiveServerAuthReadiness')
+          .then(async ({ resolveActiveServerAuthReadiness }) => (await resolveActiveServerAuthReadiness()).unusableReason !== null)
+          .catch(() => false)
+        : false;
+      const reason = missingIrohReason ?? (signInUnusable ? 'not_authenticated' : undefined);
+      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage() : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
           error: 'start_failed',
-          message: 'Failed to start daemon',
+          message: detail ? flattenDaemonMessage('Failed to start daemon.', [detail]) : 'Failed to start daemon',
+          ...(reason ? { reason } : {}),
           ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
         });
       } else {
-        console.error(errorFrame('Failed to start daemon', []));
+        console.error(errorFrame('Failed to start daemon', detail ? [detail] : []));
         if (latestDaemonLog?.path) {
           console.error(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
         }
@@ -476,21 +502,20 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const reportStopError = async (error: unknown): Promise<never> => {
       const { isDaemonStopIncompleteError } = await import('@/daemon/controlClientCore');
       if (!jsonRequested || !isDaemonStopIncompleteError(error)) throw error;
-      await printDaemonJson({
-        ok: false,
-        error: error.code,
-        reason: error.reason,
-        ...(error.pid === undefined ? {} : { pid: error.pid }),
-        ...(error.survivors?.length ? { survivors: error.survivors } : {}),
-        ...(error.incompleteSessions?.length ? { incompleteSessions: error.incompleteSessions } : {}),
-        message: error.message,
-      });
+      await printDaemonJson({ ok: false, ...formatDaemonStopIncomplete(error) });
       process.exit(1);
     };
     if (args.includes('--all')) {
+      const ringArg = readFlagValueUnlessFlagToken(args, '--ring');
+      const ringId = normalizePublicReleaseRingId(ringArg);
+      if (hasFlagValue(args, '--ring') && !ringId) {
+        throw new Error(`Invalid --ring value "${ringArg ?? ''}" (expected stable|preview|dev|alpha)`);
+      }
+      const ring = ringId ? getReleaseRingPublicLabel(ringId) : undefined;
+      const target = ring ? `${ring} daemons` : 'all daemons';
       const { stopAllDaemonsBestEffort } = await import('@/daemon/multiDaemon');
       try {
-        await steps.run('Stopping all daemons', () => stopAllDaemonsBestEffort(stopOptions), (result) => result.status === 'stopped' ? 'Stopped all daemons' : 'No daemons were running');
+        await steps.run(`Stopping ${target}`, () => stopAllDaemonsBestEffort(ring ? { ...stopOptions, ring } : stopOptions), (result) => result.status === 'stopped' ? `Stopped ${target}` : 'No daemons were running');
       } catch (error) {
         return await reportStopError(error);
       }
@@ -547,11 +572,12 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   }
 
   if (daemonSubcommand === 'restart-session-runners') {
-    const jsonRequested = args.includes('--json');
-    const onUpdateIndex = args.indexOf('--on-update');
-    if (onUpdateIndex >= 0) {
-      const value = args[onUpdateIndex + 1]?.trim().toLowerCase();
-      const conflict = ['--session-id', '--dry-run', '--force-current-cli'].find(flag => args.includes(flag));
+    const jsonRequested = optionArgs.includes('--json');
+    const hasSessionId = hasFlagValue(optionArgs, '--session-id');
+    if (hasFlagValue(optionArgs, '--on-update')) {
+      const value = readFlagValueUnlessFlagToken(optionArgs, '--on-update')?.toLowerCase();
+      const conflict = hasSessionId ? '--session-id'
+        : ['--dry-run', '--force-current-cli'].find(flag => optionArgs.includes(flag));
       let failure: { error: string; message: string } | null = null;
       if (value !== 'on' && value !== 'off') {
         failure = { error: 'invalid_on_update_value', message: '`--on-update` requires `on` or `off`.' };
@@ -574,23 +600,18 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       else console.log(ok(`Automatic session runner restart after updates: ${value}${value === 'on' ? ' (takes effect the next time the daemon starts)' : ''}`));
       process.exit(0);
     }
-    const dryRun = args.includes('--dry-run');
-    const mode = parseDaemonSessionRunnerRestartMode(args);
-    const sessionIdOption = parseDaemonSessionIdOption(args);
-    if (sessionIdOption.kind === 'invalid') {
-      if (jsonRequested) {
-        await printDaemonJson({
-          ok: false,
-          error: 'session_id_required',
-          message: sessionIdOption.message,
-        });
-      } else {
-        console.error(errorFrame('Missing session id', [sessionIdOption.message]));
-      }
+    const dryRun = optionArgs.includes('--dry-run');
+    const mode = optionArgs.includes('--force-current-cli') ? 'force_current_cli' : 'if_stale';
+    const sessionId = readFlagValueUnlessFlagToken(optionArgs, '--session-id');
+    if (hasSessionId && sessionId === null) {
+      const message = 'Session id is required after --session-id.';
+      if (jsonRequested) await printDaemonJson({ ok: false, error: 'session_id_required', message });
+      else console.error(errorFrame('Missing session id', [message]));
       process.exit(1);
     }
-    const sessionId = sessionIdOption.kind === 'present' ? sessionIdOption.sessionId : null;
 
+    const failureMessage = 'Failed to restart session runners';
+    let succeeded: boolean;
     try {
       const { requestDaemonSessionRunnerRestart, restartAllDaemonSessionRunners } = await import('@/daemon/controlClient');
       if (sessionId) {
@@ -600,10 +621,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           dryRun,
           reason: 'daemon_restart_session_runners_command',
         }, { signal: context.signal });
+        succeeded = result.ok;
         if (jsonRequested) {
           await printDaemonJson({ kind: 'single', result });
-        } else {
+        } else if (result.ok) {
           console.log(ok(`Session runner restart request completed (${result.status})`));
+        } else {
+          console.error(errorFrame(failureMessage, [formatSessionRunnerRestartResultLine(result)]));
         }
       } else {
         const result = await restartAllDaemonSessionRunners({
@@ -611,22 +635,25 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           dryRun,
           reason: 'daemon_restart_session_runners_command',
         }, { signal: context.signal });
+        succeeded = result.ok;
         if (jsonRequested) {
           await printDaemonJson({ kind: 'bulk', result });
-        } else {
+        } else if (result.ok) {
           printRestartAllSessionRunnersText(result);
+        } else {
+          printRestartAllSessionRunnersFailure(result, failureMessage);
         }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to restart session runners';
+      const message = error instanceof Error ? error.message : failureMessage;
       if (jsonRequested) {
         await printDaemonJson({ ok: false, error: 'restart_session_runners_failed', message });
       } else {
-        console.error(errorFrame('Failed to restart session runners', [message]));
+        console.error(errorFrame(failureMessage, [message]));
       }
       process.exit(1);
     }
-    process.exit(0);
+    process.exit(succeeded ? 0 : 1);
   }
 
   if (daemonSubcommand === 'restart') {
@@ -634,7 +661,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const restartSessionRunners = args.includes('--restart-session-runners');
     const stopSessions = args.includes('--kill-sessions');
     if (restartSessionRunners && stopSessions) {
-      const message = '`happier daemon restart --restart-session-runners` cannot be combined with `--kill-sessions`.';
+      const message = `\`${readCliToolName()} daemon restart --restart-session-runners\` cannot be combined with \`--kill-sessions\`.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
@@ -647,7 +674,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     }
     if (args.includes('--all')) {
-      const message = '`happier daemon restart --all` is not supported yet.';
+      const message = `\`${readCliToolName()} daemon restart --all\` is not supported yet.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
@@ -804,7 +831,9 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       typeof restartResult === 'object' && restartResult.ok === false && 'failedPhase' in restartResult
         ? restartResult
         : null;
-    const failureDetail = restartFailure ? describeDaemonRestartFailure(restartFailure) : null;
+    const failureDetail = restartFailure
+      ? describeDaemonRestartFailure(restartFailure, context.explicitServerSelection)
+      : null;
     const homeWait = restartFailure?.homeRoute
       ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(restartFailure.homeRoute) : undefined;
     if (jsonRequested) {
@@ -819,6 +848,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ? {
             failedPhase: restartFailure.failedPhase,
             daemonStatus: restartFailure.daemonStatusAfterFailure,
+            ...(restartFailure.stopError ? { stopError: formatDaemonStopIncomplete(restartFailure.stopError) } : {}),
+            ...(restartFailure.launchError === undefined ? {} : { launchError: restartFailure.launchError }),
             ...(failureDetail ? { recoveryCommand: failureDetail.recoveryCommand } : {}),
             ...(homeWait ? { homeRoute: restartFailure.homeRoute, homeConnection: homeWait } : {}),
           }
@@ -828,12 +859,14 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       });
     } else {
       if (sessionRunnerRestart) {
-        printRestartAllSessionRunnersFailureAfterDaemonRestart(sessionRunnerRestart);
+        printRestartAllSessionRunnersFailure(sessionRunnerRestart, 'Session runner restart failed after daemon restart');
       } else {
         console.error(errorFrame(failureMessage, failureDetail
           ? [
             `Failed while ${failureDetail.failedStep}.`,
             failureDetail.daemonState,
+            ...(restartFailure?.stopError ? [restartFailure.stopError.message] : []),
+            ...(restartFailure?.launchError ? [restartFailure.launchError] : []),
             ...(homeWait ? [homeWait] : []),
             failureDetail.nextStep,
           ]

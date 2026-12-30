@@ -4,6 +4,7 @@ import { deploymentDomainProbeVantageV1, isProductionPrivateProbeUnknownV1, type
 import type { DeploymentDomainHeaderV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { SavedDomainMemberResult, SavedDomainObservationResult } from './savedHealthChecks';
 import type { DeploymentCurrentDomainObservationV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 
@@ -13,7 +14,7 @@ type MemberEntry = Readonly<{
 type Entry = Readonly<{ environmentId: string; targetLinkId: string; sourceInstanceId: string; checkId: string; requesterAccountId?: string;
     caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
     domainId: string; domainRevision: number; targetLinkRevision: number; observerMachineId: string; observation: DeploymentHealthObservationV1 | null;
-    members: readonly MemberEntry[]; sourceRevision: string; protection: DeploymentEnvironmentHeaderV1['protection'];
+    members: readonly MemberEntry[]; protection: DeploymentEnvironmentHeaderV1['protection'];
     domainObservation: DeploymentCurrentDomainObservationV1 | null; tlsKind?: 'custom' | 'managed' }>;
 type DomainEntry = Entry & Readonly<{ domainObservation: DeploymentCurrentDomainObservationV1 }>;
 type EdgeEntry = DomainEntry & Readonly<{ observation: DeploymentHealthObservationV1 }>;
@@ -94,7 +95,7 @@ export function createCurrentDomainEdgeObservation() {
         }
     };
     return Object.freeze({
-        publish(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; checkId: string; kind: 'http' | 'certificate';
+        publish(input: Readonly<{ sourceInstanceId: string; checkId: string; kind: 'http' | 'certificate';
             requesterAccountId?: string; caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
             environment: DeploymentEnvironmentHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
             domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string }>;
@@ -117,7 +118,9 @@ export function createCurrentDomainEdgeObservation() {
                 return;
             }
             const vantage = deploymentDomainProbeVantageV1(environment, input.targetLink, input.observer.machineId);
-            const previousCurrent = previous && previous.sourceRevision === input.sourceRevision
+            const previousCurrent = previous && previous.occurrenceId === input.occurrenceId
+                && arePluginMachineMaterializationRefsEqual(previous.caller, input.caller)
+                && isDeepStrictEqual(previous.check, input.check)
                 && previous.protection === environment.protection && previous.domainRevision === input.domain.revision
                 && previous.targetLinkRevision === input.targetLink.revision
                 && previous.observerMachineId === input.observer.machineId ? previous : undefined;
@@ -156,7 +159,6 @@ export function createCurrentDomainEdgeObservation() {
                 domainId: input.domain.id,
                 domainRevision: input.domain.revision, targetLinkRevision: input.targetLink.revision,
                 observerMachineId: input.observer.machineId, observation, members: [...members.values()],
-                sourceRevision: input.sourceRevision,
                 protection: environment.protection,
                 domainObservation: input.result ? { domainId: input.domain.id, domainRevision: input.domain.revision,
                     targetLinkRevision: input.targetLink.revision, kind: input.kind,

@@ -1,9 +1,11 @@
+import { argvBeforeOptionTerminator } from '../../processArgs';
+
 /**
  * The option-bearing portion of one argv. The first standalone `--` is the
  * universal CLI boundary: it and every later byte belong to positional input
  * and must never be rescanned as a global option.
  */
-export { argvBeforeOptionTerminator } from '../../processArgs';
+export { argvBeforeOptionTerminator };
 
 export function isHomeSelectionFlag(argument: string): boolean {
   const name = argument.split('=', 1)[0];
@@ -12,11 +14,11 @@ export function isHomeSelectionFlag(argument: string): boolean {
 }
 
 export function hasFlag(argv: readonly string[], flag: string): boolean {
-  return argv.includes(flag);
+  return argvBeforeOptionTerminator(argv).includes(flag);
 }
 
 export function hasFlagValue(argv: readonly string[], flag: string): boolean {
-  return argv.some((argument) => argument === flag || argument.startsWith(`${flag}=`));
+  return argvBeforeOptionTerminator(argv).some((argument) => argument === flag || argument.startsWith(`${flag}=`));
 }
 
 export function readCommandPositionals(
@@ -49,7 +51,7 @@ export function readCommandPositionals(
       continue;
     }
     if (value.startsWith('-')) {
-      if (valueFlags.has(value)) index += 1;
+      if (valueFlags.has(value) && argv[index + 1] !== '--') index += 1;
       continue;
     }
     positionals.push(trim ? value.trim() : value);
@@ -67,11 +69,12 @@ export function readFlagValue(argv: readonly string[], flag: string): string | n
 
 /** Reads a flag value without changing the caller-owned bytes. */
 export function readRawFlagValue(argv: readonly string[], flag: string): string | null {
-  const idx = argv.findIndex((value) => value === flag || value.startsWith(`${flag}=`));
+  const optionArgs = argvBeforeOptionTerminator(argv);
+  const idx = optionArgs.findIndex((value) => value === flag || value.startsWith(`${flag}=`));
   if (idx < 0) return null;
-  const argument = argv[idx]!;
+  const argument = optionArgs[idx]!;
   const raw = argument === flag
-    ? argv[idx + 1]
+    ? optionArgs[idx + 1]
     : argument.slice(flag.length + 1);
   if (typeof raw !== 'string') return null;
   return raw;
@@ -85,13 +88,14 @@ export function readFlagValueUnlessFlagToken(argv: readonly string[], flag: stri
 export function readRepeatedFlagValues(
   argv: readonly string[],
   flag: string,
-  options: Readonly<{ valueName?: string }> = {},
+  options: Readonly<{ valueName?: string; preserveWhitespace?: boolean }> = {},
 ): readonly string[] {
+  const optionArgs = argvBeforeOptionTerminator(argv);
   const values: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!;
+  for (let index = 0; index < optionArgs.length; index += 1) {
+    const argument = optionArgs[index]!;
     const raw = argument === flag
-      ? argv[index + 1]
+      ? optionArgs[index + 1]
       : argument.startsWith(`${flag}=`)
         ? argument.slice(flag.length + 1)
         : null;
@@ -100,7 +104,7 @@ export function readRepeatedFlagValues(
     if (!value || value.startsWith('-')) {
       throw new Error(`${flag} requires a ${options.valueName ?? 'value'}`);
     }
-    values.push(value);
+    values.push(options.preserveWhitespace && typeof raw === 'string' ? raw : value);
     if (argument === flag) index += 1;
   }
   return Object.freeze(values);
@@ -163,7 +167,7 @@ export function assertCommandArguments(argv: readonly string[], policy: CommandA
   let positionalCount = 0;
   for (let index = policy.startIndex; index < argv.length; index += 1) {
     const argument = argv[index] ?? '';
-    if (argument === '--') { positionalOnly = true; continue; }
+    if (!positionalOnly && argument === '--') { positionalOnly = true; continue; }
     if (positionalOnly || !argument.startsWith('-')) {
       positionalCount += 1;
       if (policy.maxPositionals !== undefined && positionalCount > policy.maxPositionals) {

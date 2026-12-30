@@ -1,20 +1,22 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findWorkflowBlock, getWorkflowDraftBlockIndex, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -27,7 +29,7 @@ import { t } from '@/text';
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
-import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure, describeWorkflowSavedContentAuthorshipProblem } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
@@ -39,7 +41,7 @@ import {
 import { WorkflowFinalOutputEditor } from '../WorkflowFinalOutputEditor';
 import { WorkflowOutputPinControl } from '../WorkflowOutputPinControl';
 import { WorkflowResultFieldsEditor } from '../WorkflowResultFieldsEditor';
-import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
+import { WorkflowStepIoPaneHeading, WorkflowStepIoReadFailure } from './WorkflowStepIoPane';
 
 type Block = WorkflowEditorDraft['blocks'][number];
 
@@ -60,6 +62,11 @@ function sameOutputBlock(left: Block | null, right: Block | null): boolean {
     readDeclaredResult(left) === readDeclaredResult(right);
 }
 
+function supportsAuthoredResult(block: Block | null | undefined): block is Extract<Block, { kind: 'step' | 'wait' | 'code' }> {
+  // A Wait only its date ends takes no answer.
+  return block?.kind === 'step' || (block?.kind === 'wait' && block.dateOnly !== true) || block?.kind === 'code';
+}
+
 function WorkflowStepIoResultEditor(props: Readonly<{
   draftStore: WorkflowEditorDraftStore;
   blockId: string;
@@ -69,7 +76,7 @@ function WorkflowStepIoResultEditor(props: Readonly<{
 }>): React.ReactElement | null {
   const draft = useWorkflowReferenceDraft(props.draftStore);
   const block = getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId);
-  if (block?.kind !== 'wait' && block?.kind !== 'code') return null;
+  if (!supportsAuthoredResult(block)) return null;
   return (
     <WorkflowResultFieldsEditor draft={draft} readDraft={props.draftStore.get} block={block}
       onChange={props.onChange} editable={props.editable} testIDPrefix={props.testIDPrefix} />
@@ -166,8 +173,9 @@ function renderOutputTable(value: JsonValue, testID: string): React.ReactElement
 
 /**
  * The Step I/O Output pane shows the workflow-report choice and the inspected occurrence's output.
- * The Wait and Code result editors also live here. A pin on this device
- * stands in for that occurrence and says so.
+ * The Agent, Wait and Code result editors also live here. A pin on this device
+ * stands in for that occurrence and says so. The output scrolls; what can be done with it (Pin output, Copy) stays at
+ * the column's foot (lab `io-*` `.icf`).
  */
 export function WorkflowStepIoOutputPane(
   props: Readonly<{
@@ -192,6 +200,8 @@ export function WorkflowStepIoOutputPane(
     pins: readonly WorkflowPinnedOutput[];
     /** The overlay's Run and loop-item choice, drawn here beside the output it selects. */
     runSelectors?: React.ReactNode;
+    runSelectionIncomplete?: boolean;
+    scrollRef?: React.Ref<ScrollView>;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -200,8 +210,7 @@ export function WorkflowStepIoOutputPane(
   const block = useWorkflowEditorSelector(props.draftStore,
     (draft) => getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId) ?? null,
     sameOutputBlock);
-  // An agent step's Reply is edited once, in Settings; Wait and Code keep their Result here.
-  const resultBlock = block?.kind === 'wait' || block?.kind === 'code' ? block : null;
+  const resultBlock = supportsAuthoredResult(block) ? block : null;
   const run = useWorkflowRunStepOutput({
     runId: props.format === 'result' && resultBlock !== null ? null : props.runId,
     definition: props.runDefinition,
@@ -211,12 +220,16 @@ export function WorkflowStepIoOutputPane(
     invocationId: props.invocationId,
   });
   // A reason the Run already knows in words reads as those words.
-  const knownReason = run.state === 'ready' && run.reason?.code
-    ? describeKnownWorkflowRunFailure(run.reason.code, run.reason.message)?.message ?? null : null;
-  // An occurrence that ended other than by finishing (stopped, skipped, superseded) is said through its lifecycle, and
-  // so is a failure without words of its own. A recorded code is a technical fact: the Run page's details keep it.
+  const reason = run.state === 'ready' ? run.reason : undefined;
+  const specificReason = describeWorkflowResultContractFailure(reason?.code) ?? run.actionInputFailure ?? null;
+  const knownReason = specificReason ?? (reason
+    ? describeWorkflowSavedContentAuthorshipProblem(reason.code, reason.failureCause, 'step')?.message
+      ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+      ?? presentSessionRuntimeIssue(reason.runtimeIssueV1, { sessionRestart: 'unavailable' }).summary : null);
+  // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
+  // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
-    && (run.lifecycle !== 'failed' || (knownReason === null && !run.reason?.message)) ? run.lifecycle : null;
+    ? run.lifecycle : null;
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const shownValue: JsonValue | undefined =
@@ -243,16 +256,15 @@ export function WorkflowStepIoOutputPane(
         output: t('usage.tokenMix.output'),
       })
     : null;
-  const metricParts: string[] = [];
-  if (run.state === 'ready' && run.durationSeconds !== undefined) {
-    metricParts.push(`${run.durationSeconds.toFixed(1)}s`);
-  }
-  if (usageLabel) {
-    metricParts.push(usageLabel);
-  }
+  const startedAtMs = run.state === 'ready' ? run.startedAtMs : undefined;
+  const elapsedSeconds = useElapsedTime(startedAtMs);
+  const durationSeconds = startedAtMs !== undefined ? elapsedSeconds : run.state === 'ready' ? run.durationSeconds : undefined;
+  const metrics: Readonly<{ icon: IconName; label: string }>[] = [];
+  if (durationSeconds !== undefined) metrics.push({ icon: 'clock', label: `${durationSeconds.toFixed(1)}s` });
   if (run.state === 'ready' && run.attempt !== undefined) {
-    metricParts.push(describeWorkflowInvocationAttempt(run.attempt, props.lastAttempt).label);
+    metrics.push({ icon: 'arrows-clockwise', label: describeWorkflowInvocationAttempt(run.attempt, props.lastAttempt).label });
   }
+  if (usageLabel) metrics.push({ icon: 'chart-line', label: usageLabel });
   const recordedContract = run.state === 'ready' ? run.resultContract : undefined;
   const resultContract = React.useMemo(() => {
     if (pinned !== null || props.runId === null) return readAuthoredResultContract(block);
@@ -268,13 +280,29 @@ export function WorkflowStepIoOutputPane(
   );
   if (resultBlock !== null) tabs.push({ id: 'result', label: t('workflows.run.stepIo.result') });
   const format = tabs.some(tab => tab.id === props.format) ? props.format : 'preview';
+  const formatTabs = (
+    <SegmentedTabBar compact segmentSizing="content" testIDPrefix={`${testIDPrefix}-output-format`}
+      tabs={tabs} activeTabId={format} onSelectTab={props.onSelectFormat} />
+  );
+  const hasOutput = shownValue !== undefined || shownText !== undefined;
+  const pinControl = props.pinScope === null ? null : (
+    <WorkflowOutputPinControl
+      scope={props.pinScope.scope}
+      workflowId={props.pinScope.workflowId}
+      occurrencePath={props.occurrencePath}
+      runId={props.runId}
+      invocationId={props.invocationId}
+      output={run.state === 'ready' ? run.output : undefined}
+      testIDPrefix={`${testIDPrefix}-output`}
+    />
+  );
   return (
-    <View style={styles.root} testID={`${testIDPrefix}-output`}>
-      <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
-      {tabs.length > 1 ? <View style={styles.inset}>
-        <SegmentedTabBar compact segmentSizing="content" testIDPrefix={`${testIDPrefix}-output-format`}
-          tabs={tabs} activeTabId={format} onSelectTab={props.onSelectFormat} />
-      </View> : null}
+    <View style={styles.pane} testID={`${testIDPrefix}-output`}>
+    <ScrollView ref={props.scrollRef} style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled">
+      <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')}
+        {...(format !== 'result' && pinned === null && props.runSelectors == null && run.state === 'ready' ? { note: t('workflows.run.stepIo.lastRun') } : {})}
+        {...(tabs.length > 1 && tabs.length <= HEADING_TABS_MAX ? { action: formatTabs } : {})} />
+      {tabs.length > HEADING_TABS_MAX ? <View style={styles.inset}>{formatTabs}</View> : null}
       {format === 'result' && resultBlock !== null ? (
         <WorkflowStepIoResultEditor key={resultBlock.id} draftStore={props.draftStore} blockId={props.blockId}
           onChange={props.onChange} editable={props.editable} testIDPrefix={`${testIDPrefix}-output`} />
@@ -294,44 +322,15 @@ export function WorkflowStepIoOutputPane(
           ) : null}
         </View>
       ) : null}
-      {format !== 'result' ? <ItemGroup
-        title={props.runSelectors ?? t('workflows.run.stepIo.lastRun')}
-        {...(props.pinScope !== null || shownValue !== undefined || shownText !== undefined ? {
-          action: (
-            <View style={styles.lastRunActions}>
-              {shownValue !== undefined || shownText !== undefined ? (
-                <IconButton
-                  testID={`${testIDPrefix}-output-copy`}
-                  variant="plain"
-                  iconName="copy"
-                  accessibilityLabel={t('common.copy')}
-                  tooltip={t('common.copy')}
-                  onPress={() => {
-                    const text = shownValue === undefined ? shownText : serializeWorkflowReviewValue(shownValue, resultContract);
-                    if (text !== undefined) void writeClipboard(text);
-                  }}
-                />
-              ) : null}
-              {props.pinScope !== null ? (
-                <WorkflowOutputPinControl
-                  scope={props.pinScope.scope}
-                  workflowId={props.pinScope.workflowId}
-                  occurrencePath={props.occurrencePath}
-                  runId={props.runId}
-                  invocationId={props.invocationId}
-                  output={run.state === 'ready' ? run.output : undefined}
-                  testIDPrefix={`${testIDPrefix}-output`}
-                />
-              ) : null}
-            </View>
-          ),
-        } : {})}
-      >
-        {metricParts.length > 0 ? (
+      {format === 'result' || props.runSelectors == null ? null : <View style={styles.inset}>{props.runSelectors}</View>}
+      {format !== 'result' ? <ItemGroup header="none" accessibilityLabel={t('workflows.run.stepIo.output')}>
+        {metrics.length > 0 ? (
           <View style={styles.metricsRow} testID={`${testIDPrefix}-output-metrics`}>
-            <Text style={styles.note}>{metricParts.join(' · ')}</Text>
+            {metrics.map(({ icon, label }) => <OutputMetric key={icon} icon={icon} label={label} />)}
           </View>
         ) : null}
+        {/* A pinned output says so above it, with its way back. */}
+        {pinned === null || pinControl === null ? null : <View style={styles.pinned}>{pinControl}</View>}
         {run.state === 'ready' && (run.reason !== undefined || endedLifecycle !== null) ? (
           <View style={styles.failureCard} testID={`${testIDPrefix}-output-failure-diagnostics`}>
             {endedLifecycle !== null ? (
@@ -341,8 +340,8 @@ export function WorkflowStepIoOutputPane(
             {knownReason !== null ? (
               <Text style={styles.failureMessage}>{knownReason}</Text>
             ) : null}
-            {run.reason?.message && run.reason.message !== knownReason ? (
-              <Text selectable style={styles.failureMessage}>{run.reason.message}</Text>
+            {specificReason === null && reason?.message && reason.message !== knownReason ? (
+              <Text selectable style={styles.failureMessage}>{reason.message}</Text>
             ) : null}
           </View>
         ) : null}
@@ -382,28 +381,78 @@ export function WorkflowStepIoOutputPane(
               title={t('workflows.run.stepIo.outputLoading')}
             />
           ) : run.state === 'failed' ? (
-            <SurfaceStateCard
-              kind="error"
-              size="line"
-              title={formatWorkflowProblemMessage(run.failure)}
-              action={{ label: t('common.retry'), onPress: run.retry }}
-            />
-          ) : (
+            <WorkflowStepIoReadFailure failure={run.failure} retry={run.retry} />
+          ) : endedLifecycle !== null || (props.runId === null && props.runSelectionIncomplete) ? null : (
             <Text style={styles.note} testID={`${testIDPrefix}-output-empty`}>
               {t('workflows.run.stepIo.noOutput')}
             </Text>
           )}
         </View>}
       </ItemGroup> : null}
+    </ScrollView>
+    {format === 'result' || !hasOutput ? null : (
+      <View style={styles.foot} testID={`${testIDPrefix}-output-foot`}>
+        {pinned === null ? pinControl : null}
+        <View style={styles.copy}>
+          <TextLinkButton
+            testID={`${testIDPrefix}-output-copy`}
+            tone="quiet"
+            size="meta"
+            icon="copy"
+            label={t('common.copy')}
+            onPress={() => {
+              const text = shownValue === undefined ? shownText : serializeWorkflowReviewValue(shownValue, resultContract);
+              if (text !== undefined) void writeClipboard(text);
+            }}
+          />
+        </View>
+      </View>
+    )}
     </View>
   );
 }
 
+function OutputMetric(props: Readonly<{ icon: IconName; label: string }>) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.metric}>
+      <Icon name={props.icon} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+      <Text style={styles.note}>{props.label}</Text>
+    </View>
+  );
+}
+
+/** The column's name and up to this many choices share one line; more take the line below it. */
+const HEADING_TABS_MAX = 3;
+
 const styles = StyleSheet.create((theme) => ({
+  pane: { flex: 1, minHeight: 0 },
+  scroll: { flex: 1, minHeight: 0 },
   root: { gap: theme.space.s12, paddingBottom: theme.space.s16 },
+  foot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    paddingHorizontal: theme.space.s12,
+    paddingVertical: theme.space.s8,
+    borderTopWidth: RNStyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.default,
+  },
+  copy: { minHeight: 32, justifyContent: 'center', paddingHorizontal: theme.space.s8 },
   inset: { paddingHorizontal: theme.space.s16 },
-  lastRunActions: { flexDirection: 'row', alignItems: 'center' },
-  metricsRow: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4 },
+  metricsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: theme.space.s12,
+    rowGap: theme.space.s4,
+    marginHorizontal: theme.space.s16,
+    marginBottom: theme.space.s12,
+    paddingBottom: theme.space.s10,
+    borderBottomWidth: RNStyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border.default,
+  },
+  metric: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  pinned: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
   failureCard: {
     marginHorizontal: theme.space.s16,
     marginBottom: theme.space.s8,

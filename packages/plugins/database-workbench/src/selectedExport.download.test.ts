@@ -41,6 +41,7 @@ it.each(['csv', 'json'] as const)('exports selected %s bytes through canonical h
         expect(f.prepareDownload).toHaveBeenCalledTimes(1);
         const [download, options] = f.prepareDownload.mock.calls[0]!;
         expect({ name: download.name, destination: download.destination }).toEqual({ name: `database-rows.${format}`, destination });
+        if (!(download.bytes instanceof Uint8Array)) throw new Error('Expected the selected rows as one block of bytes');
         expect(Array.from(download.bytes)).toEqual(Array.from(new TextEncoder().encode(exportSelectedRows(selected).content)));
         expect(options?.signal).toBeDefined();
         expect(options?.signal?.aborted).toBe(false);

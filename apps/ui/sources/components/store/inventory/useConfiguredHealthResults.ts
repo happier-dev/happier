@@ -2,12 +2,12 @@ import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { borrowDeploymentHealthCheckOwner } from '@/components/projects/deployments/observeDeploymentSavedChecks';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { observeConfiguredHealthResults, type ConfiguredHealthResultsRead } from './configuredHealthResults';
 
 type Result = Readonly<{ scope: ServerAccountScope; sources: ReadonlySet<string>; value: ConfiguredHealthResultsRead; retry?: () => void }>;
-export function useConfiguredHealthResults(scope: ServerAccountScope | null, demanded: boolean, sourceIds: readonly string[] | undefined) {
+export function useConfiguredHealthResults(lifetime: ServerAccountScopeLifetime | null, demanded: boolean, sourceIds: readonly string[] | undefined) {
+    const scope = lifetime?.scope ?? null;
     const reader = usePluginAccountAvailabilityReader(scope, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { enabled: demanded });
     const [result, setResult] = React.useState<Result | null>(null);
     const resultRef = React.useRef(result);
@@ -18,12 +18,7 @@ export function useConfiguredHealthResults(scope: ServerAccountScope | null, dem
     const observationRef = React.useRef<ReturnType<typeof observeConfiguredHealthResults> | null>(null);
     const sourcesReady = sources !== undefined;
     React.useEffect(() => {
-        if (!demanded || !scope || !reader || !sourcesReady) return;
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) {
-            setResult({ scope, sources: sourcesRef.current!, value: { kind: 'unavailable', code: 'account_scope_unavailable' } });
-            return;
-        }
+        if (!demanded || !scope || !lifetime || !reader || !sourcesReady) return;
         const shared = borrowDeploymentHealthCheckOwner(lifetime);
         if (!shared) {
             setResult({ scope, sources: sourcesRef.current!, value: { kind: 'unavailable', code: 'account_scope_unavailable' } });
@@ -50,7 +45,7 @@ export function useConfiguredHealthResults(scope: ServerAccountScope | null, dem
             retirement.dispose();
             observationRef.current = null;
         };
-    }, [scope, demanded, reader, sourcesReady]);
+    }, [lifetime, scope, demanded, reader, sourcesReady]);
     React.useEffect(() => {
         if (sources) observationRef.current?.setSourceIds([...sources]);
     }, [sources]);

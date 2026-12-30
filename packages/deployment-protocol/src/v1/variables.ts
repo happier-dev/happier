@@ -78,7 +78,7 @@ export function projectDeploymentTargetVariablesV1(observed: readonly Deployment
     if (!distinctRows) return projectVariables(rows, owned);
     // Vercel can list several independently scoped native rows with the same name.
     return [...observed.map(row => presentVariable(row, owned.get(row.key))),
-        ...retained.filter(row => !rows.get(row.key)?.some(observed => observed.providerId === row.providerId)).map(missingVariable)];
+        ...retained.filter(row => !rows.has(row.key)).map(missingVariable)];
 }
 
 function sameDelivery(left: Binding, right: Binding) {

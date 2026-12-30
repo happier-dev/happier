@@ -925,6 +925,152 @@ describe('Memory process placement composition', () => {
     } finally { await worker.stop(); }
   });
 
+  it('removes a rewound turn when the idle daemon catches up on Account changes', async () => {
+    const { configuration } = await import('@/configuration');
+    const priorDaemon = configuration.isDaemonProcess;
+    const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { buildSessionWorkspaceLocationV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1');
+    const { ApiMachineClient } = await import('@/api/apiMachine');
+    const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+    const { appendSessionRollbackRanges } = await import('@/agent/runtime/identity/metadata/ownerRuntimeFacts');
+    const { readAccountChangesCursor } = await import('@/persistence');
+    const { buildSessionMetadataEnvelopeCreateFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+    const { sealSessionMessageContent } = await import('@/session/transport/encryption/sessionStoredContentCodec');
+    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { DEFAULT_MEMORY_SETTINGS, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture,
+      createSessionNotificationContextFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSpawnRequestCoalescer } = await import('@/daemon/spawn/spawnRequestCoalescer');
+    const processChannel = await import('@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessChannel');
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const { subscribeMemorySessionRemoval } = await import('./subscribeMemorySessionRemoval');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const accountId = 'memory-rewind-account';
+    const machineId = 'memory-rewind-machine';
+    const sessionId = 'memory-rewind-session';
+    const token = 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.sig';
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
+    const key = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+    if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session key');
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentness.accountScopedWriteV2At });
+    let metadata: Parameters<typeof appendSessionRollbackRanges>[0] = { path: '/project', host: 'fixture', machineId, flavor: 'claude',
+      sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId, agentPath: '/project', machinePath: '/project' }) };
+    let cursor = 1;
+    const source = () => {
+      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+        encryptionKey: key.dataKey, encryptionVariant: 'dataKey', writePolicy, agentState: null, metadata });
+      return createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(sessionId),
+        seq: messages.length, metadataVersion: cursor, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
+        metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata });
+    };
+    const messages = ['rewindkeptword', 'rewindhiddenword'].map((text, index) => ({
+      id: 'rewind-message-' + index, seq: index + 1, createdAt: 1000 + index, updatedAt: 1000 + index, messageRole: 'user',
+      content: sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' },
+        payload: { role: 'user', content: { type: 'text', text } } }),
+    }));
+    let session = source();
+    let documentReads = 0;
+    let transcriptReads = 0;
+    httpFixture.handlers.set(`Bearer ${token}`, async url => {
+      const { pathname: path, searchParams } = new URL(url);
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/auth/ping') return { status: 200, data: {} };
+      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200,
+        data: { sessions: [], hasNext: false, nextCursor: null } };
+      if (path === `/v2/sessions/${sessionId}`) {
+        documentReads++;
+        return { status: 200, data: { session } };
+      }
+      if (path === `/v1/sessions/${sessionId}/messages`) {
+        transcriptReads++;
+        return { status: 200, data: { messages: messages.filter(row => row.seq > Number(searchParams.get('afterSeq') ?? 0)),
+          hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      }
+      if (path === '/v2/changes') {
+        const after = Number(searchParams.get('after') ?? 0);
+        return { status: 200, data: { nextCursor: cursor, changes: cursor > after
+          ? [{ cursor, kind: 'session', entityId: sessionId, changedAt: cursor,
+            hint: { v: 1, transcriptSeq: session.seq, sharedMetadataVersion: session.metadataVersion } }] : [] } };
+      }
+      throw new Error(`Unexpected Memory rewind HTTP path: ${path}`);
+    });
+    const boundary = createProcessBoundary();
+    vi.spyOn(processChannel, 'spawnBackgroundServiceProcessChannel').mockImplementation(boundary.spawnChannel);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: {} }));
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+    await writeMemorySettingsToDisk({ ...DEFAULT_MEMORY_SETTINGS, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'full' }, hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: false },
+      embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, mode: 'disabled' },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1, maxChunkMessages: 1 } });
+    Object.assign(configuration, { isDaemonProcess: true });
+    const worker = await startMemoryWorker({ credentials, machineId, sessionLaunchActivity: createSpawnRequestCoalescer() });
+    const client = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0,
+      daemonState: null, daemonStateVersion: 0 });
+    const machineSocket = createApiSessionSocketStub({ emitWithAck: async () => ({ result: 'success', version: 1 }) });
+    const accountSocket = createApiSessionSocketStub({ id: 'memory-rewind-account-socket' });
+    mockIo.mockReset().mockImplementation((_url, options) => options?.auth?.clientType === 'user-scoped' ? accountSocket : machineSocket);
+    client.onConnectedServicesProjection(async () => {});
+    const dispose = subscribeMemorySessionRemoval({ memoryWorker: worker,
+      onSessionChangePage: listener => client.onSessionChangePage(listener),
+      onSessionTranscriptRevised: listener => client.onSessionTranscriptRevised(listener),
+      onSessionDeletedChange: listener => client.onSessionDeletedChange(listener),
+      onSessionAccessRevoked: listener => client.onSessionAccessRevoked(listener),
+      onSessionAccessReset: listener => client.onSessionAccessReset(listener),
+      onSessionArchivedStateChange: listener => client.onSessionArchivedStateChange(listener),
+    });
+    const search = (query: string) => {
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+      finally { reader.close(); }
+    };
+    const publish = () => machineSocket.trigger('update', { id: 'memory-change-' + cursor, seq: cursor,
+      createdAt: cursor, body: { t: 'account-change' } });
+    try {
+      client.connect();
+      await vi.waitFor(async () => expect(await readAccountChangesCursor(accountId)).toBe(1));
+      await vi.waitFor(() => expect(search('rewindhiddenword')).toHaveLength(1));
+      expect(search('rewindkeptword')).toHaveLength(1);
+      await expireChildGrace();
+      expect(boundary.children.length).toBeGreaterThan(0);
+      expect(boundary.children.every(child => child.closed)).toBe(true);
+
+      const before = documentReads;
+      metadata = appendSessionRollbackRanges(metadata, [{
+        target: { type: 'latest_turn' }, startSeqInclusive: 2, endSeqInclusive: 2, rolledBackAt: Date.now(),
+      }]);
+      cursor = 2;
+      session = source();
+      publish();
+      await vi.waitFor(async () => expect(await readAccountChangesCursor(accountId)).toBe(2));
+      await vi.waitFor(() => expect(documentReads).toBeGreaterThan(before));
+      await vi.waitFor(() => expect(search('rewindhiddenword')).toEqual([]));
+      expect(search('rewindkeptword')).toHaveLength(1);
+
+      const beforeMetadataOnly = { documentReads, transcriptReads };
+      cursor = 3;
+      session = source();
+      publish();
+      await vi.waitFor(async () => expect(await readAccountChangesCursor(accountId)).toBe(3));
+      await vi.waitFor(() => expect(documentReads).toBeGreaterThan(beforeMetadataOnly.documentReads));
+      await expireChildGrace();
+      expect(transcriptReads).toBe(beforeMetadataOnly.transcriptReads);
+    } finally {
+      dispose();
+      await client.shutdown();
+      await worker.stop();
+      Object.assign(configuration, { isDaemonProcess: priorDaemon });
+      httpFixture.handlers.delete(`Bearer ${token}`);
+      clearActiveAccountSettingsSnapshot();
+    }
+  });
+
   it('consumes admitted exact Session observations across the process bridge without another inventory read', async () => {
     const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
     const { resolveMemoryInventorySessionEligibility } = await import('./inventory/refreshMemoryInventory');
@@ -956,7 +1102,7 @@ describe('Memory process placement composition', () => {
     const { connection, projected: initial, boundary } = state;
     expect(initial).toBeUndefined();
     const cryptoInputs = {
-      encryptionMode: session.encryptionMode,
+      encryptionMode: 'plain' as const,
       dataEncryptionKey: session.dataEncryptionKey,
       effectiveAccess: session.effectiveAccess,
       share: session.share,
@@ -1865,6 +2011,60 @@ describe('Memory process placement composition', () => {
     } finally { lifetime.abort(); await services.dispose(); }
   });
 
+  it.each(['hints', 'deep'] as const)('keeps opted-in semantic kinds in a bounded %s snapshot', async indexMode => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'bounded-content', seq: 3, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    // Older writers can store these semantic kinds with the agent role.
+    const messages = [
+      { type: 'reasoning', message: 'boundedthought' },
+      { type: 'tool-call', name: 'boundedtool', callId: 'bounded-call' },
+      { type: 'message', message: 'boundedassistant' },
+    ].map((data, index) => ({ id: String(index), seq: index + 1, createdAt: 1000, updatedAt: 1000, messageRole: 'agent',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data } } } }));
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
+        messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    const prompts: string[] = [];
+    const { connection } = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: 'Test summary', keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, { enabled: true, indexMode, backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'latest_messages', maxSemanticMessagesPerSession: 2 },
+      contentPolicy: { ...DEFAULT_MEMORY_SETTINGS.contentPolicy, includeAssistantMessages: false,
+        includeReasoning: true, includeToolSummaries: true },
+      hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true, updateMode: 'continuous',
+        summarizerRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1 },
+    });
+    await connection.refresh(session.id);
+    if (indexMode === 'hints') {
+      expect(prompts).toEqual([expect.stringContaining('boundedthought')]);
+      expect(prompts[0]).toContain('boundedtool');
+      expect(prompts[0]).not.toContain('boundedassistant');
+    } else {
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try {
+        const search = (query: string) => reader.search({ query, scope: { type: 'global' }, maxResults: 5 });
+        expect(search('boundedthought')).toHaveLength(1);
+        expect(search('boundedtool')).toHaveLength(1);
+        expect(search('boundedassistant')).toEqual([]);
+      } finally { reader.close(); }
+    }
+  });
+
   it('runs one hint turn when concurrent commands reach the same Session', async () => {
     vi.useRealTimers();
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
@@ -1901,6 +2101,65 @@ describe('Memory process placement composition', () => {
     });
     await Promise.all([connection.refresh(session.id), connection.refresh(session.id), connection.refresh(session.id)]);
     expect(hintRuns).toBe(1);
+  });
+
+  it('invalidates an edited hint with the runner off and rebuilds when it is turned back on', async () => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { DEFAULT_MEMORY_SETTINGS, patchMemoryHintRunnerOnDisk, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { openSummaryShardIndexDb } = await import('./summaryShardIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'edited-hint', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    let text = 'obsoletegarnet';
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname: path, searchParams } = new URL(String(url));
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+      if (path === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
+        messages: searchParams.has('afterSeq') && Number(searchParams.get('afterSeq')) >= 1 ? [] : [{ id: 'edited-row', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } }],
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    const choice = { v: 1, mode: 'auto', permissionMode: 'read_only' } as const;
+    const settings = await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints', backfillPolicy: 'all_history',
+      coveragePolicy: { type: 'full' }, hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true,
+        updateMode: 'continuous', summarizerRunner: choice } });
+    const prompts: string[] = [];
+    const state = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: prompt.includes('revisedzircon') ? 'revisedzircon' : 'obsoletegarnet',
+        keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, settings);
+    const search = (query: string) => {
+      const reader = openSummaryShardIndexDb({ dbPath: resolveMemoryIndexPaths().tier1DbPath });
+      try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+      finally { reader.close(); }
+    };
+    await state.connection.refresh(session.id);
+    expect(search('obsoletegarnet')).toHaveLength(1);
+    expect(prompts).toHaveLength(1);
+    const setRunner = async (summarizerRunner: typeof choice | null) => {
+      const updated = await patchMemoryHintRunnerOnDisk({ patch: { hints: { summarizerRunner } } });
+      expect(updated.hints.enabled).toBe(true);
+      Object.assign(state.settings, updated);
+      await state.connection.applySettings(updated);
+    };
+    await setRunner(null);
+    text = 'revisedzircon';
+    await state.connection.revise({ sessionId: session.id, seq: 1, messageId: 'edited-row' });
+    await state.connection.refresh(session.id);
+    expect.soft(search('obsoletegarnet')).toEqual([]);
+    expect(prompts).toHaveLength(1);
+
+    await setRunner(choice);
+    await vi.waitFor(() => expect(search('revisedzircon')).toHaveLength(1));
+    expect(prompts.slice(1)).toEqual(expect.arrayContaining([expect.stringContaining('revisedzircon')]));
+    expect(search('obsoletegarnet')).toEqual([]);
   });
 
   it('runs one more hint turn when two commands wait for a running one and a message is left', async () => {
@@ -1956,6 +2215,212 @@ describe('Memory process placement composition', () => {
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain('hint marker 2');
     expect(prompts[1]).not.toContain('hint marker 1');
+  });
+
+  it.each([{ type: 'full' }, { type: 'latest_messages', maxSemanticMessagesPerSession: 20 }] as const)(
+    'indexes only the selected assistant and tool content in $type coverage', async coveragePolicy => {
+      const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+      const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+      const { prepareCommittedAgentMessageViaPort } = await import('@/api/session/client/transcript/commitMessages');
+      const { buildDurableOutboundSessionMessagePayload } = await import('@/api/session/client/transport/outboundSessionMessagePayload');
+      const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+      const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+      const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+      const { resolveMemoryInventorySessionEligibility } = await import('./inventory/refreshMemoryInventory');
+      const session = createSessionRecordFixture({ id: 'memory-content-policy', seq: 4, encryptionMode: 'plain',
+        metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1', flavor: 'claude' })) });
+      const port: Parameters<typeof prepareCommittedAgentMessageViaPort>[0] = {
+        sessionId: session.id, socket: { connected: true, emit: vi.fn() }, outboundShapeLogger: { log: vi.fn() },
+        debug: vi.fn(), debugLargeJson: vi.fn(), getMetadataSnapshot: () => null,
+        buildOutboundSessionMessagePayload: content => ({ t: 'plain', v: content }),
+        buildDurableOutboundSessionMessagePayload: input => buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, input),
+        toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+        toolCallInputByProviderAndId: new Map(),
+      };
+      const prepare = async (seq: number, body: Parameters<typeof prepareCommittedAgentMessageViaPort>[2]) => {
+        const committed = await prepareCommittedAgentMessageViaPort(port, 'claude', body, {
+          localId: 'content-' + seq,
+          toolNormalizationSource: { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } },
+        });
+        return { row: { id: committed.localId, localId: committed.localId, seq, createdAt: 1000 + seq, updatedAt: 1000 + seq,
+          messageRole: committed.messageRole, content: committed.payload }, part: committed.toolOutputPart };
+      };
+      const messages = [
+        await prepare(1, { type: 'message', message: 'assistantsapphire' }),
+        await prepare(2, { type: 'tool-call', id: 'tool', callId: 'call', name: 'Bash', input: { command: 'printf privateinputcedar' } }),
+        await prepare(3, { type: 'tool-result', id: 'result', callId: 'call', output: { stdout: 'detachedoutputmaple', exitCode: 0 } }),
+        await prepare(4, { type: 'thinking', text: 'reasoningcontrolfir' }),
+      ];
+      expect(messages[2]?.part).toBeDefined();
+      const axios = (await import('axios')).default;
+      let outputPages = 0;
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname: path, searchParams } = new URL(String(url));
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200,
+          data: { sessions: [], hasNext: false, nextCursor: null } };
+        if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
+        if (path === `/v1/sessions/${session.id}/messages`) {
+          const includeOutput = searchParams.get('includeToolOutput') === 'true';
+          if (includeOutput) outputPages++;
+          const roles = searchParams.get('roles')?.split(',') ?? [];
+          return { status: 200, data: { messages: messages.filter(({ row }) =>
+            row.seq > Number(searchParams.get('afterSeq') ?? 0) && (!roles.length || roles.includes(row.messageRole)))
+            .map(({ row, part }) => part ? { ...row, toolOutputAvailability: { status: 'available' },
+              ...(includeOutput ? { toolOutputPart: part } : {}) } : row),
+          hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+        }
+        throw new Error(`Unexpected Memory content HTTP path: ${path}`);
+      });
+      const allOptions = { includeUserMessages: true, includeAssistantMessages: true, includeReasoning: true,
+        includeToolSummaries: true, includeToolOutputs: false };
+      const state = await setup({ observeSessions: async () => [] }, { enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
+        coveragePolicy, contentPolicy: allOptions, hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: false },
+        embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, mode: 'disabled' },
+        deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1, maxChunkMessages: 1 } });
+      const hits = (query: string) => {
+        const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+        try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+        finally { reader.close(); }
+      };
+      const setContentPolicy = async (patch: Partial<typeof allOptions>) => {
+        const settings = { ...state.settings, contentPolicy: { ...allOptions, ...patch } };
+        Object.assign(state.settings, settings);
+        await state.connection.applySettings(settings);
+        await state.connection.refresh(session.id);
+      };
+      await state.connection.refresh(session.id);
+      expect(hits('assistantsapphire')).toHaveLength(1);
+      expect(hits('Bash')).toHaveLength(1);
+      expect(hits('reasoningcontrolfir')).toHaveLength(1);
+      expect(hits('privateinputcedar')).toEqual([]);
+      expect(hits('detachedoutputmaple')).toEqual([]);
+      expect(outputPages).toBe(0);
+
+      await setContentPolicy({ includeToolOutputs: true, includeToolSummaries: false });
+      expect(hits('detachedoutputmaple')).toHaveLength(1);
+      expect(hits('Bash').map(hit => hit.seqFrom)).not.toContain(2);
+      expect(hits('privateinputcedar')).toEqual([]);
+      expect(hits('assistantsapphire')).toHaveLength(1);
+
+      if (coveragePolicy.type === 'full') {
+        messages.push(
+          await prepare(5, { type: 'tool-call', id: 'tailtool', callId: 'tail', name: 'Bash', input: {} }),
+          await prepare(6, { type: 'tool-result', id: 'tailresult', callId: 'tail', output: { stdout: 'detachedoutputbirch' } }),
+        );
+        session.seq = messages.length;
+        const eligibility = resolveMemoryInventorySessionEligibility({ session, backfillPolicy: 'all_history',
+          includeArchivedSessions: false, nowMs: Date.now(), enabledAtMs: 0 });
+        await state.connection.inventory(undefined, [{ sessionId: session.id, eligibility, indexableAppendUnchangedAfterSeq: 4 }]);
+        expect(hits('detachedoutputbirch')).toHaveLength(1);
+      }
+
+      const outputPagesBeforeDisable = outputPages;
+      await setContentPolicy({ includeAssistantMessages: false });
+      expect(hits('detachedoutputmaple')).toEqual([]);
+      expect(hits('detachedoutputbirch')).toEqual([]);
+      expect(hits('assistantsapphire')).toEqual([]);
+      expect(hits('Bash').map(hit => hit.seqFrom)).toContain(2);
+      expect(hits('reasoningcontrolfir')).toHaveLength(1);
+      expect(outputPages).toBe(outputPagesBeforeDisable);
+    },
+  );
+
+  it.each(['hints', 'deep'] as const)('indexes committed ACP events in the %s tail only when selected', async indexMode => {
+    const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { prepareSessionEventMessageViaPort } = await import('@/api/session/client/transcript/sendMessages');
+    const { prepareCommittedAgentMessageViaPort } = await import('@/api/session/client/transcript/commitMessages');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { openDeepIndexReader } = await import('./deepIndex/deepIndexDb');
+    const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
+    const { resolveMemoryInventorySessionEligibility } = await import('./inventory/refreshMemoryInventory');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const session = createSessionRecordFixture({ id: 'event-content', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    const port: Parameters<typeof prepareCommittedAgentMessageViaPort>[0] = {
+      sessionId: session.id, socket: { connected: true, emit: vi.fn() }, outboundShapeLogger: { log: vi.fn() },
+      debug: vi.fn(), debugLargeJson: vi.fn(), getMetadataSnapshot: () => null,
+      buildOutboundSessionMessagePayload: content => ({ t: 'plain', v: content }),
+      toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+    };
+    const prepare = async (seq: number, body: Parameters<typeof prepareCommittedAgentMessageViaPort>[2]) => {
+      const committed = await prepareCommittedAgentMessageViaPort(port, 'fixture/agent', body, { localId: String(seq) });
+      return { id: committed.localId, seq, createdAt: 1000 + seq, updatedAt: 1000 + seq,
+        messageRole: committed.messageRole, content: committed.payload };
+    };
+    const messages = [await prepare(1, { type: 'message', message: 'baselineassistant' })];
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (parsed.pathname === `/v2/sessions/${session.id}`) return { status: 200, data: { session: { ...session } } };
+      if (parsed.pathname === `/v1/sessions/${session.id}/messages`) {
+        const roles = parsed.searchParams.get('roles')?.split(',') ?? [];
+        return { status: 200, data: { messages: messages.filter(row =>
+          row.seq > Number(parsed.searchParams.get('afterSeq')) && (!roles.length || roles.includes(row.messageRole))),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      }
+      throw new Error(`Unexpected HTTP path: ${parsed.pathname}`);
+    });
+    const prompts: string[] = [];
+    const state = await setup({ runHint: async ({ prompt }) => {
+      prompts.push(prompt);
+      return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+        summary: 'Test summary', keywords: [], entities: [], decisions: [] }, synopsis: null });
+    } }, { enabled: true, indexMode, backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+      contentPolicy: { ...DEFAULT_MEMORY_SETTINGS.contentPolicy, includeReasoning: true, includeToolSummaries: true },
+      hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true, updateMode: 'continuous',
+        summarizerRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+      deep: { ...DEFAULT_MEMORY_SETTINGS.deep, minChunkMessages: 1, maxChunkMessages: 1 },
+    });
+    const search = (query: string) => {
+      const reader = openDeepIndexReader({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+      try { return reader.search({ query, scope: { type: 'global' }, maxResults: 5 }); }
+      finally { reader.close(); }
+    };
+    const append = async (rows: typeof messages) => {
+      const previous = session.seq;
+      expect(rows.map(row => row.messageRole)).toEqual(rows.map(() => 'event'));
+      messages.push(...rows);
+      session.seq = messages.length;
+      const eligibility = resolveMemoryInventorySessionEligibility({ session, backfillPolicy: 'all_history',
+        includeArchivedSessions: false, nowMs: Date.now(), enabledAtMs: 0 });
+      expect(eligibility).not.toBeNull();
+      await state.connection.inventory(undefined, [{ sessionId: session.id, eligibility,
+        indexableAppendUnchangedAfterSeq: previous }]);
+    };
+    await state.connection.refresh(session.id);
+    if (indexMode === 'hints') expect(prompts).toEqual([expect.stringContaining('baselineassistant')]);
+    else expect(search('baselineassistant')).toHaveLength(1);
+    const hostEvent = prepareSessionEventMessageViaPort(port, { type: 'message', message: 'unrelatedhostevent' }, '4');
+    await append([
+      await prepare(2, { type: 'tool-call', id: 'tool', callId: 'call', name: 'opttailtool', input: {} }),
+      await prepare(3, { type: 'thinking', text: 'opttailthought' }),
+      { id: hostEvent.localId, seq: 4, createdAt: 1004, updatedAt: 1004,
+        messageRole: hostEvent.messageRole, content: hostEvent.payload },
+    ]);
+    if (indexMode === 'hints') {
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('opttailtool');
+      expect(prompts[1]).toContain('opttailthought');
+      expect(prompts[1]).not.toContain('unrelatedhostevent');
+    } else {
+      expect(search('opttailtool')).toHaveLength(1);
+      expect(search('opttailthought')).toHaveLength(1);
+      expect(search('unrelatedhostevent')).toEqual([]);
+    }
+
+    const disabled = { ...state.settings, contentPolicy: {
+      includeUserMessages: false, includeAssistantMessages: false, includeReasoning: false,
+      includeToolSummaries: false, includeToolOutputs: false,
+    } };
+    Object.assign(state.settings, disabled);
+    await state.connection.applySettings(disabled);
+    const runsBeforeDisabledAppend = prompts.length;
+    await append([await prepare(5, { type: 'thinking', text: 'disabledtailthought' })]);
+    if (indexMode === 'hints') expect(prompts).toHaveLength(runsBeforeDisabledAppend);
+    else expect(search('disabledtailthought')).toEqual([]);
   });
 
   it.each(['continuous', 'deadline admitted during settlement', 'unroutable legacy runner'] as const)('respects runner settings before delegating hint work to daemon-bound authorities (%s)', async mode => {

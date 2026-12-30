@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { createOpenAiRealtimeWebSocketDriver } from '@happier-dev/plugin-sdk/voice/client';
+import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
-import { createDeferred } from '@/dev/testkit';
+import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 
 const native = createNativeVoicePcmCaptureHarness();
 const { getRecordingPermissionsAsync } = vi.hoisted(() => ({ getRecordingPermissionsAsync: vi.fn() }));
@@ -200,6 +202,72 @@ describe('native WebSocketPcmMedia', () => {
     expect(media.enqueueOutput('AQACAA==')).toBe(false);
     expect(getSharedVoicePcmCapture()?.getSnapshot().streamId).toBeNull();
     expect(getSharedVoiceAudioSessionCoordinator()?.getSnapshot().leaseCount).toBe(0);
+  });
+
+  it.each([false, true])('waits for native playback before starting a greeting (cancelled: %s)', async (cancelled) => {
+    const playbackEntered = createDeferred<void>();
+    const releasePlayback = createDeferred<void>();
+    native.nativeModule.startPlayback.mockImplementationOnce(async ({ streamId, generation }) => {
+      playbackEntered.resolve();
+      await releasePlayback.promise;
+      return { streamId, generation };
+    });
+    const { media } = await createMedia();
+    const greetings: string[] = [];
+    let socket: XaiVoiceWebSocket | undefined;
+    const driver = createOpenAiRealtimeWebSocketDriver({
+      auth: { kind: 'bearer_token', placement: 'authorization_header', value: 'test-token' },
+      endpoint: 'wss://realtime.example.test',
+      model: null,
+      conversationId: null,
+      sessionUpdate: { type: 'session.update' },
+      greetOnOpen: true,
+      platform: 'ios',
+      diagnosticPrefix: 'xai',
+      onAudioDelta: media.enqueueOutput,
+      createWebSocket(url) {
+        const ws = new XaiVoiceWebSocket(url);
+        const send = ws.send.bind(ws);
+        ws.send = (value) => {
+          send(value);
+          if (JSON.parse(value).type !== 'response.create') return;
+          greetings.push(value);
+          ws.emit('message', { data: JSON.stringify({
+            type: 'response.output_audio.delta', item_id: 'greeting', response_id: 'reply', delta: 'AQACAA==',
+          }) });
+        };
+        socket = ws;
+        return ws;
+      },
+    });
+    const connection = createWebSocketPcmConnection({ driver, pcm: media.pcm });
+    const abortController = new AbortController();
+    const connecting = connection.connect(abortController.signal);
+    void connecting.catch(() => {});
+    try {
+      await playbackEntered.promise;
+      if (socket) {
+        await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket?.readyState, state => state === XaiVoiceWebSocket.OPEN);
+      }
+      if (cancelled) {
+        abortController.abort();
+        releasePlayback.resolve();
+        await expect(connecting).rejects.toMatchObject({ name: 'AbortError' });
+        expect(greetings).toHaveLength(0);
+      } else {
+        expect(greetings).toHaveLength(0);
+        releasePlayback.resolve();
+        await connecting;
+        expect(greetings).toHaveLength(1);
+        await vi.waitFor(() => expect(native.nativeModule.enqueuePlayback).toHaveBeenCalledOnce());
+        expect(socket?.readyState).toBe(XaiVoiceWebSocket.OPEN);
+        expect(connection.state()).toBe('open');
+      }
+    } finally {
+      releasePlayback.resolve();
+      await connection.close({ code: 'user_stop' });
+      await connecting.catch(() => {});
+    }
   });
 
   it('closes the transport independently while the actual native capture stop is still pending', async () => {

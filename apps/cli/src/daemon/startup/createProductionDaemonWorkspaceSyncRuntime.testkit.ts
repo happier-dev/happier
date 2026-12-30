@@ -18,6 +18,7 @@ import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/m
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSeedCarrierV1Schema } from '@happier-dev/protocol/socketRpc';
 import { resolveHomeTargetFromDescriptor, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -266,6 +267,22 @@ export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
   } };
 }
 
+const plainAccountCurrentness = AccountEncryptionCurrentnessResponseSchema.parse({
+  mode: 'plain',
+  version: 1,
+  settingsVersion: 1,
+  signingKeyFingerprint: null,
+  contentKeyFingerprint: null,
+  updatedAt: 1,
+  recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+});
+
+export function workspaceSyncPlainAccountHttpResponse(url: string) {
+  if (url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return { status: 200, data: plainAccountCurrentness };
+  if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: plainAccountCurrentness.updatedAt } };
+  return undefined;
+}
+
 export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   socketIo: Readonly<{
     mockImplementation(implementation: (url: string, socketOptions?: { auth?: { token?: string } }) => ReturnType<typeof createApiSessionSocketStub>): unknown;
@@ -310,6 +327,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   /** Real remote Home HTTP issuance; only the native addon and loopback socket are substituted. */
   nativeCarrierHome?: Pick<Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0],
     'resolveTrustRoots' | 'readTargetMachine' | 'mintGrant'> & Readonly<{
+      resolveVerifiedHomeId?: Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0]['resolveVerifiedHomeId'];
       admitNativeTunnel: (input: Readonly<{ handshake: IrohMachineHandshakeV1; authenticatedRemoteEndpointId: string }>)
         => Promise<Readonly<{ port: number; localCapability: string }>>;
     }>;
@@ -338,6 +356,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   handleAdditionalSocketAck?: (payload: unknown, token?: string) => Promise<unknown | undefined>;
   targetMachineRpcContent?: SocketRpcContent;
   callWorkspaceTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor, context: RpcHandlerContext) => Promise<unknown>;
+  readExpectedMachineEndpoint?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['readExpectedMachineEndpoint'];
   callWorkspacePrepareBetween?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspacePrepareBetween'];
   requesterMachineAdmissionBoundary?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['requesterMachineAdmissionBoundary'];
   callWorkspaceSeedExport?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceSeedExport'];
@@ -462,7 +481,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const additional = await options.readAdditionalHttpResponse?.(url, config);
     if (additional !== undefined) return additional;
-    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    const account = workspaceSyncPlainAccountHttpResponse(url);
+    if (account) return account;
     const id = url.slice(url.lastIndexOf('/') + 1);
     const currentProjection = id === childRef.machineId ? projection
       : !options.ordinaryTarget && options.separateTargetParent && id === targetChildRef.machineId && !targetChildRetired ? targetProjection : null;
@@ -816,7 +836,12 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
           return result;
         } };
       } : async () => ({ bootstrapDescriptor: new Uint8Array([1]), waitForReady: async () => undefined,
-        command, close: async () => undefined }),
+        command: async (request, signal) => {
+          const result = await command(request, signal);
+          if (request.t === 'shutdown') endSidecar?.();
+          return result;
+        },
+        close: async () => undefined }),
       spawnSidecar: async () => {
         await brokerClient?.connectControl();
         const terminated = new Promise<{ type: 'exited'; code: number }>(resolve => { endSidecar = () => resolve({ type: 'exited', code: 0 }); });
@@ -939,6 +964,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       ...(machineId === sourceRef.machineId && options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
       ...(localHomeTarget ? { homeTarget: localHomeTarget } : {}),
       ...(options.callWorkspaceTargetPhase ? { callWorkspaceTargetPhase: options.callWorkspaceTargetPhase } : {}),
+      ...(options.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: options.readExpectedMachineEndpoint } : {}),
       ...(options.callWorkspacePrepareBetween ? { callWorkspacePrepareBetween: options.callWorkspacePrepareBetween } : {}),
       ...(options.callWorkspaceSeedExport ? { callWorkspaceSeedExport: options.callWorkspaceSeedExport } : {}),
       ...(options.nativeCarrierHome ? { createRequesterMachineCarrierTunnel: ({ accountId }: Readonly<{ accountId: string }>) =>
@@ -1019,7 +1045,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   return { child, get parent() { return parent; }, get parentManagedWorkspaceSync() {
     if (!parentManagedWorkspaceSync) throw new Error('The physical source managed Sync runtime is unavailable');
     return parentManagedWorkspaceSync;
-  }, prepareInput, targetPath, sourcePath, probeSource, probeTarget, workerAdmissions, nativeCarrierRuntimes,
+  }, prepareInput, targetPath, sourcePath, lockDirectory, probeSource, probeTarget, workerAdmissions, nativeCarrierRuntimes,
     settleProjects: async (machineId?: string) => {
       if (machineId !== undefined) {
         const runtime = daemonRuntimes.get(machineId);
@@ -1072,7 +1098,7 @@ export async function composeInstalledBindTargetTransport(
     operationId: string;
     bootstrapOperationId?: string;
     onCompletedPrepare?: () => Promise<void>;
-    refuseReleaseAfterCopy?: () => Promise<void>;
+    isRequesterAccessCurrent?: () => boolean;
     releaseReason?: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncTargetBootstrapReleaseV1['reason'];
     originalRoot?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
     sourceRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceRoutingV1;
@@ -1088,13 +1114,14 @@ export async function composeInstalledBindTargetTransport(
   ]);
   const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
   const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-  if (!fixture.targetChild || !fixture.targetParent && fixture.targetRef.machineId !== fixture.targetChildRef.machineId) {
-    throw new Error('Installed target transport requires each actual target runtime');
+  if (!fixture.targetParent && (!fixture.targetChild || fixture.targetRef.machineId !== fixture.targetChildRef.machineId)) {
+    throw new Error('Installed target transport requires the physical target runtime');
   }
   const sourceCustodian = readAccountIdFromToken(fixture.credentials.token);
   const targetCustodian = readAccountIdFromToken(fixture.targetCredentials.token);
   if (!sourceCustodian || !targetCustodian) throw new Error('Installed transport requires both custodian credentials');
-  const ids = [...new Set([fixture.sourceRef.machineId, fixture.targetChildRef.machineId, fixture.targetRef.machineId])];
+  const ids = [...new Set([fixture.sourceRef.machineId, fixture.targetRef.machineId,
+    ...(fixture.targetChild ? [fixture.targetChildRef.machineId] : [])])];
   const nativeTargetController = fixture.managedTargetChild.controller;
   if (!nativeTargetController) throw new Error('The native fixture requires its installed controller.');
   const installed = new Map(ids.map(machineId => {
@@ -1171,8 +1198,9 @@ export async function composeInstalledBindTargetTransport(
     if (b) {
       expect(b.sourceWriter).toEqual(fixture.controller);
       expect(b.source).toEqual(sourceRouting);
+      const targetRef = seed ? fixture.targetRef : fixture.targetChildRef;
       expect(b.target).toMatchObject({ operationId: options.operationId, accountServerId: fixture.serverId,
-        targetMachineId: fixture.targetChildRef.machineId, targetRootPath: fixture.targetChildRef.rootPath });
+        targetMachineId: targetRef.machineId, targetRootPath: targetRef.rootPath });
     } else expect(source).toEqual(sourceRouting);
     const admission = socketSchemas.SocketRpcMachineAdmissionContextV1Schema.parse(raw.context);
     const sourceExecution = 'workspaceSyncSourceExecution' in raw
@@ -1185,8 +1213,7 @@ export async function composeInstalledBindTargetTransport(
     expect(identity.verifyMachineInstallationProof({ publicKey: signer.publicKey,
       proof: identity.MachineInstallationProofV1Schema.parse(raw.proof), payload: { version: 1,
         machineId: signerMachineId, installationId: signer.installationId, accountId, rpcAdmission: purpose } })).toBe(true);
-    if (b?.target.phase === 'release' && options.refuseReleaseAfterCopy) {
-      await options.refuseReleaseAfterCopy();
+    if (b?.target.phase === 'release' && original && options.isRequesterAccessCurrent?.() === false) {
       return { status: 403, data: { v: 1, ok: false } };
     }
     const destinationMachineId = String(raw.method).slice(0, String(raw.method).indexOf(':'));
@@ -1270,7 +1297,9 @@ export async function composeInstalledBindTargetTransport(
           sessionActionOrigin: sourceRouting.sourceContext!.sessionActionOrigin } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
       try {
-        if (fixture.projectRowsFromHttp) {
+        // The seed runs inside the active SOURCE operation. Refreshing and settling
+        // SOURCE Project rows in this transport would wait on the operation itself.
+        if (fixture.projectRowsFromHttp && !seed) {
           // These installed recipients are separate daemon processes in the
           // product. Scope this in-process network fixture through the real
           // owner's HTTP reader, never by adding TARGET rows to P1's graph.
@@ -1293,7 +1322,7 @@ export async function composeInstalledBindTargetTransport(
           ...(seed?.carrierPublicKey ? { workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(seed.carrierPublicKey) } : {}) };
       } finally {
         identityBoundary.mockReturnValue(installedAt(machineId));
-        if (fixture.projectRowsFromHttp) {
+        if (fixture.projectRowsFromHttp && !seed) {
           await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
             credentials, serverId: fixture.serverId, publication: 'installed',
           }));

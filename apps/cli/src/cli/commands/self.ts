@@ -6,11 +6,13 @@ import { join } from 'node:path';
 
 import packageJson from '../../../package.json' with { type: 'json' };
 import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import type { CommandContext } from '@/cli/commandRegistry';
 import {
   FIRST_PARTY_COMPONENT_IDS,
   ManagedCliUpdateError,
   assertManagedGuestCliVersion,
+  describeCliPayloadDowngrade,
   installVersionedPayload,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentRelease,
@@ -18,11 +20,14 @@ import {
   resolveManagedCliToolNameForRing,
   resolveInstalledFirstPartyComponentPaths,
   runManagedCliUpdate,
+  readInstalledVersionMarkersSync,
+  resolveFirstPartyInstallLayout,
+  selectInstalledCliReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { FirstPartyComponentId } from '@happier-dev/cli-common/firstPartyRuntime';
 import { cmd, createStepPrinter, fail } from '@happier-dev/cli-common/output';
 import {
-  compareVersions,
+  doesVersionMatchReleaseRing,
   readCachedCliUpdateState,
   readNpmDistTagVersion,
   recordCliUpdateCheck,
@@ -30,6 +35,7 @@ import {
 } from '@happier-dev/cli-common/update';
 import {
   normalizePublicReleaseRingId,
+  resolveNpmDistTagForChannel,
   resolvePublicReleaseRingLabelForId,
   type PublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
@@ -83,13 +89,6 @@ function readPackageJsonVersion(path: string): string | null {
   }
 }
 
-function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' | 'dev' | 'alpha' {
-  if (channel === 'stable') return 'latest';
-  if (channel === 'preview') return 'next';
-  if (channel === 'alpha') return 'alpha';
-  return 'dev';
-}
-
 function resolveSelfReleaseChannel(params: Readonly<{
   args: readonly string[];
   rawArgv?: readonly string[];
@@ -116,7 +115,7 @@ export function computeSelfUpdateSpec(params: Readonly<{ packageName: string; ch
     }
     return `${pkg}@${to}`;
   }
-  return `${pkg}@${resolveSelfNpmDistTag(params.channel)}`;
+  return `${pkg}@${resolveNpmDistTagForChannel(params.channel)}`;
 }
 
 export function detectInstallSource(path: string): 'npm' | 'binary' {
@@ -140,14 +139,7 @@ function npmUpgradeCommand(params: Readonly<{ packageName: string; channel: Self
   const pkg = String(params.packageName ?? '').trim();
   const to = String(params.to ?? '').trim();
   if (to) return `npm install -g ${pkg}@${to}`;
-  return `npm install -g ${pkg}@${resolveSelfNpmDistTag(params.channel)}`;
-}
-
-function runtimeDir(channel: SelfChannel): string {
-  const suffix = resolvePublicReleaseRingLabelForId(channel);
-  return suffix === 'stable'
-    ? join(configuration.happyHomeDir, 'runtime')
-    : join(configuration.happyHomeDir, `runtime.${suffix}`);
+  return `npm install -g ${pkg}@${resolveNpmDistTagForChannel(params.channel)}`;
 }
 
 function resolveUpdatePackageName(): string {
@@ -178,46 +170,56 @@ async function runSelfUpdateStep<T>(
   }
 }
 
+async function recordBinaryUpdateCheck(happierHomeDir: string, channel: SelfChannel, current: string | null, resolvedLatest?: string): Promise<void> {
+  const latest = resolvedLatest ?? (await resolveFirstPartyComponentRelease({
+    componentId: 'happier-cli',
+    channel,
+    githubRepo: resolveBinaryUpdateRepo(process.env),
+    githubToken: resolveBinaryUpdateToken(process.env),
+    userAgent: 'happier-cli',
+  })).versionId;
+  recordCliUpdateCheck({
+    happierHomeDir,
+    publicReleaseRing: channel,
+    latest,
+    current,
+    runtimeVersion: null,
+    invokerVersion: configuration.currentCliVersion,
+  });
+}
+
 async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.argv): Promise<void> {
   const channel = resolveSelfReleaseChannel({ args: argv, rawArgv }).ringId;
+  const happierHomeDir = resolveCliHappyHomeDir(process.env, channel);
   const quiet = argv.includes('--quiet');
   const installSource = detectInstallSource(process.argv[1] ?? '');
 
   if (installSource === 'binary') {
-    // The acquisition owner's own release lookup: the version `self update` would install, on
-    // every OS the release publishes (Windows included, plan R13 S-5).
-    const { versionId: latest } = await resolveFirstPartyComponentRelease({
-      componentId: 'happier-cli',
-      channel,
-      githubRepo: resolveBinaryUpdateRepo(process.env),
-      githubToken: resolveBinaryUpdateToken(process.env),
-      userAgent: 'happier-cli',
-    });
-    const current = configuration.currentCliVersion || null;
-    // The one writer of the ring's update-check cache (S-1); another ring's version reads as unknown.
-    recordCliUpdateCheck({
-      happierHomeDir: configuration.happyHomeDir,
-      publicReleaseRing: channel,
-      latest,
-      current,
-      runtimeVersion: null,
-      invokerVersion: configuration.currentCliVersion,
-    });
+    const { currentVersionId: current } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout({
+      componentId: 'happier-cli', channel, processEnv: process.env,
+    }));
+    await recordBinaryUpdateCheck(happierHomeDir, channel, current);
     if (quiet) return;
-    printCheckResult({ channel, current });
+    if (!current) {
+      console.log(chalk.gray('The ' + resolvePublicReleaseRingLabelForId(channel) + ' CLI is not installed.'));
+      return;
+    }
+    printCheckResult({ happierHomeDir, channel, current });
     return;
   }
-  const distTag = resolveSelfNpmDistTag(channel);
+  const distTag = resolveNpmDistTagForChannel(channel);
   const pkgName = resolveUpdatePackageName();
 
-  const runtimePkgJson = packageJsonPathForNodeModules({ rootDir: runtimeDir(channel), packageName: pkgName });
+  const suffix = resolvePublicReleaseRingLabelForId(channel);
+  const runtimeDir = join(happierHomeDir, suffix === 'stable' ? 'runtime' : `runtime.${suffix}`);
+  const runtimePkgJson = packageJsonPathForNodeModules({ rootDir: runtimeDir, packageName: pkgName });
   const runtimeVersion = runtimePkgJson ? readPackageJsonVersion(runtimePkgJson) : null;
   const invokerVersion = configuration.currentCliVersion;
   const current = runtimeVersion || invokerVersion || null;
 
   // Rejects cross-channel results itself; preview and dev use separate npm dist-tags.
   recordCliUpdateCheck({
-    happierHomeDir: configuration.happyHomeDir,
+    happierHomeDir,
     publicReleaseRing: channel,
     latest: readNpmDistTagVersion({ packageName: pkgName, distTag, cwd: process.cwd(), env: process.env }),
     current,
@@ -225,12 +227,12 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
     invokerVersion,
   });
   if (quiet) return;
-  printCheckResult({ channel, current, unknownMessage: 'Unable to determine latest version (npm view failed).' });
+  printCheckResult({ happierHomeDir, channel, current, unknownMessage: 'Unable to determine latest version (npm view failed).' });
 }
 
-function printCheckResult(params: Readonly<{ channel: SelfChannel; current: string | null; unknownMessage?: string }>): void {
+function printCheckResult(params: Readonly<{ happierHomeDir: string; channel: SelfChannel; current: string | null; unknownMessage?: string }>): void {
   const state = params.current
-    ? readCachedCliUpdateState({ happierHomeDir: configuration.happyHomeDir, publicReleaseRing: params.channel, currentVersion: params.current })
+    ? readCachedCliUpdateState({ happierHomeDir: params.happierHomeDir, publicReleaseRing: params.channel, currentVersion: params.current })
     : null;
   if (!state?.latestVersion && params.unknownMessage) {
     console.log(chalk.gray(params.unknownMessage));
@@ -283,7 +285,8 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     const v = raw.startsWith('v') ? raw.slice(1) : raw;
     return { channel, targetVersion: v || undefined };
   })();
-  const processEnv = { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
+  const happierHomeDir = resolveCliHappyHomeDir(process.env, effective.channel);
+  const processEnv = { ...process.env, HAPPIER_HOME_DIR: happierHomeDir };
 
   const [
     { assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners, resolvePayloadOwnerStopTimeoutMs },
@@ -338,14 +341,13 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     throw new Error(result.message);
   }
 
-  // Refresh cache best-effort.
-  await runSelfUpdateStep(steps, 'Refreshing update cache', async () => {
-    await cmdCheck([
-      'check',
-      '--quiet',
-      `--channel=${effective.channel}`,
-    ]);
-  });
+  // The step reports its own failure. Activation has already succeeded.
+  await runSelfUpdateStep(steps, 'Refreshing update cache', () => recordBinaryUpdateCheck(
+    happierHomeDir,
+    effective.channel,
+    result.targetVersion,
+    effective.targetVersion ? undefined : result.targetVersion,
+  )).catch(() => {});
   const updatedToolName = resolveManagedCliToolNameForRing(effective.channel);
   console.log(chalk.green(result.changed
     ? `✓ Updated ${updatedToolName} to ${result.targetVersion}`
@@ -401,18 +403,24 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     throw new Error('--version is required');
   }
 
-  if (argv.includes('--managed-guest')) {
-    if (componentId !== 'happier-cli') {
-      throw new Error('--managed-guest requires --component happier-cli');
-    }
-    const installedPaths = resolveInstalledFirstPartyComponentPaths({ componentId, channel, processEnv: process.env });
-    const binaryPath = installedPaths.resolvedBinaryPath ?? installedPaths.binaryPath;
+  const managedGuest = argv.includes('--managed-guest');
+  if (managedGuest && componentId !== 'happier-cli') {
+    throw new Error('--managed-guest requires --component happier-cli');
+  }
+  if (componentId === 'happier-cli') {
+    const installTarget = { componentId, channel, processEnv: process.env };
     let installedVersion: string | undefined;
     try {
+      const installedPaths = resolveInstalledFirstPartyComponentPaths(installTarget);
+      const binaryPath = installedPaths.resolvedBinaryPath ?? installedPaths.binaryPath;
       // lstat also sees dangling binaries/current pointers: they are unreadable installs, not absence.
       const installed = lstatSync(binaryPath, { throwIfNoEntry: false })
         ?? lstatSync(installedPaths.currentPath, { throwIfNoEntry: false });
-      if (installed) {
+      if (installed && !managedGuest) {
+        const { currentVersionId } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout(installTarget));
+        if (currentVersionId && doesVersionMatchReleaseRing(currentVersionId, channel)) installedVersion = currentVersionId;
+      }
+      if (installed && !installedVersion) {
         const [{ resolveCliVersionFromBinary }, { resolvePayloadOwnerStopTimeoutMs }] = await Promise.all([
           import('@/daemon/service/resolveCliVersionFromBinary'),
           import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
@@ -422,14 +430,32 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
           platform: process.platform,
           timeoutMs: resolvePayloadOwnerStopTimeoutMs(process.env),
         }) ?? undefined;
-        if (!installedVersion) throw new Error('The installed CLI did not report a version.');
+        if (managedGuest && !installedVersion) throw new Error('The installed CLI did not report a version.');
       }
     } catch (error) {
-      const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
-      throw new SystemTaskExecutionError('guest_cli_version_unavailable',
-        'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
+      // An ordinary installation can repair an executable whose version could not be read.
+      if (managedGuest) {
+        const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
+        throw new SystemTaskExecutionError('guest_cli_version_unavailable',
+          'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
+      }
     }
-    assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
+    if (managedGuest) {
+      assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
+    } else {
+      const downgrade = describeCliPayloadDowngrade({
+        installedVersion: installedVersion ?? null,
+        candidateVersion: doesVersionMatchReleaseRing(versionId, channel) ? versionId : packageJson.version,
+        explicitlyRequested: argv.includes('--version-explicit'),
+      });
+      if (downgrade) {
+        if (downgrade.keepInstalled && channel !== 'alpha') {
+          await selectInstalledCliReleaseChannel({ releaseChannel: channel, processEnv: process.env });
+        }
+        console.log(downgrade.message);
+        if (downgrade.keepInstalled) return;
+      }
+    }
   }
 
   // The Windows quiesce stops every service daemon of the payload; each one observed running before

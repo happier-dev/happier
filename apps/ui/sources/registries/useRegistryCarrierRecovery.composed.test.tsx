@@ -159,6 +159,54 @@ it('recovers a supplier catalog when its Machine arrives after another carrier, 
 
 
 
+it('recovers a catalog when its Machine arrives while a browser catalog is still pending', async () => {
+    await homes.reset();
+    const sourceId = 'private-skills';
+    const pendingId = 'community-skills';
+    const pendingUrl = 'https://community-recovery.test/v1/community-index/catalog.json';
+    const pending = createDeferred<Response>();
+    onTestFinished(() => pending.resolve(new Response(null, { status: 404 })));
+    let communityReads = 0;
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-pending-sibling.test', {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [
+            { id: sourceId, title: 'Private skills', format: 'git', kinds: ['skill'], url: 'https://private.example.test/skills.git', enabled: true, addedAt: 1 },
+            { id: pendingId, title: 'Community skills', format: 'happier-catalog', kinds: ['skill'], url: pendingUrl, enabled: true, addedAt: 2 },
+        ] },
+    }, 'updated', { handleExternalRequest: async url => {
+        if (url !== pendingUrl) return null;
+        communityReads += 1;
+        return pending.promise;
+    } });
+    const previous = storage.getState();
+    onTestFinished(async () => {
+        await standardCleanup();
+        await fixture.dispose();
+        storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+            machineListStatusByServerId: previous.machineListStatusByServerId });
+    });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_pending_sibling');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const scope = account.accountLifetime.scope;
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    await publishMachineInventoryForTest(scope, []);
+    const hook = await renderHook(() => useRegistryItems({ kind: 'skill', sourceIds: [sourceId, pendingId] }));
+    await waitForHomeGovernance(() => {
+        expect(communityReads).toBe(1);
+        expect(hook.getCurrent().sourceFailures.map(failure => failure.status.state)).toEqual(['needs_machine']);
+        expect(hook.getCurrent().loading).toBe(true);
+    });
+    const computer = createMachineFixture({ id: 'own-recovery-computer', activeAt: Date.now(),
+        access: { custodian: { accountId: scope.accountId, displayName: 'Owner' },
+            role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    await act(async () => { await publishMachineInventoryForTest(scope, [computer]); });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(['supplier-skill']));
+    expect(hook.getCurrent().sourceFailures).toEqual([]);
+    expect(hook.getCurrent().loading).toBe(true);
+    expect(communityReads).toBe(1);
+    await hook.unmount();
+});
+
 it('tries a source again when an own computer arrives, never for somebody else\'s unless the person chose it', async () => {
     await homes.reset();
     const sourceId = 'private-skills';

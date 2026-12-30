@@ -1,4 +1,5 @@
 import type { SimulatorDeviceResourceV1, SimulatorSidebandMessageV1 } from '@happier-dev/protocol';
+import { SIMULATOR_RECORDING_CHANGED_V1 } from '@happier-dev/protocol/devices/simulator/sidebandV1';
 import type { MachineLiveStreamCaptureAdapter } from '../../../peer/mediation/stream/captureAdapter';
 import { resolveAndroidAdbTooling } from '../android/tooling';
 import { startSimulatorLogs } from '../logs';
@@ -15,22 +16,53 @@ export function readSimulatorLogSideband(simulatorId: string): LogMessage | unde
     return latest;
 }
 
-export function withSimulatorLogs(resource: SimulatorDeviceResourceV1, adapter: MachineLiveStreamCaptureAdapter): MachineLiveStreamCaptureAdapter {
+const recordingChangePayload = Buffer.from(JSON.stringify(SIMULATOR_RECORDING_CHANGED_V1));
+
+export function withSimulatorSidebands(
+    resource: SimulatorDeviceResourceV1,
+    adapter: MachineLiveStreamCaptureAdapter,
+    subscribeRecordingChanges?: (sourceId: string, listener: () => void) => () => void,
+): MachineLiveStreamCaptureAdapter {
     return { start: async input => {
         let sequence = 1;
         let stopped = false;
+        let releaseRecordingChanges: (() => void) | undefined;
         let logs: ReturnType<typeof startSimulatorLogs> | undefined;
         let inFlightLog: Readonly<{ sequence: number; message: LogMessage }> | undefined;
         const key = Symbol(resource.simulatorId);
-        const stopLogs = () => { stopped = true; inFlightLog = undefined; activeLogs.delete(key); logs?.stop(); };
+        let logsStopped = false;
+        const stopLogs = () => { logsStopped = true; inFlightLog = undefined; activeLogs.delete(key); logs?.stop(); };
+        const stopSidebands = () => {
+            if (stopped) return;
+            stopped = true;
+            stopLogs();
+            releaseRecordingChanges?.();
+            releaseRecordingChanges = undefined;
+            input.signal?.removeEventListener('abort', stopSidebands);
+        };
         const result = await adapter.start({ ...input,
             offerFrame: frame => input.offerFrame({ ...frame, sequence: sequence++ }),
-            emitReceipt: receipt => { if (receipt.terminal) stopLogs(); input.emitReceipt(receipt); },
+            emitReceipt: receipt => { if (receipt.terminal) stopSidebands(); input.emitReceipt(receipt); },
         });
-        if (!result.ok || stopped) return result;
+        if (!result.ok || stopped || input.signal?.aborted) return result;
+        input.signal?.addEventListener('abort', stopSidebands, { once: true });
+        const sourceId = resource.capture.sourceId;
+        if (sourceId && input.startRequest.routeKind === 'server_relay') {
+            releaseRecordingChanges = subscribeRecordingChanges?.(sourceId, () => {
+                if (stopped) return;
+                const frame = {
+                    v: 1, streamId: input.streamId, sequence, timestampMs: input.nowMs(), payloadKind: 'metadata',
+                    payloadEncoding: 'binary_base64', payloadBase64: recordingChangePayload.toString('base64'),
+                    payloadSizeBytes: recordingChangePayload.length,
+                } as const;
+                const limit = input.getFramePayloadByteLimit?.(frame) ?? input.caps.maxFrameBytes;
+                if (limit !== undefined && frame.payloadSizeBytes > limit) return;
+                if (input.offerFrame(frame).ok) sequence++;
+            });
+        }
         const empty: LogMessage = { v: 1, kind: 'logs', simulatorId: resource.simulatorId, emittedAtMs: input.nowMs(), level: 'info', message: '' };
         const emit = (message: LogMessage) => {
-            if (stopped) return;
+            if (logsStopped) return;
             activeLogs.set(key, { simulatorId: resource.simulatorId, latest: message });
             // The viewer shows the latest log, not history. Keep its next
             // observation here until the existing ACK consumes the offered one.
@@ -46,7 +78,7 @@ export function withSimulatorLogs(resource: SimulatorDeviceResourceV1, adapter: 
         const reportFailure = (reason: string) => emit({ ...empty, emittedAtMs: input.nowMs(), level: 'error', message: reason });
         const startLogs = async () => {
             const tooling = resource.platform === 'android' ? await resolveAndroidAdbTooling() : { ok: true as const, command: 'xcrun' };
-            if (stopped) return;
+            if (logsStopped) return;
             if (!tooling.ok) { reportFailure(tooling.reasonCode); return; }
             activeLogs.set(key, { simulatorId: resource.simulatorId });
             // JSON can expand each UTF-8 byte into six bytes (escaped controls).
@@ -59,11 +91,11 @@ export function withSimulatorLogs(resource: SimulatorDeviceResourceV1, adapter: 
                 simulatorId: resource.simulatorId, command: tooling.command, maxLineBytes, now: input.nowMs, emit,
                 failed: reportFailure,
             });
-            if (stopped) logs?.stop();
+            if (logsStopped) logs?.stop();
         };
         // Optional logs never delay video readiness. The capture lifetime also
         // covers tooling resolution, so a late resolution cannot orphan a child.
-        void startLogs().catch(() => reportFailure('simulator_logs_tooling_failed'));
+        if (!resource.pool) void startLogs().catch(() => reportFailure('simulator_logs_tooling_failed'));
         return { ...result, session: { ...result.session,
             applyControl: control => {
                 const applied = result.session.applyControl?.(control) ?? { ok: true as const };
@@ -77,7 +109,7 @@ export function withSimulatorLogs(resource: SimulatorDeviceResourceV1, adapter: 
                 }
                 return applied;
             },
-            stop: async () => { stopLogs(); await result.session.stop(); },
+            stop: async () => { stopSidebands(); await result.session.stop(); },
         } };
     } };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { resolveDiscordHostEndpoint } from './discordActions.js';
+import { resolveDiscordEndpoint } from './discordActions.js';
 import { DISCORD_BOT_CONNECTED_ACCOUNT_ID, DISCORD_BOT_TOKEN_ENVIRONMENT_KEY } from './discordPluginConstants.js';
 
 const credentialRef = {
@@ -23,6 +23,9 @@ function createContext(request: (req: Readonly<{ url: string; method?: string }>
     contribution: { id: 'channels/endpoint-resolve-v1', qualifiedId: 'happier.channel.discord/actions/channels/endpoint-resolve-v1' },
     surface: 'plugin' as const,
     invokedAtMs: 1_700_000_000_000,
+    caller: { kind: 'plugin', pluginId: 'happier.channels', occurrenceId: 'channels-occurrence',
+      sourceCustody: { kind: 'managed', immutableGenerationId: 'channels-generation', installSource: 'npm' },
+      contribution: { id: 'fixture', qualifiedId: 'happier.channels/actions/fixture' } },
     signal: new AbortController().signal,
     services: {
       connectedAccounts: {
@@ -41,7 +44,7 @@ function createContext(request: (req: Readonly<{ url: string; method?: string }>
   } satisfies PluginInvocationContext;
 }
 
-describe('W16-A Discord resolveDiscordHostEndpoint cost contracts', () => {
+describe('W16-A Discord resolveDiscordEndpoint cost contracts', () => {
   it('verifies permissions across multiple guilds concurrently while preserving exact candidate order', async () => {
     const guildCount = 16;
     const guilds = Array.from({ length: guildCount }, (_, i) => ({
@@ -94,7 +97,7 @@ describe('W16-A Discord resolveDiscordHostEndpoint cost contracts', () => {
       throw new Error(`Unexpected Discord URL: ${req.url}`);
     });
 
-    const result = await resolveDiscordHostEndpoint({
+    const result = await resolveDiscordEndpoint({
       v: 1,
       connectionId: 'conn-1',
       providerConnectionKey: 'discord:application:application-1',
@@ -149,7 +152,7 @@ describe('W16-A Discord resolveDiscordHostEndpoint cost contracts', () => {
       throw new Error(`Unexpected Discord URL: ${req.url}`);
     });
 
-    const result = await resolveDiscordHostEndpoint({
+    const result = await resolveDiscordEndpoint({
       v: 1,
       connectionId: 'conn-1',
       providerConnectionKey: 'discord:application:application-1',

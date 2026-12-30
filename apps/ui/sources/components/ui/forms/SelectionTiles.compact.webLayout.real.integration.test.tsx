@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { HappierSelectionTiles } from '@happier-dev/plugin-ui/presentation';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -114,5 +114,47 @@ it('keeps short centred values on one row at one height, described or not', asyn
     const phone = await tiles(350, true);
     expect(rowLength(phone)).toBe(3);
     expect(new Set(phone.map((rect) => rect.height)).size).toBe(1);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+// Three picture cards side by side on a phone (lab agents-at-work story 8, How bold): a short name has the width for one line and
+// the lines under them take the smaller step, so the row stays low.
+it('gives a picture card name the full card width and keeps its words small when three share a phone', async () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View style={{ width: 350 }}><HappierSelectionTiles
+      descriptionPlacement="below" contentAlign="center" tileGap="tight" selectionMark="outline" minimumColumns={3} maximumColumns={3} minimumTileWidth={96}
+      previewAspectRatio={1.66} value="steps" onChange={() => {}} testIdPrefix="bold" subtitleLines={6}
+      options={[{ id: 'steps', title: 'Big steps', subtitle: 'Different ways', preview: <View /> }, { id: 'careful', title: 'Careful', subtitle: 'Small steps', preview: <View /> },
+        { id: 'scratch', title: 'From scratch', subtitle: 'Leaves what you have aside', preview: <View /> }]}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null}
+      renderText={({text, role, compact}) => <Text testID={`${role}:${text}`} style={role === 'cardTitle' ? {fontSize:14,lineHeight:20,fontWeight:'600'} : compact ? {fontSize:12,lineHeight:16} : {fontSize:13,lineHeight:18}}>{text}</Text>}
+    /></View>));
+    const layout = await measureWebLayout(host, {viewport:{width:390,height:844},settle:replay=>act(replay)});
+    // The words get all but a few points of the card (a third of the phone's 350), enough for a two-word name.
+    expect(layout.rect('bold:scratch:description').width).toBeGreaterThan(98);
+    expect(Math.round(layout.rect('cardSubtitle:Different ways').height)).toBe(16);
+    expect(layout.rect('bold:scratch').top).toBe(layout.rect('bold:steps').top);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+// A preview can be the product's own component: a control in it that is off opens its content to the pointer again.
+it.each(['visual', 'compact', 'below'] as const)('leaves a press on a live preview to its tile (%s)', async (kind) => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View style={{ width: 512 }}><HappierSelectionTiles
+      {...(kind === 'visual' ? { variant: 'visual' as const } : kind === 'compact' ? { density: 'compact' as const } : { descriptionPlacement: 'below' as const })}
+      value={null} onChange={() => {}} testIdPrefix="style" accessibilityLabel="Style"
+      options={[{ id: 'turns', title: 'Turns', subtitle: 'Cards', preview: <Pressable disabled style={{ width: '100%', height: '100%' }}>
+        <View testID="preview-content" style={{ width: '100%', height: '100%' }} /></Pressable> }, { id: 'linear', title: 'Linear' }]}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null} renderText={({text}) => <Text style={{fontSize:14,lineHeight:20}}>{text}</Text>}
+    /></View>));
+    const layout = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
+    expect(layout.rect('preview-content').width).toBeGreaterThan(0);
+    expect(layout.rect('preview-content').receivesPointer).toBe(false);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

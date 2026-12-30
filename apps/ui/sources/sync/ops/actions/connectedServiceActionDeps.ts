@@ -5,10 +5,12 @@ import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_PO
     ConnectedServicePoolSelectionBatchResponseV1Schema, ConnectedServicePoolSelectionBatchResultV1Schema,
     type ConnectedServicePoolSelectionBatchRequestV1, type ConnectedServicePoolSelectionBatchResultV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
-    type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialUpdateV4Schema,
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
+    type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
+import { log } from '@/log';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
@@ -25,10 +27,12 @@ import { createUiConnectedAccountContent } from '@/sync/ops/connectedAccounts/co
 import { randomUUID } from '@/platform/randomUUID';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveConnectedAccountPurposeDefaultTargetV1, resolveConnectedAccountPurposeDefaultOriginV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
-import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1, CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 
 async function readPoolSelectionOnMachine<A extends { machineId: string }>(account: LazyActionAccountContext, signal: AbortSignal | undefined,
     method: string, input: A, receive?: (value: unknown) => Promise<null>): Promise<unknown> {
@@ -67,14 +71,35 @@ export function createUiConnectedServiceAction(
         let preparedMetadataCleanup: PreparedConnectedMetadataCleanup | undefined;
         try {
             const { createUiConnectedServiceConfigurationCatalogHost } = await import('@/sync/api/account/apiConnectedAccountCatalog');
+            const brokerHost = actionId === CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1
+                ? await import('@/sync/ops/connectedAccounts/connectedAccountBroker').then(module => {
+                    const broker = module.createUiConnectedAccountBroker(account, signal);
+                    return broker ? { broker, fail: module.connectedAccountBrokerFailure } : null;
+                }) : null;
             const host: ConnectedServiceConfigurationActionHostV1 = {
                 assertCurrent,
                 readAccountCredential: async ref => {
+                    if (brokerHost) return brokerHost.broker.readCredential(ref);
                     const { getQualifiedConnectedAccountCredentialV4 } = await import('@/sync/api/account/apiQualifiedConnectedAccountsV4');
                     return getQualifiedConnectedAccountCredentialV4(account.credentials, ref, { request: account.request,
                         signal, requestPurpose: 'connected-accounts:persistence', retry: 'none' });
                 },
                 openAccountCredential: async envelope => content.open('credential', await content.resolveAccountMode(), envelope),
+                ...(brokerHost ? { withdrawBrokerAccountCredential: async (row: QualifiedConnectedAccountCredentialSnapshotV4) => {
+                    const { broker, fail } = brokerHost;
+                    const withdrawn = await broker.withdraw(row).catch(error => {
+                        if (error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError
+                            || (error instanceof AccountStorageCurrentnessUnavailableError && error.reason === 'encryption-material-unavailable')) {
+                            return false;
+                        }
+                        throw error;
+                    });
+                    assertCurrent();
+                    if (!withdrawn && !(context.surface === 'ui' && context.authority === 'present_user'
+                        && context.presentUserConfirmation?.actionId === CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1)) {
+                        fail('broker_signer_unavailable');
+                    }
+                } } : {}),
                 ...(homeDomainAction && context.surface === 'ui' && context.authority === 'present_user' ? {
                     renewPoolSharesForAccount: async (pool: QualifiedConnectedAccountGroupRef, accountId: string) => {
                         const { renewPoolSharesForOwnedAccount } = await import('@/sync/ops/teams/teamCredentialOperations');
@@ -86,7 +111,10 @@ export function createUiConnectedServiceAction(
                     assertCurrent();
                     return content.seal('credential', mode, payload);
                 },
-                createSavedSecretResourceId: randomUUID,
+                async createSavedSecretResourceId() {
+                    const { allocateSavedSecretResourceIdInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                    return allocateSavedSecretResourceIdInContext(account);
+                },
                 prepareAccountCredentialSecretRotations: async ({ secrets }) => {
                     const { prepareSavedSecretResourceCredentialRotationsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
                     return prepareSavedSecretResourceCredentialRotationsInContext(account, secrets);
@@ -136,13 +164,13 @@ export function createUiConnectedServiceAction(
                     const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[`${target.service.pluginId}/${target.service.localId}`];
                     return declaration?.descriptor.authentication.modes.find(mode => mode.id === target.modeId) ?? null;
                 }, signal),
-                request: async ({ path, method, body, expectedEffect }) => {
+                request: async ({ path, method, body, expectedEffect, reviewOnly }) => {
                     const response = await account.request(path, {
                         method,
                         headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
                         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                         ...(signal ? { signal } : {}),
-                    }, { includeAuth: false, onIssued: () => { if (method !== 'GET') mutationIssued = true; } });
+                    }, { includeAuth: false, onIssued: () => { if (method !== 'GET' && !reviewOnly) mutationIssued = true; } });
                     if (!response.ok) await throwConnectedServiceApiError(response);
                     const result: unknown = await response.json();
                     // Only the exact executor's validated, content-free effect
@@ -152,6 +180,17 @@ export function createUiConnectedServiceAction(
                     const definiteCredentialCreate = expectedEffect === 'qualified-connected-credential-create'
                         ? QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(result) : null;
                     if (definiteCredentialCreate && !definiteCredentialCreate.success) throw new ConnectedServiceApiError({ code: 'outcome_unknown' });
+                    if (definiteCredentialCreate?.success && !reviewOnly && context.surface === 'ui'
+                        && context.authority === 'present_user' && !signal?.aborted && account.accountLifetime.isCurrent()) {
+                        const replacement = QualifiedConnectedAccountCredentialUpdateV4Schema.safeParse(body);
+                        if (replacement.success && replacement.data.content.t === 'encrypted'
+                            && replacement.data.metadata.kind === 'token' && replacement.data.metadata.secretLocation !== 'broker') {
+                            await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy')
+                                .then(({ refreshRetainedHomeCloudConsentCredentialCopy }) => refreshRetainedHomeCloudConsentCredentialCopy(
+                                    account, replacement.data.ref, definiteCredentialCreate.data.credentialRevision, signal))
+                                .catch(() => log.log('Could not refresh the key for an existing Cloud Sessions permission'));
+                        }
+                    }
                     if (!definiteDelete && !definiteCredentialCreate?.success) account.assertCurrent();
                     return definiteDelete ?? (definiteCredentialCreate?.success ? definiteCredentialCreate.data : result);
                 },

@@ -7,7 +7,7 @@ import type { ProfileRecordV1 } from './profileRecordV1.js';
 import { readHomeStackSkillHeadersV1 } from '../prompts/library/skills/convertStackSkillEntriesV1.js';
 
 import { createProfileOperations } from './profileOperations.js';
-import { createProfileActionExecuteV1, parseProfileActionRequestV1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from './profileActionsV1.js';
+import { createProfileActionExecuteV1, parseProfileActionRequestV1, ProfileOwnerReadResultV1Schema } from './profileActionsV1.js';
 import { openPersonSessionStartV1 } from '../actions/executor/agentStartAdmission.js';
 import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import { SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -30,6 +30,7 @@ function harness(raw: Readonly<Record<string, unknown>>) {
   const artifactStore = {
     read: async (id: string) => roles.get(id) ?? null,
     create: async ({ artifactId, header, body }: Parameters<RoleArtifactStoreV1['create']>[0]) => {
+      if (!artifactId) throw new Error('Expected the retained Role ID');
       if (roles.has(artifactId)) throw Object.assign(new Error('Artifact conflict'), { code: 'conflict' });
       const revision = { headerVersion: 2, bodyVersion: 7 };
       const acknowledged = { artifactId, header, body, revision, ownerAccountId: 'account', access: 'owner' as const };
@@ -227,7 +228,7 @@ describe('released Profiles after the upgrade moved them', () => {
         readLaunchProfile: async id => {
           const outcome = await profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), { surface: 'cli' });
           if (!outcome.ok) return null;
-          const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(outcome.result);
+          const read = ProfileOwnerReadResultV1Schema.parse(outcome.result);
           return read.status === 'present' ? read.profile : null;
         },
         readRoleSelection: async () => ({ roleSourceInventory: await h.readRoleSources() }),

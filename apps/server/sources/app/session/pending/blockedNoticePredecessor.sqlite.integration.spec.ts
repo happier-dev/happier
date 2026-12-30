@@ -51,8 +51,9 @@ describe('a blocked Pending input and the messages behind it', () => {
             ? { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } } : { t: 'encrypted' as const, c: text };
         return {
             reopen: async () => { publisherAuthority = await open(); },
-            claimNext: () => materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
-                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
+            claimNext: (foregroundState: 'ready' | 'active_steerable' = 'ready') => materializeNextPendingMessage({
+                ...actor, publisherAuthority, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState,
+            }),
             block: async (localId: string, runtimeIssueV1?: SessionRuntimeIssueV1) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
                 reason: 'provider_unavailable_before_acceptance', runtimeIssueV1 })).toMatchObject({ ok: true }),
             sendAgain: async (localId: string) => expect(await updatePendingRequestedAction({ ...actor, authentication, localId,
@@ -69,10 +70,10 @@ describe('a blocked Pending input and the messages behind it', () => {
                 .toMatchObject({ ok: true, didResolve: true }),
             replyOf: async (localId: string) => (await db.sessionMessage.findUniqueOrThrow({
                 where: { sessionId_localId: { sessionId: lead.id, localId } }, select: { replyProgress: true } })).replyProgress,
-            write: async (text: string, reply?: { mode: 'wait' }) => {
+            write: async (text: string, reply?: { mode: 'wait' }, kind: 'enqueue' | 'steer_if_active' = 'enqueue') => {
                 const localId = randomUUID();
                 expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content(text),
-                    requestedAction: { v: 1, kind: 'enqueue' }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true });
+                    requestedAction: { v: 1, kind }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true });
                 return localId;
             },
             memberEnds: async () => {
@@ -112,6 +113,30 @@ describe('a blocked Pending input and the messages behind it', () => {
         expect(await f.row(notice)).toMatchObject({ status: 'queued', deliveryState: 'blocked',
             deliveryBlockedReason: 'provider_unavailable_before_acceptance' });
         expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
+    it('drains earlier input past a failed Follow notice before honoring a blocked predecessor', async () => {
+        const f = await fixture('plain');
+        const notice = await f.memberEnds();
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: notice } });
+        await f.block(notice);
+
+        const earlier = await f.write('first');
+        const blocked = await f.write('send this now');
+        const steered = await f.write('steer if available', undefined, 'steer_if_active');
+        expect(await f.claimNext('active_steerable')).toMatchObject({ ok: true, didMaterialize: false });
+
+        const beforePromotion = await f.row(blocked);
+        await f.sendAgain(blocked);
+        expect(await f.row(blocked)).toMatchObject({ position: beforePromotion?.position, requestedAction: { kind: 'send_now' } });
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: blocked } });
+        await f.block(blocked);
+
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: earlier } });
+        await f.answer(earlier);
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+        await f.remove(blocked);
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: steered } });
     });
 
     it.each(['plain', 'e2ee'] as const)('ends the reply wait of a command that starts no turn, and delivers what comes next (%s)', async encryptionMode => {

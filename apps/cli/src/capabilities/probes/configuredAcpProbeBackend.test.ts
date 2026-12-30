@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createConfiguredAcpProbeBackend } from './configuredAcpProbeBackend';
 import { probeAgentModelsBestEffort, resetAgentModelsProbeCacheForTests } from './agentModelsProbe';
@@ -68,6 +69,89 @@ function probeSnapshot(command: string, args: string[], home: string) {
 }
 
 describe('createConfiguredAcpProbeBackend', () => {
+  it('does not launch a marked image shim while reading configured models', async () => {
+    await withTempDir('happier-configured-lazy-', async cwd => {
+      const marker = join(cwd, 'executed');
+      const command = writeExecutableShimSync({
+        dir: cwd, fileName: process.platform === 'win32' ? 'vibe-acp.cmd' : 'vibe-acp',
+        contents: process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo started > "${marker}"
+`
+          : `#!/bin/sh
+# ascii-harness-shim
+printf started > "${marker}"
+`,
+      });
+      const settings = accountSettingsParse({});
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, acpCatalog: { status: 'ready', revision: 1,
+          record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'lazy-agent', name: 'lazy-agent',
+            title: 'Lazy Agent', launch: { kind: 'command', command, args: ['agent'] },
+            env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
+          }] }),
+        } });
+      const result = await probeAgentModelsBestEffort({ agentId: 'customAcp',
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'lazy-agent' }, cwd,
+        accountSettings: settings, timeoutMs: 3000 });
+      expect(() => readFileSync(marker)).toThrow(/ENOENT/);
+      expect(result).toMatchObject({ source: 'unavailable', availableModels: [] });
+    });
+  });
+
+  it('reopens the latest native model observation after a configured Agent withdraws its catalog', async () => {
+    await withTempDir('happier-configured-model-catalog-', async directory => {
+      const inventory = join(directory, 'inventory.json');
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'model-agent.mjs', source: `
+        import { readFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const requests = createInterface({ input: process.stdin });
+        requests.on('line', line => {
+          const request = JSON.parse(line);
+          if (request.id === undefined) return;
+          const state = readFileSync(${JSON.stringify(inventory)}, 'utf8');
+          const result = request.method === 'initialize'
+            ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+            : request.method === 'session/new' ? { sessionId: 'fixture', ...JSON.parse(state === 'refused' ? '{}' : state) } : {};
+          const reply = state === 'refused' && request.method === 'session/new'
+            ? { error: { code: -32000, message: 'Session unavailable' } } : { result };
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }) + '\\n');
+        });
+      ` });
+      const settings = accountSettingsParse({});
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, acpCatalog: { status: 'ready', revision: 1,
+          record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review-bot', name: 'review-bot', title: 'Review bot',
+            launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
+          }] }),
+        } });
+      const params = { agentId: 'customAcp' as const,
+        backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'review-bot' }, cwd: directory,
+        accountSettings: settings, timeoutMs: 10_000 };
+      const populated = JSON.stringify({ models: { currentModelId: 'listed', availableModels: [{ modelId: 'listed', name: 'Listed' }] } });
+      writeFileSync(inventory, populated);
+      const initial = await probeAgentModelsBestEffort(params);
+      expect(initial.availableModels.map(model => model.id)).toContain('listed');
+
+      writeFileSync(inventory, 'refused');
+      const refused = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(refused).toMatchObject({ refreshError: true, availableModels: initial.availableModels });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(refused);
+
+      writeFileSync(inventory, JSON.stringify({ models: { currentModelId: 'listed', availableModels: [] } }));
+      const empty = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(empty).toMatchObject({ source: 'dynamic', availableModels: [] });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(empty);
+
+      writeFileSync(inventory, populated);
+      expect((await probeAgentModelsBestEffort({ ...params, bypassCache: true })).availableModels.map(model => model.id)).toContain('listed');
+      writeFileSync(inventory, '{}');
+      const absent = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
+      expect(absent).toMatchObject({ source: 'unavailable', availableModels: [] });
+      expect(await probeAgentModelsBestEffort(params)).toEqual(absent);
+    });
+  }, 30_000);
+
   it.each(['models', 'modes'] as const)('disposes a configured %s child before its containing preflight reports cancellation', async kind => {
     await withTempDir('happier-configured-cancel-', async directory => {
       const capture = join(directory, 'pending-pid');
@@ -139,6 +223,11 @@ describe('createConfiguredAcpProbeBackend', () => {
           }
         });
       ` });
+      const command = writeExecutableShimSync({
+        dir: directory, fileName: process.platform === 'win32' ? 'npx.cmd' : 'npx',
+        contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+          : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+      });
       resetAgentModelsProbeCacheForTests();
       const settings = accountSettingsParse({});
       setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
@@ -148,7 +237,7 @@ describe('createConfiguredAcpProbeBackend', () => {
         catalog: { status: 'ready', revision: variant === 'first' ? 1 : 2,
           record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
             id: 'review-bot', name: 'review-bot', title: 'Review bot',
-            launch: { kind: 'command', command: process.execPath, args: [script] },
+            launch: { kind: 'command', command, args: ['-y', 'some-acp'] },
             env: { PROBE_VARIANT: { t: 'literal', v: variant } }, createdAt: 1, updatedAt: 1,
           }] }) },
       })).toBe(true);
@@ -296,6 +385,35 @@ describe('createConfiguredAcpProbeBackend', () => {
     try { await expect(creating).rejects.toMatchObject({ code: 'saved_secret_resolution_failed', status: 'forbidden' }); }
     finally { await produced.backend?.dispose(); }
   });
+
+  it('carries the configured Agent’s startup refusal into the model observation', async () => {
+    await withTempDir('happier-configured-probe-refusal-', async directory => {
+      const reason = 'Configuration value not found: GOOSE_PROVIDER';
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'refusing-agent.mjs', source: `
+        import { createInterface } from 'node:readline';
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method } = JSON.parse(line);
+          const reply = method === 'initialize'
+            ? { result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } }
+            : method === 'session/new'
+              ? { error: { code: -32603, message: 'Internal error',
+                data: ${JSON.stringify(reason + ' token=fixture-private-value\nprivate diagnostic output')} } }
+              : null;
+          if (reply) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\\n');
+        }
+      ` });
+      const { snapshot } = probeSnapshot(process.execPath, [script], 'https://probe.test');
+      snapshot.acpCatalog.record.definitions[0]!.env = {};
+      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey });
+
+      const result = await probeAgentModelsBestEffort({ agentId: 'customAcp', cwd: directory,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
+        accountSettings: snapshot.settings, env: {} as NodeJS.ProcessEnv, timeoutMs: 10_000 });
+      expect(result).toMatchObject({ source: 'unavailable', refreshError: true, availableModels: [],
+        failureCause: { phase: 'client_start', providerErrorMessage: expect.stringContaining(reason) } });
+      expect(JSON.stringify(result)).not.toMatch(/fixture-private-value|private diagnostic output/);
+    });
+  }, 30_000);
 
   it('launches the actual probe with material admitted through its captured foreign Home', async () => {
     await withTempDir('happier-configured-probe-home-', async directory => {

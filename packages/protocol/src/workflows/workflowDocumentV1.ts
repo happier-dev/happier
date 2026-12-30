@@ -8,6 +8,8 @@ import type {
   WorkflowValidationIssue,
 } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import { readYamlDocument, serializeWorkflowYaml } from './workflowDocumentYaml.js';
+export { editWorkflowYamlLocatorsV1 } from './workflowDocumentYaml.js';
 
 import { readWorkflowDocumentAuthoredDetailsV1, WorkflowDocumentAuthoredDetailsV1Schema, type WorkflowDocumentV1, type WorkflowDocumentYamlLocationV1 } from './workflowDocumentSchemasV1.js';
 export { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema, readWorkflowDocumentAuthoredDetailsV1,
@@ -130,25 +132,6 @@ export async function readWorkflowDocumentSourceV1(source: string): Promise<Read
   }
 }
 
-async function readYamlDocument(yaml: string): Promise<
-  Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; yamlLocation?: WorkflowDocumentYamlLocationV1 }>
-> {
-  const { LineCounter, parseDocument } = await import('yaml');
-  try {
-    const lineCounter = new LineCounter();
-    const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false, lineCounter, prettyErrors: false });
-    const diagnostic = parsed.errors[0] ?? parsed.warnings[0];
-    if (diagnostic) {
-      const { line, col: column } = lineCounter.linePos(diagnostic.pos[0]);
-      return { ok: false,
-        ...(line > 0 ? { yamlLocation: { line, column } } : {}) };
-    }
-    return { ok: true, value: parsed.toJS({ maxAliasCount: 0 }) };
-  } catch {
-    return { ok: false };
-  }
-}
-
 /** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
 export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
   const parsed = await readYamlDocument(yaml);
@@ -190,11 +173,6 @@ export function parseWorkflowDocumentJsonV1(json: string): WorkflowDocumentV1 {
 /** Schema-owned JSON interchange preserves authored field order; identity hashing remains canonical. */
 export function serializeWorkflowDocumentJsonV1(document: unknown): string {
   return JSON.stringify(parseWorkflowDocumentV1(document));
-}
-
-async function serializeWorkflowYaml(value: unknown): Promise<string> {
-  const { stringify } = await import('yaml');
-  return stringify(value, { aliasDuplicateObjects: false });
 }
 
 /** Portable YAML is generated from the same validated document as JSON interchange. */

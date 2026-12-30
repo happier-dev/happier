@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import {
     publishAppliedActiveServerRuntimeAvailability,
     publishAppliedActiveServerSnapshot,
@@ -131,7 +132,10 @@ describe('SessionListViewEmptyState in the rail', () => {
         { visibleSessionCount: 3, reason: 'not_selected', descriptionKey: 'sessionsList.queryHomesNotSelectedDescription' },
     ] as const)('shows $reason Home repair guidance without clearing filters when $visibleSessionCount rows remain', async ({ visibleSessionCount, reason, descriptionKey }) => {
         const props = stateProps({
-            presentation: { kind: 'partial', unavailableHomes: [{ serverId: 'home-a', reason }] },
+            presentation: { kind: 'partial', unavailableHomes: reason === 'not_selected' ? [
+                { serverId: 'home-a', reason },
+                { serverId: 'home-b', reason: 'offline' },
+            ] : [{ serverId: 'home-a', reason }] },
             visibleSessionCount,
         });
         const screen = await renderScreen(<SessionListViewEmptyState {...props} />);
@@ -140,6 +144,9 @@ describe('SessionListViewEmptyState in the rail', () => {
         expect(screen.findByTestId('session-list-query-action:retry')).toBeNull();
         expect(screen.getTextContent()).toContain('sessionsList.queryIncompleteTitle');
         expect(screen.getTextContent()).toContain(descriptionKey);
+        if (reason === 'not_selected') {
+            expect(screen.getTextContent()).not.toContain('sessionsList.querySomeHomesUnavailableDescription');
+        }
     });
 
     it('keeps an actionable retry for an unreachable Home', async () => {
@@ -151,6 +158,22 @@ describe('SessionListViewEmptyState in the rail', () => {
         await screen.pressByTestIdAsync('session-list-query-action:retry');
         expect(props.onRetry).toHaveBeenCalledTimes(1);
         expect(props.onClearFilters).not.toHaveBeenCalled();
+    });
+
+    it('names the unreadable Home and offers Retry alongside retained Sessions', async () => {
+        const peer = await upsertServerProfile({ serverUrl: 'https://sessions-unreadable-peer.example', name: 'Unreadable peer' });
+        try {
+            const props = stateProps({
+                presentation: { kind: 'partial', unavailableHomes: [{ serverId: peer.id, reason: 'offline' }] },
+                visibleSessionCount: 3,
+            });
+            const screen = await renderScreen(<SessionListViewEmptyState {...props} />);
+            expect(screen.getTextContent()).toContain('Unreadable peer');
+            await screen.pressByTestIdAsync('session-list-query-action:retry');
+            expect(props.onRetry).toHaveBeenCalledOnce();
+        } finally {
+            await removeServerProfile(peer.id);
+        }
     });
 
     it('holds the first load with skeleton rows in the list shape instead of a loading message', async () => {

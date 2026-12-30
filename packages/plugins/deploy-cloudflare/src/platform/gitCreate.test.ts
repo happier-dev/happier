@@ -14,7 +14,7 @@ import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_W
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
 it.each([
   { product: 'pages', sourceMethod: 'upload', notices: ['final at creation', 'Uploads build on the selected Machine'] },
-  { product: 'workers', sourceMethod: 'upload', notices: ['Pushing to the repository will not deploy'] },
+  { product: 'workers', sourceMethod: 'upload', notices: ['Uploads build on the selected Machine'] },
   { product: 'workers', sourceMethod: 'gitIntegration', notices: ['Workers Builds', 'branch'] },
 ])('inspects the $product $sourceMethod notice before Create without resource discovery', async ({ product, sourceMethod, notices }) => {
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry });
@@ -60,7 +60,10 @@ it.each(['targets-inspect-v1', 'pages-inspect'])('reports unobservable Pages Git
       providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
       sourceMethod: 'gitIntegration',
       ...(localId === 'targets-inspect-v1' ? { product: 'pages' } : {}),
-    })).rejects.toMatchObject({ code: 'repository_access_unobservable' });
+    })).resolves.toMatchObject({ preparedNative: {
+      reviewNotice: expect.stringContaining('Deploys the latest commit on the configured branch.'),
+      repositoryAccessUnobservable: { grantUrl: 'https://dash.cloudflare.com/?to=/:account/workers-and-pages' },
+    } });
     expect(request).not.toHaveBeenCalled();
   } finally { await kit.dispose(); }
 });
@@ -620,6 +623,22 @@ it('prepares the sole live Builds trigger when none is chosen', async () => {
   const kit = await pending;
   try {
     expect(await kit.invokeAction('workers-inspect', inspect)).toMatchObject({ preparedNative: { triggerUuid } });
+  } finally { await kit.dispose(); }
+});
+
+it.each([true, false])('refuses an explicitly deleted Builds trigger (live alternative %s)', async hasLive => {
+  const { kit: pending, inspect } = existingWorkerInspect([
+    { trigger_uuid: 'deleted', external_script_id: 'worker-tag', deleted_on: '2026-11-01' },
+    ...(hasLive ? [{ trigger_uuid: triggerUuid, external_script_id: 'worker-tag', repo_connection: workerConnection('github') }] : []),
+  ]);
+  const kit = await pending;
+  try {
+    await expect(kit.invokeAction('workers-inspect', { ...inspect, triggerUuid: 'deleted' }))
+      .rejects.toMatchObject({ code: hasLive ? 'cloudflare_build_trigger_choice_required' : 'cloudflare_worker_build_trigger_missing' });
+    if (hasLive) {
+      await expect(kit.invokeAction('workers-inspect', { ...inspect, triggerUuid }))
+        .resolves.toMatchObject({ preparedNative: { triggerUuid }, repositoryAccess: { status: 'ready' } });
+    }
   } finally { await kit.dispose(); }
 });
 

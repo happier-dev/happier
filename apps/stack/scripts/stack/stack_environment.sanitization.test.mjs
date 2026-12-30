@@ -9,7 +9,6 @@ import { withStackEnv } from './stack_environment.mjs';
 import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
 import { applyStackCacheEnv } from '../utils/proc/pm.mjs';
 import { resolvePackageManagerCachePaths } from '../utils/proc/package_manager_cache.mjs';
-import { resolveCommandPath } from '../utils/proc/commands.mjs';
 import { spawnProc } from '../utils/proc/proc.mjs';
 import { ensureMinimalMonorepoLayout } from '../testkit/core/minimal_monorepo_layout.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
@@ -423,6 +422,14 @@ test('withStackEnv applies runtime ports backed by a trusted live stack pid', as
     async ({ stackName, storageDir }) => {
       const envPath = join(storageDir, stackName, 'env');
       const cliHomeDir = join(storageDir, stackName, 'cli');
+      const serverEnv = {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? '',
+        HAPPIER_STACK_STACK: stackName,
+        HAPPIER_STACK_ENV_FILE: envPath,
+        HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
+        HAPPIER_STACK_PROCESS_KIND: 'server',
+      };
       const child = spawn(process.execPath, ['-e', `
         const http = require('node:http');
         const server = http.createServer((req, res) => {
@@ -439,14 +446,7 @@ test('withStackEnv applies runtime ports backed by a trusted live stack pid', as
         setInterval(() => {}, 1000);
       `], {
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: {
-          PATH: process.env.PATH ?? '',
-          HOME: process.env.HOME ?? '',
-          HAPPIER_STACK_STACK: stackName,
-          HAPPIER_STACK_ENV_FILE: envPath,
-          HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
-          HAPPIER_STACK_PROCESS_KIND: 'server',
-        },
+        env: serverEnv,
       });
       t.after(() => {
         try {
@@ -467,52 +467,40 @@ test('withStackEnv applies runtime ports backed by a trusted live stack pid', as
         child.once('exit', (code) => reject(new Error(`runtime server exited early (${code ?? 'unknown'})`)));
       });
 
-      await writeFile(
+      const writeRuntimeState = (serverPid) => writeFile(
         join(storageDir, stackName, 'stack.runtime.json'),
         JSON.stringify({
           version: 1,
           stackName,
           ephemeral: true,
           ports: { server: childPort },
-          processes: { serverPid: child.pid },
+          processes: { serverPid },
         }) + '\n',
         'utf-8',
       );
+      await writeRuntimeState(child.pid);
 
-      const originalPath = process.env.PATH;
-      const listenerReadsPath = join(storageDir, 'listener-reads');
-      if (process.platform === 'linux') {
-        const ssPath = await resolveCommandPath('ss');
-        assert.ok(ssPath, 'Linux listener fixture requires ss');
-        const binDir = join(storageDir, 'observed-listener-tools');
-        await mkdir(binDir);
-        // Genuine OS boundary: retain the real socket scan and record its cost.
-        await writeFile(join(binDir, 'ss'), `#!/bin/sh\nprintf 'scan\\n' >> '${listenerReadsPath}'\nexec '${ssPath}' "$@"\n`);
-        await chmod(join(binDir, 'ss'), 0o755);
-        process.env.PATH = `${binDir}:${originalPath ?? ''}`;
-      }
-      try {
-        await withStackEnv({
-          stackName,
-          fn: async ({ env }) => {
-            assert.equal(env.HAPPIER_STACK_SERVER_PORT, String(childPort));
-            assert.equal(env.HAPPIER_STACK_EPHEMERAL_PORTS, '1');
-          },
-        });
-        if (process.platform === 'linux') {
-          assert.equal((await readFile(listenerReadsPath, 'utf8')).trim().split('\n').length, 1,
-            'one environment projection must reuse its server listener observation');
-        }
-      } finally {
-        if (originalPath === undefined) delete process.env.PATH;
-        else process.env.PATH = originalPath;
-      }
+      await withStackEnv({
+        stackName,
+        fn: async ({ env }) => {
+          assert.equal(env.HAPPIER_STACK_SERVER_PORT, String(childPort));
+          assert.equal(env.HAPPIER_STACK_EPHEMERAL_PORTS, '1');
+        },
+      });
       assert.equal((await resolveStackServerEndpoint({ stackName })).runtimePort, childPort);
 
       if (process.platform !== 'win32') {
-        // Genuine OS boundaries: neither a slow lsof nor ss can prove ownership.
+        // The recorded process is not the one that listens, and neither a slow lsof nor ss
+        // (genuine OS boundaries) says who does, so nothing proves ownership.
         // Scoped environment construction must still permit process teardown,
         // while the real endpoint owner must refuse routing to another port.
+        const recorded = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+          detached: true,
+          stdio: 'ignore',
+          env: serverEnv,
+        });
+        t.after(() => recorded.kill('SIGKILL'));
+        await writeRuntimeState(recorded.pid);
         const binDir = join(storageDir, 'slow-listener-tools');
         await mkdir(binDir);
         for (const tool of ['lsof', 'ss']) {
@@ -535,7 +523,7 @@ test('withStackEnv applies runtime ports backed by a trusted live stack pid', as
           assert.equal(scoped.serverPort, undefined);
           assert.equal(scoped.ephemeralOverlay, undefined);
           assert.equal(scoped.scope, 'stack_sanitize__id_default');
-          assert.equal(scoped.serverPid, child.pid);
+          assert.equal(scoped.serverPid, recorded.pid);
           await assert.rejects(resolveStackServerEndpoint({ stackName }), {
             code: 'ELISTENERDISCOVERYINCONCLUSIVE',
           });

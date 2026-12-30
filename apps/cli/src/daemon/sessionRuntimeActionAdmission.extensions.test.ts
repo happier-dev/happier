@@ -24,7 +24,7 @@ it.each(['use', undefined, 'manage', 'owner'] as const)('requires Manage custody
         owner: { kind: 'user', id: 'owner' }, cleanupOnSessionClose: false });
     // Private lifecycle custody is supplied by the daemon, never the request body.
     const child = { happySessionId: 'session', startedBy: 'daemon', pid: 4242,
-        ...(role === 'owner' ? {} : { requesterSessionRuntimeContext: { bootstrap: {
+        ...(role === 'owner' ? {} : { requesterSessionRuntimeContext: { bootstrap: { attribution: { accountId: 'guest' },
             savedSecretOperationContext: { machineAdmission: { role } },
         } } }),
     } as unknown as TrackedSession;

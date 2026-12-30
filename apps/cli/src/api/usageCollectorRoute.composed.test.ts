@@ -118,9 +118,14 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
     const tokens = { input: callCount * 10, output: callCount * 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: callCount * 12 };
     return prepareExternalActionResponseV2({ request: envelope, binding, material, executedMachineId: target.machineId, randomBytes,
       execution: { ok: true, result: { ok: true, source: { kind: 'environment', serverId, environmentId }, since: 100, until: 200,
-        items: [{ bucketStartMs: 0, provider: null, modelId: null, requestedModel: null, operation: null, callCount,
-          tokens, tokenCategories: tokens, reportedCost: { amount: 3, currency: 'USD' }, firstSeenMs: 150, lastSeenMs: 150 }],
-        coverage: { callCount, tokenCategoryCallCount: callCount, reportedCostCallCount: callCount, lostObservations: 0, reason: null },
+        items: [
+          { bucketStartMs: 0, provider: null, modelId: null, requestedModel: 'claude-haiku-4-5', operation: null, callCount,
+            tokens, tokenCategories: tokens, reportedCost: { amount: 3, currency: 'USD' }, firstSeenMs: 150, lastSeenMs: 150 },
+          { bucketStartMs: 0, provider: null, modelId: 'fixture-other-model', requestedModel: null, operation: null, callCount: 1,
+            tokens: { ...tokens, total: 99 }, tokenCategories: null, reportedCost: null, firstSeenMs: 160, lastSeenMs: 160 },
+        ],
+        coverage: { callCount: callCount + 1, tokenCategoryCallCount: callCount, reportedCostCallCount: callCount,
+          lostObservations: 2, reason: 'capture_write_failed' },
       } } }).response;
   });
   const dispose = installAxiosFastifyAdapter({ app, origin });
@@ -136,11 +141,13 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
       serverId, serverIdentityId: serverId, externalActionTarget: target, actionRequestId: parent.binding.requestId,
       externalActionCredential: credential, externalActionExecutionAuthorization: await projectParent() };
     const ids = scope === 'environment' ? ['staging'] : ['staging', 'production'];
-    const query = (ids: string[]) => ({
+    const query = (ids: string[], modelIds = ['claude-haiku-4-5']) => ({
+      modelIds,
       sources: ids.map(id => `app_calls:${id}`), period: { startMs: 100, endMs: 200 }, includeComparison: false,
       includeQuota: false, includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: false,
     });
-    const execute = (ids: string[]) => executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [query(ids)] }, context);
+    const execute = (ids: string[], modelIds?: string[]) =>
+      executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [query(ids, modelIds)] }, context);
     const result = await execute(ids);
     if (!result.ok) throw new Error(`Usage refused: ${result.errorCode}`);
     const { results: [slice] } = UsageQueryBatchResultSchema.parse(result.result);
@@ -153,11 +160,27 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
     });
     expect(mints.sort()).toEqual([...ids].sort());
     expect(relays.sort()).toEqual([...ids].sort());
+    const checkSelection = async (modelId: string, count: number) => {
+      const selected = await execute(ids, [modelId]);
+      if (!selected.ok) throw new Error(`Usage refused: ${selected.errorCode}`);
+      const { results: [selectedSlice] } = UsageQueryBatchResultSchema.parse(selected.result);
+      const accounting = selectedSlice?.accounting;
+      expect(accounting?.totals.eventCount).toBe(count);
+      expect(accounting?.series?.map(bucket => bucket.eventCount)).toEqual(count ? [count] : []);
+      expect(accounting?.coverage?.reasons).toContain('incomplete_history');
+      expect(accounting?.coverage?.reasons).not.toContain('unknown_token_categories');
+      expect(accounting?.coverage?.sources.map(source => source.eventCount).sort()).toEqual(
+        count ? (scope === 'environment' ? [4] : [4, 8]) : ids.map(() => 0));
+    };
+    await checkSelection('claude-haiku-4-5-20251001', scope === 'environment' ? 4 : 12);
+    await checkSelection('fixture-absent-model', 0);
+    mints.length = 0;
+    relays.length = 0;
     if (scope === 'environment') {
       const refused = await execute(['production']);
       expect(refused).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: scopeFailure.details });
-      expect(mints).toEqual(ids);
-      expect(relays).toEqual(ids);
+      expect(mints).toEqual([]);
+      expect(relays).toEqual([]);
 
       const recapAction = USAGE_PRIVATE_RECAP_ACTION_IDS.compose;
       parent = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -170,8 +193,8 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
         { query: normalizeUsageQuery(query(ids)), selectedFields: ['tokens'] }, recapContext);
       await expect(recap(ids)).resolves.toMatchObject({ ok: true, result: { kind: 'composed', facts: { tokens: { total: 48 } } } });
       await expect(recap(['production'])).resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: scopeFailure.details });
-      expect(mints).toEqual(['staging', 'staging']);
-      expect(relays).toEqual(['staging', 'staging']);
+      expect(mints).toEqual(['staging']);
+      expect(relays).toEqual(['staging']);
     }
   } finally {
     dispose();

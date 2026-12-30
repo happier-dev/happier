@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +22,8 @@ import { Dimensions } from 'react-native';
 import { CollectionList } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { sessionCollaborationTranslations } from '@/text/translations/sessionCollaborationTranslations';
-import { buildDiscussionRowAccessibilityLabel, buildDiscussionRowSubtitle, DiscussionRow, readDiscussionRowAccountAvatar, resolveDiscussionRowGlyph, resolveDiscussionRowSummary } from '@/components/discussions/DiscussionRow';
+import { buildDiscussionRowAccessibilityLabel, DiscussionRow } from '@/components/discussions/DiscussionRow';
+import { buildDiscussionRowSubtitle, readDiscussionRowAccountAvatar, resolveDiscussionRowGlyph, resolveDiscussionRowSummary } from '@/components/discussions/discussionRowContent';
 
 const labels = {
     you: 'You',
@@ -101,11 +104,45 @@ describe('DiscussionRow presentation', () => {
         const unavailable = { ...discussion, id: 'unavailable', encryptionMode: 'e2ee' as const, keyReadiness: false };
         const screen = await renderScreen(React.createElement(React.Fragment, null,
             [opened, unavailable].map(row => React.createElement(DiscussionRow, {
-                key: row.id, discussion: row, viewerAccountId: 'viewer', onOpenDiscussion: () => {}, geometry: 'pane',
+                key: row.id, discussion: row, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {}, geometry: 'pane',
+                attentionReason: null, attentionType: null,
             })),
         ));
         expect(screen.findByTestId('session-discussion-row-subtitle-opened')?.props.children).toContain('Read the findings');
         expect(screen.findByTestId('session-discussion-row-subtitle-unavailable')?.props.children).toContain('250');
+    });
+
+    it('attributes the preview and spoken subtitle to the person who sent the message', async () => {
+        const base = discussionFixture();
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Read the findings' }] };
+        const ownMessage = { ...base.latestMessage, authorAccountId: 'viewer',
+            accountActor: { v: 1 as const, accountId: 'viewer', profile: null }, content };
+        const rows: readonly { id: string; author: string; latestMessage: DiscussionOpenedSummaryV1['latestMessage'] }[] = [
+            { id: 'channel', author: 'Jordan from Acme', latestMessage: { ...ownMessage,
+                content: { ...content, externalSource: {
+                    kind: 'channel', providerPluginId: 'happier.channel.email', conversationDisplayName: 'Acme support', senderDisplayName: 'Jordan from Acme',
+                } },
+            } },
+            { id: 'guest', author: 'Marta', latestMessage: { ...ownMessage, authorAccountId: null, accountActor: null,
+                producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share' },
+                content: { ...content, publicReview: { name: 'Marta' } },
+            } },
+            { id: 'self', author: 'session.collaboration.pane.you', latestMessage: ownMessage },
+        ];
+        const screen = await renderScreen(React.createElement(React.Fragment, null,
+            rows.map(({ id, latestMessage }) => React.createElement(DiscussionRow, {
+                key: id, discussion: { ...base, id, latestMessage }, viewerAccountId: 'viewer', serverId: 'home',
+                onOpenDiscussion: () => {}, geometry: 'pane', attentionReason: null, attentionType: null,
+            })),
+        ));
+
+        expect(rows.map(({ id }) => ({
+            preview: screen.findByTestId(`session-discussion-row-subtitle-${id}`)?.props.children,
+            spoken: screen.findByTestId(`session-discussion-row-${id}`)?.props.accessibilityLabel,
+        }))).toEqual(rows.map(({ author }) => ({
+            preview: `${author}: Read the findings`,
+            spoken: expect.stringContaining(author),
+        })));
     });
 
     it('names the Session whose answer a Discussion is about, never the person who quoted it', async () => {
@@ -159,7 +196,7 @@ describe('DiscussionRow presentation', () => {
         ];
         const widths: unknown[] = [];
         for (const discussion of rows) {
-            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
                 geometry: 'column', attentionReason: null, attentionType: null }));
             widths.push([screen.findByTestId(`session-discussion-row-recent-authors-${discussion.id}`)!.props.style].flat(4).filter(Boolean)
                 .reduce((width: unknown, style: { width?: unknown }) => style.width ?? width, undefined));
@@ -171,7 +208,7 @@ describe('DiscussionRow presentation', () => {
 
     it('caps the unread badge while announcing the complete count', async () => {
         const discussion = discussionFixture();
-        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
             attentionReason: null, attentionType: null }));
         const badge = screen.findByTestId('session-discussion-row-unread-many-unread');
         expect(badge?.findAll((node) => node.children.includes('99+')).length).toBeGreaterThan(0);
@@ -322,7 +359,7 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
     });
 
     async function renderColumn(discussion: DiscussionOpenedSummaryV1, factsOverride?: Pick<React.ComponentProps<typeof DiscussionRow>, 'attentionReason' | 'attentionType'>, statusWords?: boolean) {
-        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', onOpenDiscussion: () => {},
+        const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => {},
             geometry: 'column', statusWords, ...(factsOverride ?? { attentionReason: null, attentionType: null }) }));
         const flat = (id: string) => JSON.stringify(screen.findByTestId(id)?.props.children ?? '');
         return { screen, subtitle: flat(`session-discussion-row-subtitle-${discussion.id}`) };
@@ -338,6 +375,8 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(attention.subtitle).toContain('rowFreshOpinionsSynthesis(count=3)');
         expect(attention.subtitle).not.toContain('approvalPending');
         expect(attention.screen.findByTestId(`session-discussion-row-status-word-${base.id}`)).toBeFalsy();
+        // Its age stands beside the dot (lab first-open-1118).
+        expect(attention.screen.findByTestId(`session-discussion-row-time-${base.id}`)).toBeTruthy();
         expect(attention.screen.findByTestId('session-discussion-row-many-unread')?.props.accessibilityLabel).toContain('approvalPending');
         const worded = await renderColumn(base, facts, true);
         expect(worded.subtitle).toContain('rowFreshOpinionsSynthesis(count=3)');
@@ -358,6 +397,44 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(subtitle).toContain('Yes, 03:00 holds.');
         expect(subtitle).not.toContain('heldParticipant');
         expect(subtitle).not.toContain('Session participant');
+    });
+
+    it('previews a Task result by its words, without the Task it came from', async () => {
+        const base = discussionFixture();
+        const screen = await renderScreen(React.createElement(DiscussionRow, { viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => undefined,
+            geometry: 'column', attentionReason: null, attentionType: null, discussion: { ...base, unreadCount: 0, latestMessage: { ...base.latestMessage,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'unseen-session' } as never,
+            content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+                { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner') } },
+                { t: 'text', text: 'Find the reason' }, { t: 'text', text: '\n\nIt is the delivery price.' }] }) } } }));
+        expect(screen.getTextContent()).toContain('It is the delivery price.');
+        expect(screen.getTextContent()).not.toContain('Find the reason');
+    });
+
+    it('shows a stored Agent mention without a Session title and keeps it neutral during capture', async () => {
+        const previous = storage.getState();
+        const serverId = 'agent-mention-preview-home';
+        const sessionId = 'unseen-opencode';
+        const base = discussionFixture();
+        const discussion = { ...base, unreadCount: 0, latestMessage: { ...base.latestMessage,
+            content: { v: 1 as const, parts: [{ t: 'mention' as const,
+                participant: { kind: 'session' as const, sessionId }, label: 'OpenCode 2' }] },
+        } };
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, sessionId, ['private']);
+        try {
+            const screen = await renderScreen(React.createElement(DiscussionRow, { discussion, serverId,
+                viewerAccountId: 'viewer', onOpenDiscussion: () => undefined, geometry: 'column', attentionReason: null, attentionType: null }));
+            expect(screen.getTextContent()).toContain('@OpenCode 2');
+            await act(async () => setScreenSharingPrivacyActive(true));
+            expect(screen.getTextContent()).not.toContain('OpenCode 2');
+            expect(screen.getTextContent()).toContain('heldParticipant');
+        } finally {
+            await act(async () => {
+                setScreenSharingPrivacyActive(false);
+                storage.setState(previous);
+            });
+        }
     });
 
     it('falls back to the last message when a Doc has no open comments (an archived Discussion projects zero)', async () => {

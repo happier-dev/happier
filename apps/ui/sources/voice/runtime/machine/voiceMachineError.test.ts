@@ -74,18 +74,16 @@ describe('createVoiceMachineError', () => {
     it.each(['held_by_person', 'held_by_manager'])('classifies a Send held by any Stop (%s) as a Session refusal', reason => {
         expect(resolveVoiceMachineErrorKind(reason)).toBe('session_unavailable');
     });
-    it.each(['VOICE_AGENT_TARGET_SESSION_INACTIVE', 'VOICE_AGENT_TARGET_SESSION_OFFLINE'])(
-        'retains %s as a Session refusal with no futile provider retry', code => {
+    it('retains an archived target as a Session refusal with no futile provider retry', () => {
+            const code = 'VOICE_AGENT_TARGET_SESSION_INACTIVE';
             const failure = classifyVoiceMachineError(createVoiceTextTurnRejectedBeforeEffectError(
                 Object.assign(new Error('Private transport text'), { code }), 'provider_unavailable_before_acceptance',
             ), { kind: 'provider_error' });
             expect(failure).toMatchObject({ kind: 'session_unavailable', reason: code,
                 retryPolicy: 'never', recoveryAction: 'none', presentation: 'error' });
             expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
-                .toBe(code.endsWith('INACTIVE') ? 'settingsVoice.local.machineErrors.target_session_inactive'
-                    : 'settingsVoice.local.machineErrors.target_session_offline');
-        },
-    );
+                .toBe('settingsVoice.local.machineErrors.target_session_inactive');
+    });
     it('uses the Provider owner remedy when a model refusal arrives as a code without its optional envelope', () => {
         const failure = classifyVoiceMachineError(Object.assign(new Error('Private provider text'), { code: 'provider_model_not_found' }));
         expect(failure).toMatchObject({ reason: 'provider_model_not_found', retryPolicy: 'never',
@@ -148,6 +146,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_permission_denied', reason: 'denied' })).toEqual({
             kind: 'mic_permission_denied',
             reason: 'denied',
+            preserveDuringMachineOutage: true,
             phase: 'preflight',
             retryPolicy: 'user_action',
             recoveryAction: 'open_settings',
@@ -162,6 +161,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_unavailable', reason: 'mic_unavailable' })).toEqual({
             kind: 'mic_unavailable',
             reason: 'mic_unavailable',
+            preserveDuringMachineOutage: true,
             phase: 'preflight',
             retryPolicy: 'user_action',
             recoveryAction: 'retry',
@@ -179,6 +179,7 @@ describe('createVoiceMachineError', () => {
         expect(createVoiceMachineError({ kind: 'mic_permission_revoked', reason: 'revoked' })).toEqual({
             kind: 'mic_permission_revoked',
             reason: 'revoked',
+            preserveDuringMachineOutage: true,
             phase: 'active_session',
             retryPolicy: 'user_action',
             recoveryAction: 'open_settings_then_reconnect',
@@ -284,6 +285,7 @@ describe('classifyMicSessionFailure', () => {
         expect(classifyMicSessionFailure({ kind: 'mic_ended', reason: 'device_lost' })).toEqual({
             kind: 'mic_ended',
             reason: 'device_lost',
+            preserveDuringMachineOutage: true,
             phase: 'active_session',
             retryPolicy: 'immediate_once',
             recoveryAction: 'reconnect',

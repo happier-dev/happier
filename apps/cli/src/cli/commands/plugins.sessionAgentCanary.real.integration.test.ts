@@ -1,14 +1,14 @@
 // Release QA runs this CLI integration with HAPPIER_RUN_SESSION_AGENT_CANARY=1 and registry access for the managed author runtimes.
-import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import axios from 'axios';
 import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';
-import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginChangePendingReviewResultSchema } from '@happier-dev/protocol/marketplace/internal';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,7 +17,6 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
-import { buildPluginInstallApprovalPreview } from '@/plugins/devLoop/installApprovalPreview';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import {
@@ -35,12 +34,12 @@ import { handlePluginsCommand } from './plugins';
 // canonical lifecycle an outside author runs — `plugins create --template
 // session-agent`, `plugins dev install`
 // (dependency materialization/refresh), `plugins test`, `plugins dev build`,
-// the headless `plugins install . --dev` daemon change, and
+// `plugins install . --dev` and its daemon review, and
 // `plugins uninstall` — in a temp directory outside this repository, against
 // current source.
 //
-// Boundary posture: the test supplies a signed-in operator and an in-memory
-// Approval Artifact store at the Action ingress. As in the adjacent daemon plugin
+// Boundary posture: the test supplies a synthetic signed-in operator at the Action ingress. The
+// pending candidate is decided via the separate present-user daemon boundary. As in the adjacent plugin
 // change tests, the transport boundary carries the request to the real
 // in-process daemon plugin runtime owner, so review, trust, generation
 // materialization, and application all run through the canonical daemon
@@ -88,6 +87,13 @@ vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
   readDaemonPluginCatalog: daemonBoundary.readCatalog,
 }));
 
+const removalHome = {
+  credentials: { token: 'canary-author', encryption: null },
+  serverUrl: 'https://canary-plugin-removal.example.test',
+  homeId: 'canary-home',
+  controller: { machineId: 'canary-machine', installationId: 'canary-installation' },
+};
+
 let activePluginChangeService: DaemonPluginChangeService | null = null;
 let activePluginReloadController: PluginReloadController | null = null;
 
@@ -117,6 +123,7 @@ function createInProcessPluginChangeService(): DaemonPluginChangeService {
     reloadController,
     staleCandidateCleanup: 'disabled',
     connectedAccounts,
+    managedResourcePreflight: removalHome,
   }).changeService;
 }
 
@@ -125,7 +132,6 @@ type PluginsJsonEnvelope = Readonly<{
   kind: string;
   data?: Readonly<{
     plugin?: { pluginId: string; title: string; version: string };
-    change?: Readonly<{ pluginId?: string; desiredGeneration?: string; appliedGeneration?: string }>;
     scaffold?: { targetDir: string; packageJsonPath: string; sourceEntryPath: string };
     operation?: string;
     projectRoot?: string;
@@ -134,32 +140,9 @@ type PluginsJsonEnvelope = Readonly<{
 }>;
 
 function signedInAuthorActionDeps(): Partial<ActionCliExecutionDeps> {
-  let approval: ApprovalRequestV2 | null = null;
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
     pluginsDevLoopAction: executePluginDevLoopAction,
-    async buildApprovalPreview({ actionId, input, defaultPreview }) {
-      if (actionId !== 'plugins.install') return defaultPreview;
-      const evaluation = await executePluginDevLoopAction({ actionId, input, happyHomeDir: configuration.happyHomeDir });
-      const pendingReview = readPluginInstallApprovalPendingReview({
-        pluginInstall: {
-          pendingReview: evaluation && typeof evaluation === 'object' && 'pendingReview' in evaluation
-            ? evaluation.pendingReview : null,
-        },
-      });
-      if (!pendingReview) throw new Error('The daemon did not return an evaluated install review');
-      return buildPluginInstallApprovalPreview({ input, defaultPreview, daemonEvaluation: pendingReview });
-    },
-    approvalsCreate: async ({ request }) => {
-      approval = ApprovalRequestV2Schema.parse(request);
-      return { artifactId: 'author-canary-install-review' };
-    },
-    approvalsGet: async () => approval,
-    approvalsUpdate: async ({ request }) => {
-      approval = ApprovalRequestV2Schema.parse(request);
-      return { ok: true };
-    },
-    isApprovalExecutionOriginCurrent: async () => true,
   });
   return {
     readCredentialsFn: async () => ({ token: 'canary-author', encryption: null }),
@@ -174,19 +157,10 @@ function signedInAuthorActionDeps(): Partial<ActionCliExecutionDeps> {
           serverId: 'canary-profile',
           serverIdentityId: 'canary-home',
         } as const;
-        const result = await executor.execute(actionId, input, {
+        return await executor.execute(actionId, input, {
           ...context, ...operator,
           ...(actionId === 'plugins.uninstall' ? { presentUserConfirmation: { actionId } } : {}),
         });
-        const request = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
-        if (!request?.success) return result;
-        const decided = await executor.execute('approval.request.decide', {
-          artifactId: request.data.artifactId, decision: 'approve',
-        }, { ...operator, surface: 'ui' });
-        if (!decided.ok) return decided;
-        const execution = approval && buildActionExecuteResultFromRecordedApprovalExecution(approval);
-        if (!execution) throw new Error('The author install approval did not record an execution');
-        return execution;
       },
       resolveSessionTarget: async () => { throw new Error('Unexpected Session target'); },
     }),
@@ -215,6 +189,26 @@ async function runPluginsJsonCommand(args: readonly string[]): Promise<PluginsJs
       process.exitCode = previousExitCode;
     }
   }
+}
+
+async function installThroughPresentUserReview(targetDir: string, pluginId: string) {
+  const envelope = await runPluginsJsonCommand(['install', targetDir, '--dev']);
+  expect(envelope, JSON.stringify(envelope.error)).toMatchObject({ ok: false, error: { code: 'review_required' } });
+  expect(daemonBoundary.decideChange).not.toHaveBeenCalled();
+  const issued = daemonBoundary.requestChange.mock.results.at(-1);
+  if (!issued || issued.type !== 'return') throw new Error('Expected a daemon-issued installation review');
+  const pending = PluginChangePendingReviewResultSchema.parse(await issued.value);
+  const service = activePluginChangeService;
+  if (pending.reviewKind !== 'installation' || !service) throw new Error('Expected an active installation candidate');
+  expect(pending.review.pluginId).toBe(pluginId);
+  const change = await service.decidePluginChange({
+    pendingChangeId: pending.pendingChangeId,
+    decision: 'installAndTrust',
+    optionalSelections: pending.review.optionalHostAccess.map(access => ({ accessId: access.id, selected: false })),
+  });
+  if (change.kind !== 'committed') throw new Error(`Installation review settled as ${change.kind}`);
+  expect(change.pluginId).toBe(pluginId);
+  return change;
 }
 
 describe('external plugin author journeys', () => {
@@ -310,10 +304,7 @@ describe('external plugin author journeys', () => {
       expect(dependencies, JSON.stringify(dependencies.error)).toMatchObject({ ok: true, kind: 'plugins_dev_install' });
       const built = await runPluginsJsonCommand(['dev', 'build', targetDir]);
       expect(built, JSON.stringify(built.error)).toMatchObject({ ok: true, kind: 'plugins_dev_build' });
-      const installed = await runPluginsJsonCommand(['install', targetDir, '--dev']);
-      expect(installed, JSON.stringify(installed.error)).toMatchObject({
-        ok: true, kind: 'plugins_install', data: { change: { pluginId } },
-      });
+      await installThroughPresentUserReview(targetDir, pluginId);
       await expect(invoke()).resolves.toMatchObject({
         matched: true, result: { ok: true, result: { kind: 'failed', failure: { code: 'example-not-connected' } } },
       });
@@ -434,26 +425,21 @@ describe('external plugin author journeys', () => {
         built.error ? `${built.error.code}: ${JSON.stringify(built.error)}` : undefined,
       ).toMatchObject({ ok: true, kind: 'plugins_dev_build', data: { operation: 'build' } });
 
-      // 6. The documented headless first install: the explicit `--dev` command
-      //    is the exact-source code-trust action, served by the real in-process
-      //    daemon runtime owner.
-      //    A committed result with a current applied generation is the
-      //    activation fact this host lane can reach; a real Session turn stays
-      //    with the loaded current-source corridors.
-      const trustedInstall = await runPluginsJsonCommand([
-        'install',
-        targetDir,
-        '--dev',
-      ]);
-      expect(
-        trustedInstall,
-        trustedInstall.error
-          ? `${trustedInstall.error.code}: ${trustedInstall.error.message ?? ''}`
-          : undefined,
-      ).toMatchObject({ ok: true, kind: 'plugins_install' });
-      expect(trustedInstall.data?.change?.pluginId).toBe('examples.session-agent');
-      expect(typeof trustedInstall.data?.change?.appliedGeneration).toBe('string');
-      expect(trustedInstall.data?.change?.appliedGeneration).toBe(trustedInstall.data?.change?.desiredGeneration);
+      // 6. A trusted development install serves an occurrence from the author root.
+      const pluginId = 'examples.session-agent';
+      const localId = 'session-agent';
+      await installThroughPresentUserReview(targetDir, pluginId);
+      const lease = activePluginReloadController?.tryAcquireRuntimeRegistry();
+      if (!lease) throw new Error('No active plugin runtime after development review');
+      try {
+        expect(lease.registry.readPluginOccurrenceId?.(pluginId)).toEqual(expect.any(String));
+        await lease.registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId }]);
+        const agentId = buildQualifiedPluginContributionKey({ pluginId, localId });
+        expect(lease.registry.agentRuntimesByAgentId.get(agentId)?.sessionRunnerFactoryBinding)
+          .toMatchObject({ sourceCustody: { kind: 'development', registeredRootId: await realpath(targetDir) } });
+      } finally {
+        await lease.release();
+      }
       const installedState = await createPluginStateStore({
         happyHomeDir: configuration.happyHomeDir,
       }).read();
@@ -461,7 +447,18 @@ describe('external plugin author journeys', () => {
 
       // 7. The ordinary uninstall command. It intentionally preserves plugin
       //    data, exactly as the example README documents.
-      const uninstalled = await runPluginsJsonCommand(['uninstall', 'examples.session-agent']);
+      const readResourceCensus = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(url).toBe(`${removalHome.serverUrl}${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']}`);
+        expect(body).toMatchObject({
+          pluginId, includeManagedResources: true, controller: removalHome.controller, homeId: removalHome.homeId,
+        });
+        return { data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+          availabilityCursor: 0, hostingCapability: { enabled: false },
+          intent: null, release: null, uiArtifacts: [], packageAssets: [],
+          managedResources: [], managedResourcesReviewed: true,
+        }) };
+      });
+      const uninstalled = await runPluginsJsonCommand(['uninstall', pluginId]).finally(() => readResourceCensus.mockRestore());
       expect(
         uninstalled,
         uninstalled.error ? `${uninstalled.error.code}: ${uninstalled.error.message ?? ''}` : undefined,

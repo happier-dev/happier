@@ -33,10 +33,12 @@ export function sanitizeConnectedServiceDiagnosticString(
   const maxLength = typeof params.maxLength === 'number' && Number.isFinite(params.maxLength)
     ? Math.max(1, Math.trunc(params.maxLength))
     : DEFAULT_MAX_DIAGNOSTIC_STRING_LENGTH;
-  const withKnownValuesRedacted = replaceKnownSensitiveValues(
-    redactBugReportSensitiveText(value),
-    params.redactedValues ?? [],
-  );
+  return redactConnectedServiceDiagnosticString(value, params.redactedValues).slice(0, maxLength);
+}
+
+/** Redact first so callers with a byte budget can bound the clean text once. */
+export function redactConnectedServiceDiagnosticString(value: string, redactedValues: readonly string[] = []): string {
+  const withKnownValuesRedacted = replaceKnownSensitiveValues(redactBugReportSensitiveText(value), redactedValues);
   return withKnownValuesRedacted
     .replace(/\b(authorization|authHeader|auth|cookie)(?:"?)\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\n]+)/gi, `$1=${CONNECTED_SERVICE_SECRET_REDACTION_MARKER}`)
     .replace(/\b(accessToken|access_token|idToken|id_token|refreshToken|refresh_token|token|credential|credentials|clientSecret|client_secret|client-secret|privateKey|private_key|private-key|apiKey|api_key|api-key|secret)(?:"?)\s*[:=]\s*(?:"(?:Bearer\s+)?[^"]*"|'(?:Bearer\s+)?[^']*'|(?:Bearer\s+)?[^\s;,]+)/gi, `$1=${CONNECTED_SERVICE_SECRET_REDACTION_MARKER}`)
@@ -45,8 +47,7 @@ export function sanitizeConnectedServiceDiagnosticString(
     .replace(LOCAL_ABSOLUTE_PATH_PATTERN, `$1${CONNECTED_SERVICE_LOCAL_PATH_REDACTION_MARKER}`)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, CONNECTED_SERVICE_SECRET_REDACTION_MARKER)
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, CONNECTED_SERVICE_SECRET_REDACTION_MARKER)
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, CONNECTED_SERVICE_SECRET_REDACTION_MARKER)
-    .slice(0, maxLength);
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, CONNECTED_SERVICE_SECRET_REDACTION_MARKER);
 }
 
 /**

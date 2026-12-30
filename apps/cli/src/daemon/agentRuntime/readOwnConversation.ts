@@ -14,12 +14,16 @@ export async function readOwnConversation(
     nativeStoreScope?: Readonly<{ accountId: string; sessionId: string }>;
   }> = {},
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
-  const recordedByAgent = { materialization: operation.materialization, nativeStoreScope };
+  const context = {
+    recordedByAgent: { materialization: operation.materialization, nativeStoreScope },
+    signal,
+    deadlineAtMs: operation.deadlineAtMs,
+  };
   if (operation.kind === 'own_conversation.page') {
     return { ok: true, result: { kind: 'own_conversation.page',
-      answer: await executeExternalSessionTranscriptPageAction(operation.request, { recordedByAgent, ...(signal ? { signal } : {}) }) } };
+      answer: await executeExternalSessionTranscriptPageAction(operation.request, context) } };
   }
-  const answer = await executeExternalSessionTranscriptReadAfterAction(operation.request, { recordedByAgent });
+  const answer = await executeExternalSessionTranscriptReadAfterAction(operation.request, context);
   if (!('ok' in answer)) throw new Error('The conversation answered a refresh instead of a read');
   return { ok: true, result: { kind: 'own_conversation.read_after', answer } };
 }

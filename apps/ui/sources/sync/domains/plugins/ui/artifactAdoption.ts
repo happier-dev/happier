@@ -320,7 +320,7 @@ export class PluginUiArtifactAdoptionOwner {
     }
 
     public async adoptHostedWebBrowser(
-        input: PluginUiHostedWebNativeArtifactAdoptionInput,
+        input: PluginUiHostedWebNativeArtifactAdoptionInput & Readonly<{ platform: 'web' | 'desktop' }>,
     ) {
         return await this.adopt({
             kind: 'hostedWebBrowser' as const,
@@ -393,7 +393,6 @@ function readHostedWebAssetPolicy(input: Readonly<{
         routeMode: policy.routeMode,
         requestPath: '/',
         security: policy.security,
-        sourceMaps: policy.sourceMaps,
     });
 }
 
@@ -494,7 +493,6 @@ export function createPluginUiHostedWebArtifactRequestFactsKey(input: Readonly<{
     platform: string | undefined;
     admission: PluginUiHostedWebArtifactTechnicalAdmission | null;
 }>): string {
-    const sourceMaps = input.admission?.hostedWebPolicy.sourceMaps;
     return JSON.stringify({
         platform: input.platform ?? null,
         declaration: input.admission?.declaration ?? null,
@@ -521,12 +519,6 @@ export function createPluginUiHostedWebArtifactRequestFactsKey(input: Readonly<{
                 routeMode: input.admission.hostedWebPolicy.routeMode,
                 requestPath: input.admission.hostedWebPolicy.requestPath,
                 security: input.admission.hostedWebPolicy.security,
-                sourceMaps: sourceMaps
-                    ? {
-                        enabled: sourceMaps.enabled,
-                        allowedDigests: [...(sourceMaps.allowedDigests ?? [])].sort(),
-                    }
-                    : null,
             }
             : null,
     });

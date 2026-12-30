@@ -9,11 +9,12 @@ import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/featu
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
-import { decodeBoundedJsonResponseBody, parseServerFeatures } from './serverFeaturesParse';
-import { isHomeRefusalBody } from '@/api/client/httpStatusError';
+import { decodeBoundedJsonResponseBody, decodeBoundedResponseText, parseFeatureResponseJson, parseServerFeatures } from './serverFeaturesParse';
+import { isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
+import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
-import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
@@ -34,6 +35,7 @@ export type CliServerFeaturesSnapshot =
       presentUserApprovalRequired?: true;
       /** The Home itself answered so, and not something in front of it. Only with `readHomeRefusal`. */
       homeRefused?: true;
+      homeRefusalCode?: string;
       transportCategory?: 'tls_error';
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
@@ -82,13 +84,13 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   projection?: 'authenticated' | 'public';
   /** Approval callers can consume the named 403 refusal within their pairing deadline. */
   readPresentUserApprovalRefusal?: true;
-  /** The readiness check gives up only on the Home's own refusal. */
-  readHomeRefusal?: true;
+  /** Read the Home's own refusal. Daemon readiness also reads the gateway's missing-certificate challenge. */
+  readHomeRefusal?: true | 'with_missing_client_certificate';
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Exact endpoint observations, including certificate proof, refuse redirects. */
-  redirect?: 'error';
+  /** Certificate proof stays exact. URL-only discovery can follow same-origin redirects. */
+  redirect?: 'error' | 'same-origin';
   /** Injectable system boundary for probes/tests. Custom transports are always observed fresh. */
   fetchImpl?: typeof fetch;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -156,9 +158,12 @@ async function requestServerFeaturesSnapshot(
   const publicPath = '/v1/features';
   const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   const observedServerUrl = normalizeBaseUrl(params.serverUrl);
+  params.signal?.throwIfAborted();
+  if (isSilentHome(observedServerUrl)) return { status: 'error', reason: 'timeout' };
+  const timeoutMs = resolveHomeAnswerTimeoutMs(params.timeoutMs);
 
   try {
-    return await withAbortTimeout<CliServerFeaturesSnapshot>(params.timeoutMs, async (signal) => {
+    return await withAbortTimeout<CliServerFeaturesSnapshot>(timeoutMs, async (signal) => {
       let provenance: 'authenticated' | 'public' = projection;
       const requestPath = projection === 'authenticated' ? authenticatedPath : publicPath;
       const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath });
@@ -173,12 +178,22 @@ async function requestServerFeaturesSnapshot(
       const requestHeaders = conditionalEtag
         ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }
         : baseHeaders;
+      let firstResponse: Response | undefined;
+      const requestFetch: typeof fetch = params.readHomeRefusal === 'with_missing_client_certificate'
+        && projection === 'public' && !token && !params.resolveAuthorizationHeaders
+        && observedServerUrl.startsWith('https:')
+        ? async (input, init) => {
+          const response = await fetchImpl(input, init);
+          firstResponse ??= response;
+          return response;
+        }
+        : fetchImpl;
       let response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${requestPath}`, {
         method: 'GET',
         redirect: params.redirect ?? 'manual',
         ...(requestHeaders ? { headers: requestHeaders } : {}),
         signal,
-      }, fetchImpl);
+      }, requestFetch);
 
       if (projection === 'authenticated' && token && !params.resolveAuthorizationHeaders && isEndpointMissing(response.status)) {
         provenance = 'public';
@@ -201,12 +216,24 @@ async function requestServerFeaturesSnapshot(
       }
 
       if (!response.ok) {
-        const refusal = (params.readHomeRefusal && response.status < 500)
+        const refusalText = (params.readHomeRefusal && response.status < 500)
           || (params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403)
-          ? await decodeBoundedJsonResponseBody(response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)
+          ? await decodeBoundedResponseText(
+            response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1,
+          ).catch(() => null)
           : null;
         signal.throwIfAborted();
+        // nginx uses a marked 400 instead of a TLS alert for a missing client certificate.
+        // Only the first response identifies the declared Home route.
+        if (response === firstResponse && response.status === 400
+          && response.headers.get('content-type')?.startsWith('text/html')
+          && refusalText?.includes('No required SSL certificate was sent')
+          && !hasConfiguredHomeCertificateForUrl(observedServerUrl)) {
+          throw new HomeClientCertificateUnavailableError('missing', response.status);
+        }
+        const refusal = parseFeatureResponseJson(refusalText);
         const homeRefused = params.readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
+        const homeRefusalCode = params.readHomeRefusal ? readServerRefusalCode(refusal) : null;
         return isEndpointMissing(response.status)
           ? { status: 'unsupported', reason: 'endpoint_missing', ...homeRefused }
           : {
@@ -214,6 +241,7 @@ async function requestServerFeaturesSnapshot(
             reason: 'response_status',
             httpStatus: response.status,
             ...homeRefused,
+            ...(homeRefusalCode ? { homeRefusalCode } : {}),
             ...(isPresentUserApprovalRefusal(response.status, refusal) ? { presentUserApprovalRequired: true as const } : {}),
             ...withRetryLater(readRetryLaterHints(response.headers)),
           };
@@ -237,6 +265,7 @@ async function requestServerFeaturesSnapshot(
     if (error instanceof CredentialRequestRedirectError) throw error;
     if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
+    if (isTimeout) recordSilentHome(observedServerUrl, timeoutMs);
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
       : error && typeof error === 'object' && 'code' in error ? error.code : undefined;

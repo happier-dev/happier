@@ -97,6 +97,7 @@ import {
     type ManagedMachineSelectionDraft,
     type ManagedMachineSelectionOffer,
 } from './managedMachineSelection';
+import { buildStopRunningComputersStep } from './stopRunningComputersStep';
 import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import {
     machinePickerKindAdapter,
@@ -227,7 +228,7 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     poolSelectionStatus?: MachinePoolSelectionStatus;
     /** Re-reads the canonical Machine/Home projection after that projection failed. */
-    onRefreshMachines?: () => void;
+    onRefreshMachines?: (serverId: string) => void;
     /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
     selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
     /** Re-reads this Home's Pool projection through the canonical refresh owner. */
@@ -672,8 +673,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     const selectPool = React.useCallback((selection: ServerScopedMachinePoolSelection) => {
         handlersRef.current.onSelectPool?.(selection);
     }, []);
-    const refreshMachines = React.useCallback(() => {
-        handlersRef.current.onRefreshMachines?.();
+    const refreshMachines = React.useCallback((serverId: string) => {
+        handlersRef.current.onRefreshMachines?.(serverId);
     }, []);
     const refreshPools = React.useCallback((serverId: string) => {
         handlersRef.current.onRefreshPools?.(serverId);
@@ -920,7 +921,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     } : {}),
                     icon: <Icon name={refreshFailed ? 'desktop' : 'arrow-clockwise'} size={iconSize} color={theme.colors.text.secondary} />,
                     onSelect: refreshOwner === 'machines'
-                        ? refreshMachines
+                        ? () => refreshMachines(poolGroup.serverId)
                         : () => refreshPools(poolGroup.serverId),
                 });
             } else if (readFailedWithNoPools) {
@@ -955,7 +956,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         const keepPools = keepKinds(['pool']);
         const temporaryComputers = purpose === 'session' ? params.temporaryComputers ?? [] : [];
         const managedMachines = supportsManagedMachineSelection(purpose) ? params.managedMachines ?? [] : [];
-        for (const offer of managedMachines) presentationOptionIds.add(offer.id);
+        for (const offer of managedMachines) {
+            presentationOptionIds.add(offer.id);
+            for (const { managedId } of offer.stopRunning?.computers ?? []) presentationOptionIds.add(`${offer.id}:${managedId}`);
+        }
         const managedPlacementPreset = params.managedPlacementPreset;
         const managedOptionId = supportsManagedMachineSelection(purpose) && params.selectedManagedMachine
             ? managedMachineSelectionOptionId(params.selectedManagedMachine.selection)
@@ -1034,15 +1038,20 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             ...(cloudNote === undefined ? {} : { resultHint: cloudNote, whileSearching: 'matches' as const }),
             options: cloudOffers.map(offer => offer.read === 'failed'
                 ? buildReadFailureOption(offer.id, offer.title, () => selectManagedMachine(offer.id))
+                : offer.stopRunning ? { ...buildManagedOfferOption(offer), disabled: false, onSelect: undefined, openStep: buildStopRunningComputersStep(
+                    { ...offer, stopRunning: offer.stopRunning }, { testIdPrefix: params.testIdPrefix, inputPlaceholder,
+                        icon: <Icon name="cloud" size={24} color={theme.colors.text.secondary} />,
+                        rightAccessory: <Icon name="caret-right" size={16} color={theme.colors.text.tertiary} /> }) }
                 : { ...buildManagedOfferOption(offer),
                     // A Team's name is what tells two entries apart: it wraps instead of being cut.
                     ...(offer.read === 'pending' ? { labelContent: MACHINE_NAME_PENDING_TITLE, subtitleContent: CLOUD_COMPUTER_PENDING_LINE }
                         : { labelLines: 2 }) }),
         } : null;
-        const presetOffers = presetsFirstClass ? madeOffers.filter(offer => offer.kind !== 'one-off'
-            && keepKinds(readMachinePickerPresetKinds(offer.provisionerKind))) : madeOffers;
+        const filteredMadeOffers = madeOffers.filter(offer => offer.kind === 'one-off'
+            || keepKinds(readMachinePickerPresetKinds(offer.provisionerKind)));
+        const presetOffers = presetsFirstClass ? filteredMadeOffers.filter(offer => offer.kind !== 'one-off') : filteredMadeOffers;
         const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
-        const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
+        const presetsFailure = params.managedMachinesFailure;
         const presetsFailureOption = presetsFailure
             ? buildReadFailureOption('managed-presets-failed', t('machinePresets.loadFailedShort'), presetsFailure.onRetry) : null;
         // Under a Kind filter, Presets with no matching preset leave the list; a failed read still says so.
@@ -1051,7 +1060,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             kind: 'static',
             id: 'managed-machines',
             title: t('machinePresets.short'),
-            ...(presetsFailureOption ? {} : { count: presetOffers.length }),
+            ...(presetsFailureOption || presetOffers.length === 0 ? {} : { count: presetOffers.length }),
             ...(hasOpenManagedPresets ? { action: {
                 label: t('machinePresets.manage'), onPress: openManagedPresets,
                 testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
@@ -1060,7 +1069,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // The empty hint helps browsing only: a search leaves Presets out when it has none.
             ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty'), whileSearching: 'hide' as const } : {}),
             options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
-        } : !presetsFirstClass && madeOffers.length > 0
+        } : !presetsFirstClass && (presetOffers.length > 0 || presetsFailureOption !== null)
             ? {
                 kind: 'static',
                 id: 'managed-machines',
@@ -1069,7 +1078,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     label: t('machinePresets.short'), onPress: openManagedPresets,
                     testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
                 } } : {}),
-                options: madeOffers.map(buildManagedOfferOption),
+                options: [
+                    ...(presetsFailureOption ? [presetsFailureOption] : []),
+                    ...presetOffers.map(buildManagedOfferOption),
+                ],
             }
             : null;
         const connectSection: SelectionListSectionDescriptor | null = !connectMachineOption ? null

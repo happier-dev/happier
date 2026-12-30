@@ -40,7 +40,36 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
     const readCredential = (row: typeof machine, revision?: number) => credential ??= readBootstrapCredentialValue({
         input: { credentials, token: credentials.token, serverUrl }, options: { context, signal, requestId },
     }, row, revision);
+    const hasEnrollmentPolicies = resolveManagedMachineEnrollmentAdminAccessV1(machine.enrollmentIdentity)
+        || resolveManagedMachineEnrollmentAgentIsolationV1(machine.enrollmentIdentity);
+    let admittedPolicyHost: typeof input.enrollmentPolicyHost;
+    const requirePolicyHost = () => {
+        if (admittedPolicyHost) return admittedPolicyHost;
+        const authorization = context.externalActionExecutionAuthorization;
+        const policyHost = input.enrollmentPolicyHost;
+        if (!authorization || !policyHost?.externalActionMachineRequestPrivateKey || !policyHost.controller
+            || policyHost.controller.machineId !== authorization.binding.machineId
+            || policyHost.controller.installationId !== authorization.binding.installationId || homeId !== authorization.binding.serverIdentityId) {
+            throw new ManagedMachineControllerError('admission_unavailable');
+        }
+        admittedPolicyHost = policyHost;
+        return policyHost;
+    };
+    let enrollmentHomeTarget: Promise<ReturnType<typeof resolveHomeTargetFromDescriptor>> | undefined;
+    const resolveEnrollmentHomeTarget = () => enrollmentHomeTarget ??= (async () => {
+        const held = await input.resolveServerFeaturesSnapshot?.();
+        const heldDescriptor = held && resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot: held,
+            expectedHomeServerIdentityId: homeId });
+        const observed = heldDescriptor?.kind === 'available' ? heldDescriptor
+            : resolveAuthenticatedExactHomeConnectionDescriptorObservation({
+                snapshot: await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token, signal }),
+                expectedHomeServerIdentityId: homeId,
+            });
+        if (observed.kind !== 'available') throw new ManagedMachineControllerError('home_identity_mismatch');
+        return resolveHomeTargetFromDescriptor({ descriptor: observed.descriptor, authority: 'current_connection' });
+    })();
     const result = await reconcileManagedMachine({ machine, action: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, requestId, signal, provisioner, signInAgain,
+        replacementGuestCli: guestCli,
         home: { ...home, preparePendingAcquireBoundReport: async row => {
             const current = await home.row('current', home.correlation(row));
             const captured = captureManagedPendingNativeIdentity({ machine: hydrator.structural(row), privateMachine: row,
@@ -73,27 +102,11 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                     ...(bootstrapCredentialKind === 'ssh' ? { publicKey: sshPublicKey(material.value) } : {}) };
             },
             enroll: async ({ machine: current, carrier, native, correlation, homeCorrelation, onInstalled, resumeSetup, guestHostPublicKey, credentialRevision }) => {
-                const initializePolicy = (!current.enrolledMachineId || resumeSetup)
-                    && (resolveManagedMachineEnrollmentAdminAccessV1(current.enrollmentIdentity)
-                        || resolveManagedMachineEnrollmentAgentIsolationV1(current.enrollmentIdentity));
-                const authorization = context.externalActionExecutionAuthorization;
-                const policyHost = input.enrollmentPolicyHost;
-                if ((!current.enrolledMachineId && current.reviewedFacts?.setup !== undefined)
-                    || (initializePolicy && (!authorization || !policyHost?.externalActionMachineRequestPrivateKey || !policyHost.controller
-                        || policyHost.controller.machineId !== authorization.binding.machineId
-                        || policyHost.controller.installationId !== authorization.binding.installationId || homeId !== authorization.binding.serverIdentityId))) {
+                if (!current.enrolledMachineId && current.reviewedFacts?.setup !== undefined) {
                     throw new ManagedMachineControllerError('admission_unavailable');
                 }
-                const held = await input.resolveServerFeaturesSnapshot?.();
-                const heldDescriptor = held && resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot: held,
-                    expectedHomeServerIdentityId: homeId });
-                const observed = heldDescriptor?.kind === 'available' ? heldDescriptor
-                    : resolveAuthenticatedExactHomeConnectionDescriptorObservation({
-                        snapshot: await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token, signal }),
-                        expectedHomeServerIdentityId: homeId,
-                    });
-                if (observed.kind !== 'available') throw new ManagedMachineControllerError('home_identity_mismatch');
-                const target = resolveHomeTargetFromDescriptor({ descriptor: observed.descriptor, authority: 'current_connection' });
+                if ((!current.enrolledMachineId || resumeSetup) && hasEnrollmentPolicies) requirePolicyHost();
+                const target = await resolveEnrollmentHomeTarget();
                 const preset = hydrator.readPresetDefinition(current);
                 const readCurrentManagedRow = () => home.row('current', home.correlation(current));
                 const enrolled = await runManagedMachineEnrollment({ correlation, homeCorrelation, carrier, target, guestCli,
@@ -111,9 +124,14 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                 });
                 const updated = await readCurrentManagedRow();
                 if (updated.enrolledMachineId !== enrolled.machineId) throw new ManagedMachineControllerError('enrollment_retired');
-                if (initializePolicy) await initializeManagedMachineEnrollmentPolicies({ ...policyHost, homeTarget: target, credentials, serverUrl },
-                    updated, { context, requestId, signal }, true);
                 return updated;
+            },
+            complete: async (current, resumeCreation) => {
+                if ((machine.enrolledMachineId && !resumeCreation) || !hasEnrollmentPolicies) return;
+                const host = requirePolicyHost();
+                const homeTarget = await resolveEnrollmentHomeTarget();
+                await initializeManagedMachineEnrollmentPolicies({ ...host, homeTarget, credentials, serverUrl },
+                    current, { context, requestId, signal }, true);
             },
         },
     });

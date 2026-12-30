@@ -77,6 +77,24 @@ describe('two units on one plot', () => {
     }
   });
 
+  it('drops the empty scale when Clicks is hidden and restores it when Clicks returns', async () => {
+    const chart = (series: readonly (typeof clicks | typeof impressions)[]) => (
+      <StackedSeriesChart theme={theme} label="Search" width={480} size="full" variant="area"
+        series={series} showScaleValues showGrid scaleGutter={44} testID="search" />
+    );
+    const view = mountThroughReactNativeWeb(chart([clicks, impressions]));
+    try {
+      expect(text(view.container, 'search-scale-0')).toBe('0');
+      await view.render(chart([impressions]));
+      expect(text(view.container, 'search-scale-0')).toBeNull();
+      expect(text(view.container, 'search-right-scale-0')).toBe('0');
+      expect(text(view.container, 'search-right-scale-2')).toBe('36,000');
+      await view.render(chart([clicks, impressions]));
+      expect(text(view.container, 'search-scale-2')).toBe('600');
+      expect(text(view.container, 'search-right-scale-2')).toBe('36,000');
+    } finally { view.unmount(); }
+  });
+
   it('keeps a one-unit chart reading its scale from the trailing gutter', () => {
     const mount = mountThroughReactNativeWeb(
       <StackedSeriesChart

@@ -1,5 +1,6 @@
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { isDeepStrictEqual } from 'node:util';
+import type { ListenerSocket } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import {
     terminateProcessTree,
@@ -9,12 +10,6 @@ import {
 } from '@/processes/terminate/terminateProcessTree';
 
 import { buildLocalServiceEndpointUrl } from './endpoint';
-import {
-    createLocalServiceInventoryEntryRemovedEvent,
-    createLocalServiceInventoryEntryUpsertedEvent,
-    createLocalServiceInventorySnapshotEvent,
-    type LocalServiceInventoryRegistryEvent,
-} from './events';
 import {
     createLocalServiceInventoryLabelStore,
     type LocalServiceInventoryDurableLabelEntry,
@@ -32,21 +27,40 @@ import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand
 import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
+    NormalizedSessionBackgroundProgram,
 } from './scanner';
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
-export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
+export type LocalServiceInventorySubscriber = () => void;
+
+/** Omit entries for metadata updates that do not observe listeners. */
+export type LocalServiceInventoryPublication = Omit<NormalizedLocalServiceInventorySnapshot, 'entries'> &
+    Partial<Pick<NormalizedLocalServiceInventorySnapshot, 'entries'>>;
+
+export type LocalServiceInventoryScanScope = 'listeners' | 'summary' | 'full';
+
+const PARTIAL_LISTENER_SCAN_CODES = new Set(['darwin_lsof_scan_partial', 'windows_netstat_scan_partial']);
+type LocalServiceListenerScan = Readonly<{
+    entries: readonly NormalizedLocalServiceInventoryEntry[];
+    coverage: 'unavailable' | 'partial' | 'complete';
+}>;
 
 export type LocalServiceInventoryRegistry = Readonly<{
     getSnapshot(): NormalizedLocalServiceInventorySnapshot;
     /** Native projection input, including hidden entries; never a visible inventory response. */
     readScannedEntries(): readonly NormalizedLocalServiceInventoryEntry[];
+    /** Latest usable scan result, before Forget is applied. */
+    readListenerScan(): LocalServiceListenerScan | undefined;
+    readScannedEntryLabels(entry: NormalizedLocalServiceInventoryEntry): NormalizedLocalServiceInventoryEntry['labels'];
+    readObservationAt(scope: 'listeners' | 'full'): number | undefined;
     /** Wake derived projections without replacing listener or forgotten-entry facts. */
     invalidate(reason?: 'preview'): void;
-    replaceSnapshot(snapshot: NormalizedLocalServiceInventorySnapshot, options?: Readonly<{
+    replaceSnapshot(snapshot: LocalServiceInventoryPublication, options?: Readonly<{
         /** A material launcher change shares this Machine's existing inventory watch. */
         invalidate?: boolean;
+        scanScope?: LocalServiceInventoryScanScope;
+        scanUnavailable?: true;
     }>): void;
     forgetEntry(input: Readonly<{
         inventoryId: string;
@@ -63,6 +77,7 @@ export type LocalServiceInventoryRegistry = Readonly<{
 }>;
 
 export type ProjectSessionBackgroundProgramsInput = Readonly<{
+    accountId: string | undefined;
     terminalRegistry: TerminalProcessRegistry;
     snapshot: NormalizedLocalServiceInventorySnapshot;
     ownership?: readonly ResolvedProcessOwnership[];
@@ -162,8 +177,15 @@ export function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
     return { ...facts, endpoint: endpointFacts };
 }
 
-function materialBackgroundProgram(program: SessionBackgroundProgramV1) {
-    const { uptimeMs: _uptimeMs, ...facts } = program;
+/** Inventory keeps missing rows for history. Only current sockets witness presence. */
+export function projectScannedListenerSocket(entry: NormalizedLocalServiceInventoryEntry): ListenerSocket | undefined {
+    if (entry.state !== 'listening') return undefined;
+    return { protocol: entry.protocol, address: entry.address.host, port: entry.port, pid: entry.provenance?.process?.pid };
+}
+
+function materialBackgroundProgram(program: NormalizedSessionBackgroundProgram) {
+    // A clock correction moves the wall-clock start; the native startedAt identifies the process.
+    const { uptimeMs: _uptimeMs, startedAtEpochMs: _startedAtEpochMs, ...facts } = program;
     return facts;
 }
 
@@ -215,6 +237,8 @@ export function createLocalServiceInventoryRegistry(
     let snapshot = createEmptySnapshot();
     // Keep the scan's current facts at this owner so Undo never revives an obsolete row.
     let scannedEntries = snapshot.entries;
+    // The scan's time and coverage are independent of the public watch cursor.
+    let observation: (LocalServiceListenerScan & Readonly<{ at: number; scope: LocalServiceInventoryScanScope }>) | undefined;
 
     const persistAnnotations = (nextLabels = labels, nextForgotten = forgottenFallbackKeys): void => {
         options.annotations?.write({
@@ -224,9 +248,9 @@ export function createLocalServiceInventoryRegistry(
         });
     };
 
-    const publish = (event: LocalServiceInventoryRegistryEvent) => {
+    const publish = () => {
         for (const subscriber of subscribers) {
-            subscriber(event);
+            subscriber();
         }
     };
 
@@ -237,20 +261,50 @@ export function createLocalServiceInventoryRegistry(
         readScannedEntries() {
             return scannedEntries;
         },
+        readListenerScan() {
+            return observation?.coverage === 'unavailable' ? undefined : observation;
+        },
+        readScannedEntryLabels(entry) {
+            return labels.labelsFor(entry);
+        },
+        readObservationAt(scope) {
+            return scope === 'listeners' || observation?.scope === 'full' ? observation?.at : undefined;
+        },
         invalidate(reason) {
             const generatedAt = snapshot.generatedAt + 1;
             snapshot = { ...snapshot, generatedAt, ...(reason === 'preview' ? { previewChangedAt: generatedAt } : {}) };
-            publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            publish();
         },
         replaceSnapshot(nextSnapshot, replaceOptions) {
-            scannedEntries = nextSnapshot.entries;
-            const visibleEntries = nextSnapshot.entries.filter((entry) => {
+            const { entries: observedEntries = scannedEntries, recordedProgramFailures, ...nextFacts } = nextSnapshot;
+            const scope = replaceOptions?.scanScope ?? (nextSnapshot.entries ? 'full' : undefined);
+            const previousObservation = observation;
+            const previousObservedEntries = previousObservation?.entries ?? scannedEntries;
+            if (scope) {
+                const coverage = replaceOptions?.scanUnavailable || !nextSnapshot.entries || nextSnapshot.refreshState === 'error'
+                    ? 'unavailable'
+                    : nextSnapshot.diagnostics.some(item => PARTIAL_LISTENER_SCAN_CODES.has(item.code)) ? 'partial' : 'complete';
+                observation = { at: nextSnapshot.generatedAt, scope, coverage, entries: observedEntries };
+            }
+            const listenerScanChanged = () => scope !== undefined && (
+                previousObservation?.coverage !== observation?.coverage
+                || (observation?.coverage !== 'unavailable' && !isDeepStrictEqual(
+                    previousObservedEntries.map(projectScannedListenerSocket).filter(Boolean),
+                    observedEntries.map(projectScannedListenerSocket).filter(Boolean),
+                ))
+            );
+            if (scope === 'listeners') {
+                if (listenerScanChanged()) publish();
+                return;
+            }
+            scannedEntries = observedEntries;
+            const visibleEntries = observedEntries.filter((entry) => {
                 const fallbackKey = inventoryFallbackKey(entry);
                 const fallbackSuppression = forgottenFallbackKeys.get(fallbackKey);
                 if (!fallbackSuppression) {
                     return true;
                 }
-                if (isDefinitelyDifferentRun(fallbackSuppression.runIdentity, inventoryRunIdentity(entry))) {
+                if (entry.state === 'listening' && isDefinitelyDifferentRun(fallbackSuppression.runIdentity, inventoryRunIdentity(entry))) {
                     forgottenFallbackKeys.delete(fallbackKey);
                     return true;
                 }
@@ -288,7 +342,6 @@ export function createLocalServiceInventoryRegistry(
                 });
             }
             const previousFailures = snapshot.recordedProgramFailures ?? [];
-            const { recordedProgramFailures, ...nextFacts } = nextSnapshot;
             const nextFailures = recordedProgramFailures ?? [];
             const failuresChanged = !isDeepStrictEqual(previousFailures, nextFailures);
             const changed = replaceOptions?.invalidate === true || entriesChanged || bgChanged || failuresChanged
@@ -302,7 +355,7 @@ export function createLocalServiceInventoryRegistry(
                 ...(nextFailures.length > 0 ? { recordedProgramFailures: failuresChanged ? nextFailures : previousFailures } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
-            if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            if (changed || listenerScanChanged()) publish();
         },
         forgetEntry(input) {
             const target = snapshot.entries.find((entry) => entry.id === input.inventoryId);
@@ -322,7 +375,7 @@ export function createLocalServiceInventoryRegistry(
                 generatedAt: Math.max(input.updatedAt, snapshot.generatedAt + 1),
                 entries: snapshot.entries.filter((entry) => entry.id !== target.id),
             };
-            publish(createLocalServiceInventoryEntryRemovedEvent(snapshot, target.id));
+            publish();
             return { ok: true, undoKey: inventoryFallbackKey(target) };
         },
         undoForget(undoKey) {
@@ -340,7 +393,7 @@ export function createLocalServiceInventoryRegistry(
                     .filter((entry) => !forgottenFallbackKeys.has(inventoryFallbackKey(entry)))
                     .map((entry) => attachStoredLabels(entry, labels.labelsFor(entry))),
             };
-            publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            publish();
             return { ok: true };
         },
         applyLabelPatch(input) {
@@ -361,7 +414,7 @@ export function createLocalServiceInventoryRegistry(
                 entries: nextEntries,
             };
             if (nextEntry) {
-                publish(createLocalServiceInventoryEntryUpsertedEvent(snapshot, nextEntry));
+                publish();
             }
             return result;
         },
@@ -387,7 +440,7 @@ function compactProgramLabel(command: string): string {
 /** Join Process Ownership's Session program occurrences to the same scan's listener facts. */
 export function projectSessionBackgroundPrograms(
     input: ProjectSessionBackgroundProgramsInput,
-): readonly SessionBackgroundProgramV1[] {
+): readonly NormalizedSessionBackgroundProgram[] {
     const terminals = new Map<string, TerminalSessionRecord>(
         input.terminalRegistry.listSessionTerminals().map(record => [record.terminalId, record]),
     );
@@ -415,11 +468,12 @@ export function projectSessionBackgroundPrograms(
         const name = input.processes.get(held.holderPid)?.censusRow?.name;
         return name ? [[held.agentPid, name] as const] : [];
     }));
+    const parentPidOf = (proc: LocalServiceProcessFact | undefined) => proc?.ppid ?? proc?.censusRow?.ppid;
     const isSessionMcpRelay = (proc: LocalServiceProcessFact) => {
-        const parentPid = proc.ppid ?? proc.censusRow?.ppid;
+        const parentPid = parentPidOf(proc);
         return parentPid != null && proc.censusRow?.name !== undefined && holderNameByAgentPid.get(parentPid) === proc.censusRow.name;
     };
-    const programs: SessionBackgroundProgramV1[] = [];
+    const programs: NormalizedSessionBackgroundProgram[] = [];
 
     for (const row of ownership) {
         const owner = row.owner;
@@ -465,9 +519,8 @@ export function projectSessionBackgroundPrograms(
             ? Math.max(0, Math.trunc(proc.processStartTimeMs))
             : undefined;
         const birthOrigin = input.processBirthClock?.platform === 'linux' ? input.processBirthClock.bootTimeMs : 0;
-        const uptimeMs = startedAt !== undefined && birthOrigin !== undefined
-            ? Math.max(0, now - (birthOrigin + startedAt))
-            : undefined;
+        const startedAtEpochMs = startedAt !== undefined && birthOrigin !== undefined ? birthOrigin + startedAt : undefined;
+        const uptimeMs = startedAtEpochMs === undefined ? undefined : Math.max(0, now - startedAtEpochMs);
 
         programs.push({
             id: terminalId
@@ -475,21 +528,35 @@ export function projectSessionBackgroundPrograms(
                 : `bg:${owner.sessionId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,
             sessionId: owner.sessionId,
             ...(terminalId ? { terminalId } : {}),
-            ...(terminal?.restartTerminalKey ? { restartTerminalKey: terminal.restartTerminalKey } : {}),
+            ...(terminal?.restartTerminalKey && input.accountId && terminal.requesterAccountId === input.accountId
+                ? { restartTerminalKey: terminal.restartTerminalKey } : {}),
             workspacePath: row.workspacePath,
             pid: proc.pid,
             ...(typeof proc.ppid === 'number' ? { ppid: proc.ppid } : {}),
             command,
             label,
             ...(startedAt !== undefined ? { startedAt } : {}),
-            ...(uptimeMs !== undefined ? { uptimeMs } : {}),
+            ...(startedAtEpochMs !== undefined ? { startedAtEpochMs, uptimeMs } : {}),
             status: 'running',
             ports,
             ...(primaryPreviewUrl ? { previewUrl: primaryPreviewUrl } : {}),
         });
     }
 
-    return programs.sort((a, b) => {
+    // A launcher (a shell, a package manager) is seen through the listeners it started, not counted beside them.
+    const launchers = new Set<string>();
+    for (const program of programs) {
+        if (program.ports.length === 0) continue;
+        for (let pid = parentPidOf(input.processes.get(program.pid)); pid != null && pid > 1; pid = parentPidOf(input.processes.get(pid))) {
+            const launcher = `${program.sessionId}:${pid}`;
+            if (launchers.has(launcher)) break;
+            launchers.add(launcher);
+        }
+    }
+
+    return programs.filter(program =>
+        program.ports.length > 0 || !launchers.has(`${program.sessionId}:${program.pid}`),
+    ).sort((a, b) => {
         const aPort = a.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         const bPort = b.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
         return aPort - bPort || a.pid - b.pid;

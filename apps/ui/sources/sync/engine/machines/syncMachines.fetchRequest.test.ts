@@ -129,12 +129,13 @@ describe('fetchAndApplyMachines request override', () => {
             applyMachines: (machines, replace) => store.getState().applyMachines(machines, replace),
             onRowsObserved: observed,
             request: async (path, init) => {
-                if (path === '/v1/machines/read-batch') {
+                const url = new URL(path, 'https://home.test');
+                if (url.pathname === '/v1/machines/read-batch') {
                     const demand = JSON.parse(String(init.body)) as { machineIds: string[] };
                     exactSelections.push(demand.machineIds);
                     return createMachineReadBatchResponseFixture(demand, id => id === historical.id ? historical : null);
                 }
-                const projection = new URL(path, 'https://home.test').searchParams.get('revokedProjection');
+                const projection = url.searchParams.get('revokedProjection');
                 censusQueries.push(projection);
                 return jsonResponse([active, homeUnderstandsProjection && projection === 'compact' ? compact : historical]);
             },
@@ -194,13 +195,15 @@ describe('fetchAndApplyMachines request override', () => {
         const selections: string[][] = [];
         let available = fleet;
         let sparse = false;
+        let lastNamedRow: typeof fleet[number] | undefined;
         const request = async (path: string, init?: RequestInit) => {
-            requests.push(new URL(path, 'https://home.test').pathname);
-            if (path === '/v1/machines/read-batch') {
+            const { pathname } = new URL(path, 'https://home.test');
+            requests.push(pathname);
+            if (pathname === '/v1/machines/read-batch') {
                 const { machineIds } = JSON.parse(String(init?.body)) as { machineIds: string[] };
                 selections.push(machineIds);
                 return createMachineReadBatchResponseFixture({ machineIds }, id => {
-                    const row = available.find(row => row.id === id) ?? null;
+                    const row = lastNamedRow?.id === id ? lastNamedRow : available.find(row => row.id === id) ?? null;
                     return sparse && row ? { ...row, seq: undefined } : row;
                 });
             }
@@ -244,7 +247,6 @@ describe('fetchAndApplyMachines request override', () => {
             isSessionMessagesLoaded: () => false,
             invalidate: { machines: async machineIds => { await refresh(machineIds); } },
             invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
         });
         expect(result.status).toBe('complete');
         expect(requests).toEqual(['/v1/machines/read-batch']);
@@ -272,12 +274,36 @@ describe('fetchAndApplyMachines request override', () => {
         expect(requests).toEqual(['/v1/machines']);
         expect(Object.keys(store.getState().machines)).toHaveLength(137);
         requests.length = 0;
-        available = available.filter(row => row.id !== 'machine-0');
-        await refresh(['machine-0']);
+        // Access to machine-0 was still present in the named read, then withdrawn before the census.
+        lastNamedRow = available.find(row => row.id === 'machine-0');
+        available = available.filter(row => row.id !== 'machine-0' && row.id !== 'machine-1');
+        await refresh(['machine-0', 'machine-1']);
         expect(requests).toEqual(['/v1/machines/read-batch', '/v1/machines']);
         expect(store.getState().machines['machine-0']).toBeUndefined();
+        expect(store.getState().machines['machine-1']).toBeUndefined();
         expect(store.getState().machines['machine-136']).toBe(untouched);
     });
+    it('retains a named temporary computer when a missing peer requires persistent discovery', async () => {
+        const fetchAndApplyMachines = await loadFetchAndApplyMachines();
+        const store = createMachineStore();
+        const makeRow = (id: string) => createPlainMachineRowFixture({ id, accountId: 'account-1' });
+        const runner = { ...makeRow('runner'), kind: 'ephemeral_session_runner' as const };
+        const formerComputer = makeRow('former-computer');
+        const censusComputer = makeRow('census-computer');
+        const namedRows = new Map([runner, formerComputer].map(row => [row.id, row]));
+
+        await fetchAndApplyMachines({
+            credentials: legacyCredentials, expectedAccountMode: 'plain', encryption: null, machineDataKeys: new Map(),
+            machineIds: [runner.id, formerComputer.id, 'missing'], exactSelection: 'reconcileMissing', replace: true, throwOnError: true,
+            request: async (path, init) => new URL(path, 'https://home.test').pathname === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(init.body, id => namedRows.get(id) ?? null)
+                : jsonResponse([censusComputer]),
+            applyMachines: (rows, replace) => store.getState().applyMachines(rows, replace),
+        });
+
+        expect(Object.keys(store.getState().machines).sort()).toEqual([censusComputer.id, runner.id]);
+    });
+
     it('retains revoked predecessor identity for Session replacement resolution', async () => {
         const { fetchMachineRows } = await import('./syncMachines');
         const old = { ...createPlainMachineRowFixture({ id: 'old', accountId: 'account-1' }), active: false, revokedAt: 1, replacedByMachineId: 'current' };

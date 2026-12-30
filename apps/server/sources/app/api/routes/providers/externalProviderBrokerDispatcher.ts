@@ -5,7 +5,7 @@ import { PEER_TCP_TUNNEL_DEFAULT_INITIAL_WINDOW_BYTES } from '@happier-dev/proto
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { decodePeerTcpTunnelBinaryFrameV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
-import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema, TeamCredentialExternalProviderApplicationRequestV1Schema, TeamCredentialResourceTestApplicationRequestV1Schema, type TeamCredentialResourceTestApplicationRequestV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
+import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TeamCredentialResourceTestApplicationRequestV1Schema, type TeamCredentialProviderBrokerApplicationCarrierRequestV1, type TeamCredentialResourceTestApplicationRequestV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { TeamCredentialUsageLimitDenialV1Schema, type TeamCredentialTestActionOutputV1 } from '@happier-dev/protocol/teams';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER,
@@ -23,7 +23,6 @@ import {
 import type { ExternalProviderBrokerDispatch } from './registerExternalProviderApiRoutes';
 import { inTx } from '@/storage/inTx';
 import { admitTeamCredentialBrokerMachineForResourceInTx } from '@/app/teams/credentials/brokerPlacementResolver';
-import { authorizeTeamCredentialResourceTestActorInTx } from '@/app/teams/credentials/resourceTest';
 import { logger } from '@/utils/logging/log';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -41,7 +40,7 @@ type ProviderBrokerCarrierDispatchResult = Extract<Awaited<ReturnType<ExternalPr
     }>);
 
 type ProviderBrokerCarrierDispatch = (input: Readonly<{
-    request: unknown;
+    request: TeamCredentialProviderBrokerApplicationCarrierRequestV1;
     binding: ProviderBrokerRelayApplicationBindingV1;
     target: Readonly<{ custodianAccountId: string; brokerMachineId: string }>;
     signal: AbortSignal;
@@ -86,6 +85,7 @@ export function mapProviderBrokerApplicationFailure(
     return { error: 'upstream_unavailable' };
 }
 
+/** The Test route has already admitted the person; only the share's revision and its computer are checked here. */
 export type TeamCredentialResourceTestBrokerDispatch = (input: Readonly<{
     actorAccountId: string;
     resourceId: string;
@@ -98,26 +98,14 @@ export type TeamCredentialResourceTestBrokerDispatch = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<ProviderBrokerCarrierDispatchResult>;
 
-/**
- * `enabled` is asked on every dispatch: the relay's feature decision reads the Home-effective
- * configuration at the time of the request, not the configuration the process started with.
- */
-type ProviderBrokerRelayEnabled = () => boolean | Promise<boolean>;
-
+/** The routes decide whether the feature is on; a request they admitted is carried to its end. */
 function createProviderBrokerCarrierDispatch(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): ProviderBrokerCarrierDispatch {
-    return async ({ request: rawRequest, binding, target, signal }) => {
-        const request = TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema.parse(rawRequest);
+    return async ({ request, binding, target, signal }) => {
         const config = readMachineTunnelFeatureEnv(input.env);
         const signing = resolvePeerMediationGrantSigningConfig(input.env);
-        const enabled = await input.enabled() === true;
-        if (!enabled) {
-            logger.warn({ module: 'provider-broker-carrier', stage: 'feature', code: 'disabled' });
-            return { ok: false, error: 'broker_unavailable', failureDetail: { code: 'broker_unavailable', stage: 'feature' } };
-        }
         if (!signing.ok) {
             logger.warn({ module: 'provider-broker-carrier', stage: 'signing', code: signing.reasonCode });
             return { ok: false, error: 'broker_unavailable', failureDetail: { code: 'broker_unavailable', stage: 'signing' } };
@@ -132,7 +120,7 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
             tunnelId,
             nowMs: Date.now(),
             ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedTcpTunnel,
-            serverGateEnabled: enabled,
+            serverGateEnabled: true,
             serverCaps: {
                 maxFrameBytes: config.serverRoutedMaxFrameBytes,
             },
@@ -327,11 +315,9 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
 export function createExternalProviderBrokerDispatcher(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): (input: Parameters<ExternalProviderBrokerDispatch>[0]) => Promise<ProviderBrokerCarrierDispatchResult> {
     const dispatch = createProviderBrokerCarrierDispatch(input);
-    return async ({ request: rawRequest, target, signal }) => {
-        const request = TeamCredentialExternalProviderApplicationRequestV1Schema.parse(rawRequest);
+    return async ({ request, target, signal }) => {
         return await dispatch({
             request,
             target,
@@ -355,7 +341,6 @@ export function createExternalProviderBrokerDispatcher(input: Readonly<{
 export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
-    enabled: ProviderBrokerRelayEnabled;
 }>): TeamCredentialResourceTestBrokerDispatch {
     const dispatch = createProviderBrokerCarrierDispatch(input);
     return async ({ actorAccountId, resourceId, expectedResourceRevision, brokerMachineId, application, source, verifiedCredentialEvidence, request: rawRequest, signal }) => {
@@ -370,23 +355,12 @@ export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly
             });
             if (!resource || resource.revision !== expectedResourceRevision
                 || request.data.teamId !== resource.teamId) return null;
-            const actorAuthorization = await authorizeTeamCredentialResourceTestActorInTx(tx, {
-                teamId: resource.teamId,
-                custodianAccountId: resource.custodianAccountId,
-                actorAccountId,
-                authentication: {
-                    authenticationAuthority: 'account_automation',
-                    authenticationEvidence: verifiedCredentialEvidence,
-                },
-            });
-            if (!actorAuthorization.ok) return null;
             const broker = await admitTeamCredentialBrokerMachineForResourceInTx(tx, { resource, brokerMachineId });
             if (!broker.ok) return null;
             return {
                 teamId: resource.teamId,
                 custodianAccountId: resource.custodianAccountId,
                 brokerMachineId,
-                verifiedCredentialEvidence: actorAuthorization.verifiedCredentialEvidence,
             };
         });
         if (!target) return { ok: false, error: 'policy_denied' };
@@ -404,8 +378,8 @@ export function createTeamCredentialResourceTestBrokerDispatcher(input: Readonly
                 expectedResourceRevision,
                 application,
                 source,
-                ...(target.verifiedCredentialEvidence && target.verifiedCredentialEvidence.length > 0
-                    ? { verifiedCredentialEvidence: { v: 1 as const, evidence: [...target.verifiedCredentialEvidence] } }
+                ...(verifiedCredentialEvidence && verifiedCredentialEvidence.length > 0
+                    ? { verifiedCredentialEvidence: { v: 1 as const, evidence: [...verifiedCredentialEvidence] } }
                     : {}),
             },
         });

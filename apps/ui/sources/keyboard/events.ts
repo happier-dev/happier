@@ -1,7 +1,7 @@
 export type SupportedKey = 'Enter' | 'Escape' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Tab';
 
 export interface KeyPressEvent {
-    key: SupportedKey;
+    key: string;
     code?: string;
     shiftKey: boolean;
     altKey?: boolean;
@@ -51,8 +51,11 @@ export function normalizeSupportedKey(key: string): SupportedKey | null {
     }
 }
 
-export function normalizeKeyboardKeyPressEvent(input: KeyboardKeyPressEventInput): KeyPressEvent | null {
-    const key = normalizeSupportedKey(input.key);
+export function normalizeKeyboardKeyPressEvent(
+    input: KeyboardKeyPressEventInput,
+    allowShortcutCandidate = false,
+): KeyPressEvent | null {
+    const key = normalizeSupportedKey(input.key) ?? (allowShortcutCandidate ? input.key : null);
     if (!key) return null;
 
     return {

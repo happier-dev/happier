@@ -4,7 +4,6 @@ import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_COMPONENT_BYTES_V1, VoiceModelPackContributionV1Schema } from '@happier-dev/protocol/modelPacks/contributionV1';
 import { VoiceModelPackIdentityV1Schema } from '@happier-dev/protocol/modelPacks/identityV1';
 import { getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
-import { resolveVoiceModelPackArtifactsV1 } from '@happier-dev/protocol/modelPacks/artifactRolesV1';
 import type { PluginFinalPolicyDecision, ModelPackRuntimeFamily, VoiceModelPackContributionV1, VoiceModelPackExecutionHostV1, VoiceModelPackIdentityV1 } from '@happier-dev/protocol';
 
 import {
@@ -400,11 +399,6 @@ export function admitVoiceModelPackContributionV1(params: Readonly<{
   if (authorizationOutcome !== 'visible') return result('blocked', 'plugin_policy_denied');
 
   const manifest = contribution.manifest;
-  try {
-    resolveVoiceModelPackArtifactsV1(manifest.runtime, manifest.files, manifest.supportArtifacts);
-  } catch {
-    return result('blocked', 'artifact_mapping_invalid');
-  }
   // A pack id that collides with a built-in catalog entry (or that resolves to
   // a different canonical id, i.e. a blank id selecting the host default) must
   // never be admitted: admitting it would let a contribution shadow a built-in
@@ -433,16 +427,6 @@ export function admitVoiceModelPackContributionV1(params: Readonly<{
   if (contribution.executionHosts.includes('native_device')) {
     return result('incompatible', 'declared_execution_host_unsupported');
   }
-  if (!licenseAccepted(
-    identity,
-    contribution,
-    common.artifactBinding,
-    params.licenseScope,
-    params.acceptedLicense,
-  )) {
-    return result('blocked', 'license_acceptance_required');
-  }
-
   if (!contribution.executionHosts.includes(params.host.executionHost)) {
     return result('incompatible', 'execution_host_unsupported');
   }
@@ -458,5 +442,16 @@ export function admitVoiceModelPackContributionV1(params: Readonly<{
   const runtime = params.host.runtimeFamilies[manifest.runtime.family];
   if (!runtime) return result('incompatible', 'runtime_family_unsupported');
   if (runtime.abiVersion !== manifest.runtime.abiVersion) return result('incompatible', 'runtime_abi_mismatch');
+  // Memory can acquire built-in presets, but has no consumer for installed plugin embedding packs.
+  if (contribution.task === 'feature-extraction') return result('incompatible', 'runtime_task_unsupported');
+  if (!licenseAccepted(
+    identity,
+    contribution,
+    common.artifactBinding,
+    params.licenseScope,
+    params.acceptedLicense,
+  )) {
+    return result('blocked', 'license_acceptance_required');
+  }
   return result('available', null);
 }

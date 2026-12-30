@@ -5,12 +5,18 @@ import type { SessionCoordinatorEffectV1 } from '@happier-dev/protocol/sessions/
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
 import {
-    buildMakeCoordinatorDraft,
+    buildMakeCoordinatorDraft as buildDraft,
+    resolveMakeCoordinatorProject,
     buildMakeCoordinatorEnableInput,
     applyMakeCoordinatorEffectsToDraft,
     describeMakeCoordinatorOverlap,
     readMakeCoordinatorOutcome,
 } from './makeCoordinatorModel';
+
+function buildMakeCoordinatorDraft(input: Omit<Parameters<typeof buildDraft>[0], 'projectSelection' | 'managedDefaults'>
+    & Parameters<typeof resolveMakeCoordinatorProject>[0] & { settings: Record<string, string | boolean> }) {
+    return buildDraft({ ...input, projectSelection: resolveMakeCoordinatorProject(input), managedDefaults: { memberDefaults: { settings: input.settings } } });
+}
 
 const SERVER = 'home-1';
 const PROJECT = { serverId: SERVER, projectKey: 'payments' };
@@ -79,6 +85,18 @@ describe('Make coordinator draft', () => {
             ['home', true],
         ]);
         expect(draft.keep).toBe('list_pin');
+    });
+
+    it('confirms without a follow rule when a projectless Session has Home suggestions off', () => {
+        const draft = buildMakeCoordinatorDraft({
+            serverId: SERVER,
+            sessionId: 's-new',
+            ownerMetadata: null,
+            settings: { ...SETTINGS, coordinationCoordinatorSuggestHomeRule: false },
+            ruleIds: { project: 'r-project', home: 'r-home' },
+            ruleCensus: null,
+        });
+        expect(buildMakeCoordinatorEnableInput(draft, { currentManagerSessionId: null }).ruleSuggestions).toEqual([]);
     });
 
     it('pre-selects Managed by only when exactly one other session follows Home-wide', () => {

@@ -18,13 +18,18 @@ afterEach(standardCleanup);
 
 const { VoiceSessionRuntime } = await import('@/voice/session/VoiceSessionRuntime');
 const { getVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
-const { readLocalDirectVoiceSettings, voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+const { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+const { readMountedSessionRealtimeTranscriptConsumerSessionIds } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
+const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
 const { VoiceGlance } = await import('./VoiceGlance');
 const { t } = await import('@/text');
 const { sync } = await import('@/sync/sync');
+const { resolveResumeFailurePresentation } = await import('@/sync/domains/session/resume/resolveResumeFailurePresentation');
 
-async function renderDirectVoice(spokenReplies: 'automatic' | 'always', hasTarget = true) {
+async function renderDirectVoice(spokenReplies: 'automatic' | 'always' | 'off', hasTarget = true) {
     const storage = await getStorage();
     const settings = storage.getState().settings;
     const config = readLocalDirectVoiceSettings(settings.voice);
@@ -38,22 +43,185 @@ async function renderDirectVoice(spokenReplies: 'automatic' | 'always', hasTarge
             } } },
         }) },
     });
+    const card = await renderVoiceCard(hasTarget ? target : undefined);
+    return { ...card, target };
+}
+
+async function renderVoiceCard(target?: { serverId: string; sessionId: string }) {
     speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
     speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
 
+    let setCardOpen: React.Dispatch<React.SetStateAction<boolean>>;
     function PresentedVoice() {
-        const model = useVoiceSurfaceModel(hasTarget ? { variant: 'session', sessionAddress: target } : { variant: 'sidebar' });
-        return model && <VoiceGlance model={model} presentation="popover" />;
+        const [open, setOpen] = React.useState(true);
+        setCardOpen = setOpen;
+        return open ? <OpenVoice /> : null;
+    }
+    function OpenVoice() {
+        const model = useVoiceSurfaceModel(target ? { variant: 'session', sessionAddress: target } : { variant: 'sidebar' });
+        return model ? <VoiceGlance model={model} presentation="popover" /> : null;
     }
     const view = await renderScreen(<><VoiceSessionRuntime /><PresentedVoice /></>);
     const field = () => view.findAll(node => node.props?.accessibilityLabel === t('voicePresence.typeToVoice') &&
         (node.props.onChangeText || node.props.onComposerChange || node.props.onChange))[0];
     const sendButton = () => view.findAll(node => node.props?.accessibilityLabel === t('common.send') &&
         typeof node.props.onPress === 'function')[0];
-    return { view, target, field, sendButton, controller: getVoiceSessionLifecycleController()! };
+    return { view, field, sendButton, controller: getVoiceSessionLifecycleController()!,
+        setOpen: (open: boolean) => act(async () => { setCardOpen(open); }) };
 }
 
 describe('typing to Direct Voice', () => {
+    it('reopens the Voice card with unsent words and keeps sent words cleared', async () => {
+        const { view, field, sendButton, setOpen } = await renderDirectVoice('automatic');
+        const words = 'Keep this while I check the Session';
+        try {
+            await act(async () => { changeTextTestInstance(field(), words); });
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            await setOpen(false);
+            expect(field()).toBeUndefined();
+            await setOpen(true);
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            await setOpen(false);
+            await setOpen(true);
+            expect(field()?.props.textSource.getPrompt()).toBe('');
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('keeps unsent words when a global call creates its conversation and then ends', async () => {
+        const storage = await getStorage();
+        const settings = storage.getState().settings;
+        const voice = settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: voiceSettingsParse({
+            ...voice, providerId: 'local_conversation', ui: { ...voice.ui, scopeDefault: 'global' },
+            executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent', stt: { ...config.stt, provider: 'device' },
+                tts: { ...config.tts, provider: 'device' },
+                agent: { ...config.agent, agentSource: 'agent', agentId: 'claude', prewarmOnConnect: false },
+            } } },
+        }) } });
+        const { view, field, controller } = await renderVoiceCard();
+        const beforeCall = 'Keep the words I typed before calling';
+        const duringCall = 'Keep the words I typed during the call';
+        try {
+            await act(async () => { changeTextTestInstance(field(), beforeCall); });
+            expect(field()?.props.textSource.getPrompt()).toBe(beforeCall);
+            expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress ?? null).toBeNull();
+            await act(async () => { await controller.toggle(null); });
+            expect(controller.getSnapshot().status).toBe('connected');
+            expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toBeTruthy();
+            expect(field()?.props.textSource.getPrompt()).toBe(beforeCall);
+            await act(async () => { changeTextTestInstance(field(), duringCall); });
+            await act(async () => { await controller.toggle(null); });
+            expect(controller.getSnapshot().canStop).toBe(false);
+            expect(field()?.props.textSource.getPrompt()).toBe(duringCall);
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('clears and reads a turn that the Session received before the acknowledgement was lost', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const reply = 'The Session received the message.';
+        try {
+            await act(async () => { await controller.toggle(target); });
+            localVoicePendingEnqueue.mockImplementationOnce(async request => {
+                await publishLocalVoiceSubmittedUserMessage(request);
+                await publishLocalVoiceAssistantMessage({ sessionId: target.sessionId, id: 'lost-ack-reply', text: reply });
+                throw new TypeError('Failed to fetch');
+            });
+            await act(async () => { changeTextTestInstance(field(), 'Check the connection'); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            await vi.waitFor(() => expect(expoSpeechSpeak).toHaveBeenCalledWith(reply, expect.anything()));
+            expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('keeps a Direct draft when the computer goes offline and clears it when the Home confirms it', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const storage = await getStorage();
+        const online = storage.getState().machines['machine-1'];
+        const words = 'Keep this until the Session has it';
+        const uncertain = () => view.findAll(node => node.props?.text === t('errors.scmOutcomeUnknown')
+            && node.props?.testID?.endsWith('-composer-refusal'));
+        try {
+            await act(async () => { await controller.toggle(target); });
+            localVoicePendingEnqueue.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch'); });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(uncertain()).not.toHaveLength(0));
+            const request = localVoicePendingEnqueue.mock.calls[0]?.[0];
+            if (!request) throw new Error('The Home did not receive the Direct send');
+            await act(async () => {
+                storage.__setState({ machines: { ...storage.getState().machines,
+                    'machine-1': { ...online, active: false, presenceProtocolVersion: 1 } } });
+            });
+            expect(uncertain()).not.toHaveLength(0);
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            await act(async () => {
+                await publishLocalVoiceSubmittedUserMessage(request);
+                await publishLocalVoiceAssistantMessage({ sessionId: target.sessionId, id: 'late-ack-reply', text: 'Received.' });
+            });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(uncertain()).toHaveLength(0);
+            expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('retries an unconfirmed Direct send with its original Session input identity', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
+        const words = 'Check once';
+        try {
+            await act(async () => { await controller.toggle(target); });
+            localVoicePendingEnqueue.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch'); });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(view.findAll(node => node.props?.text === t('errors.scmOutcomeUnknown')
+                && node.props?.testID?.endsWith('-composer-refusal')).length).toBeGreaterThan(0));
+            const first = localVoicePendingEnqueue.mock.calls[0]?.[0].body.localId;
+            expect(field()?.props.textSource.getPrompt()).toBe(words);
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(localVoicePendingEnqueue.mock.calls[1]?.[0].body.localId).toBe(first));
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+        } finally {
+            await view.unmount();
+        }
+    });
+
+    it('shows the Session wake refusal even when the Home retained the typed words', async () => {
+        const { view, target, field, sendButton, controller } = await renderDirectVoice('automatic');
+        const errorDetail = { kind: 'launch_error', code: 'no_eligible_member', message: 'Private launch diagnostic',
+            connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [
+                { profileId: 'private-profile', reason: 'auth_invalid' },
+            ] } };
+        const presentation = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, t('session.resumeFailed'));
+        if (presentation.kind !== 'alert') throw new Error('Expected the Session pool refusal');
+        try {
+            await act(async () => { await controller.toggle(target); });
+            localVoicePendingEnqueue.mockImplementationOnce(async ({ body }) => Response.json({
+                status: 'failed', code: 'resume_failed', localId: body.localId,
+                admissionResult: { status: 'accepted', localId: body.localId }, errorDetail,
+            }, { status: 409 }));
+            await act(async () => { changeTextTestInstance(field(), 'Keep my message for after recovery'); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(view.findAll(node => node.props?.text === presentation.message
+                && node.props?.testID?.endsWith('-composer-refusal')).length).toBeGreaterThan(0));
+            expect(field()?.props.textSource.getPrompt()).toBe('');
+        } finally {
+            await view.unmount();
+        }
+    });
+
     it.each(['clears the stale refusal', 'keeps microphone mute'] as const)('Retry %s after the machine returns', async outcome => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
         const storage = await getStorage();
@@ -191,6 +359,55 @@ describe('typing to Direct Voice', () => {
             expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
         } finally {
             await view.unmount();
+        }
+    });
+
+    it.each(['automatic', 'off'] as const)('shows submitted Direct turns in the expanded Glance with Spoken replies %s', async spokenReplies => {
+        const { view, target, field, sendButton, setOpen } = await renderDirectVoice(spokenReplies);
+        const storage = await getStorage();
+        const words = 'Describe the latest edit';
+        const reply = 'The edit updates the report.';
+        try {
+            localVoicePendingEnqueue.mockImplementationOnce(async request => {
+                await publishLocalVoiceSubmittedUserMessage(request);
+                return acknowledgeLocalVoicePendingEnqueue(request);
+            });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(getVoiceSessionPresentedBinding()).toBeNull();
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(`${t('voicePresence.you')} · ${words}`));
+            expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(target.serverId)).toContain(target.sessionId);
+
+            await act(async () => {
+                await publishLocalVoiceAssistantMessage({ sessionId: target.sessionId, id: 'glance-direct-reply', text: reply });
+            });
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(reply));
+            const otherHome = 'different-direct-home';
+            await act(async () => { setFocusedSessionId(target.sessionId, otherHome); });
+            expect(view.getTextContent()).toContain(reply);
+            expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(otherHome)).not.toContain(target.sessionId);
+            const storedSession = storage.getState().sessions[target.sessionId];
+            await act(async () => { storage.getState().applySessions([{ ...storedSession, serverId: otherHome }]); });
+            expect(view.getTextContent()).not.toContain(reply);
+            await act(async () => { storage.getState().applySessions([storedSession]); });
+            expect(view.getTextContent()).toContain(reply);
+            await act(async () => {
+                await createFrontDoorUiActionExecutor()('ui.voice_global.transcript.set_visible', { visible: false });
+            });
+            expect(view.getTextContent()).not.toContain(reply);
+            if (spokenReplies === 'off') {
+                expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(target.serverId)).not.toContain(target.sessionId);
+            }
+            await view.pressByTestIdAsync('voice-glance-show-transcript');
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(reply));
+            await setOpen(false);
+            expect(view.getTextContent()).not.toContain(reply);
+            await setOpen(true);
+            expect(view.getTextContent()).toContain(reply);
+        } finally {
+            await view.unmount();
+            setFocusedSessionId(null);
         }
     });
 

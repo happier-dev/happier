@@ -5,6 +5,10 @@ import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from './voiceConversationActionIdsV1
 
 export const VOICE_SPAWN_NAMED_MODEL_GUIDANCE = 'When the person names a model for a new coding Session, pass the name you heard in spokenModelName on the first spawn call. Keep the coding Agent separate from its model. Send the model name in spokenModelName and never reinterpret a requested model as an additional Agent. An unclear model name still counts as a model request, including a garbled name introduced as the model or followed by version words. Pass the words you heard in spokenModelName. If no model words are intelligible, ask which model they meant before creating the Session. If the spawn returns provider_model_ambiguous or provider_model_not_found, offer the relevant selectable labels in details.candidates as a short closed question. Read each offered label in full, including its version, variant, and qualifier. If the reply is incomplete, garbled, or could match more than one label, ask the person to confirm a complete label or choose between complete labels before calling spawn again. When the person unambiguously chooses, submit the chosen label in spokenModelName exactly as returned. For any label marked needsModelPicker, say that the model is available from more than one of their credentials and ask them to choose it in the model picker on the device. You can also offer the other selectable labels. If no labels are returned, say you could not resolve the requested model and ask for an exact name. Omit the model fields only when the person names no model.';
 
+export const VOICE_SEND_RETURN_REPLY_GUIDANCE = 'For “here later” or “after this call,” set reply to return. Use wait only when the person wants to hear the answer during this call.';
+export const VOICE_SEND_BOUND_SESSION_GUIDANCE = 'Use null only when no name was spoken and the person means the Session bound to this call.';
+export const VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE = `For both Tell and Ask, sessionTitle is required. Copy the Session name exactly as spoken, even if unclear. Never replace those words with a title from context or an ID. ${VOICE_SEND_BOUND_SESSION_GUIDANCE} If you cannot make out the name, or it does not identify one Session, ask and wait.`;
+
 type VoiceGuidanceNote = Readonly<{
   text: string;
   requiresActionIds?: readonly string[];
@@ -153,7 +157,7 @@ const FIELD_GUIDANCE_BY_ACTION_ID: Readonly<Record<string, Readonly<Record<strin
     sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
   },
   'session.transcript.get': {
-    sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
+    sessionId: [{ text: 'Omit sessionId for the bound Session. Use listSessions to find the id when the person names another Session', requiresActionIds: ['session.list'] }],
   },
   'session.events.get': {
     sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
@@ -237,12 +241,15 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
   ],
   'session.activity.get': [
     { text: 'Use getSessionTranscript instead when the user asks what was said, asks to read transcript/messages, or needs conversation text; keep getSessionActivity for a lightweight status or activity digest', requiresActionIds: ['session.transcript.get'] },
-    { text: 'Use listSessions before choosing sessionId internally', requiresActionIds: ['session.list'] },
-    { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
+    { text: 'For the other Home, start with listSessions({}). In homes, choose the requested Home whose serverId differs from boundHomeId. Use that exact serverId to list its Sessions, then pass the matching sessionId and page’s serverId to getSessionActivity. If that Home is offline, name it and say its activity could not be checked', requiresActionIds: ['session.list'] },
+    { text: 'If the exact Session title is not on the page, continue with nextCursor and the same serverId', requiresActionIds: ['session.list'] },
   ],
   'session.transcript.get': [
-    { text: 'Use listSessions before choosing sessionId internally', requiresActionIds: ['session.list'] },
+    { text: 'For the bound Session, call getSessionTranscript with {"limit":10}. Use listSessions when a different Session is named', requiresActionIds: ['session.list'] },
     { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
+  ],
+  'session.message.send': [
+    { text: VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE },
   ],
   'session.messages.recent.get': [
     { text: 'Use getSessionTranscript instead; session.messages.recent.get is a deprecated compatibility alias', requiresActionIds: ['session.transcript.get'] },

@@ -108,6 +108,7 @@ export const ActionOperationSudoQuestion = React.memo(
                 accessoryLayout="stacked"
                 icon={<Icon name="radio-button" size={ICON_SIZE.md} color={theme.colors.state.attention.foreground} />}
                 title={t('inbox.actionOperations.sudo.passwordFor', { username })}
+                titleLines={0}
                 subtitle={t('inbox.actionOperations.sudo.description')}
                 subtitleLines={0}
                 rightElement={
@@ -128,6 +129,8 @@ export const ActionOperationSudoQuestion = React.memo(
         </View>
       );
     }
+    // Without the rows' head to name the computer, the question names it: the password is that computer's user's.
+    const label = t('inbox.actionOperations.sudo.passwordFor', { username, machine: props.machineName ?? undefined });
     return (
       <ItemGroup
         testID="action-operation-sudo"
@@ -153,7 +156,8 @@ export const ActionOperationSudoQuestion = React.memo(
               mode="info"
               showChevron={false}
               accessoryLayout="stacked"
-              title={t('inbox.actionOperations.sudo.passwordFor', { username })}
+              title={label}
+              titleLines={0}
               subtitle={t('inbox.actionOperations.sudo.description')}
               subtitleLines={0}
               rightElement={
@@ -161,10 +165,7 @@ export const ActionOperationSudoQuestion = React.memo(
                   testID="action-operation-sudo-password"
                   value={draft}
                   onChangeText={setDraft}
-                  accessibilityLabel={t(
-                    'inbox.actionOperations.sudo.passwordFor',
-                    { username },
-                  )}
+                  accessibilityLabel={label}
                   error={error}
                   secureTextEntry
                   autoFocus

@@ -9,24 +9,26 @@ const scripts = Object.freeze({
   COMPREPLY=()
   while IFS= read -r candidate; do
     COMPREPLY+=("$candidate")
-  done < <(happier completion candidates -- "\${COMP_WORDS[@]:1}" 2>/dev/null)
+  done < <(happier completion candidates -- "\${COMP_WORDS[@]:1:COMP_CWORD-1}" "$2" 2>/dev/null)
 }
 complete -F _happier_completion happier`,
   zsh: `#compdef happier
 _happier_completion() {
   local -a candidates
-  candidates=("\${(@f)$(happier completion candidates -- "\${words[@]:1}" 2>/dev/null)}")
+  candidates=("\${(@f)$(happier completion candidates -- "\${words[@]:1:$((CURRENT-1))}" 2>/dev/null)}")
   compadd -- "\${candidates[@]}"
 }
 compdef _happier_completion happier`,
   fish: `function __happier_completion
-  set -l words (commandline -xpc)
+  set -l words (commandline -xpc) (commandline -ct)
   happier completion candidates -- $words[2..] 2>/dev/null
 end
 complete -c happier -f -a '(__happier_completion)'`,
   powershell: `Register-ArgumentCompleter -Native -CommandName happier -ScriptBlock {
   param($wordToComplete, $commandAst, $cursorPosition)
-  $words = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object {
+  $words = @($commandAst.CommandElements | Select-Object -Skip 1 | Where-Object {
+    $_.Extent.EndOffset -lt $cursorPosition
+  } | ForEach-Object {
     $element = $_
     # Dequote literal strings, but never evaluate expandable AST nodes during completion.
     if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
@@ -35,6 +37,8 @@ complete -c happier -f -a '(__happier_completion)'`,
       $element.Extent.Text
     }
   })
+  # Before 7.3 PowerShell drops an empty argument unless it is quoted by hand.
+  $words += if ($wordToComplete -eq '' -and $PSVersionTable.PSVersion -lt '7.3') { '""' } else { $wordToComplete }
   happier completion candidates -- @words 2>$null
 }`,
 });

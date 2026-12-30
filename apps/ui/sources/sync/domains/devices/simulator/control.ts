@@ -1,6 +1,8 @@
 import { MachineLiveStreamControlSidebandV1Schema, type MachineLiveStreamControlLeaseV1, type MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import { mapSimulatorPreviewPointToDeviceV1, type SimulatorOrientationV1 } from '@happier-dev/protocol/devices/simulator/inputV1';
 
+import type { SimulatorPlatformV1 } from '@happier-dev/protocol/devices/simulator/v1';
+
 import type {
     LiveStreamGestureGeometry,
     LiveStreamInputGesture,
@@ -91,6 +93,21 @@ function mapPreviewPoint(input: SimulatorPreviewGeometryInput & Readonly<{
     });
 }
 
+/** Convert a pane-space span into the normalized device coordinates expected by scrcpy. */
+function mapAndroidTouchSpan(input: SimulatorPreviewGeometryInput & Readonly<{
+    center: Readonly<{ x: number; y: number }>;
+}>, distance: number, radians: number) {
+    const dx = Math.cos(radians) * distance / (2 * input.viewport.width);
+    const dy = Math.sin(radians) * distance / (2 * input.viewport.height);
+    const first = mapPreviewPoint({ ...input, point: { x: input.center.x - dx, y: input.center.y - dy } });
+    if (!first.ok) return first;
+    const second = mapPreviewPoint({ ...input, point: { x: input.center.x + dx, y: input.center.y + dy } });
+    if (!second.ok) return second;
+    const x = second.x - first.x;
+    const y = second.y - first.y;
+    return { ok: true as const, distance: Math.hypot(x, y), angle: Math.atan2(y, x) * 180 / Math.PI };
+}
+
 function parseControl(control: unknown): SimulatorPreviewControlBuildResult {
     const parsed = MachineLiveStreamControlSidebandV1Schema.safeParse(control);
     if (!parsed.success) return { ok: false, reasonCode: 'invalid_control' };
@@ -104,6 +121,7 @@ export function buildSimulatorPreviewControl(input: Readonly<{
     eventId: string;
     activeLease: MachineLiveStreamControlLeaseV1 | null;
     action: SimulatorPreviewControlAction;
+    platform?: SimulatorPlatformV1;
     nowMs?: number;
 }>): SimulatorPreviewControlBuildResult {
     const leaseResult = simulatorPreviewControlActionRequiresLease(input.action)
@@ -122,6 +140,7 @@ export function buildSimulatorPreviewControl(input: Readonly<{
 
     switch (input.action.kind) {
         case 'tap': {
+            if (input.action.button === 'right') return { ok: false, reasonCode: 'invalid_control' };
             const mapped = mapPreviewPoint({ ...input.action, point: input.action.point });
             if (!mapped.ok) return mapped;
             return parseControl({ ...base, kind: 'tap', x: mapped.x, y: mapped.y });
@@ -156,28 +175,49 @@ export function buildSimulatorPreviewControl(input: Readonly<{
         case 'pinch': {
             const center = mapPreviewPoint({ ...input.action, point: input.action.center });
             if (!center.ok) return center;
+            let { startDistance, endDistance, angle } = input.action;
+            if (input.platform === 'android') {
+                const start = mapAndroidTouchSpan(input.action, startDistance, angle ?? 0);
+                if (!start.ok) return start;
+                const end = mapAndroidTouchSpan(input.action, endDistance, angle ?? 0);
+                if (!end.ok) return end;
+                startDistance = start.distance;
+                endDistance = end.distance;
+                angle = endDistance > 0 ? end.angle : start.angle;
+            }
             return parseControl({
                 ...base,
                 kind: 'pinch',
                 centerX: center.x,
                 centerY: center.y,
-                startDistance: input.action.startDistance,
-                endDistance: input.action.endDistance,
-                ...(typeof input.action.angle === 'number' ? { angle: input.action.angle } : {}),
+                startDistance,
+                endDistance,
+                ...(typeof angle === 'number' ? { angle } : {}),
                 ...(typeof input.action.durationMs === 'number' ? { durationMs: input.action.durationMs } : {}),
             });
         }
         case 'rotate': {
             const center = mapPreviewPoint({ ...input.action, point: input.action.center });
             if (!center.ok) return center;
+            let { radius, startAngle, endAngle } = input.action;
+            if (input.platform === 'android') {
+                const start = mapAndroidTouchSpan(input.action, radius * 2, startAngle);
+                if (!start.ok) return start;
+                const end = mapAndroidTouchSpan(input.action, radius * 2, endAngle);
+                if (!end.ok) return end;
+                // The wire has one radius. Use the span that fits both axes on a rectangular picture.
+                radius = Math.min(start.distance, end.distance) / 2;
+                startAngle = start.angle;
+                endAngle = end.angle;
+            }
             return parseControl({
                 ...base,
                 kind: 'rotate',
                 centerX: center.x,
                 centerY: center.y,
-                radius: input.action.radius,
-                startAngle: input.action.startAngle,
-                endAngle: input.action.endAngle,
+                radius,
+                startAngle,
+                endAngle,
                 ...(typeof input.action.durationMs === 'number' ? { durationMs: input.action.durationMs } : {}),
             });
         }

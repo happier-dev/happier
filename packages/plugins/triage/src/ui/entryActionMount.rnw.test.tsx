@@ -299,6 +299,7 @@ function createHarness(options: Readonly<{
     beforeReadCatalog?: () => Promise<void> | undefined;
     comparisonRead?: () => Promise<unknown>;
     comparisonOpen?: () => Promise<unknown>;
+    sendMessage?: (input: unknown) => unknown;
     sendResult?: Extract<TriageSessionHandoffAuthoredResultV1, { kind: 'sendResult' }>['result'];
     executeConfigured?: (action: unknown, input: TriageRunConfiguredActionInputV1) => unknown;
     sessionBoundary?: Pick<TriageEntrySessionDepsV1, 'execute' | 'prepareReviewWorkspace'>;
@@ -422,6 +423,8 @@ function createHarness(options: Readonly<{
                 linkedSessions: options.linkedSessions ?? [],
             });
         }
+        if (action === 'session.message.send' && options.sendMessage) return options.sendMessage(request.input);
+        if (action === 'sessions/link-entry-v1' && options.sendMessage) return { v: 1, status: 'linked' };
         if (action === 'projects.list') return registry;
         if (action === 'session.open') { comparisonOpens.push(request.input); return options.comparisonOpen?.() ?? null; }
         if (action === 'sessions.spawn.profiles.list') return { items: profiles };
@@ -547,7 +550,7 @@ let newSessionSeeds: unknown[] = [];
 let connectedAccountOpens: unknown[] = [];
 
 async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<SessionServerStartSpawnDraftV1 | null>,
-    page?: Readonly<{ pendingApproval?: Readonly<{ artifactId: string; href: string }>; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[] }>): Promise<PluginUiTestkit> {
+    page?: Readonly<{ pendingApproval?: Readonly<{ artifactId: string; href: string }>; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[]; loseSecondSendReply?: boolean }>): Promise<PluginUiTestkit> {
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     const presented: TriageRunConfiguredActionInputV1[] = [];
@@ -557,14 +560,21 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
             const configured = TriageRunConfiguredActionInputV1Schema.parse(input);
             if (configured.handoff.sessionChoice.kind === 'existing') {
                 presented.push(configured);
-                const result = await harness.executeAction({ action, input });
-                return { ok: true, result: TriageRunConfiguredActionResultV1Schema.parse(result) };
+                if (!page?.loseSecondSendReply) {
+                    const result = await harness.executeAction({ action, input });
+                    return { ok: true, result: TriageRunConfiguredActionResultV1Schema.parse(result) };
+                }
+                if (presented.length === 2) {
+                    return { ok: false, errorCode: 'action_outcome_unknown', error: 'Lost outer reply' };
+                }
             }
             // This replaces the external host executor only; the configured Action and its inner owners stay real.
             const result = await createTriageRunConfiguredActionHandler()(input, {
                 plugin: { id: 'happier.triage', version: '0.0.0' },
                 contribution: { id, qualifiedId: 'happier.triage/actions/' + id },
                 invocationSurface: 'ui', signal: signal ?? fixture.context.signal, ui: fixture.context.hostApi,
+                ...(configured.handoff.sessionChoice.kind === 'existing' && pickedSession
+                    ? { sessionTargetsV1: { targets: [pickedSession] } } : {}),
             } as unknown as PluginAccountActionContext);
             return { ok: true, result };
         }
@@ -1537,10 +1547,10 @@ describe('the entry action controls on the mounted detail header', () => {
     }, 60_000);
 
     /** The Start split's second half (lab t1 `tasks-start`), behind the row's one ⋯. */
-    function oneClickHarness(options?: Parameters<typeof createHarness>[0]): Harness {
+    function oneClickHarness(options?: Parameters<typeof createHarness>[0], actionId = 'fix'): Harness {
         const harness = createHarness(options);
         harness.setActions([{
-            actionId: 'fix',
+            actionId,
             label: 'Direct fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
@@ -1555,6 +1565,63 @@ describe('the entry action controls on the mounted detail header', () => {
         harness.setRegistry({ items: [projectRow({ machineId: 'machine-b', rootPath: '/checkouts/repository' })], truncated: false });
         return harness;
     }
+
+    it('shows only the current Send outcome when the outer Action reply is lost', async () => {
+        const sendMessage = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'native-receipt' }));
+        // The shipped Fix takes an issue first. A person's own action sends directly, and that Send's reply is lost here.
+        const harness = oneClickHarness({ sendMessage, issue: true }, 'own-fix');
+        pickedSession = { serverId: 'server-a', sessionId: 'session-picked' };
+        const shell = await mountShell(harness, false, undefined, { loseSecondSendReply: true });
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Send to a Session…');
+        await expect(shell.getByText('Sent to Checkout fix.')).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Change not applied');
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-picked' }));
+
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Send to a Session…');
+        expect(document.body.textContent).toContain('Happier could not confirm this action’s outcome');
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).not.toMatch(/Sent to /u);
+        expect(document.body.textContent).not.toContain('Change not confirmed');
+    }, 60_000);
+
+    it('only links the issue to a chosen Session: the link is written, nothing is sent and nothing is started', async () => {
+        const sendMessage = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'native-receipt' }));
+        const base = oneClickHarness({ sendMessage, issue: true });
+        const links: unknown[] = [];
+        let refuse = true;
+        const harness: Harness = { ...base, executeAction: async (request) => {
+            if (testkitTriageActionId(request.action) !== 'sessions/link-entry-v1') return await base.executeAction(request);
+            links.push(request.input);
+            return { v: 1, status: refuse ? 'failed' : 'linked' };
+        } };
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        // Closing the picker leaves everything as it was.
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        expect(sessionPicks).toBe(1);
+        expect(links).toEqual([]);
+
+        pickedSession = { serverId: 'server-a', sessionId: 'session-picked' };
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        await expect(shell.getByText('This could not be linked to Checkout fix. Try again.')).resolves.toBeDefined();
+
+        refuse = false;
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Only link it…');
+        await expect(shell.getByText('Linked to Checkout fix. Nothing was sent.')).resolves.toBeDefined();
+        expect(links).toHaveLength(2);
+        expect(links[1]).toMatchObject({ v: 1, sessionId: 'session-picked', entryRef: ENTRY_REF });
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(base.startRequests).toEqual([]);
+        expect(newSessionSeeds).toEqual([]);
+    }, 60_000);
 
     it.each(['Start now', 'Add instructions…'] as const)('carries the %s press separately from the saved Start defaults', async press => {
         const harness = oneClickHarness();

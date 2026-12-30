@@ -58,6 +58,24 @@ const SHARED_ACTION_REQUEST = {
 };
 
 describe('public status pending request projection', () => {
+    it('keeps the replacement question and its creation time while an older question with the same ID is in the transcript', () => {
+        const previous = { questions: [{ question: 'Start the draft?' }] };
+        const current = { questions: [{ question: 'Send the draft?' }] };
+        const facts = createPendingFacts({ active: true, agentState: AgentStateSchema.parse({
+            requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: current,
+                turnId: 'same-turn', createdAt: 200 } },
+        }) });
+        const messages = [{
+            kind: 'tool-call', id: 'previous-question', createdAt: 150, children: [],
+            tool: { id: 'question', name: 'AskUserQuestion', state: 'running', input: previous,
+                createdAt: 150, startedAt: 150, completedAt: null, description: null,
+                permission: { id: 'question', kind: 'user_action', status: 'pending', turnId: 'same-turn' } },
+        }] satisfies Message[];
+
+        expect(listPendingRequests(facts, messages)).toMatchObject([
+            { id: 'question', turnId: 'same-turn', createdAt: 200, arguments: current },
+        ]);
+    });
     it('retains server question attention without a held ledger only while running and unarchived', () => {
         const facts = createPendingFacts({ active: true, agentState: null,
             projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });
@@ -65,6 +83,25 @@ describe('public status pending request projection', () => {
         expect(derivePendingRequestFlags({ ...facts, archivedAt: 300 }, []).hasPendingUserActionRequests).toBe(false);
         expect(derivePendingRequestFlags({ ...facts, active: false }, []).hasPendingUserActionRequests).toBe(false);
         expect(listPendingRequests(facts, [])).toEqual([]);
+    });
+
+    it('keeps projected question attention after a different question is cancelled on a partial page', () => {
+        const facts = createPendingFacts({ active: true, agentState: null,
+            projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });
+        const messages = [{
+            kind: 'tool-call',
+            id: 'unrelated',
+            createdAt: 150,
+            tool: { id: 'unrelated', name: 'AskUserQuestion', state: 'error', input: {},
+                createdAt: 150, startedAt: 150, completedAt: 160, description: null,
+                permission: { id: 'unrelated', kind: 'user_action', status: 'canceled' } },
+            children: [],
+        }] satisfies Message[];
+
+        expect(listPendingRequests(facts, messages)).toEqual([]);
+        expect(derivePendingRequestFlags(facts, messages).hasPendingUserActionRequests).toBe(true);
+        const current = { ...facts, projected: { permissionCount: 0, userActionCount: 0, observedAt: 200 } };
+        expect(derivePendingRequestFlags(current, messages).hasPendingUserActionRequests).toBe(false);
     });
 
     // SEC-COORD-OPUS-1126H: continue/lasting questions outlive successful or failed raising Turns.
@@ -171,6 +208,19 @@ describe('public status pending request projection', () => {
         ]);
     });
 
+    it('asks a waiting question as Agent State holds it when the transcript row still has the input the Agent sent', () => {
+        const sent = { questions: [{ question: 'Which day?', options: [{ label: 'Monday' }] }] };
+        const published = { questions: [{ ...sent.questions[0], freeform: {} }] };
+        const facts = createPendingFacts({ active: true, agentState: { requests: {
+            question: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn', createdAt: 100, arguments: published },
+        } } });
+        const transcript: Message = { id: 'question-message', kind: 'tool-call', localId: null, createdAt: 100,
+            tool: { id: 'question', name: 'AskUserQuestion', input: sent, state: 'running', createdAt: 100,
+                startedAt: null, completedAt: null, description: null,
+                permission: { id: 'question', turnId: 'turn', status: 'pending', kind: 'user_action' } }, children: [] };
+        expect(listPendingRequests(facts, [transcript]).map(request => request.arguments)).toEqual([published]);
+    });
+
     it('keeps the choices of two waiting questions apart when tool, input and time are the same', () => {
         const ask = (requirementId: string) => ({ tool: 'mcp__files__read', kind: 'permission' as const, arguments: {}, createdAt: 100,
             nativeChoices: { requirementId, source: 'native', choices: [
@@ -191,6 +241,24 @@ describe('public status pending request projection', () => {
         // Either one can be answered first; the other keeps its own choices.
         expect(choicesById({ second: both.second }, [row('second')])).toEqual({ second: 'second-choice' });
         expect(choicesById({ first: both.first }, [row('first')])).toEqual({ first: 'first-choice' });
+    });
+
+    it('keeps an answered offer closed when its transcript row still waits, and opens the next offer on the same tool call', () => {
+        const offer = (requirementId: string) => ({ requirementId, source: 'native', choices: [
+            { id: 'allow', label: 'Allow', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
+        ] });
+        const answered = (nativeChoices?: ReturnType<typeof offer>) => createPendingFacts({ active: true, presentationCompletedRequests: {
+            tool: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: 50, completedAt: 60, status: 'approved', nativeChoices },
+        } });
+        const row = (nativeChoices?: ReturnType<typeof offer>): Message => ({ id: 'message', kind: 'tool-call', localId: null, createdAt: 50,
+            tool: { id: 'tool', name: 'Bash', input: { command: 'ls' }, state: 'running', createdAt: 50, startedAt: null, completedAt: null,
+                description: null, permission: { id: 'tool', status: 'pending', nativeChoices } }, children: [] });
+        const open = (facts: PendingRequestFacts, message: Message) => listPendingRequests(facts, [message]).map(request => request.id);
+
+        expect(open(answered(offer('first')), row())).toEqual([]);
+        expect(open(answered(offer('first')), row(offer('first')))).toEqual([]);
+        expect(open(answered(), row(offer('first')))).toEqual([]);
+        expect(open(answered(offer('first')), row(offer('second')))).toEqual(['tool']);
     });
 
     it('carries the authorized owner label with a disabled native choice through public status', () => {

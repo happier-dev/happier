@@ -71,7 +71,7 @@ export function validateGithubSearchNextUrl(
  * commit statuses, reviews, requested reviewers): the returned URL must be the SAME
  * request with only `page` advanced. GitHub may replace /repos/{owner}/{name}
  * with /repositories/{id}; only the caller's admitted immutable id proves that
- * alias. A different origin, resource, page size, or filter is still refused.
+ * alias. The origin comes from the admitted HTTPS request, including GitHub Enterprise.
  */
 export function validateGithubFollowUpPageUrl(
   candidate: string,
@@ -87,7 +87,7 @@ export function validateGithubFollowUpPageUrl(
   } catch {
     return null;
   }
-  if (next.origin !== GITHUB_API_ORIGIN || next.origin !== requested.origin) return null;
+  if (requested.protocol !== 'https:' || next.origin !== requested.origin) return null;
   if (next.username || next.password || next.hash) return null;
   if (next.pathname !== requested.pathname) {
     const resource = /^\/repos\/[^/]+\/[^/]+(\/.*)$/u.exec(requested.pathname)?.[1];

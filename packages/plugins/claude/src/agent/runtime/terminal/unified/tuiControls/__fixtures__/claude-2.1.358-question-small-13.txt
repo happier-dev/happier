@@ -1,0 +1,10 @@
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ❯ 1. Red
+       Warm color.
+  ↓ 2. Blue
+       Cool color.
+  +1 more option
+  ↑/↓ to navigate · enter to select · esc to cancel

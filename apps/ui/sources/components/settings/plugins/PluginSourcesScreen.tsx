@@ -2,8 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useIsFocused, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useIsPresented, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useSettingsParentBack } from '@/components/settings/navigation/settingsRouteRegistry';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -30,8 +29,7 @@ function sourceHref(sourceId: string): string {
  * and then leaves the page. A wide page keeps the open source beside the list and swaps the param in place.
  */
 export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
-    const focused = useIsFocused();
-    const presented = useLayoutPresentationActive();
+    const presented = useIsPresented();
     // The phone's floating tab bar overlays the page: the registries view (list, and the details pane's footer) sits above it.
     const chromeClearance = useFloatingChromeClearance();
     const phone = useDeviceType() === 'phone';
@@ -53,7 +51,8 @@ export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
                 if (next === null && navigationBackClosesDetail) { goToParent(); return; }
                 const href = next === null ? SETTINGS_ROUTES.pluginSources : sourceHref(next);
                 const pushes = navigationBackClosesDetail && routedSource === null;
-                navigate(() => pushes ? router.push(href as never) : router.replace(href as never));
+                if (pushes) router.push(href as never);
+                else navigate(() => router.replace(href as never));
             },
             // A link to a removed source has no list behind it to pop to: the list takes its place.
             onStale: () => navigate(() => router.replace(SETTINGS_ROUTES.pluginSources as never)),
@@ -67,7 +66,7 @@ export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
             <View style={[styles.body, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
                 <PageContentColumn style={styles.column}>
                     <ListPresentationProvider value="page" pageInsets="contained">
-                        <RegistrySourcesView enabled={focused && presented} pageSheet selection={selection} testID="settings.plugins.sources.registries" />
+                        <RegistrySourcesView enabled={presented} pageSheet selection={selection} testID="settings.plugins.sources.registries" />
                     </ListPresentationProvider>
                 </PageContentColumn>
             </View>

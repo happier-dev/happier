@@ -406,6 +406,23 @@ describe('installables catalog', () => {
     ]);
   });
 
+  it.each(['constructor', 'toString', '__proto__'])('registers a plugin installable keyed %s and still diagnoses its duplicate', (key) => {
+    const descriptor = { ...installables.AZ_INSTALLABLE_DESCRIPTOR, id: key, key, capabilityId: `dep.${key}` };
+    const contribution = (ownerId: string) => ({ owner: { provenance: 'external_plugin' as const, ownerId, pluginId: ownerId }, descriptor });
+    const registry = installables.resolveInstallablesRegistry({ externalPlugins: [contribution('acme.first'), contribution('acme.second')] });
+
+    expect(registry.descriptors.map((entry) => entry.owner.ownerId)).toEqual(['acme.first']);
+    expect(registry.descriptorsByKey[key]?.owner.ownerId).toBe('acme.first');
+    expect(registry.descriptorsByCapabilityId[`dep.${key}`]?.owner.ownerId).toBe('acme.first');
+    expect(registry.diagnostics).toMatchObject([{ code: 'installable_duplicate_key', disabledOwnerId: 'acme.second', existingOwnerId: 'acme.first' }]);
+  });
+
+  it('does not resolve inherited object members as installables', () => {
+    const registry = installables.resolveInstallablesRegistry({});
+    expect(registry.descriptorsByKey['constructor']).toBeUndefined();
+    expect(registry.descriptorsByCapabilityId['constructor']).toBeUndefined();
+  });
+
   it('admits managed PyPI wheel asset descriptors from external plugins', () => {
     const descriptor = createManagedPypiWheelDescriptor('external-pypi-wheel-tool');
 

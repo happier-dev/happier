@@ -63,7 +63,6 @@ export async function applyFileStageAction(input: Readonly<{
         }
 
         storage.getState().markSessionProjectScmCommitSelectionPaths(sessionId, [filePath], serverId);
-        storage.getState().removeSessionProjectScmCommitSelectionPatch(sessionId, filePath, serverId);
         reportSessionScmOperation({
             state: storage.getState(),
             sessionId,

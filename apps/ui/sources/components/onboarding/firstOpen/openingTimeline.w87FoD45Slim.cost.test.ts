@@ -27,22 +27,22 @@ function hashFrame(frame: ReturnType<ReturnType<typeof createGlyphFrameSampler>>
 const seq = (t0: number, n: number) => Array.from({ length: n }, (_, i) => +(t0 + i / 60).toFixed(6));
 
 const OPENING_GOLDENS: Record<string, string> = {
-    '1440@2:light:gather': '4c80ed9a1357',
-    '1440@2:light:pass': '83faf5a33ebc',
-    '1440@2:light:colour': '1b018c5dbc1b',
-    '1440@2:light:fall': 'fe4f105b2e32',
+    '1440@2:light:gather': '5ae9027550fd',
+    '1440@2:light:pass': '986bc038828c',
+    '1440@2:light:colour': 'af8747a52ec3',
+    '1440@2:light:fall': 'b84747b2f1b9',
     '1440@2:dark:gather': 'f7d816a11bcd',
     '1440@2:dark:pass': 'b7fe578dadad',
     '1440@2:dark:colour': '57d73275ac4e',
-    '1440@2:dark:fall': '3680e950ac79',
-    '390@2:light:gather': 'eeecb2ae8d93',
-    '390@2:light:pass': 'ff12748394ed',
-    '390@2:light:colour': 'aa8e25759a3f',
-    '390@2:light:fall': '367cf595e1e5',
+    '1440@2:dark:fall': '5e4c6f3a77dc',
+    '390@2:light:gather': 'e38f82d17370',
+    '390@2:light:pass': '5f2e367ff914',
+    '390@2:light:colour': '36611440594f',
+    '390@2:light:fall': 'd4e818ef2bba',
     '390@2:dark:gather': 'e12004a04ffc',
     '390@2:dark:pass': 'd3d94a3161c8',
     '390@2:dark:colour': '728bb1073505',
-    '390@2:dark:fall': '7c9750762915',
+    '390@2:dark:fall': '663bf3bed37b',
 };
 
 describe('W87 FO-D45 openingTimeline cost contracts and bit-exact parity', () => {

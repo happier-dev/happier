@@ -745,9 +745,11 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
         }
     });
 
-    it('reuses the worktree that already holds an existing branch at a non-default path', async () => {
+    const existingWorktreeFolders = process.platform === 'win32' ? ['checkout'] : ['checkout', 'checkout '];
+    it.each(existingWorktreeFolders)('reuses the worktree holding an existing branch at "%s"', async (folder) => {
         const repoRoot = await makeTempDir('git-materialize-existing-branch-repo-');
-        const existingWorktreeRoot = await makeTempDir('git-materialize-existing-branch-worktree-');
+        const worktreesDir = await makeTempDir('git-materialize-existing-branch-worktree-');
+        const existingWorktreeRoot = join(worktreesDir, folder);
 
         try {
             await runGit(repoRoot, ['init']);
@@ -774,7 +776,101 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
                 .resolves.toBe('');
         } finally {
             await rm(repoRoot, { recursive: true, force: true });
-            await rm(existingWorktreeRoot, { recursive: true, force: true });
+            await rm(worktreesDir, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { present: 'both branches', branches: ['feature/my--branch', 'feature/my-branch'] },
+        { present: 'only the exact branch', branches: ['feature/my--branch'] },
+    ])('opens an existing branch under its exact name with $present', async ({ branches }) => {
+        const repoRoot = await makeTempDir('git-materialize-exact-branch-');
+        try {
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'initial']);
+            for (const branch of branches) await runGit(repoRoot, ['branch', branch]);
+            const open = (displayName: string) => runWithRealGitScmRuntime(() => createGitWorkspaceCheckoutAtDefaultPath({
+                repoRoot, displayName, baseRef: null, branchMode: 'existing',
+            }));
+
+            const opened = new Map<string, string>();
+            for (const branch of branches) {
+                const checkout = await open(branch);
+                expect(checkout).toMatchObject({ branchName: branch, reused: false });
+                opened.set(branch, checkout.targetPath);
+            }
+            // The two names share one default folder name; opening the second never takes over the first.
+            expect(new Set(opened.values()).size).toBe(branches.length);
+            for (const [branch, targetPath] of opened) {
+                await expect(runGit(targetPath, ['symbolic-ref', '--short', 'HEAD'])).resolves.toBe(branch);
+                await expect(open(branch)).resolves.toMatchObject({ branchName: branch, reused: true });
+            }
+            await expect(runGit(repoRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/feature']))
+                .resolves.toBe(branches.join('\n'));
+        } finally {
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
+    it('does not read a revision expression as an existing branch', async () => {
+        const repoRoot = await makeTempDir('git-materialize-revision-expression-');
+        try {
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'first']);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'second']);
+            await expect(runWithRealGitScmRuntime(() => createGitWorkspaceCheckoutAtDefaultPath({
+                repoRoot, displayName: 'main~1', baseRef: null, branchMode: 'existing',
+            }))).rejects.toThrow();
+            await expect(runGit(repoRoot, ['worktree', 'list'])).resolves.not.toContain('\n');
+        } finally {
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { branch: 'feature/my--branch', sibling: 'feature/my-branch' },
+        { branch: 'feature/fix.lock-', sibling: 'feature/fix-lock' },
+    ])('prepares and tracks the exact review branch $branch', async ({ branch, sibling }) => {
+        const root = await makeTempDir('git-review-exact-branch-');
+        const repoRoot = join(root, 'checkout');
+        const remote = join(root, 'remote.git');
+        try {
+            await mkdir(repoRoot);
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'base']);
+            await runGit(repoRoot, ['branch', sibling]);
+            const siblingHead = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+            if (branch === 'feature/my--branch') {
+                await runGit(repoRoot, ['worktree', 'add', join(repoRoot, '.dev', 'worktree', sibling), sibling]);
+            }
+            const tree = await runGit(repoRoot, ['rev-parse', 'HEAD^{tree}']);
+            const head = await runGit(repoRoot, ['commit-tree', tree, '-p', 'HEAD', '-m', 'review subject']);
+            await runGit(repoRoot, ['init', '--bare', remote]);
+            await runGit(repoRoot, ['push', remote, `${head}:refs/heads/${branch}`]);
+            const cloneUrl = 'https://forge.example/example/project.git';
+            await runGit(repoRoot, ['config', `url.${pathToFileURL(remote).href}.insteadOf`, cloneUrl]);
+            await runGit(repoRoot, ['remote', 'add', 'origin', cloneUrl]);
+
+            const prepared = await runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({ repoRoot, sourceTip: {
+                repository: { kind: 'github', deployment: 'https://forge.example', repository: 'example/project' },
+                cloneUrl, branch, sourceHeadSha: head, fetchRef: `refs/heads/${branch}`,
+            } }));
+
+            expect(prepared).toMatchObject({ branchName: branch, created: true });
+            await expect(runGit(prepared.targetPath, ['symbolic-ref', '--short', 'HEAD'])).resolves.toBe(branch);
+            await expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(head);
+            await expect(runGit(prepared.targetPath, ['rev-parse', '--abbrev-ref', '@{upstream}']))
+                .resolves.toBe(`origin/${branch}`);
+            await expect(runGit(repoRoot, ['rev-parse', sibling])).resolves.toBe(siblingHead);
+            await expect(runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({ repoRoot, sourceTip: {
+                repository: { kind: 'github', deployment: 'https://forge.example', repository: 'example/project' },
+                cloneUrl, branch: 'feature/fix.lock', sourceHeadSha: head, fetchRef: 'refs/heads/feature/fix.lock',
+            } }))).rejects.toThrow();
+        } finally {
+            await rm(root, { recursive: true, force: true });
         }
     });
 

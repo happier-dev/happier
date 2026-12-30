@@ -4,14 +4,13 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
 import {
-    resolveWorkflowFlowOccurrenceStatus,
+    classifyWorkflowFlowOccurrence,
     resolveWorkflowFlowLoopScope,
     retainWorkflowFlowLoopPicks,
     type WorkflowFlowLoopItemFilter,
-    type WorkflowFlowLoopItemStatus,
     type WorkflowFlowLoopView,
 } from './workflowFlowLoopItems';
-import type { WorkflowFlowNode, WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
+import type { WorkflowFlowNodeRunState, WorkflowFlowProjection } from './workflowFlowProjection';
 
 const NO_PICKS: ReadonlyMap<string, number> = new Map();
 const NO_FILTERS: ReadonlyMap<string, WorkflowFlowLoopItemFilter> = new Map();
@@ -44,8 +43,9 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
         return undefined;
     }, [enabled, runStates, selectedInvocationId]);
 
+    const following = selectedState !== undefined && followedInvocationId !== selectedState.invocationId;
     let picks = storedPicks;
-    if (selectedState !== undefined && followedInvocationId !== selectedState.invocationId) {
+    if (following) {
         setFollowedInvocationId(selectedState.invocationId);
         const followed = new Map(picks);
         for (const repetition of selectedState.repetitions ?? []) followed.set(repetition.loopNodeId, repetition.index);
@@ -56,10 +56,17 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
     const scope = React.useMemo(() => {
         if (!enabled || runStates === undefined) return { runStates, loops: NO_LOOPS };
         return resolveWorkflowFlowLoopScope({
-            projection, runStates, picks, filters,
-            classify: (state, node) => classifyOccurrence(state, node, invocationStatusContext),
+            projection, runStates, picks, filters, following: following ? selectedState.repetitions : undefined,
+            classify: (state, node) => classifyWorkflowFlowOccurrence(state, node.kind, invocationStatusContext),
         });
-    }, [enabled, filters, invocationStatusContext, picks, projection, runStates]);
+    }, [enabled, filters, following, invocationStatusContext, picks, projection, runStates, selectedState]);
+    if (following) {
+        const adjusted = new Map(filters);
+        for (const { loopNodeId } of selectedState.repetitions ?? []) {
+            if (scope.loops.get(loopNodeId)?.filter === 'all') adjusted.delete(loopNodeId);
+        }
+        if (adjusted.size !== filters.size) setFilters(adjusted);
+    }
 
     const retained = retainWorkflowFlowLoopPicks(picks, scope.loops);
     if (retained !== picks) setPicks(retained);
@@ -82,15 +89,4 @@ export function useWorkflowFlowLoopScope(input: Readonly<{
     });
 
     return { runStates: scope.runStates, loops: scope.loops, selectItem, filterItems };
-}
-
-function classifyOccurrence(
-    state: WorkflowFlowNodeRunState,
-    node: WorkflowFlowNode,
-    context: WorkflowInvocationLifecycleContext | undefined,
-): WorkflowFlowLoopItemStatus {
-    const { tone, bucket } = resolveWorkflowFlowOccurrenceStatus(state, node.kind, context);
-    if (tone === 'attention') return 'needsYou';
-    if (tone === 'danger') return 'failed';
-    return bucket === 'working' ? 'running' : null;
 }

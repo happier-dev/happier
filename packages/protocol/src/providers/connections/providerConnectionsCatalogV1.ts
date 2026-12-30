@@ -122,6 +122,7 @@ export function prepareProviderConnectionImportV1(catalog: ProviderConnectionsCa
         ...previous, ...model,
         name: model.name ?? previous.name,
         contextWindowTokens: model.contextWindowTokens ?? previous.contextWindowTokens,
+        imageInput: model.imageInput ?? previous.imageInput,
         reasoningEffortLevels: model.reasoningEffortLevels ?? previous.reasoningEffortLevels,
       }))) return { status: 'conflict' };
       if (!previous) settings = addOrUpdateProviderManualModelV1(settings, { connectionId: connection.id, model, addedAt: model.addedAt });
@@ -256,9 +257,6 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
       onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
       onSettingsConflict: () => ({ status: 'unavailable' as const, reason: 'source-version-conflict' as const }),
     });
-    if (initialized.status === 'reread' && initialized.threw) {
-      return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
-    }
     catalog = initialized.value;
   }
   if (catalog.status !== 'ready') return catalog;

@@ -131,8 +131,7 @@ export function registerDaemonExternalActionRoute(
     currentServerId: string;
     currentServerHttpBaseUrl?: string;
     currentAccountId?: string;
-    admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
-    readInstalledAccountKeys?: Parameters<typeof executeExternalAction>[0]['readInstalledAccountKeys'];
+    receivingCustody: Parameters<typeof executeExternalAction>[0]['receivingCustody'];
     verifyPat: DaemonPatVerifier;
     executor: ExternalActionExecutor;
     approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
@@ -140,15 +139,6 @@ export function registerDaemonExternalActionRoute(
     acquirePluginRuntimeRegistryLease?: Parameters<typeof executeExternalAction>[0]['acquirePluginRuntimeRegistryLease'];
     resolvePluginExecutionOriginContext?: Parameters<typeof executeExternalAction>[0]['resolvePluginExecutionOriginContext'];
     resolveAccountPluginExecutionSelection?: Parameters<typeof executeExternalAction>[0]['resolveAccountPluginExecutionSelection'];
-    /**
-     * Retained as a source-compatible constructor seam for older embeddings.
-     * PAT-bound executors are intentionally never selected: Home-bound work
-     * requires the opaque execution authorization below.
-     */
-    resolvePatExecutor?: (input: Readonly<{
-      token: string;
-      principal: VerifiedDaemonPat;
-    }>) => ExternalActionExecutor | Promise<ExternalActionExecutor>;
     mintExecutionAuthorization?: (input: Readonly<{
       actionId: string;
       envelope: ExternalActionRequestEnvelope;
@@ -281,8 +271,7 @@ export function registerDaemonExternalActionRoute(
         currentMachineId: input.currentMachineId,
         currentServerId: input.currentServerId,
         currentAccountId: input.currentAccountId,
-        admitPlainOwnAccount: input.admitPlainOwnAccount,
-        readInstalledAccountKeys: input.readInstalledAccountKeys,
+        receivingCustody: input.receivingCustody,
         ...(input.currentServerHttpBaseUrl ? { currentServerHttpBaseUrl: input.currentServerHttpBaseUrl } : {}),
         ...(installationId ? {
           currentInstallationId: installationId,

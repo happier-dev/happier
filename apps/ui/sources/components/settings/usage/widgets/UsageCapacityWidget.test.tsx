@@ -20,6 +20,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -228,6 +229,8 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
   const seen: UsageWidgetBodyModel[] = [];
   let resetModel: UsageWidgetBodyModel | undefined;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const accountLifetime = captureActiveServerAccountScopeLifetime();
   const { default: AgentInputResetStartPicker } = await import('@/components/sessions/agentInput/components/AgentInputResetStartPicker');
   function ResetProbe() {
     resetModel = useUsageWidgetModel({ session: 'session' }, 'usage_resets').model;
@@ -238,7 +241,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
     seen.push(model);
     return <>{query && model.slice ? <UsageCapacityWidget id="usage_capacity" model={model} slice={model.slice} query={query}
       serverId={home!.homes.a!.id} testID="capacity" /> : null}{props.reset ? <>
-        <AgentInputResetStartPicker sessionId="session" serverId={home!.homes.a!.id} onSelect={() => {}} /><ResetProbe />
+        <AgentInputResetStartPicker sessionId="session" accountLifetime={accountLifetime} onSelect={() => {}} /><ResetProbe />
       </> : null}</>;
   }
   const view = (reset: boolean) => <InjectedAuthProvider credentials={credentials}><Capacity reset={reset} /></InjectedAuthProvider>;
@@ -773,6 +776,27 @@ it.each([null, 0, 10, 'full'] as const)('shows the reported spend allowance in t
   }
   if (cap === 'full') expect(screen.getTextContent()).not.toContain(amount);
   else expect(screen.getTextContent()).toContain(amount);
+  if (cap === null) {
+    await screen.unmount();
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    for (const width of [390, 1180]) {
+      const withEmpty = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available',
+        value: [...quota, read('empty', [])] } }, bundledUsageModelPriceCatalog).results[0]!;
+      const framed = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+          geometry: { width, height: 600 } }}>
+          <WidgetFrameBodyRowsContext.Provider value={5}>
+            <UsageCapacityWidget id="usage_capacity" slice={withEmpty} query={query} serverId="home" testID="framed-spend"
+              model={{ refresh: async () => {} }} />
+          </WidgetFrameBodyRowsContext.Provider>
+        </WidgetPresentationProvider>
+      </InjectedAuthProvider>);
+      expect.soft(framed.findHostByTestId('framed-spend.account.billing')?.props.accessibilityLabel).toContain(amount);
+      expect.soft(framed.getTextContent()).toContain(amount);
+      expect.soft(framed.findHostByTestId('framed-spend.account.empty')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellUnknown'));
+      await framed.unmount();
+    }
+  }
 });
 
 it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', true, 520, false], ['large', false, 520, false], ['large', false, 180, true]] as const)('draws one pooled bar with labels under its segments beside other widgets (%s), the per-account grid as a view of its own, and one row per account in a grid too narrow for its cells (native N2)', async (size, pooled, width, listed) => {
@@ -1713,6 +1737,33 @@ it('shows the borrowed rows and the selector’s next account only on Plans', as
   await scheduled.unmount();
   const settledEmpty = await renderSchedule(null);
   expect(settledEmpty.findByTestId('borrowedReset.noResets')).toBeTruthy();
+});
+
+it('includes a stale borrowed allowance in the headline when several pools are shown', async () => {
+  const fixture = pooledLimitsSlice({ personal: { used: 10, limit: 100, label: 'Personal' } });
+  const original = fixture.slice.pools![0]!.group;
+  const now = Date.now();
+  const pools = ['team:limited', 'team:spare'].map((profileId, index) => {
+    const group = { ...original, groupId: `team-pool-${index}` };
+    const candidate = { profileId, priority: 0, createdAtMs: 1, enabled: true, leastLimitedScore: 0.1 };
+    return { group, memberAccountIds: [profileId], activeAccountId: null,
+      selection: { status: 'available' as const, machineId: 'machine', value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+        group, observedAtMs: now,
+        selection: { selected: candidate, reason: 'selected', excluded: [], decisionTrace: {
+          activeProfileId: profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'active_stickiness',
+          sticky: true, orderedEligibleCandidates: [candidate], candidates: [],
+        } },
+        borrowedQuota: [{ profileId, freshness: { capturedAtMs: index === 0 ? now - 120_000 : now, staleAfterMs: 60_000 },
+          windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
+            remainingPct: index === 0 ? 10 : 80, resetsAt: now + 86_400_000 }] }],
+      }) },
+    };
+  });
+  const slice = { ...fixture.slice, pools };
+  const { screen } = await renderPooledLimits({ ...fixture, slice, model: { ...fixture.model, slice } }, 390, 'plans');
+  const headline = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum');
+  expect(headline?.props.datum.value).toBe('10%');
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.cellStale', { time: formatMoment(now - 120_000, now) }));
 });
 
 it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reported" once when every account reported none, with no track and no per-cell copy (%s, C93-1, C93-10)', async (size, width) => {

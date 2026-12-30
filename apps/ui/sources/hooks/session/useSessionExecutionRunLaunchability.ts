@@ -16,7 +16,7 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getStorage, useSettingsSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /**
@@ -33,7 +33,7 @@ export type SessionExecutionRunLaunchUnavailableReason =
 /** The person's words for why agents can't start from this Session, except an offline Machine, which callers name. */
 export const SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS = {
     notEnabled: 'sessionAgentActivity.roster.unavailable.notEnabled',
-    sharedSession: 'sessionAgentActivity.roster.unavailable.sharedSession',
+    sharedSession: 'errors.permissionDenied',
     sessionInactive: 'sessionAgentActivity.roster.unavailable.sessionInactive',
     externalRunnerInactive: 'sessionAgentActivity.roster.unavailable.externalRunnerInactive',
 } as const;
@@ -68,23 +68,25 @@ export function useSessionExecutionRunLaunchability(
         && !areServerProfileIdentifiersEquivalent(session.serverId, sessionTargetServerId)
         ? null
         : session;
+    const recipient = scopedSession != null && isSessionAccessRecipient(scopedSession.access, scopedSession.accessLevel);
+    const machineSessionId = recipient ? '' : sessionId;
     // Only backend enablement affects this inactive Session's resume settings.
     // Active launchers do not need a settings subscription for resume admission.
     const resumeSettings = useSettingsSelector(React.useCallback(
-        (settings) => scopedSession?.active === false ? { backendEnabledByTargetKey: settings.backendEnabledByTargetKey } : null,
-        [scopedSession?.active],
+        (settings) => !recipient && scopedSession?.active === false ? { backendEnabledByTargetKey: settings.backendEnabledByTargetKey } : null,
+        [recipient, scopedSession?.active],
     ), ['backendEnabledByTargetKey']);
     const executionRunsEnabled = useFeatureEnabled(
         'execution.runs',
         sessionTargetServerId ? { scopeKind: 'spawn', serverId: sessionTargetServerId } : undefined,
     );
-    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, options);
-    const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId);
-    const { machineReachable, machineReachability } = useSessionMachineReachability(sessionId, sessionTargetServerId);
-    const { target: machineTarget, startsAsleepMachine } = useSessionStartMachineTarget(sessionId, sessionTargetServerId);
+    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, { ...options, useMachineCapabilities: !recipient });
+    const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId, !recipient);
+    const { machineReachable, machineReachability } = useSessionMachineReachability(machineSessionId, sessionTargetServerId);
+    const { target: machineTarget, startsAsleepMachine } = useSessionStartMachineTarget(machineSessionId, sessionTargetServerId);
     const ownerMetadata = scopedSession ? readSessionOwnerMetadataView(scopedSession) : null;
     const externalSessionRuntime = useSessionExternalSessionRuntime({
-        sessionId,
+        sessionId: machineSessionId,
         metadata: ownerMetadata,
         serverId: sessionTargetServerId,
     });
@@ -100,10 +102,9 @@ export function useSessionExecutionRunLaunchability(
         machineId: machineTarget?.machineId ?? resolveSessionMachineId(ownerMetadata),
         serverId: sessionTargetServerId,
         settings: resumeSettings ?? getStorage().getState().settings,
-        enabled: scopedSession?.active === false,
+        enabled: !recipient && scopedSession?.active === false,
     });
-    // A Run spends the Session Account's sign-in, which sharing does not lend; the Home refuses the start.
-    const sharedWithViewer = isSessionAccessRecipient(scopedSession?.access, scopedSession?.accessLevel);
+    const sharedWithViewer = recipient && !hasSessionAgentInputAccess(scopedSession);
     const allowWhileInactive = React.useMemo(() => {
         if (scopedSession?.active !== false) return false;
         if (!machineReachable && !startsAsleepMachine) return false;
@@ -115,6 +116,7 @@ export function useSessionExecutionRunLaunchability(
             return 'notEnabled';
         }
         if (sharedWithViewer) return 'sharedSession';
+        if (recipient) return scopedSession?.active === true ? null : 'sessionInactive';
         if (scopedSession?.active === false && allowWhileInactive !== true) {
             // An inactive Session starts agents by resuming, which needs its Machine. Presence not answered yet is not offline.
             return machineReachability === 'unreachable' ? 'machineOffline' : 'sessionInactive';
@@ -128,6 +130,7 @@ export function useSessionExecutionRunLaunchability(
         externalSessionRuntime.takeoverRequired,
         executionRunsEnabled,
         machineReachability,
+        recipient,
         scopedSession?.active,
         sharedWithViewer,
     ]);
@@ -148,7 +151,7 @@ export function useSessionExecutionRunLaunchability(
     ]);
 
     return {
-        canLaunchExecutionRuns,
+        canLaunchExecutionRuns: recipient ? canShowExecutionRunLauncher : canLaunchExecutionRuns,
         canShowExecutionRunLauncher,
         startsUnreadMachine: canShowExecutionRunLauncher && startsAsleepMachine && !executionRunsBackends,
         launchUnavailableReason,

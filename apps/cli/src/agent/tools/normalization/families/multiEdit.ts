@@ -9,6 +9,10 @@ function firstNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
+function asEditText(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
 function normalizeEditEntry(raw: unknown, fallbackFilePath: string | null): UnknownRecord | null {
     const record = asRecord(raw);
     if (!record) return null;
@@ -19,25 +23,23 @@ function normalizeEditEntry(raw: unknown, fallbackFilePath: string | null): Unkn
         firstNonEmptyString(record.path) ??
         fallbackFilePath;
     const oldString =
-        firstNonEmptyString(record.old_string) ??
-        firstNonEmptyString(record.oldText) ??
-        firstNonEmptyString(record.oldString) ??
-        null;
+        asEditText(record.old_string) ??
+        asEditText(record.oldText) ??
+        asEditText(record.oldString);
     const newString =
-        firstNonEmptyString(record.new_string) ??
-        firstNonEmptyString(record.newText) ??
-        firstNonEmptyString(record.newString) ??
-        null;
+        asEditText(record.new_string) ??
+        asEditText(record.newText) ??
+        asEditText(record.newString);
     const replaceAll = record.replace_all ?? record.replaceAll;
 
     if (!filePath) return null;
-    if (!oldString && !newString) return null;
+    if (oldString === null && newString === null) return null;
 
     const out: UnknownRecord = {
         file_path: filePath,
     };
-    if (oldString) out.old_string = oldString;
-    if (newString) out.new_string = newString;
+    if (oldString !== null) out.old_string = oldString;
+    if (newString !== null) out.new_string = newString;
     if (typeof replaceAll === 'boolean') out.replace_all = replaceAll;
     return out;
 }
@@ -49,7 +51,7 @@ export function normalizeMultiEditInput(rawInput: unknown): UnknownRecord {
         firstNonEmptyString(record.filePath) ??
         firstNonEmptyString(record.path) ??
         null;
-    const rawEdits = Array.isArray((record as any).edits) ? ((record as any).edits as unknown[]) : [];
+    const rawEdits: unknown[] = Array.isArray(record.edits) ? record.edits : [];
     const edits = rawEdits.map((edit) => normalizeEditEntry(edit, filePath)).filter((e): e is UnknownRecord => !!e);
     return { ...record, ...(filePath ? { file_path: filePath } : {}), edits };
 }

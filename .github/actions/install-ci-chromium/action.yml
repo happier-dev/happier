@@ -1,10 +1,13 @@
-name: Install CI Chromium
+name: Install CI Playwright browsers
 description: Restore pinned Playwright browser binaries and install their Linux system dependencies
 
 inputs:
   working-directory:
     description: Workspace whose Playwright CLI owns the browser revision
     default: '.'
+  install-webkit:
+    description: Install WebKit alongside Chromium
+    default: 'false'
 
 runs:
   using: composite
@@ -13,25 +16,42 @@ runs:
       id: browser
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL_WEBKIT: ${{ inputs.install-webkit }}
       run: |
         . /etc/os-release
+        browsers=chromium
+        if [[ "$INSTALL_WEBKIT" == true ]]; then
+          browsers+=" webkit"
+        fi
+        echo "browsers=$browsers" >> "$GITHUB_OUTPUT"
         version="$(pnpm exec playwright --version)"
         version="${version#Version }"
-        echo "key=playwright-chromium-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID}-${version}" >> "$GITHUB_OUTPUT"
+        echo "key=playwright-${browsers// /-}-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID}-${version}" >> "$GITHUB_OUTPUT"
         echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
-    - name: Restore Chromium binaries
+    - name: Restore Playwright browser binaries
       id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.cache/ms-playwright
         key: ${{ steps.browser.outputs.key }}
-    - name: Install Chromium and its system dependencies
+    - name: Install Playwright browsers and their system dependencies
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       # Playwright reuses installed browser revisions. Its Linux system dependencies
       # are installed on every runner, including on an exact browser cache hit.
-      run: pnpm exec playwright install --with-deps chromium
-    - name: Save Chromium binaries
+      env:
+        PLAYWRIGHT_CI_BROWSERS: ${{ steps.browser.outputs.browsers }}
+      run: |
+        read -r -a browsers <<< "$PLAYWRIGHT_CI_BROWSERS"
+        pnpm exec playwright install --with-deps "${browsers[@]}"
+    - name: Export the full Chromium executable for layout tests
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        chromium_path="$(node -p 'require("playwright").chromium.executablePath()')"
+        echo "HAPPIER_TEST_CHROMIUM_PATH=$chromium_path" >> "$GITHUB_ENV"
+    - name: Save Playwright browser binaries
       if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:

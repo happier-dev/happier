@@ -9,15 +9,16 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } from './SavedHealthWatcherPinRecovery';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
-import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTriggerGroups';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
   InvestigationAgentActionButtons,
   type InvestigationAgentActionButtonModel,
@@ -39,7 +40,7 @@ import type {
   HealthCheckMonitorPlacementEditSeed,
   PluginEventAutomationEditSeed,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -74,28 +75,30 @@ import { ServiceCheckPlacement } from './ServiceCheckPlacement';
 import { canEditHomeCheck, showHomeCheckEditSheet } from './HomeCheckEditSheet';
 import { HomeHeartbeatAddress } from './HomeHeartbeatAddress';
 import { useEnvironmentName } from './useEnvironmentName';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckOfflineObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { homeCheckOf, sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 
 const k = 'projects.deployments.services' as const;
 const m = 'projects.deployments.monitoring' as const;
 
 function useCheckHomeName(row: ManagedConfiguredCheckRow | null): string | null {
-  const offer = useActiveHomeAlwaysOnOffer(row && homeCheckOf(row) ? row.scope.serverId : null);
+  const offer = useAlwaysOnOffer(row?.scope.serverId ?? '', { enabled: Boolean(row && homeCheckOf(row)) });
   return offer.kind !== 'unavailable' ? offer.homeName : null;
 }
 
 /** What a failure starts and where it runs, as the Workflow's own trigger says it. */
-function HomeCheckWhenFailsRow({ row }: Readonly<{ row: ManagedConfiguredCheckRow }>) {
+function HomeCheckWhenFailsRow({ row, lifetime }: Readonly<{
+  row: ManagedConfiguredCheckRow; lifetime: ServerAccountScopeLifetime | null;
+}>) {
   const router = useRouter();
   const { serverId } = row.scope;
   const { automationId } = row;
   const { workflowDefinitionId } = row.native;
   const { sets } = useWorkflowTriggerSets(React.useMemo(() => workflowDefinitionId ? { workflow: workflowDefinitionId }
-    : { scope: 'account_inline' as const, automationIds: [automationId] }, [workflowDefinitionId, automationId]));
+    : { scope: 'account_inline' as const, automationIds: [automationId] }, [workflowDefinitionId, automationId]), lifetime);
   const set = sets.find(candidate => candidate.automationId === row.automationId);
   const target = set?.health === 'available' ? set.target : undefined;
-  const title = useWorkflowReferenceTitles(React.useMemo(() => target?.kind === 'workflow' ? [target.ref] : [], [target]));
+  const title = useWorkflowReferenceTitles(React.useMemo(() => target?.kind === 'workflow' ? [target.ref] : [], [target]), true, lifetime);
   const placement = set?.project?.sessionPlacement;
   const preset = useMachinePreset(placement?.kind === 'preset' ? serverId : '', placement?.kind === 'preset' ? placement.presetId : '');
   const machine = useServerScopedMachineLabel(serverId, set?.project?.machineId ?? null);
@@ -134,17 +137,17 @@ type SeedRead = Readonly<{
  * settings during refresh. A read that settles without a source says so (`unavailable`) and can be read again; it never
  * reads as no settings.
  */
-function useCheckSeed(row: ManagedConfiguredCheckRow) {
+function useCheckSeed(row: ManagedConfiguredCheckRow, lifetime: ServerAccountScopeLifetime | null) {
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
   const revision = row.native.triggers.find(trigger => trigger.id === row.triggerId)?.revision;
   const [read, setRead] = React.useState<SeedRead | null>(null);
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && lifetime?.isCurrent() === true;
     void sync
-      .getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId, controller.signal)
+      .getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId, controller.signal, { accountLifetime: lifetime })
       .then((result) => {
         if (current()) setRead({ key, seed: result?.editSeed ?? null, placementSeed: result?.placementSeed ?? null });
       })
@@ -154,7 +157,7 @@ function useCheckSeed(row: ManagedConfiguredCheckRow) {
     return () => {
       controller.abort();
     };
-  }, [generation, key, row.automationId, row.triggerId, revision]);
+  }, [generation, key, lifetime, row.automationId, row.triggerId, revision]);
   const retry = React.useCallback(() => {
     setGeneration((value) => value + 1);
   }, []);
@@ -212,6 +215,7 @@ export function ServiceCheckDetail(
     row: ManagedConfiguredCheckRow;
     nowMs?: number;
     checkId?: string;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Its header (the page's, or the details pane's band) says what the Check is, under the name (lab A3). */
     metaInHeader?: boolean;
     /**
@@ -222,11 +226,14 @@ export function ServiceCheckDetail(
   }>,
 ) {
   const { row } = props;
+  const active = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
+  const binding = props.accountLifetime === undefined ? active : props.accountLifetime;
+  const lifetime = binding && areServerAccountScopesEqual(binding.scope, row.scope) ? binding : null;
   const router = useRouter();
   const home = homeCheckOf(row);
   const homeName = useCheckHomeName(row);
   const retained = readServiceCheckFacts(row.lastResults);
-  const { seed, placementSeed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row);
+  const { seed, placementSeed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row, lifetime);
   const setupSeed = React.useMemo(() => {
     if (!seed || !isMachineHealthCheckEventSourceV1({ eventRef: seed.eventRef, sourceContractVersion: seed.source.sourceContractVersion }) ||
       seed.eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId ||
@@ -264,11 +271,11 @@ export function ServiceCheckDetail(
   // The collector reads the saved window. The observer remains the owner of the persisted Check result.
   const collectorTrend = serviceCheckListFacts(row).collectorTrend;
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorTrend?.collectorMachineId ?? null);
-  const addressRowKey = `${row.automationId}\n${row.triggerId}`;
+  const addressRowKey = row.key;
   const [addressEditState, setAddressEdit] = React.useState<Readonly<{
     rowKey: string;
     checkId: string;
-    lifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
+    lifetime: ServerAccountScopeLifetime | null;
     field: CheckSetting;
     submission?: Readonly<{
       trigger: NonNullable<Parameters<typeof updateWorkflowTrigger>[0]['patch']['trigger']>;
@@ -280,18 +287,15 @@ export function ServiceCheckDetail(
   const canEditAddress = Boolean(addressLifetime?.isCurrent() && areServerAccountScopesEqual(addressLifetime.scope, row.scope));
   const openEditor = (field: CheckSetting = 'address') => {
     if (home) {
-      const lifetime = captureActiveServerAccountScopeLifetime();
-      if (lifetime && areServerAccountScopesEqual(lifetime.scope, row.scope)) showHomeCheckEditSheet({ lifetime, seed: home });
+      if (lifetime?.isCurrent()) showHomeCheckEditSheet({ lifetime, seed: home });
       return;
     }
     if (addressEdit?.submission && !addressEdit.submission.error) return;
     const checkId = settings?.run.check.checkId ?? definition?.checkId;
     if (!checkId) return;
-    setAddressEdit({ rowKey: addressRowKey, checkId, field, lifetime: captureActiveServerAccountScopeLifetime() });
+    setAddressEdit({ rowKey: addressRowKey, checkId, field, lifetime });
   };
-  const detailLifetime = captureActiveServerAccountScopeLifetime();
-  const pin = useSavedHealthWatcherPin(detailLifetime && areServerAccountScopesEqual(detailLifetime.scope, row.scope)
-    ? { lifetime: detailLifetime, triggerId: row.triggerId } : undefined);
+  const pin = useSavedHealthWatcherPin(lifetime ? { lifetime, triggerId: row.triggerId } : undefined);
   const saveSource = (trigger: NonNullable<Parameters<typeof updateWorkflowTrigger>[0]['patch']['trigger']>) => {
     if (!seed || !addressEdit || !addressLifetime || !canEditAddress) return;
     const saving = { ...addressEdit, submission: { trigger } };
@@ -311,7 +315,7 @@ export function ServiceCheckDetail(
     saveSource({ ...trigger, eventRef: seed.eventRef });
   };
   const savingAddress = Boolean(addressEdit?.submission && !addressEdit.submission.error);
-  const actions = useServiceCheckActions(row, {
+  const actions = useServiceCheckActions(row, { accountLifetime: lifetime,
     checkId: retainedCheckId, seeds: { seed, placementSeed }, blocked: savingAddress,
     onDeleted: () => router.replace('/monitoring'),
   });
@@ -320,7 +324,7 @@ export function ServiceCheckDetail(
   const menu = <PageHeaderMenu triggerTestID="services.check.menu" actions={[
     ...(home && !canEditHomeCheck(home) ? [] : [
       { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() }]),
-    { id: 'pause', testID: 'services.check.menu.pause', title: t(enabled ? `${m}.homeCheck.pause` : `${m}.homeCheck.resume`),
+    { id: 'pause', testID: 'services.check.menu.pause', title: actions.pauseLabel,
       disabled: actions.busy, onSelect: () => void actions.setPaused(enabled) },
     { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true,
       disabled: actions.busy || !(home || settings)
@@ -332,7 +336,7 @@ export function ServiceCheckDetail(
   const rowForPresence = React.useMemo(() => [row], [row]);
   // The pane says its Machine is offline at rest, not only once an editor opens (PAGE-ACCEPT-176 R10-D4).
   const offlineObservers = useServiceCheckOfflineObservers(rowForPresence, row.scope, true);
-  const stale = serviceCheckStale(row, offlineObservers);
+  const stale = serviceCheckStale(row, useServiceCheckIdleObservers(rowForPresence, row.scope));
   const failing =
     enabled &&
     !stale &&
@@ -372,6 +376,8 @@ export function ServiceCheckDetail(
     : { onPress: () => openEditor(field) };
   const observerId = settings?.observerMachineId ?? (row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null);
   const offlineObserver = observerId !== null && offlineObservers.has(observerId) ? observerId : null;
+  // A role that is off stops the check whether or not the Machine is online, so that is what is said.
+  const checksOff = useServiceCheckRoleOffName(row.scope.serverId, observerId) !== null;
   const showRecovery = (title: string, action: NonNullable<React.ComponentProps<typeof SurfaceStateCard>['action']>) => (
     <SurfaceStateCard testID="services.check.settings.recovery" size="line" kind="unavailable" title={title} action={action} />
   );
@@ -421,7 +427,9 @@ export function ServiceCheckDetail(
       ) : null}
       {pin.recoveryProps && !addressEdit ? <SavedHealthWatcherPinRecovery
         testID="services.check.pin-recovery" {...pin.recoveryProps} /> : null}
-      {offlineObserver && !addressEdit ? <ItemGroup surface="none" header="none">
+      {checksOff && !addressEdit ? <ItemGroup surface="none" header="none">
+        <MachineWatchOffNotice testID="services.check.roleOff" serverId={row.scope.serverId} machineId={observerId} watches="checks" />
+      </ItemGroup> : offlineObserver && !addressEdit ? <ItemGroup surface="none" header="none">
         <SurfaceStateCard testID="services.check.offline" size="line" kind="unavailable"
           title={t(`${k}.checkMachineOffline`, { machine: observer ?? t('approvals.machineNotKnown') })}
           action={{ label: t('runs.openMachine'), onPress: () => router.push(machinePageHref({ door: 'rail',
@@ -516,7 +524,7 @@ export function ServiceCheckDetail(
         ) : null}
         {editField === 'expect' ? checkEditor : null}
         {/* Check from: a Machine (this row) or Always-On on the Home, where the Home offers it. */}
-        <ServiceCheckPlacement row={row} checkId={selectedCheckId ?? settings?.run.check.checkId ?? null} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={chosen => settings ? (
+        <ServiceCheckPlacement row={row} lifetime={lifetime} checkId={selectedCheckId ?? settings?.run.check.checkId ?? null} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={chosen => settings ? (
           <Item
             testID="services.check.settings.from"
             title={t(chosen ? 'contextBar.machine' : `${k}.checkFrom`)}
@@ -536,10 +544,10 @@ export function ServiceCheckDetail(
         {editField === 'alert' ? checkEditor : null}
         {!home ? null : row.native.observationOnly ? <Item testID="services.check.settings.whenFails" mode="info"
           title={t(`${m}.homeCheck.whenFails`)} subtitle={t(`${m}.homeCheck.nothingStarts`)} subtitleLines={0} />
-          : <HomeCheckWhenFailsRow row={row} />}
+          : <HomeCheckWhenFailsRow row={row} lifetime={lifetime} />}
         <Item
           testID="services.check.settings.paused"
-          title={t(`${k}.paused`)}
+          title={actions.pausedLabel}
           rightElement={
             <Switch
               testID="services.check.settings.paused.switch"

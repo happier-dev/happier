@@ -1,3 +1,4 @@
+import { isTodoWorkSpendingTakerV1, todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import type { CliActionDepsParams } from './types';
 import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1, projectTodoSessionLinkFailureV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { executeInternalTaskAction, executeInternalTaskReorder } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -11,16 +12,17 @@ import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api
 import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId'>,
-  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId }: Readonly<{
+  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId, readDeps }: Readonly<{
     homeAccountId: string | null;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
     actionHomeId: string;
+    readDeps: () => ActionExecutorDeps;
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, claimant, linkedEvidence, shares, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, shares, signal }) => {
       const authorization = context?.externalActionExecutionAuthorization;
       const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
@@ -40,7 +42,19 @@ export function createCliTasksActionDeps(
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
-        claimant, linkedEvidence, shares,
+        claimant, acceptanceAuthor, linkedEvidence, shares,
+        ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
+          spending: {
+            check: async request => await readDeps().usageActions?.checkWorkSpendingLimitV1?.(request, context)
+              ?? { status: 'limit_not_known_here' },
+            notice: async notice => {
+              await readDeps().notificationsNotifyMe?.(todoWorkSpendingNoticeV1(notice), {
+                surface: context.surface, serverId: context.serverId, serverIdentityId: notice.scope.serverId,
+                runtimeAccountId: notice.scope.accountId,
+              });
+            },
+          },
+        } : {}),
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
           requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,

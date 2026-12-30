@@ -26,6 +26,7 @@ import {
   SettingCard,
   SettingCardState,
 } from '@/components/ui/lists/SettingCard';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
@@ -36,7 +37,7 @@ import { t } from '@/text';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 
 import { useMachinePageState } from './machinePageContext';
-import { useMachineReplacementActions } from './MachinePageHeader';
+import { useMachineAdministrationActions } from './MachinePageHeader';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
 import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
 import { useMachineThisMachineSummaries } from './MachineThisMachineSection';
@@ -44,7 +45,9 @@ import { describeMachineSharingSummary } from './machineThisMachineSummaries';
 import { useMachinesDoor } from './machinesDoor';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useMachineShareController } from '@/components/sharing/machines/useMachineShareController';
-import { isNewerVersion } from '@/updates/items/updateItem';
+import { cachedVersionState } from '@/updates/items/buildMachineUpdateItems';
+import { readGuestCliFacts, resolveHomeOffer } from '@/updates/remoteCliUpdateItems';
+import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
 
 /**
  * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
@@ -73,12 +76,12 @@ export function MachineSettingsTab(props: MachinePageTabBodyProps) {
 function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof useMachinePageState>['target']; machine: Machine }>) {
   const { onRename } = useMachinePageState();
   const { binding } = useServerCredentialAccountScopeBinding(props.target.serverId);
-  const replacement = useMachineReplacementActions(props.target, binding?.isCurrent() ? binding.scope : null);
+  const { rename, replacement } = useMachineAdministrationActions(props.target, binding?.isCurrent() ? binding.scope : null, onRename);
   const removal = useMachineRemoval({ machine: props.machine, serverId: props.target.serverId });
   return (
     <ItemGroup title={t('machineDetailPage.thisMachineTitle')}>
-      {onRename ? <Item testID="machine-settings-rename" title={t('machine.renameTitle')} showChevron onPress={onRename} /> : null}
-      {replacement.menuActions.map((action) => (
+      {rename ? <Item testID="machine-settings-rename" title={rename.title} showChevron onPress={() => { void rename.onSelect(); }} /> : null}
+      {replacement.map((action) => (
         <Item key={action.id} testID={action.testID ?? `machine-settings-${action.id}`} title={action.title}
           {...(action.id === 'replace' ? { subtitle: t('machineDetailPage.settingsTab.replaceDescription') } : {})}
           destructive={action.destructive} disabled={action.disabled} loading={action.loading} showChevron={false}
@@ -125,6 +128,7 @@ function MachineSettingsBody(
     onOpenApproval: (artifactId) =>
       router.push(`/approvals/${encodeURIComponent(artifactId)}` as never),
   });
+  const browserEnabled = useFeatureDecision('browser', { scopeKind: 'spawn', serverId })?.state === 'enabled';
   const runAsChoices = agentsRunAsChoices();
   const runAsLabel = runAsChoices.find(
     (choice) => choice.id === runAs.value,
@@ -149,11 +153,17 @@ function MachineSettingsBody(
     ? (['memory', 'disk', 'cpu'] as const).some((rule) => alerts[rule].enabled)
     : null;
   const cliUpdate = machine.metadata?.cliUpdate ?? null;
-  // The CLI's cached check is already filtered to this Machine's channel; only a strictly newer release is an update.
-  const updateWaiting =
-    cliUpdate && isNewerVersion(cliUpdate.currentVersion, cliUpdate.latestVersion)
-      ? cliUpdate.latestVersion
-      : null;
+  // The CLI's cached check is already filtered to this Machine's channel, and says nothing about a release made since.
+  // On a computer its Home made, that Home's own Happier decides instead, as in Updates.
+  const home = useHomeGuestCliFacts(serverId);
+  const homeOffer = resolveHomeOffer({
+    platform: machine.metadata?.platform ?? null,
+    happyCliVersion: machine.metadata?.happyCliVersion || null,
+    guestCli: readGuestCliFacts(machine),
+  }, home);
+  const updateState = homeOffer?.state
+    ?? cachedVersionState(cliUpdate?.currentVersion ?? null, cliUpdate?.latestVersion ?? null);
+  const updateWaiting = updateState === 'available' ? homeOffer?.version ?? cliUpdate?.latestVersion : null;
   const openAlerts = () =>
     router.push(
       machinePageHref({
@@ -237,6 +247,16 @@ function MachineSettingsBody(
           online={online}
           onOpen={() => open('computer')}
         />
+        {/* The Machine only ever connects its owner's browser, so nobody it is shared with is led there. */}
+        {browserEnabled && machine.isShared !== true ? (
+          <SettingCard
+            testID="machine-settings-browser"
+            icon="browsers"
+            title={t(MACHINE_SUB_PAGE_TITLE_KEYS.browser)}
+            subtitle={t(`${s}.browser`)}
+            onPress={() => open('browser')}
+          />
+        ) : null}
         <MachineFreshCopiesCard
           serverId={serverId}
           machineId={machineId}
@@ -318,11 +338,13 @@ function MachineSettingsBody(
           control={
             cliUpdate === null ? undefined : (
               <SettingCardState
-                tone={updateWaiting ? 'attention' : 'on'}
+                tone={updateWaiting ? 'attention' : updateState === 'upToDate' ? 'on' : 'off'}
                 label={
                   updateWaiting
                     ? t(`${s}.updateAvailable`, { version: updateWaiting })
-                    : t(`${s}.upToDate`)
+                    : updateState === 'upToDate'
+                      ? t(`${s}.upToDate`)
+                      : t(cliUpdate.latestVersion ? 'updates.summary.unchecked' : 'updates.summary.notCheckedYet')
                 }
               />
             )

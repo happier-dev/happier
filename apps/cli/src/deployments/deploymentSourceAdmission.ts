@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
-import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRepositoryBuildSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentEnvironmentDetailV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
@@ -8,9 +8,8 @@ export function matchesDeploymentRepositoryBuildSelection(
     definition: Extract<NonNullable<DeploymentEnvironmentDetailV1['content']>['definition'], { kind: 'repository' }>,
     intent: Extract<DeploymentSourceIntentV1, { kind: 'repository' }>,
 ): boolean {
-    return isDeepStrictEqual(intent.railpack, definition.railpack)
-        && isDeepStrictEqual(intent.compose, definition.railpack === undefined
-            ? definition.compose : projectDeploymentRailpackComposeSelectionV1());
+    const saved = projectDeploymentRepositoryBuildSelectionV1(definition);
+    return isDeepStrictEqual(intent.railpack, saved.railpack) && isDeepStrictEqual(intent.compose, saved.compose);
 }
 
 /** Placement and row versions may advance without changing the exact definition.

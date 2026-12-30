@@ -1,12 +1,14 @@
 import * as React from 'react';
 
+type BackgroundLaunchRecovery = Readonly<{ label: string; onPress: () => void }>;
+
 export type NewSessionBackgroundLaunchSnapshot = Readonly<{
     /** Launches handed to the background and not yet settled. */
     starting: number;
     /** The latest settled: its Session to open, or the failure and the draft that kept its text. */
     latest:
         | Readonly<{ kind: 'started'; href: string }>
-        | Readonly<{ kind: 'failed'; message: string; draftId: string | null }>
+        | Readonly<{ kind: 'failed'; message: string; draftId: string | null; recovery?: BackgroundLaunchRecovery }>
         | null;
 }>;
 
@@ -44,9 +46,10 @@ export const newSessionBackgroundLaunches = {
      * Failed launches return to the draft that retained their text. A launch without a retained draft
      * keeps its presented Session as the receipt, where the first message states the failure.
      */
-    failed(message: string, draftId: string | null, presentedHref: string | null = null): void {
+    failed(message: string, draftId: string | null, presentedHref: string | null = null, recovery?: BackgroundLaunchRecovery): void {
         publish({ starting: Math.max(0, snapshot.starting - 1),
-            latest: presentedHref && !draftId ? { kind: 'started', href: presentedHref } : { kind: 'failed', message, draftId } });
+            latest: recovery ? { kind: 'failed', message, draftId, recovery }
+                : presentedHref && !draftId ? { kind: 'started', href: presentedHref } : { kind: 'failed', message, draftId } });
     },
     /** The launch ended without an outcome to report (its Account or draft went away). */
     ended(): void {

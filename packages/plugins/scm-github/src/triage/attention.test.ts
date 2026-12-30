@@ -11,9 +11,10 @@ import { createStubGithubTransport, GITHUB_TEST_ACCOUNT, type StubHttpResponse }
 import { GITHUB_TRIAGE_ACTION_IDS_V1 } from './contribution.js';
 import { githubNativeReadActionId } from './readActions.js';
 
-function configuredInstance() {
+function configuredInstance(repositoryKey?: string) {
   const fixture = createTriageSourceV1Fixture();
-  const token = encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } });
+  const token = encodeGithubTriageConfiguration({ v: 1, scope: repositoryKey === undefined
+    ? { kind: 'account' } : { kind: 'repository', repositoryKey } });
   if (token === null) throw new Error('Valid fixture configuration');
   return { ...fixture.configuredInstance,
     instance: { ...fixture.configuredInstance.instance, source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' } },
@@ -28,6 +29,33 @@ const reviewRequest = {
 };
 
 describe('registered GitHub attention feed', () => {
+  it('reads one selected pull request when notifications spell its repository differently', async () => {
+    const instance = configuredInstance('octo-org/example-app');
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/notifications') return { status: 200, body: [
+        { ...reviewRequest, subject: { ...reviewRequest.subject, url: 'https://api.github.com/repos/Octo-Org/Example-App/pulls/1284' } },
+        reviewRequest,
+        { ...reviewRequest, subject: { ...reviewRequest.subject, url: 'https://api.github.com/repos/octo-org/other-app/pulls/1284' } },
+      ] };
+      if (path === '/repos/octo-org/example-app/pulls/1284') return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, title: 'Updated review title' } };
+      return undefined;
+    } });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const result = TriageReadAttentionResultV1Schema.parse(await kit.invokeAction(
+        GITHUB_TRIAGE_ACTION_IDS_V1.readAttention, { v: 1, instance }, { surface: 'plugin' }));
+      expect(result.kind === 'page' && result.items).toMatchObject([
+        { reason: 'reviewRequested', localRef: { entryId: '1284' }, title: 'Updated review title' },
+        { reason: 'reviewRequested', localRef: { entryId: '1284' }, title: 'Updated review title' },
+      ]);
+      expect(transport.requests.map(request => new URL(request.url).pathname))
+        .toEqual(['/notifications', '/repos/octo-org/example-app/pulls/1284']);
+    } finally { await kit.dispose(); }
+  });
+
   it('follows the provider next page before conditionally returning to the feed head', async () => {
     const instance = configuredInstance();
     const nextUrl = 'https://api.github.com/notifications?all=true&per_page=50&page=2';

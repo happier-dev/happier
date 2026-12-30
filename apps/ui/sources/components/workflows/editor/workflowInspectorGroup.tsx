@@ -1,11 +1,14 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 
 export const NO_DISCLOSURE: ReadonlyMap<string, boolean> = new Map();
 
@@ -38,6 +41,11 @@ export function WorkflowInspectorGroup(props: Readonly<{
     disclosure: ReadonlyMap<string, boolean>;
     onChangeDisclosure?: (groupId: string, expanded: boolean) => void;
     testID: string;
+    /**
+     * `line`: what a step takes from its workflow (lab `.wc-disc`) — the caret, the name and, while closed, its values
+     * on one line, over content that brings its own rows. The default is a settings group with its heading.
+     */
+    presentation?: 'line';
     children: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -53,6 +61,7 @@ export function WorkflowInspectorGroup(props: Readonly<{
     const onExpandedChange = React.useCallback((next: boolean) => {
         onChangeDisclosure?.(groupId, next);
     }, [groupId, onChangeDisclosure]);
+    const line = props.presentation === 'line';
     return (
         <ExpandableItem
             testID={props.testID}
@@ -67,11 +76,17 @@ export function WorkflowInspectorGroup(props: Readonly<{
                     accessibilityLabel={props.title}
                     expanded={expanded}
                     style={(state) => [
+                        line ? styles.line : null,
                         state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                     ]}
                 >
-                    <ItemGroup
+                    {line ? <>
+                        <DisclosureCaret expanded={expanded} size={14} />
+                        <Text numberOfLines={1} style={styles.lineTitle}>{props.title}</Text>
+                        <View style={styles.lineSummary}>{expanded ? null
+                            : <Text testID={`${props.testID}-summary`} numberOfLines={1} style={styles.lineSummaryText}>{props.summary}</Text>}</View>
+                    </> : <ItemGroup
                         title={props.title}
                         description={expanded ? props.description : props.summary}
                         action={<DisclosureCaret expanded={expanded} size={14} />}
@@ -79,11 +94,24 @@ export function WorkflowInspectorGroup(props: Readonly<{
                         // narrow pane's summary line (live Workflow settings, DESIGN-13).
                         actionLayout="trailing"
                         surface="none"
-                    >{null}</ItemGroup>
+                    >{null}</ItemGroup>}
                 </HappierPressable>
             )}
         >
-            <ItemGroup headerStyle={{ paddingTop: 0 }}>{props.children}</ItemGroup>
+            {line ? props.children : <ItemGroup headerStyle={{ paddingTop: 0 }}>{props.children}</ItemGroup>}
         </ExpandableItem>
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    line: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+        minHeight: theme.space.s32,
+        paddingHorizontal: theme.space.s16,
+    },
+    lineTitle: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary, flexShrink: 0 },
+    lineSummary: { flex: 1, minWidth: 0 },
+    lineSummaryText: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
+}));

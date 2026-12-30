@@ -12,6 +12,9 @@ import { createDeploymentManifestInputReader, createDeploymentSourceMaterializat
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import * as persistence from '@/persistence';
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeploymentTargetRoleAdmissionFixture } from '../deploymentTargetRoleAdmission.testkit';
 import { admitDeploymentTargetRoleForHost } from '../admitDeploymentTargetRoleForHost';
 import { createDeploymentTargetRoleSourceAdmissionForHost } from '../createDeploymentTargetRoleAdmissionHost';
@@ -85,34 +88,53 @@ describe('native generation path routing through the source path owner', () => {
 
 describe('exact deployment source through the public port', () => {
     it('preserves the shared workspace Use refusal through upload source acquisition', async () => {
-        const fixture = createDeploymentTargetRoleAdmissionFixture('uploadDeploy');
-        fixture.state.receipt.content.sourceMethod = 'upload';
-        const context = { ...fixture.request.context, authority: 'present_user' as const,
-            machineAdmission: { actorAccountId: 'custody-account', custodianAccountId: 'physical-owner',
-                machineId: 'controller', installationId: 'installation-controller', role: 'use' as const,
-                encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
-        const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
-            resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation-controller',
-                custodianAccountId: 'physical-owner' }) });
-        const host = { ...fixture.host,
-            async resolveRequesterIdentity(current: import('@happier-dev/protocol').ActionExecutorContext) {
-                const requester = await identityOwner.resolveActionRequester!(current);
-                try { return requester.identity; } finally { await requester.dispose(); }
-            } };
-        const admission = await admitDeploymentTargetRoleForHost({ ...fixture.request, context }, host);
-        if (!admission.receipt) throw new Error('Expected the canonical admitted receipt');
-        const identity = { environmentId: admission.environment.environment.id, deploymentId: admission.receipt.deployment.id };
-        const lifetime = createPluginInvocationLifetime();
-        const port = createDeploymentSourceMaterializationPort({
-            admit: createDeploymentTargetRoleSourceAdmissionForHost({ ...admission, receipt: admission.receipt }, host, context),
-            invocation: { identity, signal: lifetime.signal, retainCleanup: lifetime.retainCleanup,
-                assertCurrent() { lifetime.signal.throwIfAborted(); } },
+        await withTempDir('exact-release-admission-', async homeDir => {
+            const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+            try {
+                env.patch({ HAPPIER_HOME_DIR: homeDir });
+                reloadConfiguration();
+                const fixture = createDeploymentTargetRoleAdmissionFixture('uploadDeploy');
+                const serverUrl = fixture.host.serverHttpBaseUrl;
+                await persistence.writeSettings({
+                    schemaVersion: persistence.SUPPORTED_SCHEMA_VERSION, onboardingCompleted: true, servers: {
+                        [fixture.host.serverId]: { id: fixture.host.serverId, name: 'Home', serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1,
+                            homeConnectionDescriptorAuthority: 'exact',
+                            homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_fixture_home', canonicalServerUrl: serverUrl,
+                                revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } },
+                    },
+                });
+                fixture.state.receipt.content.sourceMethod = 'upload';
+                const context = { ...fixture.request.context, authority: 'present_user' as const,
+                    machineAdmission: { actorAccountId: 'custody-account', custodianAccountId: 'physical-owner',
+                        machineId: 'controller', installationId: 'installation-controller', role: 'use' as const,
+                        encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
+                const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
+                    resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation-controller',
+                        custodianAccountId: 'physical-owner' }) });
+                const host = { ...fixture.host,
+                    async resolveRequesterIdentity(current: import('@happier-dev/protocol').ActionExecutorContext) {
+                        const requester = await identityOwner.resolveActionRequester!(current);
+                        try { return requester.identity; } finally { await requester.dispose(); }
+                    } };
+                const admission = await admitDeploymentTargetRoleForHost({ ...fixture.request, context }, host);
+                if (!admission.receipt) throw new Error('Expected the canonical admitted receipt');
+                const identity = { environmentId: admission.environment.environment.id, deploymentId: admission.receipt.deployment.id };
+                const lifetime = createPluginInvocationLifetime();
+                const port = createDeploymentSourceMaterializationPort({
+                    admit: createDeploymentTargetRoleSourceAdmissionForHost({ ...admission, receipt: admission.receipt }, host, context),
+                    invocation: { identity, signal: lifetime.signal, retainCleanup: lifetime.retainCleanup,
+                        assertCurrent() { lifetime.signal.throwIfAborted(); } },
+                });
+                const network = vi.spyOn(axios, 'request');
+                try {
+                    await expect(port.materialize(identity)).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+                    expect(network).not.toHaveBeenCalled();
+                } finally { network.mockRestore(); await lifetime.complete(); }
+            } finally {
+                env.restore();
+                reloadConfiguration();
+            }
         });
-        const network = vi.spyOn(axios, 'request');
-        try {
-            await expect(port.materialize(identity)).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
-            expect(network).not.toHaveBeenCalled();
-        } finally { network.mockRestore(); await lifetime.complete(); }
     });
     it.each(['environmentId', 'deploymentId'] as const)('refuses another %s before source admission IO', async field => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('uploadDeploy');
@@ -314,18 +336,21 @@ describe('exact deployment source through the public port', () => {
             await restored.abort();
         });
     });
-    it('fetches the base PR ref and refuses a different approved SHA, advanced head, missing ref or withdrawn base access before materialization', async () => {
+    it.each([
+        { kind: 'github', displayName: 'GitHub', remoteRef: 'refs/pull/7/head' },
+        { kind: 'gitlab', displayName: 'GitLab', remoteRef: 'refs/merge-requests/7/head' },
+    ] as const)('fetches the $kind base PR ref and refuses a different approved SHA, advanced head, missing ref or withdrawn base access before materialization', async ({ kind, displayName, remoteRef }) => {
         await withCommittedSource(async source => {
             const base = join(source.sourcePath, '..', 'base.git');
             git(source.sourcePath, ['init', '--bare', '--quiet', base]);
-            const cloneUrl = 'https://github.example.test/base/project.git';
+            const cloneUrl = `https://${kind}.example.test/base/project.git`;
             git(source.sourcePath, ['remote', 'add', 'base', cloneUrl]);
             git(source.sourcePath, ['config', `url.${pathToFileURL(base).href}.insteadOf`, cloneUrl]);
-            git(source.sourcePath, ['push', 'base', `${source.commitSha}:refs/pull/7/head`]);
+            git(source.sourcePath, ['push', 'base', `${source.commitSha}:${remoteRef}`]);
             await writeFile(join(source.sourcePath, 'compose.yaml'), 'services: {web: {image: base-B}}');
             git(source.sourcePath, ['add', '.']); git(source.sourcePath, ['commit', '--quiet', '-m', 'base B']);
             const baseSha = git(source.sourcePath, ['rev-parse', 'HEAD']);
-            const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.example.test' },
+            const repository = { provider: { id: kind, kind, displayName, baseUrl: `https://${kind}.example.test` },
                 repository: { nameWithOwner: 'base/project', cloneUrl }, protocol: 'https' as const };
             let commitSha = source.commitSha;
             const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(), async admit() {
@@ -337,9 +362,9 @@ describe('exact deployment source through the public port', () => {
             commitSha = baseSha;
             await expect(port.materialize(request)).rejects.toMatchObject({ code: 'approval_stale' });
             commitSha = source.commitSha;
-            git(source.sourcePath, ['push', '--force', 'base', `${baseSha}:refs/pull/7/head`]);
+            git(source.sourcePath, ['push', '--force', 'base', `${baseSha}:${remoteRef}`]);
             await expect(port.materialize(request)).rejects.toMatchObject({ code: 'approval_stale' });
-            git(source.sourcePath, ['push', 'base', ':refs/pull/7/head']);
+            git(source.sourcePath, ['push', 'base', `:${remoteRef}`]);
             await expect(port.materialize(request)).rejects.toThrow();
             await rename(base, `${base}.withdrawn`);
             await expect(port.materialize(request)).rejects.toThrow();
@@ -698,15 +723,16 @@ describe('exact deployment source through the public port', () => {
         });
     });
 
-    it('refuses nonportable committed paths instead of deploying renamed files', async () => {
+    it.skipIf(process.platform === 'win32')('deploys committed names that begin or end with a space unchanged', async () => {
         await withCommittedSource(async source => {
             await writeFile(join(source.sourcePath, ' trailing '), 'must retain its exact name');
             git(source.sourcePath, ['add', '.']);
             git(source.sourcePath, ['commit', '--quiet', '-m', 'literal path']);
             const admitted = { ...source, commitSha: git(source.sourcePath, ['rev-parse', 'HEAD']) };
             const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(), async admit() { return admitted; } });
-            await expect(port.materialize(request)).rejects.toMatchObject({ code: 'unsupported' });
-            expect(await readdir(source.artifactDirectory)).toEqual([]);
+            const release = await port.materialize(request);
+            expect(await readdir(release.rootPath)).toContain(' trailing ');
+            await release.abort();
         });
     });
 

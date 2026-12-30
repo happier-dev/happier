@@ -44,16 +44,31 @@ const headline = (statuses: ReturnType<typeof mcpServerStatus>) => {
 describe('mcpServerStatus', () => {
     it('offers existing sign-in for an unmarked remote server challenged during Test', () => {
         const current = input({ entry: { ...remote, remote: { ...remote.remote!, auth: undefined } }, signIn: null,
-            tests: { mbp: { ok: false, errorCode: 'mcp_sign_in_required', checkedAt: 1 } } });
+            tests: { mbp: { ok: false, errorCode: 'mcp_sign_in_required', checkedAt: 1, signedInAtStart: false } } });
         const status = mcpServerMachineStatuses(current).get('mbp');
         expect(status).toMatchObject({ kind: 'signin', fix: { kind: 'sign_in' } });
         status?.fix?.onPress();
         expect(current.fixes.signIn).toHaveBeenCalledOnce();
     });
+    it('clears a held sign-in prompt once the server connects after an unsigned Test', () => {
+        const before = input({ entry: remote, signIn: { state: 'not_connected' },
+            tests: { mbp: { ok: false, errorCode: 'mcp_sign_in_required', checkedAt: 1, signedInAtStart: false } } });
+        expect(mcpServerMachineStatuses(before).get('mbp')?.kind).toBe('signin');
+        const connected: McpServerStatusInput = { ...before, signIn: { state: 'connected' } };
+        expect(headline(mcpServerStatus(connected))).toBeNull();
+        expect(mcpServerAttentionStatus(connected)).toBeNull();
+        expect(mcpServerMachineStatuses(connected).has('mbp')).toBe(false);
+    });
+    it('keeps the sign-in prompt from a Test started while already connected', () => {
+        const connected = input({ entry: remote, signIn: { state: 'connected' },
+            tests: { mbp: { ok: false, errorCode: 'mcp_sign_in_required', checkedAt: 1, signedInAtStart: true } } });
+        expect(mcpServerAttentionStatus(connected)?.kind).toBe('signin');
+        expect(mcpServerMachineStatuses(connected).get('mbp')?.kind).toBe('signin');
+    });
     it('does not label an unobserved machine offline or reuse its previous test as a live failure', () => {
         const status = mcpServerMachineStatuses(input({
             machines: [{ machineId: 'unknown', name: 'Unknown machine', online: null }],
-            tests: { unknown: { ok: false, errorCode: 'exited', checkedAt: 1 } },
+            tests: { unknown: { ok: false, errorCode: 'exited', checkedAt: 1, signedInAtStart: false } },
         }));
         expect(status.has('unknown')).toBe(false);
     });
@@ -68,7 +83,7 @@ describe('mcpServerStatus', () => {
         const current = input({ entry: remote, signIn: { state: 'connected' },
             sessionNotices: [{ v: 1, items: [{ kind: 'mcp_server', itemId: remote.id, name: remote.name, code: 'spawn_failed' },
                 { kind: 'mcp_server', itemId: 'other', name: 'other', code: 'other_failed' }] }],
-            tests: { mbp: { ok: true, toolCount: 1, checkedAt: 1 } } });
+            tests: { mbp: { ok: true, toolCount: 1, checkedAt: 1, signedInAtStart: false } } });
         const failure = pickMostBlockingCapabilityStatus(mcpServerStatus(current));
         expect(failure).toMatchObject({ kind: 'error', machineName: 'MacBook Pro' });
         // A bare producer code is not words: the status says where it stopped, never "spawn_failed".
@@ -117,20 +132,23 @@ describe('mcpServerStatus', () => {
             expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
             // Metadata alone is not proof of usable material (e.g. a just-acknowledged resource).
             applySavedSecretCatalogPage({ scope, ...produced, materializedSecrets: [], observedAt: 2 });
-            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
-            for (const entries of [[], [{ ...secret, materialStatus: 'temporarily_unavailable' as const }],
-                [{ ...secret, capabilities: { ...secret.capabilities, use: false } }]]) {
+            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
+            for (const [entries, expected] of [
+                [[], 'Needs a key'],
+                [[{ ...secret, materialStatus: 'temporarily_unavailable' }], null],
+                [[{ ...secret, capabilities: { ...secret.capabilities, use: false } }], null],
+            ] as const) {
                 applySavedSecretCatalogPage({ scope, ...produced, entries, observedAt: 3 });
-                expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
+                expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe(expected);
             }
             applySavedSecretCatalogPage({ scope, ...produced, observedAt: 4 });
             invalidateSavedSecretCatalog(scope);
-            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBe('Needs a key');
+            expect(headline(mcpServerStatus(input({ entry, savedSecretCatalog: available })))).toBeNull();
         } finally { resetSavedSecretCatalogSnapshotsForTests(); }
     });
 
     it('is quiet for a healthy server', () => {
-        const statuses = mcpServerStatus(input({ tests: { mbp: { ok: true, toolCount: 41, checkedAt: 1 } } }));
+        const statuses = mcpServerStatus(input({ tests: { mbp: { ok: true, toolCount: 41, checkedAt: 1, signedInAtStart: false } } }));
         expect(headline(statuses)).toBeNull();
     });
 
@@ -140,9 +158,9 @@ describe('mcpServerStatus', () => {
         const expired = mcpServerStatus(input({ entry: remote, signIn: { state: 'expired', reason: 'expired', at: 'Oct 10' } }));
         expect(pickMostBlockingCapabilityStatus(expired)).toMatchObject({ kind: 'expired', detail: 'Oct 10', fix: { kind: 'reconnect' } });
         expect(headline(mcpServerStatus(input({ savedSecretCatalog: NO_SECRETS })))).toBe('Needs a key');
-        expect(headline(mcpServerStatus(input({ tests: { mbp: { ok: false, errorCode: 'spawn_failed', runtimeMissing: 'uv', checkedAt: 1 } } }))))
+        expect(headline(mcpServerStatus(input({ tests: { mbp: { ok: false, errorCode: 'spawn_failed', runtimeMissing: 'uv', checkedAt: 1, signedInAtStart: false } } }))))
             .toBe('Can’t run on MacBook Pro');
-        expect(headline(mcpServerStatus(input({ tests: { mbp: { ok: false, errorCode: 'exited', checkedAt: 1 } } })))).toBe('Stopped on MacBook Pro');
+        expect(headline(mcpServerStatus(input({ tests: { mbp: { ok: false, errorCode: 'exited', checkedAt: 1, signedInAtStart: false } } })))).toBe('Stopped on MacBook Pro');
         expect(headline(mcpServerStatus(input({ machines: [{ machineId: 'win', name: 'Windows desktop', online: false, lastSeen: 'Oct 9' }] }))))
             .toBe('Offline');
     });
@@ -154,7 +172,7 @@ describe('mcpServerStatus', () => {
                 { machineId: 'mbp', name: 'MacBook Pro', online: true },
                 { machineId: 'win', name: 'Windows desktop', online: false },
             ],
-            tests: { mbp: { ok: false, errorCode: 'exited', checkedAt: 1 } },
+            tests: { mbp: { ok: false, errorCode: 'exited', checkedAt: 1, signedInAtStart: false } },
         }));
         expect(pickMostBlockingCapabilityStatus(statuses)?.kind).toBe('error');
         const keyOverOffline = mcpServerStatus(input({ savedSecretCatalog: NO_SECRETS, machines: [{ machineId: 'win', name: 'Windows desktop', online: false }] }));
@@ -164,7 +182,7 @@ describe('mcpServerStatus', () => {
     it('keys machine statuses by machine id, so two machines with one name stay apart', () => {
         const byMachine = mcpServerMachineStatuses(input({
             machines: [{ machineId: 'a', name: 'nl2', online: true }, { machineId: 'b', name: 'nl2', online: true }],
-            tests: { b: { ok: false, errorCode: 'exited', checkedAt: 1 } },
+            tests: { b: { ok: false, errorCode: 'exited', checkedAt: 1, signedInAtStart: false } },
         }));
         expect(byMachine.has('a')).toBe(false);
         expect(byMachine.get('b')?.kind).toBe('error');

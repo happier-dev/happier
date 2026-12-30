@@ -1,6 +1,7 @@
 import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import type { readGithubManagedRepositoryHookSource } from '@happier-dev/plugins-scm-github/managed-repository-webhook';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -18,10 +19,11 @@ import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/au
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { readTargetActionSecretInputs } from './targetActionSecretInputs';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { InputOption } from '@happier-dev/protocol/inputs';
+import type { InputFieldHint, InputOption } from '@happier-dev/protocol/inputs';
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, readInputFieldSelectedValues, validateInputTypeValue, validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createRegistryInputTypeDeps } from './actions/createCommittedContributedActionDeps';
@@ -77,7 +79,7 @@ import {
     DeploymentTargetRoleInputSchemasV1,
     type DeploymentTargetRoleV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
@@ -93,6 +95,19 @@ type TargetRegistration = Readonly<{
     occurrenceId: string;
     registration: ContributionRuntimeRegistration;
 }>;
+
+function describeInputFieldRefusal(
+    field: InputFieldHint,
+    validation: Exclude<ReturnType<typeof validateInputFieldValue>, { status: 'valid' }>,
+) {
+    return {
+        status: validation.status,
+        code: validation.reasonCode,
+        message: validation.reasonCode === 'input_type_option_invalid'
+            ? `${resolvePluginLocalizedStringV2Text(field.title)}: That choice isn’t available anymore. Choose another.`
+            : 'Input value is invalid',
+    };
+}
 
 function readAdmittedTargetDefinition(target: ResolvedActionAdmittedTarget): TargetActionDefinition {
     const declaration = target.declaration;
@@ -132,10 +147,11 @@ async function invokeCapturedActionHandler(
     account = false,
     readAccountScope?: (signal: AbortSignal) => Promise<PluginAccountActionContext['accountScope']>,
     decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
+    designBuilds?: PluginAccountActionContext['services']['designBuilds'],
 ): Promise<Awaited<ReturnType<ActionHandler>>> {
     if (!account) return Reflect.apply(handler, undefined, [input, context]);
     return Reflect.apply(handler, undefined, [input, createAccountInvocationContext(context,
-        await readAccountScope?.(context.signal), decideCanvasEditProposal)]);
+        await readAccountScope?.(context.signal), decideCanvasEditProposal, designBuilds)]);
 }
 
 export function buildTargetActionInvocationRegistry(params: Readonly<{
@@ -143,11 +159,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     admitContributedSessionReadSet?: Parameters<typeof createTargetActionInvocationRegistry>[0]['admitContributedSessionReadSet'];
     resourceSessionHomeServerId?: string;
     executionRealm?: 'account';
-    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>):
+    publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
+    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>,
+        invokeDefault: TargetActionInvocationRegistration['handler']):
         TargetActionInvocationRegistration['handler'] | undefined;
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
     bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
+    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext): PluginAccountActionContext['services']['designBuilds'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
     readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
@@ -284,6 +303,18 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
+            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted) => {
+                const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
+                const sent = readRequestPluginData(authorization, bootstrap)
+                    .find(({ pluginId }) => pluginId === entry.pluginId);
+                return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
+                    capturedHandler, input, context, actionDefinition.execution.target === 'account',
+                    params.readAccountScope, actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                    actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context) : undefined,
+                );
+            };
             expectedActionKeys.delete(`${entry.pluginId}\u0000${entry.registration.localId}`);
             return [{
                 family: 'actions',
@@ -305,20 +336,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         ? createAccountInvocationContext(context, await params.readAccountScope?.(context.signal)) : context])) satisfies NonNullable<TargetActionInvocationRegistration['observeRead']> }),
                 handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
                     pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
-                }) : undefined) ?? (async (input, context, admitted) => {
-                    const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
-                    const sent = readRequestPluginData(authorization, bootstrap)
-                        .find(({ pluginId }) => pluginId === entry.pluginId);
-                    return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
-                        capturedHandler,
-                        input,
-                        context,
-                        actionDefinition.execution.target === 'account',
-                        params.readAccountScope,
-                        actionDefinition.execution.target === 'account' && admitted
-                            ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
-                    );
-                }),
+                }, invokeDefault) : undefined) ?? invokeDefault,
             }];
         });
         const missing = expectedActionKeys.values().next().value;
@@ -446,6 +464,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             let admittedPurposeRuntime: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime> | undefined;
             let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
             let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
+            let settleDataRemoval: ((remove: () => Promise<JsonValue | void>) => Promise<JsonValue | void>) | undefined;
+            let branchEffect: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchEffect'];
             if (input.brokeredGrant) {
                 const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
                 const expectedBrokeredRef = {
@@ -491,7 +511,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 if (readInputPath(input.input, 'credentialPrincipal') !== undefined) {
                     const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
-                    const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                    const credentialRef = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
                     if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
                     const admitted = admitDeploymentTargetCredentialPrincipalForHost({
                         credentialPrincipal: principal.data,
@@ -534,7 +554,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         ? { ...type, definition: { ...type.definition, options: undefined } }
                         : type;
                     const validation = validateInputFieldValue({ field, value: selected.data, type: custodianType, options: undefined });
-                    if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                    if (validation.status !== 'valid') return describeInputFieldRefusal(field, validation);
                     input.signal.throwIfAborted();
                     if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
                 }
@@ -542,7 +562,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
                     : null;
             } else if (roles?.length) {
-                const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
+                const unavailable = (code = 'deployment_target_role_unavailable') => ({
+                    status: 'unavailable' as const, code, message: readDeploymentRefusalRecoveryV1(code)?.remedy ?? code,
+                });
                 const context = { ...input.approvalContext, signal: input.signal };
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.(context);
                 if (!host) return unavailable();
@@ -554,7 +576,15 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (executionTarget !== 'account' && executionTarget !== 'daemon') return unavailable();
                 try {
                     const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
-                        bindings: roles, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                        bindings: roles, deploymentTargets: params.contributes.deploymentTargets, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                    branchEffect = admitted.branchEffect;
+                    if (admitted.runDataRemoval) {
+                        const removal = admitted.runDataRemoval;
+                        settleDataRemoval = async remove => {
+                            const { settleRunDataRemoval } = await import('@/deployments/targets/settleRunDataRemoval');
+                            return settleRunDataRemoval(removal, host, context, remove);
+                        };
+                    }
                     if (admitted.input.credentialPrincipal.kind === 'account') {
                         const target = admitted.input.credentialPrincipal.target;
                         if (target.kind === 'hosted') return unavailable('deployment_target_role_unavailable');
@@ -598,7 +628,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             } else if (draftCredentialBinding && readInputPath(input.input, 'credentialPrincipal') !== undefined) {
                 const unavailable = (code: string) => ({ status: 'unavailable' as const, code, message: code });
                 const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
-                const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                const credentialRef = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
                 if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.({ ...input.approvalContext, signal: input.signal });
                 if (!host) return unavailable('deployment_target_role_unavailable');
@@ -654,7 +684,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                                 return parsed.success ? parsed.data : null;
                             },
                         });
-                        if (!resolved.ok) return { status: 'unavailable', code: resolved.errorCode, message: 'Input choices are unavailable' };
+                        if (!resolved.ok) {
+                            const details = StrictJsonValueSchema.safeParse(resolved.details);
+                            return {
+                                status: 'unavailable', code: resolved.errorCode, message: resolved.error,
+                                ...(details.success || resolved.failureCause !== undefined ? { data: {
+                                    ...(details.success ? { details: details.data } : {}),
+                                    ...(resolved.failureCause === undefined ? {} : { failureCause: resolved.failureCause }),
+                                } } : {}),
+                            };
+                        }
                         pages.push(...resolved.result);
                         cursor = resolved.nextCursor;
                         // A selected value may live beyond the first provider page. Stop once
@@ -665,7 +704,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     options = pages;
                 }
                 const validation = validateInputFieldValue({ field, value: selected.data, type, options });
-                if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                if (validation.status !== 'valid') return describeInputFieldRefusal(field, validation);
                 input.signal.throwIfAborted();
                 if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
             }
@@ -687,7 +726,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         localId: input.localId,
                     }),
                 ),
-                value: input.input,
+                value: branchEffect?.input ?? input.input,
                 ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                 ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
@@ -702,7 +741,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 isCurrent: input.isCurrent,
             });
             if (revalidation) return revalidation;
-            return admittedPurposeTarget || admittedTeamPrincipal || admittedPurposeRuntime || managedWorkloads || admittedPurposeBindings.size > 0
+            return admittedPurposeTarget || admittedTeamPrincipal || admittedPurposeRuntime || managedWorkloads || branchEffect || settleDataRemoval || admittedPurposeBindings.size > 0
                 ? { status: 'admitted' as const,
                     ...(admittedPurposeTarget ? { connectedAccountPurposeTarget: admittedPurposeTarget } : {}),
                     ...(admittedTeamPrincipal ? { connectedAccountTeamPrincipal: admittedTeamPrincipal } : {}),
@@ -710,7 +749,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ...(admittedPurposeBindings.size > 0 ? { connectedAccountPurposeBindings: admittedPurposeBindings } : {}),
                     ...(admittedPlatformOperation ? { connectedAccountPlatformOperation: admittedPlatformOperation } : {}),
                     ...(deploymentSource ? { deploymentSource } : {}),
-                    ...(managedWorkloads ? { managedWorkloads } : {}) } : null;
+                    ...(managedWorkloads ? { managedWorkloads } : {}),
+                    ...(settleDataRemoval ? { settleDataRemoval } : {}),
+                    ...(branchEffect ? { branchEffect } : {}) } : null;
         },
         bindConnectedAccountActionOperation: async (input) => {
             const actionFormConnectedAccounts = input.admittedPurposeRuntime ?? params.actionFormConnectedAccounts;
@@ -765,8 +806,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 if (input.pluginId === GITHUB_BROKER_WATCHER_V1.service.pluginId
                     && input.localId === GITHUB_BROKER_WATCHER_V1.attemptActionId) {
-                    const adapter = selected?.selection.deliveryMode === 'brokered'
-                        ? params.bindAutomationEventWatcherRead?.({ caller: input.caller, selected, input: input.input })
+                    const adapter = selected?.selection.deliveryMode === 'brokered' && selected.teamId !== null
+                        ? params.bindAutomationEventWatcherRead?.({
+                            caller: input.caller, selected: { ...selected, teamId: selected.teamId }, input: input.input,
+                        })
                         : undefined;
                     return adapter ? { watcherHttpAdapter: adapter, dispose() {} }
                         : { status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
@@ -794,7 +837,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
                     || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
-                        message: 'The selected Team credential requires an admitted Action' });
+                        message: 'The selected shared credential requires an admitted Action' });
                 }
                 const admission = await actionFormConnectedAccounts.admitActionPurposeBindings({
                     subject: { kind: 'action_operation', operationId: authorization.binding.requestId,
@@ -854,6 +897,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 dispose: () => lease.dispose(),
             });
         },
+        ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
     } satisfies Parameters<typeof createTargetActionInvocationRegistry>[0];
     const invocations = createTargetActionInvocationRegistry(options);
     return {
@@ -885,7 +929,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             };
             const cleanups: (() => void | Promise<void>)[] = [];
             try {
-                const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github');
+                const { prepareGithubPreviewSourceRead } = await import('@happier-dev/plugins-scm-github/daemon');
                 const source = prepareGithubPreviewSourceRead(definition);
                 signal.throwIfAborted();
                 if (!isCurrent()) return refuse('plugin_action_generation_retired');
@@ -945,7 +989,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             }
         },
         async writeManagedGithubRepositoryHook(input: Readonly<{
-            request: Exclude<ManagedPluginWebhookRequestV1, { kind: 'subscribeSep3415' }>;
+            request: Exclude<ManagedPluginWebhookRequestV1, { kind: 'subscribeSep3415' | 'unsubscribeSep3415' }>;
             source: NonNullable<ReturnType<typeof readGithubManagedRepositoryHookSource>>;
             event: 'push' | 'pull_request';
             machineId: string;

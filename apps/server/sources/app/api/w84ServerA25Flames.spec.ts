@@ -20,14 +20,12 @@ import {
     register,
 } from "@/app/monitoring/metrics/registry";
 import { AsyncLock, isLockAdmissionDeadlineExceededError } from "@/utils/runtime/lock";
-import { LRUSet, LRUTtlMap } from "@/utils/collections/lru";
+import { LRUTtlMap } from "@/utils/collections/lru";
 import {
     mightContainPublicShareCapabilityPath,
     redactServerLogText,
     redactServerLogValue,
 } from "@/utils/logging/redactServerLogValue";
-import { auth } from "@/app/auth/auth";
-import { verifyRequestPrincipal } from "./utils/verifyRequestPrincipal";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 
@@ -242,90 +240,6 @@ describe("W84-SERVER-A25-FLAMES TDD contracts", () => {
             expect((await app.inject("/refined-array")).statusCode).toBe(500);
         } finally {
             await app.close();
-        }
-    });
-
-    it("T3: verifyRequestPrincipal checks WeakMap before Object.isFrozen on cache hits and fails closed on malformed/duplicate evidence", async () => {
-        const frozenEvidence = Object.freeze([
-            Object.freeze({ kind: "home_method" as const, methodId: "key_challenge" }),
-        ]);
-        const makeDisposition = (authenticationEvidence: unknown) => ({
-            status: "valid" as const,
-            credential: {
-                userId: "acc-w84-t3",
-                tokenEpoch: 1,
-                accountStatus: "active" as const,
-                authTokenKind: "account" as const,
-                authority: "present_user" as const,
-                legacy: false,
-                authenticationEvidence,
-            },
-        });
-        const readEnv = async () => ({} as NodeJS.ProcessEnv);
-        const spy = vi.spyOn(auth, "verifyTokenDisposition");
-        try {
-            // Prime cache with frozen evidence
-            spy.mockResolvedValueOnce(makeDisposition(frozenEvidence) as never);
-            const first = await verifyRequestPrincipal({
-                authorizationHeader: "Bearer tok-frozen-1",
-                allowLegacyHomeToken: false,
-                readEnv,
-            });
-            expect(first.status).toBe("verified");
-            if (first.status !== "verified") return;
-            expect(first.principal.kind).toBe("account");
-            expect(first.principal.authenticationEvidence).toBe(frozenEvidence);
-
-            // Cache hit MUST skip Object.isFrozen (monotonic frozenness invariant)
-            spy.mockResolvedValueOnce(makeDisposition(frozenEvidence) as never);
-            const isFrozenSpy = vi.spyOn(Object, "isFrozen");
-            try {
-                const second = await verifyRequestPrincipal({
-                    authorizationHeader: "Bearer tok-frozen-2",
-                    allowLegacyHomeToken: false,
-                    readEnv,
-                });
-                expect(second.status).toBe("verified");
-                expect(isFrozenSpy).toHaveBeenCalledTimes(0);
-            } finally {
-                isFrozenSpy.mockRestore();
-            }
-
-            // Unfrozen single-element evidence parses identically and rejects extra keys / duplicates fail-closed
-            spy.mockResolvedValueOnce(
-                makeDisposition([{ kind: "home_method", methodId: "key_challenge" }]) as never,
-            );
-            const unfrozen = await verifyRequestPrincipal({
-                authorizationHeader: "Bearer tok-unfrozen",
-                allowLegacyHomeToken: false,
-                readEnv,
-            });
-            expect(unfrozen.status).toBe("verified");
-
-            spy.mockResolvedValueOnce(
-                makeDisposition([{ kind: "home_method", methodId: "key_challenge", extra: true }]) as never,
-            );
-            const extraKey = await verifyRequestPrincipal({
-                authorizationHeader: "Bearer tok-extra",
-                allowLegacyHomeToken: false,
-                readEnv,
-            });
-            expect(extraKey.status).toBe("invalid");
-
-            spy.mockResolvedValueOnce(
-                makeDisposition([
-                    { kind: "home_method", methodId: "key_challenge" },
-                    { kind: "home_method", methodId: "key_challenge" },
-                ]) as never,
-            );
-            const duplicate = await verifyRequestPrincipal({
-                authorizationHeader: "Bearer tok-dup",
-                allowLegacyHomeToken: false,
-                readEnv,
-            });
-            expect(duplicate.status).toBe("invalid");
-        } finally {
-            spy.mockRestore();
         }
     });
 

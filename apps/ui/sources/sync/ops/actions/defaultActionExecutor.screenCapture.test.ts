@@ -136,10 +136,6 @@ describe('screen capture through the default executor and native adapter', () =>
                 if (preparedMissing) throw 'prepared_missing';
                 return [4, 5, 6];
             }
-            if (command === 'desktop_capture_retain_prepared_png') {
-                if (preparedMissing) throw 'prepared_missing';
-                return { ...captured, captureRef: 'retained-capture' };
-            }
             if (command === 'desktop_capture_read_source_png') return [4, 5, 6];
             if (command === 'desktop_capture_settle') {
                 if (settleFailed) throw 'native_failure';
@@ -255,7 +251,7 @@ describe('screen capture through the default executor and native adapter', () =>
         expect(await createDefaultActionExecutor({ screenCaptureWindowPress: true }).execute('screenCapture.addToDraft', {
             captureRef: captured.captureRef, session: target,
         }, { surface: 'ui', serverId: target.serverId })).toMatchObject({ ok: false, errorCode: 'prepared_missing' });
-        expect(commands).toContain('desktop_capture_retain_prepared_png');
+        expect(commands).toContain('desktop_capture_read_prepared_png');
         expect(commands).not.toContain('desktop_capture_read_source_png');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(0);
     });
@@ -268,7 +264,6 @@ describe('screen capture through the default executor and native adapter', () =>
         }, { surface: 'ui', serverId: target.serverId })).toMatchObject({ ok: false,
             errorCode: active ? 'capture_in_use' : 'capture_not_prepared' });
         expect(commands).not.toContain('desktop_capture_read_prepared_png');
-        expect(commands).not.toContain('desktop_capture_retain_prepared_png');
         expect(commands).not.toContain('desktop_capture_read_source_png');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(0);
     });
@@ -281,7 +276,6 @@ describe('screen capture through the default executor and native adapter', () =>
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toEqual([]);
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })?.text).toBe('Existing words');
         expect(commands).not.toContain('desktop_capture_read_prepared_png');
-        expect(commands).not.toContain('desktop_capture_retain_prepared_png');
         expect(commands).not.toContain('desktop_capture_read_source_png');
         expect(commands).not.toContain('desktop_capture_settle');
     });
@@ -312,7 +306,6 @@ describe('screen capture through the default executor and native adapter', () =>
             captureRef: captured.captureRef, session: target, note: 'Must not be appended',
         }, { surface: 'ui', serverId: target.serverId })).toMatchObject({ ok: false, errorCode: 'image_input_unsupported' });
         expect(commands).not.toContain('desktop_capture_read_prepared_png');
-        expect(commands).not.toContain('desktop_capture_retain_prepared_png');
         expect(commands).not.toContain('desktop_capture_read_source_png');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(0);
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })?.text).toBe('Existing words');
@@ -338,7 +331,6 @@ describe('screen capture through the default executor and native adapter', () =>
                 runtimeAccountId: target.accountId, defaultSessionId: target.sessionId, defaultSessionMachineId: 'client' });
         expect(outcome).toMatchObject({ ok: false, errorCode: 'image_input_unsupported' });
         expect(commands).not.toContain('desktop_capture_read_prepared_png');
-        expect(commands).not.toContain('desktop_capture_retain_prepared_png');
         expect(commands).not.toContain('desktop_capture_read_source_png');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(0);
     });
@@ -364,10 +356,10 @@ describe('screen capture through the default executor and native adapter', () =>
         expect(drafts).toHaveLength(1);
         expect(drafts[0]?.source).toMatchObject({ kind: 'memory', bytes: new Uint8Array([4, 5, 6]), mimeType: 'image/png' });
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })?.text).toMatch(/^Existing words\n\n.*Look here$/);
-        expect(commands.filter(command => command === 'desktop_capture_retain_prepared_png')).toHaveLength(1);
+        expect(commands.filter(command => command === 'desktop_capture_read_prepared_png')).toHaveLength(1);
         expect(commands.filter(command => command === 'desktop_capture_settle')).toHaveLength(1);
         expect(commands).not.toContain('desktop_capture_discard');
-        expect(commands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(1);
+        expect(commands).not.toContain('desktop_capture_read_source_png');
     });
 
     it.each(['ready', 'partial'] as const)('admits included sanitized %s text as an unnumbered file beside the prepared image', async status => {
@@ -388,7 +380,7 @@ describe('screen capture through the default executor and native adapter', () =>
         expect(snapshot?.references).toHaveLength(1);
         expect(snapshot?.text).not.toContain(text);
         expect(commands).not.toContain('desktop_capture_window_text');
-        expect(commands.filter(command => command === 'desktop_capture_retain_prepared_png')).toHaveLength(1);
+        expect(commands.filter(command => command === 'desktop_capture_read_prepared_png')).toHaveLength(1);
     });
 
     it('keeps excluded cached window text out of the draft without a fresh extraction', async () => {
@@ -405,8 +397,30 @@ describe('screen capture through the default executor and native adapter', () =>
             captureRef: captured.captureRef, session: target,
         }, { surface: 'ui', serverId: target.serverId })).toMatchObject({ ok: false, errorCode: 'capture_in_use' });
         expect(commands).not.toContain('desktop_capture_read_prepared_png');
-        expect(commands).not.toContain('desktop_capture_retain_prepared_png');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(0);
+    });
+
+    it('keeps the applied Add receipt when device attachment storage refuses the save', async () => {
+        const records = await import('@/sync/domains/state/browserRecordStorage');
+        const originalUpdate = records.updateBrowserRecords;
+        const write = vi.spyOn(records, 'updateBrowserRecords').mockImplementation((keys, update) =>
+            originalUpdate(keys, current => {
+                const next = update(current);
+                if ([...next.values.keys()].some(key => key.includes('composer-attachment-sources-v1'))) {
+                    throw new DOMException('Device storage is full', 'QuotaExceededError');
+                }
+                return next;
+            }));
+        try {
+            await dispatchDesktopCaptureWindowAction({ windowLabel: 'capture', requestId: 'capture-add',
+                actionIdentifier: 'screenCapture.addToDraft', data: { captureRef: captured.captureRef, session: target, note: 'One capture note' } },
+                createDefaultActionExecutor({ screenCaptureWindowPress: true }));
+            expect(emitted.at(-1)).toMatchObject({ phase: 'settled', ok: false, errorCode: 'attachment_persistence_failed',
+                details: { captureStaged: true, delivered: { captureRef: captured.captureRef, imageNumber: 1, waiting: false } } });
+            expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(1);
+            const staged = readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId });
+            expect(staged?.text.match(/One capture note/g)).toHaveLength(1);
+        } finally { write.mockRestore(); }
     });
 
     it('retries a settled submission refusal without reading or appending the staged capture again', async () => {
@@ -423,7 +437,7 @@ describe('screen capture through the default executor and native adapter', () =>
         expect(retried).toMatchObject({ ok: false, details: { captureStaged: true } });
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(1);
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })).toEqual(staged);
-        expect(commands.filter(command => command === 'desktop_capture_retain_prepared_png')).toHaveLength(1);
+        expect(commands.filter(command => command === 'desktop_capture_read_prepared_png')).toHaveLength(1);
         expect(commands).not.toContain('desktop_capture_settle');
     });
 

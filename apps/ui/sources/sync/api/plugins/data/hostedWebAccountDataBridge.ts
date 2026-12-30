@@ -1,6 +1,5 @@
 import {
     PluginHostedWebAccountDataBridgeChangeV1Schema,
-    PluginHostedWebAccountDataBridgeOperationV1Schema,
     PluginHostedWebAccountDataBridgeResponseV1Schema,
     type PluginHostedWebAccountDataBridgeChangeV1,
     type PluginHostedWebAccountDataBridgeOperationV1,
@@ -358,6 +357,9 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                     case 'collection.sharing.revokeGrant':
                         value = await collection.sharing.revokeGrant(operation.arguments[0], operation.arguments[1], signalOptions) as unknown as JsonValue;
                         break;
+                    case 'collection.sharing.revokeTeamGrants':
+                        value = await collection.sharing.revokeTeamGrants(operation.arguments[0], signalOptions);
+                        break;
                     case 'collection.sharing.sharedWithMe':
                         value = await collection.sharing.sharedWithMe(operation.arguments[0], signalOptions) as unknown as JsonValue;
                         break;
@@ -457,20 +459,19 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
     return Object.freeze({
         ...(input.artifactBinary ? { artifactBinaryAvailable: true as const } : {}),
         async handle(operation, options) {
-            const parsed = PluginHostedWebAccountDataBridgeOperationV1Schema.parse(operation);
             if (disposed) {
-                if (parsed.kind === 'data') return await handleData(parsed, options?.signal);
-                return close(parsed.kind === 'open' ? createQueryId() : parsed.queryId);
+                if (operation.kind === 'data') return await handleData(operation, options?.signal);
+                return close(operation.kind === 'open' ? createQueryId() : operation.queryId);
             }
-            switch (parsed.kind) {
+            switch (operation.kind) {
                 case 'open':
-                    return await open(parsed, options?.signal);
+                    return await open(operation, options?.signal);
                 case 'page':
-                    return await page(parsed.queryId, options?.signal);
+                    return await page(operation.queryId, options?.signal);
                 case 'close':
-                    return close(parsed.queryId);
+                    return close(operation.queryId);
                 case 'data':
-                    return await handleData(parsed, options?.signal);
+                    return await handleData(operation, options?.signal);
             }
         },
         dispose() {

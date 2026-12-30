@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -583,6 +583,42 @@ describe.each([
   });
 });
 
+describe('streamed speech while the person may be talking', () => {
+  registerStreamingPlaybackHooks('web', 'local_neural');
+
+  it('holds the sentence at the first sound of the person and goes on where it was after a false alarm', async () => {
+    await establishProductionBinding();
+    streamDeltas.current = ['First sentence. ', 'Second sentence.'];
+    const contexts: TestVoiceAudioContext[] = [];
+    vi.stubGlobal('AudioContext', class extends TestVoiceAudioContext {
+      readonly decodeAudioData = vi.fn(async (_bytes: ArrayBuffer) => ({ duration: 4.8 }));
+      constructor() { super(); contexts.push(this); }
+    });
+    const playback = makePlaybackController();
+    const send = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings: buildAccountSettings('local_neural'),
+      userText: 'go', playbackController: playback, voiceAgentSessions,
+    });
+    try {
+      await vi.waitFor(() => expect(contexts[0]?.sources[0]?.start).toHaveBeenCalledTimes(1));
+      const context = contexts[0]!;
+      context.currentTime = 1.5;
+      expect(playback.beginInterruptionCandidate()).toBe('retained');
+      expect(context.sources[0]!.stop).toHaveBeenCalledTimes(1);
+      expect(context.sources).toHaveLength(1);
+
+      playback.resolveInterruptionCandidate('false_alarm');
+      expect(context.sources).toHaveLength(2);
+      expect(context.sources[1]!.start).toHaveBeenCalledWith(0, 1.5);
+
+      context.sources[1]!.onended?.();
+      await vi.waitFor(() => expect(context.sources[2]?.start).toHaveBeenCalledWith(0, 0));
+      context.sources[2]!.onended?.();
+      await send;
+    } finally { playback.interrupt(); await send.catch(() => {}); }
+  });
+});
+
 describe('sendVoiceTextTurn playback cancellation', () => {
   registerStreamingPlaybackHooks();
 
@@ -733,6 +769,87 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     } finally {
       unregisterConversationLedger();
     }
+  });
+
+  it.each([
+    ['French', 'Voulez-vous démarrer Atlas ?', false],
+    ['paraphrase', 'Start Atlas, do you approve?', false],
+    ['cut off', 'Start the Atlas session.', true],
+  ] as const)('uses the completed playback of a lookup question (%s)', async (_name, text, interrupted) => {
+    await establishProductionBinding();
+    const { beginLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult } =
+      await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
+    onTestFinished(dispose);
+    const playbackController = makePlaybackController();
+    const settings = buildAccountSettings();
+    const lookupTurn = ledger.beginPersonTurn();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
+      ok: true,
+      result: { items: [
+        { artifactId: 'atlas', status: 'open', actionId: 'session.spawn_new', summary: 'Start the Atlas session.' },
+        { artifactId: 'birch', status: 'executed', actionId: 'session.spawn_new', summary: 'Start the Birch session.' },
+      ] },
+    });
+    streamDeltas.current = [text];
+    const release = speechBoundary.holdNextPlayback('device');
+    const reply = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings, userText: 'Read my open request', playbackController, voiceAgentSessions,
+      speechTurnSeq: lookupTurn,
+    });
+    await release.started;
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:atlas', 'person', during)).toBe(false);
+    if (interrupted) playbackController.interrupt();
+    release();
+    await reply;
+
+    expect(ledger.canDecide('approval:atlas', 'person', during)).toBe(false);
+    const after = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:atlas', 'person', after)).toBe(!interrupted);
+    expect(ledger.canDecide('approval:birch', 'person', after)).toBe(false);
+    if (interrupted) {
+      streamDeltas.current = ['It is noon.'];
+      await sendVoiceTextTurn({
+        sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings, userText: 'What time is it?', playbackController, voiceAgentSessions,
+      });
+      const later = ledger.beginPersonTurn();
+      expect(ledger.canDecide('approval:atlas', 'person', later)).toBe(false);
+    }
+  });
+
+  it.each(['finished', 'interrupted', 'written'] as const)('lets a yes do what cannot be undone only after the whole question (%s)', async heard => {
+    await establishProductionBinding();
+    const { readOrCreateVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const playbackController = makePlaybackController();
+    const ledger = readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions);
+    const key = `approval:final-request-${heard}`;
+    ledger.recordRequestObserved(key, { requiresCompletion: true });
+    streamDeltas.current = ['Shall I drop the stash? ', 'It cannot come back.'];
+    const settings = buildAccountSettings();
+    if (heard === 'written') {
+      const config = readLocalConversationVoiceSettings(settings.voice);
+      settings.voice.providers.local_conversation = { schemaVersion: 1, config: { ...config, tts: { ...config.tts, autoSpeakReplies: false } } };
+      settings.voice.spokenReplies = 'off';
+    }
+    const releaseFirst = heard === 'written' ? null : speechBoundary.holdNextPlayback('device');
+    const turn = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings,
+      userText: 'drop the stash',
+      playbackController,
+      voiceAgentSessions,
+    });
+    if (releaseFirst) {
+      await releaseFirst.started;
+      expect(ledger.canDecide(key, 'person', ledger.beginPersonTurn())).toBe(false);
+      if (heard === 'interrupted') playbackController.interrupt();
+      releaseFirst();
+    }
+    await turn;
+    const answer = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision(key, 'person', answer)).toBe(heard !== 'interrupted');
+    if (heard === 'interrupted') expect(ledger.hasObservedRequest(key)).toBe(true);
   });
 
 });

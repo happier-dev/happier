@@ -465,12 +465,12 @@ describe('Environment service row ⋯ (P1 §3)', () => {
   it('names the domains a service serves and the volumes it stores data in, on that service\'s row only (#23)', async () => {
     const receipt = createDeploymentReceiptDetailV1();
     const service = receipt.content.ownServer?.approvedInputBasis.services[0] ?? receipt.content.images[0]!.service;
+    const base = createDeploymentEnvironmentDetailV1();
     const domain = (id: string, hostname: string, target: Record<string, unknown>) => ({
-      domain: { v: 1, id, environmentId: 'environment-staging', targetLinkId: 'target-a', revision: 1, state: 'active',
+      domain: { v: 1, id, environmentId: 'environment-staging', targetLinkId: base.environment.runtimeTargetLinkId, revision: 1, state: 'active',
         contentArtifactId: `content-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: accountId,
         createdAtMs: 1, updatedAtMs: 1 },
       title: hostname, content: { hostname, target: { containerPort: 3000, ...target }, healthCheck: { path: '/', expectStatus: 200 } } });
-    const base = createDeploymentEnvironmentDetailV1();
     const { detail, controller } = environment({
       // The Environment-level domain names no service: it is not attached to a row by inference.
       domains: [domain('served', 'app.example.test', { service }), domain('loose', 'loose.example.test', {})],
@@ -488,6 +488,9 @@ describe('Environment service row ⋯ (P1 §3)', () => {
     const { MiddleEllipsisText } = await import('@/components/ui/text/MiddleEllipsisText');
     const reachedAt = () => row()?.findAllByType(MiddleEllipsisText).map(node => node.props.value) ?? [];
     try {
+      // What is linked opens as the map; the rows are one press away.
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.services.view:list')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.environment.services.view:list');
       await waitForHomeGovernance(() => expect(reachedAt()).toEqual(['app.example.test']));
       expect(String(screen.findByTestId(`project-deployments.environment.services.${service}.connections`)!.props.children)).toContain('/data');
       // A row that is reached somewhere keeps the Reached at column (UI-FIDELITY-R4 R4-11).
@@ -496,6 +499,119 @@ describe('Environment service row ⋯ (P1 §3)', () => {
         .props.anatomy.fields as readonly { key: string }[];
       expect(fields.map(field => field.key)).toContain('reachedAt');
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  describe('connection map', () => {
+    const map = 'project-deployments.environment.map';
+    const domain = (id: string, hostname: string, service?: string, needsYou?: Record<string, unknown>) => ({
+      domain: { v: 1, id, environmentId: 'environment-staging',
+        targetLinkId: createDeploymentEnvironmentDetailV1().environment.runtimeTargetLinkId, revision: 1, state: 'active',
+        contentArtifactId: `content-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: accountId,
+        createdAtMs: 1, updatedAtMs: 1 },
+      title: hostname, content: { hostname, target: { containerPort: 3000, ...(service ? { service } : {}) }, healthCheck: { path: '/', expectStatus: 200 } },
+      ...(needsYou ? { health: { needsYou } } : {}) });
+    const template = (services: readonly string[]): DeploymentEnvironmentContentV1['template'] => ({
+      templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+      definition: { kind: 'repository', ref: 'main' }, services: [...services],
+      data: [{ engine: 'postgres', service: 'db', variables: {} }],
+      volumes: [{ id: 'uploads', service: 'web', target: '/uploads', persistent: true, backup: true },
+        { id: 'rows', service: 'db', target: '/var/lib/postgresql/data', persistent: true, backup: true }] });
+    async function open(declared: Parameters<typeof environment>[0], props: Readonly<{ phone?: boolean; home?: string;
+      onNavigate?: (next: unknown) => void; onOpenDatabase?: (id: string) => void }> = {}) {
+      const setup = environment(declared);
+      answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: (declared?.services ?? []).map(service => ({
+        serviceId: `instance-a/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+        generation: `generation-${service}`, state: service === 'worker' ? 'failed' : 'running', environmentId: setup.detail.environment.id,
+        deployment: { deploymentId: setup.serving.deployment.id, installationId: 'installation-a', service: {
+          kind: 'deployment', machineId, environmentId: setup.detail.environment.id, environmentInstanceId: 'instance-a',
+          composeService: service, serviceId: `instance-a/${service}` } },
+        capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false } })) }));
+      const { ModalProvider } = await import('@/modal');
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={setup.controller}
+        environmentId={setup.detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+        serverId={props.home ?? serverId} phone={props.phone ?? false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+        onOpenReceipt={() => {}} onNavigate={props.onNavigate as never} onOpenDatabase={props.onOpenDatabase} /></ModalProvider>);
+      return { ...setup, screen, retire: () => act(async () => { setup.controller.retire(); }) };
+    }
+    const inside = (screen: RenderedScreen, owner: string, node: string) =>
+      (screen.findHostByTestId(owner)?.findAll(candidate => candidate.props.testID === node).length ?? 0) > 0;
+
+    it('links each address and volume to the service it names, and what names none to the Environment', async () => {
+      const { screen, retire } = await open({ services: ['web', 'worker', 'db'], template: template(['web', 'worker', 'db']),
+        domains: [domain('main', 'shop.example.test', 'web', { cause: 'http', vantage: 'outside' }), domain('loose', 'loose.example.test')] });
+      try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${map}.address:main`)).not.toBeNull());
+        expect(inside(screen, `${map}.links:web`, `${map}.address:main`)).toBe(true);
+        expect(inside(screen, `${map}.links:web`, `${map}.volume:uploads`)).toBe(true);
+        expect(inside(screen, `${map}.links:db`, `${map}.volume:rows`)).toBe(true);
+        // A service nothing names stands alone, and an address that names no service is not given one.
+        expect(inside(screen, `${map}.links:worker`, `${map}.address:main`)).toBe(false);
+        for (const service of ['web', 'worker', 'db']) expect(inside(screen, `${map}.links:${service}`, `${map}.address:loose`)).toBe(false);
+        expect(screen.findHostByTestId(`${map}.address:loose`)).not.toBeNull();
+        // States come from their owners: the service's own word and the address's own cause.
+        const { t } = await import('@/text');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineServices.state.failed')));
+        const label = (id: string) => String(screen.findHostByTestId(id)!.props['aria-label'] ?? screen.findHostByTestId(id)!.props.accessibilityLabel);
+        expect(label(`${map}.address:main`)).toContain(t('projects.deployments.editors.unreachableOutside'));
+        expect(label(`${map}.service:worker`)).toContain(t('machineServices.state.failed'));
+        // Everything is known, so nothing is said about missing links.
+        expect(screen.findByTestId(`${map}.partial`)).toBeNull();
+        expect(screen.findByTestId('project-deployments.environment.services.table')).toBeNull();
+      } finally { await retire(); }
+    });
+
+    it('opens the page that exists for each node', async () => {
+      // A tab opens through the page's mounted Action, admitted for the Home identity the Account is signed in to.
+      const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+      const { accountLifetime } = await captureLazyActionAccountContext(serverId);
+      const destinations: unknown[] = [];
+      const databases: string[] = [];
+      const { screen, retire, detail } = await open({ services: ['web', 'db'], template: template(['web', 'db']), domains: [domain('main', 'shop.example.test', 'web')] },
+        { home: accountLifetime.scope.serverId, onNavigate: next => { destinations.push(next); }, onOpenDatabase: id => { databases.push(id); } });
+      try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${map}.address:main`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${map}.address:main`);
+        await screen.pressByTestIdAsync(`${map}.volume:uploads`);
+        await waitForHomeGovernance(() => expect(destinations).toEqual([expect.objectContaining({ tab: 'domains' }), expect.objectContaining({ tab: 'settings', section: 'backups' })]));
+        await screen.pressByTestIdAsync(`${map}.service:db`);
+        expect(databases).toEqual(['db']);
+        routerMock.spies.push.mockClear();
+        await screen.pressByTestIdAsync(`${map}.service:web`);
+        const [href] = routerMock.spies.push.mock.lastCall ?? [];
+        expect(typeof href).toBe('string');
+        const { searchParams } = new URL(String(href), 'http://localhost');
+        const { resolveMachinePageTab } = await import('@/components/machines/page/machinePageTabs');
+        expect(resolveMachinePageTab(Object.fromEntries(searchParams)).params).toMatchObject({
+          id: 'services', page: 'service', service: 'instance-a/web', environmentId: detail.environment.id,
+        });
+      } finally { await retire(); }
+    });
+
+    it('says once that links are missing, and draws no map where nothing is linked', async () => {
+      // A repository's Compose file declares no volumes here: its addresses are known, the rest is not.
+      const partial = await open({ services: ['web', 'worker'], domains: [domain('main', 'shop.example.test', 'web')] });
+      try {
+        await waitForHomeGovernance(() => expect(partial.screen.findHostByTestId(`${map}.address:main`)).not.toBeNull());
+        expect(partial.screen.findAllHostsByTestId(`${map}.partial`)).toHaveLength(1);
+      } finally { await partial.retire(); }
+      await standardCleanup();
+      const alone = await open({ services: ['web'] });
+      try {
+        await waitForHomeGovernance(() => expect(alone.screen.findByTestId('project-deployments.environment.services.table')).not.toBeNull());
+        expect(alone.screen.findByTestId(map)).toBeNull();
+        expect(alone.screen.findByTestId('project-deployments.environment.services.view:map')).toBeNull();
+      } finally { await alone.retire(); }
+    });
+
+    it('opens as the list on a phone, with the map one press away', async () => {
+      const { screen, retire } = await open({ services: ['web', 'db'], template: template(['web', 'db']), domains: [domain('main', 'shop.example.test', 'web')] }, { phone: true });
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.services.view:map')).not.toBeNull());
+        expect(screen.findByTestId(map)).toBeNull();
+        await screen.pressByTestIdAsync('project-deployments.environment.services.view:map');
+        await waitForHomeGovernance(() => expect(inside(screen, `${map}.links:web`, `${map}.address:main`)).toBe(true));
+      } finally { await retire(); }
+    });
   });
 
   it('draws no Reached at column when no service is reached anywhere, so the table holds no column of dashes (UI-FIDELITY-R4 R4-11)', async () => {
@@ -543,6 +659,29 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       expect(screen.root.findAll(node => node.props.testID === row && typeof node.props.accessibilityLabel === 'string'
         && node.props.accessibilityLabel.includes(t('machineServices.expectedDown.stopped'))).length).toBeGreaterThan(0);
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('retries an unavailable service search before showing the empty runtime log', async () => {
+    const { EnvironmentLogsCompanion } = await import('./EnvironmentLogsCompanion');
+    const { detail, controller } = environment();
+    const unavailable = MachineServicesListResultV1Schema.parse({ kind: 'unavailable', reason: 'unavailable' });
+    const empty = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] });
+    let result: typeof unavailable | typeof empty = unavailable;
+    answerServices(unavailable, () => result);
+    const screen = await renderScreen(<EnvironmentLogsCompanion open onClose={() => {}}
+      service="app" services={[{ name: 'app' }]} serverId={serverId} environmentId={detail.environment.id}
+      machineId={machineId} machineName="Test machine" machineNames={{}} controller={controller}
+      deploymentId={null} demand={{ mounted: true, visible: true, focused: true }} readLogs={null}
+      controllerMachineId={machineId} />);
+    try {
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('environment-logs.empty')).toBeNull();
+        expect(screen.findByTestId('environment-logs-unavailable-unavailable')).not.toBeNull();
+      });
+      result = empty;
+      await screen.pressByTestIdAsync('environment-logs-retry');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.empty')).not.toBeNull());
+    } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
   });
 
   it('shows Runtime logs for the row the Environment list knows, the same list the rows read (PAGE-ACCEPT-100 D6b)', async () => {

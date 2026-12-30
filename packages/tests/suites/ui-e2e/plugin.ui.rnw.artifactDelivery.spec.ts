@@ -827,11 +827,10 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
             'enabled',
         );
         const initialMountLatencyMs = Date.now() - mountStartedAt;
-        await inspectorPlugin.click();
-        const reloadSelected = page.getByTestId(`inspector-reload-selected-${PLUGIN_ID}`);
-        await expect(reloadSelected).toBeVisible();
-        await reloadSelected.focus();
-        await expect(reloadSelected).toBeFocused();
+        const reloadPlugin = page.getByTestId(`inspector-reload-${PLUGIN_ID}`);
+        await expect(reloadPlugin).toBeVisible();
+        await reloadPlugin.focus();
+        await expect(reloadPlugin).toBeFocused();
         await expect(page.getByTestId('inspector-last-reload')).toHaveCount(0);
         await page.waitForTimeout(1_000);
 
@@ -897,14 +896,13 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
         );
         const reconnectedPlugin = page.getByTestId(`inspector-plugin-${PLUGIN_ID}`);
         await expect(reconnectedPlugin).toBeVisible();
-        await reconnectedPlugin.click();
-        const reconnectedReloadSelected = page.getByTestId(
-            `inspector-reload-selected-${PLUGIN_ID}`,
+        const reconnectedReloadPlugin = page.getByTestId(
+            `inspector-reload-${PLUGIN_ID}`,
         );
-        await expect(reconnectedReloadSelected).toBeVisible();
+        await expect(reconnectedReloadPlugin).toBeVisible();
         const lastReloadSummary = page.getByTestId('inspector-last-reload');
-        await reconnectedReloadSelected.focus();
-        await expect(reconnectedReloadSelected).toBeFocused();
+        await reconnectedReloadPlugin.focus();
+        await expect(reconnectedReloadPlugin).toBeFocused();
         await page.context().setOffline(true);
         await expect(page.getByTestId('inspector-surface')).toBeVisible();
         await expect(reconnectedInteractionBoundary).toHaveAttribute(
@@ -914,12 +912,12 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
         );
         await expect(reconnectedInteractionBoundary).toHaveAttribute('inert', '');
         await expect(reconnectedInteractionBoundary).toHaveAttribute('aria-hidden', 'true');
-        await expect(reconnectedReloadSelected).not.toBeFocused();
+        await expect(reconnectedReloadPlugin).not.toBeFocused();
         await expect(lastReloadSummary).toHaveCount(0);
-        await reconnectedReloadSelected.dispatchEvent('click');
-        await reconnectedReloadSelected.focus();
+        await reconnectedReloadPlugin.dispatchEvent('click');
+        await reconnectedReloadPlugin.focus();
         await page.keyboard.press('Enter');
-        await expect(reconnectedReloadSelected).not.toBeFocused();
+        await expect(reconnectedReloadPlugin).not.toBeFocused();
         await expect(lastReloadSummary).toHaveCount(0);
 
         await page.context().setOffline(false);
@@ -930,14 +928,15 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
         );
         await expect(reconnectedInteractionBoundary).not.toHaveAttribute('inert');
         await expect(reconnectedInteractionBoundary).not.toHaveAttribute('aria-hidden', 'true');
-        await expect(reconnectedReloadSelected).toBeFocused();
-        await expect(reconnectedReloadSelected).toBeVisible();
+        await expect(reconnectedReloadPlugin).toBeFocused();
+        await expect(reconnectedReloadPlugin).toBeVisible();
         expect(attestExternalInspectorRuntime(await describeProjection())).toEqual(runtimeV3);
         await page.keyboard.press('Enter');
         await expect(lastReloadSummary).toContainText(
-            'Last reload succeeded',
+            'Last reload failed',
             { timeout: 180_000 },
         );
+        await expect(page.getByTestId('inspector-last-reload-json')).toContainText('development_source_required');
 
         await page.emulateMedia({ reducedMotion: 'reduce', forcedColors: 'active' });
         await page.evaluate(() => {

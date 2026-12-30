@@ -634,6 +634,7 @@ export function createLocalVoiceCaptureOwner(
                 onSpeechCandidateStart: forwardSpeechCandidateStart,
                 onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
                 webVadController: createWebVadController({
+                    reuseDuringCapture: true,
                     onEndpointSignal: signal => endpointController.signalEndpointDetected({ ...signal, source: 'web_vad' }),
                     onSpeechCandidateStart: forwardSpeechCandidateStart,
                     onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
@@ -669,11 +670,11 @@ export function createLocalVoiceCaptureOwner(
                 endpointController: createEndpointController(),
                 getSettings: getCaptureSettings,
                 webVad: {
-                    getPolicy: sessionId => (
-                        runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId })
-                        && isVoiceBargeInEnabled(getCaptureSettings())
-                    ) ? resolveHandsFreeTurnEndpointPolicy() : null,
+                    getPolicy: () => isVoiceBargeInEnabled(getCaptureSettings())
+                        ? resolveHandsFreeTurnEndpointPolicy()
+                        : null,
                     controller: createWebVadController({
+                        reuseDuringCapture: true,
                         // The daemon recognizer owns the endpoint for this capture.
                         onEndpointSignal: () => {},
                         onSpeechCandidateStart: forwardSpeechCandidateStart,
@@ -902,6 +903,7 @@ export function createLocalVoiceCaptureOwner(
                     try {
                         await getDeviceSttController().start({
                             capturePurpose,
+                            handsFree,
                             sessionId: normalizedSessionId,
                             micSession,
                             sink,
@@ -1158,7 +1160,9 @@ export function createLocalVoiceCaptureOwner(
                     if (!isCurrent()) return false;
                 } catch (error) {
                     if (!isCurrent()) return false;
-                    await syncMutedStateForSession(normalizedSessionId).catch(() => undefined);
+                    // Preserve acknowledged Mute on rejected Unmute. A rejected
+                    // Mute leaves the already closed track off until retirement.
+                    if (!nextMuted) await syncMutedStateForSession(normalizedSessionId).catch(() => undefined);
                     throw error;
                 }
             }

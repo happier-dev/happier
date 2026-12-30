@@ -1,13 +1,17 @@
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionInputCausalPermissionAuthorityV1, WorkerUpdateV1 } from '@happier-dev/protocol';
+import type { SessionTurnWorkflowInvocationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { SessionFollowPreparedContext } from '../follow/sessionFollowContextReconciler';
 import { measureSessionFollowUtf8Bytes } from '../follow/sessionFollowContextBudget';
 
-export type WorkflowInvocationIdentity = Readonly<{ runId: string; invocationRecordId: string }>;
+export type WorkflowInvocationIdentity = Readonly<SessionTurnWorkflowInvocationV1>;
 
 /** Work a turn started returns under that turn's person, and may do at most what that turn could. */
-export type HostContextOnlySourceInput = Readonly<{ actionRequestAttributionV1?: ActionRequestAttributionV1 }> & (
+export type HostContextOnlySourceInput = Readonly<{
+  actionRequestAttributionV1?: ActionRequestAttributionV1;
+  requestLocalId?: string;
+}> & (
   | Readonly<{
       kind: 'worker_update'; localId: string; update: WorkerUpdateV1;
       /** Absent only on an update an older host retained. */

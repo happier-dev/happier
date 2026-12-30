@@ -1,3 +1,5 @@
+import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -16,6 +18,11 @@ export function isProtectedSessionContributorRun(
   runRequesterAccountId: string | undefined,
 ): boolean {
   return runRequesterAccountId !== protectedRequesterAccountId;
+}
+
+export function isScopedDetachedRunAuthorization(authorization: ExternalActionExecutionAuthorizationV1 | undefined): boolean {
+  const binding = authorization?.binding;
+  return Boolean(binding && (isScopedDetachedRunBindingV1(binding) || isScopedReviewStartBindingV1(binding)));
 }
 
 export function isExecutionRunInRequesterAccountScope(
@@ -40,14 +47,17 @@ export function isInstalledAccountExecutionRun(
   }>,
 ): boolean {
   const { run, launch, installedAccountId } = input;
-  if (!installedAccountId || run?.nativeRequester === null || run?.admittedAccountId === null) return false;
+  if (!installedAccountId || run?.nativeRequester === null || run?.admittedAccountId === null
+    || isScopedDetachedRunAuthorization(run?.executionAuthorization)
+    || isScopedDetachedRunAuthorization(launch?.ingress?.callerInputAuthorization)) return false;
   const recorded = [
     run?.admittedAccountId,
     run?.requesterWorkAttributionV1?.accountId,
     run?.executionAuthorization?.binding.accountId,
     run?.nativeRequester?.requester.accountId,
-    run?.personStarterAccountId,
   ];
+  // Only legacy records with no custody stamp use the starter as the owner.
+  if (!recorded.some(accountId => accountId !== undefined)) recorded.push(run?.personStarterAccountId);
   const launching = [
     launch?.ingress?.callerInputAuthorization?.binding.accountId,
     launch?.ingress?.machineAdmission?.actorAccountId,

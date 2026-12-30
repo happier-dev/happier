@@ -1,9 +1,10 @@
 import * as React from 'react';
 
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { subscribeSessionListQueryRetirement } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import type { SessionSelectionPageReader } from './readSessionSelectionPage';
 
-type Page = Awaited<ReturnType<SessionSelectionPageReader>>;
+type Page = Pick<Awaited<ReturnType<SessionSelectionPageReader['read']>>, 'rows' | 'nextCursor'>;
 
 export type PagedSessionSelectionRows = Readonly<{
     rows: Page['rows'];
@@ -24,16 +25,19 @@ export function usePagedSessionSelectionRows(readPage: SessionSelectionPageReade
         const controller = new AbortController();
         demand.current = controller;
         setStatus('loading');
-        void readPage(cursor, controller.signal).then(next => {
+        void readPage.read(cursor, controller.signal).then(next => {
             if (controller.signal.aborted) return;
             if (next.nextCursor !== null && next.nextCursor === cursor) {
                 setStatus('failed');
                 return;
             }
-            setPage(previous => ({
-                nextCursor: next.nextCursor,
-                rows: cursor === null ? next.rows : [...previous.rows, ...next.rows],
-            }));
+            const isSessionCurrent = next.isSessionCurrent;
+            setPage(previous => {
+                const rows = isSessionCurrent
+                    ? next.rows.filter(row => isSessionCurrent(row.address.sessionId))
+                    : next.rows;
+                return { nextCursor: next.nextCursor, rows: cursor === null ? rows : [...previous.rows, ...rows] };
+            });
             setStatus('ready');
         }, () => {
             if (!controller.signal.aborted) setStatus('failed');
@@ -42,12 +46,19 @@ export function usePagedSessionSelectionRows(readPage: SessionSelectionPageReade
         });
     }, [readPage]);
     React.useEffect(() => {
+        const unsubscribe = subscribeSessionListQueryRetirement(readPage.serverId, sessionId => {
+            setPage(previous => {
+                const rows = previous.rows.filter(row => row.address.sessionId !== sessionId);
+                return rows.length === previous.rows.length ? previous : { ...previous, rows };
+            });
+        });
         read(null);
         return () => {
+            unsubscribe();
             demand.current?.abort();
             demand.current = null;
         };
-    }, [read]);
+    }, [read, readPage.serverId]);
     const isRecordingVisible = useSessionRecordingVisibility();
     const rows = React.useMemo(() => page.rows.filter(row => isRecordingVisible(row.address)), [page.rows, isRecordingVisible]);
     const nextCursor = page.nextCursor;

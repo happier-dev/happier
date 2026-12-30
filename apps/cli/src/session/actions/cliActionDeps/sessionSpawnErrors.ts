@@ -1,8 +1,9 @@
 import { type SessionSpawnNewIncompatibleTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, readRpcMachineOfflineRefusal, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 export type SessionSpawnNewErrorResult = Extract<SessionSpawnNewResultV1, Readonly<{ type: 'error' }>>;
 
 export function incompatibleSessionSpawnTarget(reason: SessionSpawnNewIncompatibleTargetV1['reason']): Readonly<{ type: 'error'; code: 'incompatible_target'; retryable: false; incompatibleTarget: Readonly<{ reason: SessionSpawnNewIncompatibleTargetV1['reason'] }> }> {
@@ -53,4 +54,20 @@ export function projectMachineReachSpawnRefusal(error: unknown) {
   const code = RPC_ERROR_CODES.MACHINE_REACH_DENIED;
   const details = (error as { details?: unknown }).details;
   return { ok: false as const, errorCode: code, error: code, ...(details === undefined ? {} : { details }), effectAttempted: false as const };
+}
+
+export function projectRequesterSessionSpawnDispatchFailure(error: unknown, signal?: AbortSignal): ActionExecuteFailure {
+  const failureCause = projectActionFailureCauseV1(error, 'session.requester_dispatch');
+  const offline = !signal?.aborted && readRpcMachineOfflineRefusal(error);
+  if (offline) {
+    return { ok: false, errorCode: 'machine_offline', error: 'machine_offline',
+      failureCause: { ...failureCause, errorCode: failureCause.errorCode ?? 'machine_offline' },
+      ...offline,
+      ...(error instanceof Error && 'effectAttempted' in error && error.effectAttempted === false
+        ? { effectAttempted: false } : {}) };
+  }
+  // The computer went away after it had the request: the Session may have started there.
+  const errorCode = signal?.aborted ? 'cancelled'
+    : isActionOutcomeUnknownErrorCodeV1(readRpcErrorCode(error)) ? 'outcome_unknown' : 'target_unavailable';
+  return { ok: false, errorCode, error: errorCode, failureCause };
 }

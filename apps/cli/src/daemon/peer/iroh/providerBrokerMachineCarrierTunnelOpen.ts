@@ -1,6 +1,8 @@
 import { ProviderBrokerQuotaRouteV4Schema, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerActionOpenResponseV3Schema, SignedProviderBrokerActionRouteGrantV3Schema, type ProviderBrokerActionOpenResponseV3, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { providerBrokerActionRouteGrantExpectedBindingV3, verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../mediation/verifyProviderBrokerRouteGrantV1';
+import { createRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
+import { providerBrokerAccountKeyProofRequestV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -103,6 +105,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
   runtime: Pick<DaemonMachineIrohRuntime, 'endpoint' | 'openHttpTunnel'>;
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   nowMs?: () => number;
+  readAccountProofKeys?(signal?: AbortSignal): Promise<AccountProofKeysV1>;
   fetchImpl?: typeof fetch;
   beginSessionApplicationRequest?: (sessionId: string) => SessionBrokerApplicationOutcomeRecorder | undefined;
   /** Hands a Session's evidence a read for a failure without an outcome record:
@@ -171,7 +174,14 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     /** Withdrawal stops ordinary streams before any remote retirement work. */
     let releasing = false;
 
-    const handshake = IrohProviderBrokerHandshakeSchema.parse({ v: payload.v, kind: 'provider_broker', authority });
+    const createHandshake = async (value: BrokerAuthority) => {
+      const accountKeyProof = value.payload.v === 2 && input.readAccountProofKeys
+        ? createRequesterAccountKeyProofV1(providerBrokerAccountKeyProofRequestV2(value.payload), await input.readAccountProofKeys(signal))
+        : undefined;
+      return IrohProviderBrokerHandshakeSchema.parse({ v: value.payload.v, kind: 'provider_broker', authority: value,
+        ...(accountKeyProof ? { accountKeyProof } : {}) });
+    };
+    const handshake = await createHandshake(authority);
     // Only Home's refusal recorded by this refresh path is superseded by a later
     // accepted refresh; a target application refusal is never erased by one.
     let homeRefreshRefusalRecorded = false;
@@ -255,11 +265,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
           homeRefreshRefusalRecorded = false;
           recordOutcome?.(null);
         }
-        return IrohProviderBrokerHandshakeSchema.parse({
-          v: payload.v,
-          kind: 'provider_broker',
-          authority: freshAuthority,
-        });
+        return await createHandshake(freshAuthority);
     };
     const refreshHandshake = async () => {
       const requestId = randomUUID();
@@ -432,6 +438,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
             `http://127.0.0.1:${control.localPort}${PROVIDER_BROKER_PRIVATE_CLOSE_PATH}`,
             {
               method: 'DELETE',
+              redirect: 'error',
               headers: {
                 authorization: `Bearer ${authority.payload.v === 2
                   ? encodeProviderBrokerAuthorityV2(SignedProviderBrokerRouteGrantV2Schema.parse(authority))

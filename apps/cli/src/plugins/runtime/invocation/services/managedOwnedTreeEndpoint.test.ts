@@ -91,6 +91,28 @@ describe('selectManagedOwnedTreeEndpoint', () => {
         })).toBeNull();
     });
 
+    it('takes one port bound on both loopback families as one endpoint, over IPv4', () => {
+        const owner = { process: { pid: 300, redacted: true as const, command: 'python3' } };
+        expect(selectManagedOwnedTreeEndpoint({
+            entries: [
+                candidate({ id: 'v6', address: { family: 'ipv6' }, provenance: owner }),
+                candidate({ id: 'v4', address: { family: 'ipv4' }, provenance: owner }),
+            ],
+            managedPid: 300,
+            minimumConfidence: 'high',
+        })?.id).toBe('v4');
+    });
+
+    it('lets the declared port decide between several owned ports', () => {
+        const owner = { process: { pid: 300, redacted: true as const, command: 'node' } };
+        expect(selectManagedOwnedTreeEndpoint({
+            entries: [candidate({ id: 'inspector', port: 9229, provenance: owner }), candidate({ id: 'page', provenance: owner })],
+            managedPid: 300,
+            minimumConfidence: 'high',
+            declaredPort: 5173,
+        })?.id).toBe('page');
+    });
+
     it('ignores a listener with no process provenance at all', () => {
         expect(selectManagedOwnedTreeEndpoint({
             entries: [candidate({ provenance: undefined })],

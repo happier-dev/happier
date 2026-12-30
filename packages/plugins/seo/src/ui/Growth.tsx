@@ -31,6 +31,7 @@ import type {
   SeoQueryRow,
 } from './model.js';
 import { HappierFilterChip } from '@happier-dev/plugin-ui/components';
+import { filterHeader } from './parts.js';
 
 export type SeoGrowthSubtab = 'opportunities' | 'queries' | 'pages' | 'crawled' | 'referrals';
 export type SeoPlaybook = Readonly<{
@@ -73,7 +74,6 @@ export type SeoGrowthProps = Readonly<{
   view: SeoGrowth | null;
   reportFeedback?: React.ReactNode;
   /** The plugin that supplies search volume and difficulty, when one is enabled ("DataForSEO"). */
-  hasKeywordMetrics: boolean;
   onReadKeyword?: (query: string) => void;
   keywordBusy?: boolean;
   keywordFeedback?: React.ReactNode;
@@ -264,6 +264,9 @@ function CloseToPageOne(props: GrowthWithReport) {
     }),
     [onOptimize, props.onReadKeyword, props.keywordBusy, text],
   );
+  const total = props.view.closeToPageOneTotal;
+  const searchLabel = total === 1 ? text('plugins.seo.ui.search1Query', 'Search 1 query')
+    : text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: total });
   return (
     <Collection
       testID="seo-close-to-page-one"
@@ -276,9 +279,10 @@ function CloseToPageOne(props: GrowthWithReport) {
       minDetailWidth={320}
       preferredListRatio={1}
       useRowActions={useRowActions}
+      header={filterHeader(filter)}
       search={{
-        label: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
-        placeholder: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
+        label: searchLabel,
+        placeholder: searchLabel,
         value: props.search,
         onValueChange: props.onSearchChange,
         conditions: filter,
@@ -475,6 +479,8 @@ function Playbooks(props: SeoPlaybooksProps) {
     }),
     [onInstall, onRun, props.installing, props.loading, text],
   );
+  const searchLabel = props.total === 1 ? text('plugins.seo.ui.search1Playbook', 'Search 1 playbook')
+    : text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total });
   return (
     <Stack gap="small" testID="seo-playbooks">
       <ItemGroup
@@ -527,8 +533,8 @@ function Playbooks(props: SeoPlaybooksProps) {
         minDetailWidth={320}
         preferredListRatio={1}
         search={{
-          label: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
-          placeholder: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
+          label: searchLabel,
+          placeholder: searchLabel,
           value: props.search,
           onValueChange: props.onSearchChange,
           width: 'fill',
@@ -621,14 +627,16 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
             { label: text('plugins.seo.ui.position', 'Position') },
             { label: text('plugins.seo.ui.impressions', 'Impressions') },
             { label: text('plugins.seo.ui.clicks', 'Clicks'), priority: 'secondary' },
-            ...(props.hasKeywordMetrics ? [{ label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' as const }, { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' as const }] : []),
+            { label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' },
+            { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' },
           ]}
           rows={props.queries.map((row) => [
             row.query,
             row.position,
             row.impressions,
             row.clicks,
-            ...(props.hasKeywordMetrics ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
+            row.volume ?? '—',
+            row.difficulty ?? '—',
           ])}
         />}
       </Tabs.Item>

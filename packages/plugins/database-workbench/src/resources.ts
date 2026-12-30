@@ -15,7 +15,7 @@ import {
     type DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseDemandSnapshotV1, DatabaseOwnWriteV1 } from '@happier-dev/database-protocol';
-import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection } from './connection.js';
+import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection, type DatabaseWorkbenchOperationInput } from './connection.js';
 import { projectDatabaseDescriptor } from './descriptor.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from './targetIdentity.js';
 import { pendingOneTimeConnectionDemand } from './connectionDemand.js';
@@ -126,7 +126,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 },
                 async invoke(operand: JsonValue, invocation: Readonly<{ signal: AbortSignal }>) {
                     // Same-plugin invokeDemand carries the input already admitted by the Action's inputSchema.
-                    const request = operand as DatabaseOperationInputV1 | DatabaseWriteDemand;
+                    const request = operand as DatabaseWorkbenchOperationInput | DatabaseWriteDemand;
                     const write = 'write' in request;
                     const operation = write ? request.write : request;
                     if (workbenchTargetKey(operation.target) !== targetKey) {

@@ -27,6 +27,8 @@ export type GithubChecksConditionSnapshotV1 = Readonly<{
   state: (typeof GITHUB_CHECKS_CONDITION_STATES_V1)[number];
   complete: boolean;
   passed: boolean;
+  /** Only in the published event: which checks failed, by GitHub's own check IDs, so two failed job sets differ. */
+  failedChecks?: readonly Readonly<{ key: string; name: string }>[];
   failure?: GithubResponseFailureV1;
 }>;
 
@@ -480,17 +482,6 @@ export async function readGithubChecksConditionSurface(
   const surface = prepared?.reused?.surface ?? await readFreshGithubChecksConditionSurface(input, dependencies);
   retainConditionalChecks(prepared, { repositoryId: input.repositoryId ?? null, surface });
   return surface;
-}
-
-/** Retains an already-fetched checks surface under the current cadence cycle's ETag witnesses. */
-export async function retainPrefetchedGithubConditionalChecks(
-  input: ChecksInput & Readonly<{ headSha: string }>,
-  surface: GithubChecksSurfaceV1,
-  dependencies: GithubChecksDependenciesV1,
-): Promise<void> {
-  if (getGithubConditionalChecksCache(dependencies.client) === undefined) return;
-  const prepared = await prepareConditionalChecks(input, dependencies);
-  retainConditionalChecks(prepared, { repositoryId: input.repositoryId ?? null, surface });
 }
 
 async function readFreshGithubChecksConditionSurface(

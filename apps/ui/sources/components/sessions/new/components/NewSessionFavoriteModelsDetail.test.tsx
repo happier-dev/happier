@@ -19,6 +19,7 @@ import {
     DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
 import {
     serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
+import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -194,10 +195,12 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => pr
 vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
     useProviderModelProjection: (input: { enabled: boolean; agentTargetKey: string }) => {
         providerProjectionInputs.push(input);
+        const data = input.enabled || retainStaleProviderProjectionDataWhenDisabled
+            ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
+            : null;
         return {
-            data: input.enabled || retainStaleProviderProjectionDataWhenDisabled
-                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
-                : null,
+            data,
+            shownData: data,
             error: providerErrorsByTargetKey[input.agentTargetKey] ?? null,
             refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_FAILURES) : EMPTY_PROVIDER_FAILURES,
             loading: false,
@@ -1354,6 +1357,40 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect(onRemoveFavoriteModelSelection).toHaveBeenCalledWith(favorite);
     });
 
+    it('says that a favorite saved with an account can no longer be chosen', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const purpose = { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' };
+        const favorite = FavoriteModelSelectionV1Schema.parse({
+            selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', agentTargetKey, purpose,
+                modelId: 'anthropic/claude-sonnet-4.6', endpointTemplateId: 'vercel-anthropic' } },
+            connectedAccountBinding: { purpose, target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
+            } } },
+        });
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+
+        await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={[favorite]}
+            resolvedBackendEntries={[createBuiltInEntry('claude', 'Claude')]}
+            selectedBackendTargetKey={agentTargetKey}
+            selectedModelId="default"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            cwd="/repo"
+            settings={settings}
+            onSelectFavoriteModel={vi.fn()}
+            onToggleFavoriteModel={vi.fn()}
+            onRemoveFavoriteModelSelection={vi.fn()}
+        />);
+
+        const option = optionPickerOverlayProps.at(-1)?.options.find(({ label }) => label === 'anthropic/claude-sonnet-4.6');
+        expect(option?.disabled).toBe(true);
+        const { en } = await import('@/text/translations/en');
+        expect(option?.description).toContain('session.startFailure.modelUnavailable');
+        expect(en.session.startFailure.modelUnavailable).toBeTruthy();
+    });
+
     it('routes an extended-context favorite control through model selection instead of config overrides', async () => {
         const onSelectFavoriteModel = vi.fn();
         const onSelectFavoriteModelOptionValue = vi.fn();
@@ -1396,6 +1433,102 @@ describe('NewSessionFavoriteModelsDetail', () => {
             { reasoning_effort: 'high' },
         );
         expect(onSelectFavoriteModelOptionValue).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { agentId: 'opencode', modelId: 'gpt-5.4', placeRefusal: 'Local folder required', subtitle: 'machineAgents.cannotRunHere' },
+        { agentId: 'gemini', modelId: 'gemini-2.5-pro', placeRefusal: null, subtitle: 'profiles.machineLogin.status.notLoggedIn' },
+    ] as const)('shows the same refusal for a favorite and its $agentId Agent', async ({ agentId, modelId, placeRefusal, subtitle }) => {
+        const { buildNewSessionAgentPickerOptions } = await import('../hooks/screenModel/buildNewSessionAgentPickerOptions');
+        const agent = createBuiltInEntry(agentId, agentId);
+        const codex = createBuiltInEntry('codex', 'Codex');
+        const key = agent.backendTargetKey;
+        preflightModelsByTargetKey[key] = {
+            modelOptions: [{ value: modelId, label: 'Sonnet', description: 'Balanced' }],
+            preflightModels: null,
+        };
+        const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: key, providerConnectionId: null, modelId } };
+        const onSelectFavoriteModel = vi.fn();
+        const { agentPickerOptions } = buildNewSessionAgentPickerOptions({
+            resolvedBackendEntries: [agent, codex], selectedProfileId: null, profileMap: new Map(),
+            getCompatibleProfileBackendEntries: () => [],
+            isBackendEntrySelectable: entry => entry.backendTargetKey !== key || placeRefusal !== null,
+            getBackendEntryPlaceRefusal: entry => entry.backendTargetKey === key ? placeRefusal : null,
+            getBackendEntryUnavailabilityReason: entry => entry.backendTargetKey === key && placeRefusal === null ? 'logged-out:gemini' : null,
+            getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+            selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(),
+            selectedMachineId: 'machine-1', capabilityServerId: 'server-1', projectionCurrent: true, selectedPath: '/repo',
+            selectedBackendTargetKey: key, selectedModelId: 'default',
+            favoriteModelSelections: [FavoriteModelSelectionV1Schema.parse({ selection })],
+            onSelectFavoriteModel, onToggleFavoriteModel: vi.fn(),
+        });
+        const ordinary = agentPickerOptions?.find(option => option.id === key);
+        const favorites = agentPickerOptions?.find(option => option.id === 'favorite-models');
+        await renderScreen(<>{favorites?.renderDetailContent?.({ onRequestClose: vi.fn() })}</>);
+        const picker = optionPickerOverlayProps.at(-1);
+        const value = favoriteOptionValue(key, modelId);
+        expect(ordinary).toMatchObject({ disabled: true, subtitle });
+        expect.soft(picker?.options.find(option => option.value === value)).toMatchObject({ disabled: true, description: ordinary?.subtitle });
+        expect.soft(picker?.favoriteOptions?.shortcutSlotByKey?.has(value)).toBe(false);
+        await act(async () => picker?.onSelect?.(value));
+        expect(onSelectFavoriteModel).not.toHaveBeenCalled();
+    });
+
+    it('keeps a Provider Sonnet favorite unchanged when native Sonnet has an extended context option', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const modelId = 'claude-sonnet-4-6';
+        const ref = { agentTargetKey, providerConnectionId: 'pc_work', modelId };
+        const selection = { v: 1 as const, updatedAt: 1, ref };
+        const favorite = FavoriteModelSelectionV1Schema.parse({ selection, modelLabel: 'Work Sonnet' });
+        preflightModelsByTargetKey[agentTargetKey] = {
+            modelOptions: [{ value: modelId, label: 'Sonnet', description: 'Balanced', extendedContextModelId: 'claude-sonnet-4-6[1m]' }],
+            preflightModels: null,
+        };
+        providerGroupsByTargetKey[agentTargetKey] = [{
+            connectionId: ref.providerConnectionId,
+            providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
+            authorization: { authorized: true },
+            rows: [{
+                ref, descriptor: { id: modelId, name: 'Work Sonnet' },
+                compatibility: { result: { status: 'verified' }, confirmed: true },
+                endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
+            }],
+        }];
+        const entry = createBuiltInEntry('claude', 'Claude');
+        let persistedSelection = SessionModelSelectionSchema.parse(favorite.selection);
+        const onSelectFavoriteModel = vi.fn((_entry: ResolvedBackendCatalogEntry, selected: SessionModelSelection) => {
+            persistedSelection = selected;
+        });
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+        const nativeSelection = { ...selection, ref: { ...ref, providerConnectionId: null } };
+        const nativeFavorite = FavoriteModelSelectionV1Schema.parse({ selection: nativeSelection, modelLabel: 'Native Sonnet' });
+        const view = (key: string) => <NewSessionFavoriteModelsDetail
+            key={key}
+            favoriteModelSelections={[favorite, nativeFavorite]}
+            resolvedBackendEntries={[entry]}
+            selectedBackendTargetKey={agentTargetKey}
+            selectedModelId={persistedSelection.ref.modelId}
+            selectedModelSelection={persistedSelection}
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            settings={settings}
+            onSelectFavoriteModel={onSelectFavoriteModel}
+            onToggleFavoriteModel={vi.fn()}
+        />;
+        const screen = await renderScreen(view('open'));
+        const picker = optionPickerOverlayProps.at(-1);
+        await act(async () => picker?.onSelectOptionControlValue?.('extended_context_model', 'true'));
+        expect.soft(picker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model') ?? false).toBe(false);
+        expect.soft(onSelectFavoriteModel).not.toHaveBeenCalled();
+        await screen.update(view('reopened'));
+        expect(optionPickerOverlayProps.at(-1)?.selectedValue).toBe(favoriteOptionValue(agentTargetKey, modelId, 'pc_work'));
+        persistedSelection = SessionModelSelectionSchema.parse(nativeFavorite.selection);
+        await screen.update(view('native'));
+        const nativePicker = optionPickerOverlayProps.at(-1);
+        expect(nativePicker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model')).toBe(true);
+        await act(async () => nativePicker?.onSelectOptionControlValue?.('extended_context_model', 'true'));
+        expect(persistedSelection.ref).toEqual({ agentTargetKey, providerConnectionId: null, modelId: `${modelId}[1m]` });
     });
 
     it('disables useProviderModelProjection when a backend has no provider favorites and avoids snapshot churn across sibling updates (L9)', async () => {

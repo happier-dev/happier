@@ -160,11 +160,11 @@ describe('adopted source health withdrawal through the executable registry', () 
             }
             const domainOwner = fixture.registry.currentDomainEdgeObservation;
             if (!domainOwner) throw new Error('Domain health owner is absent');
-            domainOwner.publish({ sourceInstanceId: 'source-2', sourceRevision: '1', checkId: domainCheck.checkId, kind: 'http',
+            domainOwner.publish({ sourceInstanceId: 'source-2', checkId: domainCheck.checkId, kind: 'http',
                 caller: identity.materialization, occurrenceId: identity.occurrenceId, check: domainCheck,
                 environment, targetLink, domain, observer, result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'up', {}) });
             expect(domainOwner.read(environment.id, targetLink.id)?.status).toBe('up');
-            domainOwner.publish({ sourceInstanceId: 'source-3', sourceRevision: '1', checkId: retainedDomainCheck.checkId, kind: 'http',
+            domainOwner.publish({ sourceInstanceId: 'source-3', checkId: retainedDomainCheck.checkId, kind: 'http',
                 caller: identity.materialization, occurrenceId: identity.occurrenceId, check: retainedDomainCheck,
                 environment: retainedEnvironment, targetLink: retainedTargetLink, domain: retainedDomain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'up', {}) });
@@ -175,7 +175,7 @@ describe('adopted source health withdrawal through the executable registry', () 
                 subject: { kind: 'machineService' as const, machineId, serviceId: 'retained' }, generation: handles[1]!.instanceId, check,
                 result: finiteHealthCheckResult({ observer, vantage: 'sameMachine' }, 'http', 1000, 995, 'down', {}) };
             owner.machineServiceRows.publishHealthResult(handles[1]!, guestRow);
-            domainOwner.publish({ sourceInstanceId: 'source-3', sourceRevision: '1', checkId: 'guest-check', kind: 'http', requesterAccountId: 'guest',
+            domainOwner.publish({ sourceInstanceId: 'source-3', checkId: 'guest-check', kind: 'http', requesterAccountId: 'guest',
                 caller: identity.materialization, occurrenceId: identity.occurrenceId, check: retainedDomainCheck,
                 environment: retainedEnvironment, targetLink: retainedTargetLink, domain: retainedDomain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'down', {}) });

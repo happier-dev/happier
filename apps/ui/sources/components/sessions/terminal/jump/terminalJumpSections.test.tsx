@@ -7,6 +7,11 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { appPaneReduce, createAppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { createMachineFixture, createSessionFixture, renderHook } from '@/dev/testkit';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storage';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 
 import type { SessionTerminalDescriptor, SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
@@ -16,6 +21,7 @@ import { registerSessionTerminalWorkspaceOwner } from '../sessionTerminalWorkspa
 import { openSessionTerminalInDetails } from '../embeddedTerminalDocking';
 import { readListedMachineTerminals, readShownTerminals } from '../listedMachineTerminals';
 import { buildTerminalJumpModel, type TerminalJumpModelInput } from './terminalJumpSections';
+import { useTerminalJumpStep } from './useTerminalJumpStep';
 
 // Recipient-envelope HTTP is outside this terminal journey and must remain unused.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
@@ -106,6 +112,41 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
         expect(rows[0]!.subtitle).toBe('Claude’s terminal · tmux on MacBook Pro');
         // Showing the split focuses its focused member through the canonical focus Action.
         expect(model.activations.get('this:servers')).toEqual({ actionId: 'session.terminals.focus', input: { terminalId: 'vite' } });
+    });
+
+    it('finds another Session by its Home row title before that Session is opened', async () => {
+        const previous = storage.getState();
+        await seedPersistedHomeProfilesForTests({
+            profiles: [{ id: 'home-jump', name: 'Jump Home', serverUrl: 'https://terminal-jump.test',
+                createdAt: 1, updatedAt: 1, lastUsedAt: 1 }],
+            activeServerId: 'home-jump',
+        });
+        const own = createSessionFixture({ id: 'session-jump', serverId: 'home-jump', active: true,
+            metadata: { machineId: 'machine-mbp', path: '/repo/happier', host: 'dev', homeDir: '/home/dev' } });
+        const other = createSessionFixture({ id: 'session-craft', serverId: 'home-jump',
+            metadata: { name: 'Craft pass lab', path: '/repo/happier', host: 'dev', homeDir: '/home/dev' } });
+        storage.setState({ sessions: { 'session-jump': own }, profileScope: { serverId: 'home-jump', accountId: 'jump-account' } });
+        storage.getState().applyServerScopedSessionListRows('home-jump', [buildSessionListRenderableFromSession(other)],
+            { source: 'ordinary', mode: 'replace' });
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-mbp', active: true, activeAt: Date.now() })],
+            true, { sourceServerId: 'home-jump' });
+        storage.getState().markMachineListSettled('home-jump');
+        machineRpc.mockResolvedValue({ ok: true, terminals: [listed('vite', { sessionId: 'session-craft' })] });
+        const hook = await renderHook(() => useTerminalJumpStep({ target: { scopeId: SCOPE }, query: '' }));
+        try {
+            await vi.waitFor(() => {
+                const step = hook.getCurrent()?.step;
+                expect(section(step?.sections ?? [], 'terminal-jump:other-sessions')?.options[0]).toMatchObject({
+                    id: 'other:vite', subtitle: 'Craft pass lab · /repo/happier', searchText: expect.stringContaining('Craft pass lab'),
+                });
+            });
+            expect(storage.getState().sessions['session-craft']).toBeUndefined();
+        } finally {
+            await hook.unmount();
+            machineRpc.mockReset();
+            resetServerProfilesRuntimeForTests();
+            storage.setState(previous, true);
+        }
     });
 
     it('offers other sessions’ terminals on this machine read-only, running first, never this session’s own', () => {

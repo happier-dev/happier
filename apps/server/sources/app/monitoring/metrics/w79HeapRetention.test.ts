@@ -1,11 +1,6 @@
 import v8 from "node:v8";
 import vm from "node:vm";
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@/app/machines/machineStateGuards", () => ({
-  readMachineAvailabilityStates: async ({ machineIds }: { machineIds: string[] }) =>
-    new Map(machineIds.map((id) => [id, "available"] as const)),
-}));
+import { describe, expect, it } from "vitest";
 
 import {
   trackWebSocketConnection,

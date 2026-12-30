@@ -1,8 +1,9 @@
-import { workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { formatWorkflowWaitRule } from './workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
 
@@ -17,8 +18,8 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
     case 'code':
     case 'finish':
     case 'parallel':
-    case 'group':
-    case 'if': return workflowBlockKindLabel(block.kind);
+    case 'if': return workflowBlockKindLabel(workflowBlockShownKind(block));
+    case 'group': return block.purpose === 'setup' ? t('workflowSuites.setup') : workflowBlockKindLabel(block.kind);
     case 'action': {
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;
@@ -34,11 +35,47 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
   }
 }
 
+export function workflowParallelBranchLabel(name: string | undefined, position: number): string {
+  return name?.trim() || t('workflows.page.inspector.lane', { position });
+}
+
+function* workflowProducerLabelReaders(blocks: readonly WorkflowBlock[]): Iterable<readonly [string, () => string]> {
+  for (const block of blocks) {
+    yield [block.id, () => workflowBlockReferenceLabel(block)];
+    if (block.kind !== 'parallel') continue;
+    for (const [index, branch] of block.branches.entries()) {
+      yield [branch.id, () => workflowParallelBranchLabel(branch.name, index + 1)];
+    }
+  }
+}
+
+export function indexWorkflowProducerReferenceLabels(ordered: readonly WorkflowBlock[]): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const [id, readLabel] of workflowProducerLabelReaders(ordered)) {
+    if (!labels.has(id)) labels.set(id, readLabel());
+  }
+  return labels;
+}
+
+export function workflowProducerReferenceLabel(
+  draft: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0], blockId: string,
+): string | null {
+  for (const [id, readLabel] of workflowProducerLabelReaders(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)))) {
+    if (id === blockId) return readLabel();
+  }
+  return null;
+}
+
 /** What names a block on its card, in the List and on the Canvas: an unnamed step is told apart by what it asks for. */
 export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: string): string {
   if (block.name?.trim() || fallbackLabel !== undefined) return workflowBlockReferenceLabel(block, fallbackLabel);
-  return (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null)
+  return (block.kind === 'step' || block.kind === 'wait' ? workflowStepPromptLabel(block) : null)
     ?? workflowBlockReferenceLabel(block);
+}
+
+/** A workflow told by its steps, one name to a line: what a start shows for a workflow without a description. */
+export function workflowStepNamesPreview(blocks: readonly WorkflowBlock[]): string {
+  return blocks.map(block => workflowBlockCardName(block)).join('\n');
 }
 
 /** A step that a saved schedule names without its Workflow: under its own name, its Action's, or its kind's. */
@@ -52,15 +89,35 @@ export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowF
  * when its name already says that. `null` when both would only repeat the name.
  */
 export function workflowBlockCardSubtitle(block: WorkflowBlock, shownName: string): string | null {
+  const waitRule = block.kind === 'wait' ? formatWorkflowWaitRule(block) : null;
+  if (waitRule !== null) return waitRule;
+  // A wait that offers choices says so, and what it is about (lab canvas "Waits for a choice · Plan review").
+  if (block.kind === 'wait' && block.choices !== undefined && block.choices.length > 0) {
+    return [t('workflows.review.waitsForChoice'), block.waitKind?.trim()].filter(Boolean).join(' · ');
+  }
+  // A called workflow under its own name says that it is one, and which.
+  if (block.kind === 'workflow') {
+    const called = workflowBlockReferenceLabel({ ...block, name: undefined });
+    const kind = workflowBlockKindLabel(block.kind);
+    return called === shownName || called === kind ? (kind === shownName ? null : kind) : `${kind} · ${called}`;
+  }
   const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
   if (identity !== shownName) return identity;
-  const kind = workflowBlockKindLabel(block.kind);
+  const kind = workflowBlockKindLabel(workflowBlockShownKind(block));
   return kind === shownName ? null : kind;
 }
 
+/** What a block is to a person: a Wait that only its date ends waits for no one, so it has its own noun and mark. */
+export type WorkflowBlockShownKind = WorkflowBlock['kind'] | 'waitDate';
+
+export function workflowBlockShownKind(block: WorkflowBlock): WorkflowBlockShownKind {
+  return block.kind === 'wait' && block.dateOnly === true ? 'waitDate' : block.kind;
+}
+
 /** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
-export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string {
+export function workflowBlockKindLabel(kind: WorkflowBlockShownKind): string {
   switch (kind) {
+    case 'waitDate': return t('workflows.page.blocks.waitDateTitle');
     case 'step': return t('workflows.editor.addStep');
     case 'wait': return t('workflows.page.blocks.waitTitle');
     case 'code': return t('workflows.page.blocks.codeTitle');
@@ -101,16 +158,11 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
   }
 }
 
-/** The first written line of a prompt, or `null` while nothing is written. */
-export function workflowPromptFirstLine(text: string): string | null {
-  return text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0) ?? null;
-}
-
-function workflowStepFirstPromptLine(step: WorkflowStep): string | null {
-  return workflowPromptFirstLine(step.document.text);
+/** Read the authored prompt with its mentions under their chip labels. A dot inside a word ("plan.md") ends no sentence. */
+export function readWorkflowPromptPreview(document: WorkflowStep['document'], extent: 'full' | 'firstSentence'): string | null {
+  const prompt = projectWorkflowPromptLabelsV1(document).trim();
+  const end = extent === 'firstSentence' ? prompt.search(/[.!?](?=\s|$)|\n/u) : -1;
+  return (end < 0 ? prompt : prompt.slice(0, end)).trim() || null;
 }
 
 function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | null {
@@ -147,5 +199,5 @@ function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | nul
  */
 export function workflowDefinitionPromptTitle(definition: WorkflowDefinitionV1): string | null {
   const step = firstWorkflowStep(definition.blocks);
-  return step === null ? null : workflowStepFirstPromptLine(step);
+  return step === null ? null : workflowStepPromptLabel(step);
 }

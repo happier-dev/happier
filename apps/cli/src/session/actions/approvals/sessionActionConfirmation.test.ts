@@ -9,7 +9,7 @@ import { createSessionActionConfirmationAdapter } from './sessionActionConfirmat
 
 type ConfirmationRequest = Parameters<NonNullable<ActionExecutorDeps['sessionActionConfirmation']>>[0];
 
-function createSessionTransport() {
+function createSessionTransport(beforeUpdate?: () => void) {
     let state: AgentState = { requests: {}, completedRequests: {} };
     // Session state persistence/transport is the boundary; request custody and
     // response correlation below use the real store and coordinator.
@@ -17,6 +17,7 @@ function createSessionTransport() {
         sessionId: 's1',
         getAgentStateSnapshot: () => state,
         updateAgentState: (update: (current: AgentState) => AgentState) => {
+            beforeUpdate?.();
             state = update(state);
         },
         updateAgentStateRequestSettlement: async (update: (current: AgentState) => AgentState) => {
@@ -227,6 +228,50 @@ describe('Session Action confirmation', () => {
         expect(session.getAgentStateSnapshot().completedRequests?.['old-action']).toMatchObject({ status: 'canceled' });
         await adapter.dispose();
         expect(store.listOutstandingRequests().map((r) => r.requestId)).toEqual(['native']);
+    });
+
+    it('can publish and approve a new Action after transient recovery failure', async () => {
+        let homeAvailable = true;
+        const { session, store } = createSessionTransport(() => {
+            if (!homeAvailable) throw new Error('Home unavailable');
+        });
+        store.publishRequest({
+            requestId: 'old-action', toolName: 'Happier Action confirmation',
+            toolInput: { actionId: 'session.activity.get' }, createdAt: 1, source: 'happier_action',
+        });
+        store.publishRequest({ requestId: 'native', toolName: 'Bash', toolInput: {}, createdAt: 1 });
+        homeAvailable = false;
+        const adapter = createSessionActionConfirmationAdapter({
+            sessionId: 's1', store, sessionSignal: new AbortController().signal,
+            getAuthenticatedAccountId: async () => 'runtime-account',
+        });
+        const request: ConfirmationRequest = {
+            actionId: 'session.activity.get', input: { sessionId: 's1' }, preview: { sessionId: 's1' },
+            context: { surface: 'agent', authority: 'account_automation', defaultSessionId: 's1',
+                sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'turn-1', via: 'action' } },
+            sessionId: 's1',
+        };
+        const binding = { turnId: 'turn-1', lifetimeSignal: new AbortController().signal, isCurrent: () => true };
+        await expect(adapter.confirm(request, binding)).rejects.toThrow('Home unavailable');
+        expect(store.listOutstandingRequests().map(value => value.requestId)).toEqual(['old-action', 'native']);
+
+        homeAvailable = true;
+        const confirmation = adapter.confirm(request, binding);
+        const fresh = await Promise.race([
+            confirmation.then(() => { throw new Error('Confirmation settled before a response'); }),
+            vi.waitFor(() => {
+                const outstanding = store.listOutstandingRequests();
+                const action = outstanding.find(value => value.source === 'happier_action');
+                expect(action?.requestId).toMatch(/^action:/);
+                expect(outstanding.map(value => value.requestId)).toEqual(['native', action!.requestId]);
+                return action!;
+            }),
+        ]);
+        expect(session.getAgentStateSnapshot().completedRequests?.['old-action']).toMatchObject({ status: 'canceled' });
+        await store.completeRequest({ requestId: fresh.requestId, status: 'approved', decision: 'approved' });
+        await expect(confirmation).resolves.toMatchObject({ decision: 'approve' });
+        await adapter.dispose();
+        expect(store.listOutstandingRequests().map(value => value.requestId)).toEqual(['native']);
     });
 
 });

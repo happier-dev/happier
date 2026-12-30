@@ -65,10 +65,12 @@ export async function runMemberComputerRuntimeInternal(input: Readable, output: 
       switch (request.kind) {
         case 'listTargets': return driver.listTargets(request.includeThumbnails === undefined ? undefined : { includeThumbnails: request.includeThumbnails });
         case 'checkPermissions': return driver.checkPermissions();
-        case 'capture': {
-          const { png, ...capture } = await driver.capture(request.target, { includeAccessibility: request.includeAccessibility });
-          return { ...capture, pngBase64: png.toString('base64') };
+        case 'capture.prepare': {
+          const { capture: { png, ...capture }, binding } = await driver.prepareCapture(request.target,
+            { includeAccessibility: request.includeAccessibility });
+          return { capture: { ...capture, pngBase64: png.toString('base64') }, binding };
         }
+        case 'capture.bind': driver.bindCapture(request.binding); return true;
         case 'captureFrame': {
           const { png, ...frame } = await driver.captureFrame(request.target,
             request.maxImageDimension === undefined ? undefined : { maxImageDimension: request.maxImageDimension });

@@ -1,7 +1,7 @@
 import { createSessionAccessFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { describe, expect, it } from 'vitest';
 
-import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildSessionListRenderableFromSession, preserveSessionListRenderableStaleFields, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { createSessionActionTarget } from './sessionActionContext';
@@ -511,6 +511,24 @@ describe('session action availability', () => {
         const target = createSessionActionTarget({ session, serverId: 'home', isConnected: false });
         expect(target).toMatchObject({ canDelete: true, canStopAndDelete: false });
         expect(listVisibleSessionActionIds({ target, surface: 'rowMenu' })).toContain(SESSION_ACTION_DELETE_ID);
+    });
+
+    it('offers Delete after an offline compact row learns that the terminal was retired', () => {
+        const terminal = { v: 1, state: 'unknown', observedAt: 123, reason: 'inconclusive' } as const;
+        const before = createSessionListRenderableSessionFixture({ archivedAt: null, active: false, metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'tester.local', terminalControlServiceabilityV1: terminal } });
+        const menuFor = (session: SessionListRenderableSession) => listVisibleSessionActionIds({
+            target: createSessionActionTarget({ session, serverId: 'home', isConnected: false }), surface: 'rowMenu',
+        });
+        expect(menuFor(before)).not.toContain(SESSION_ACTION_DELETE_ID);
+
+        const refreshed = preserveSessionListRenderableStaleFields(before, {
+            ...before, metadata: { ...before.metadata!, terminalControlServiceabilityV1: { ...terminal, reason: 'attachment_retired' } },
+        });
+        expect(menuFor(refreshed)).toContain(SESSION_ACTION_DELETE_ID);
+        expect(preserveSessionListRenderableStaleFields(refreshed, {
+            ...refreshed, metadata: { ...refreshed.metadata!, terminalControlServiceabilityV1: { ...terminal, reason: 'attachment_retired' } },
+        })).toBe(refreshed);
     });
 
     it('offers the server-owned Delete Action for a stopped Session without a terminal lifecycle, archived or not', () => {

@@ -1,4 +1,6 @@
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, createActionExecutor } from '@happier-dev/protocol';
@@ -6,16 +8,24 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
-import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
+import { workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import {
   ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1,
   type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSetupSetOutputV1Schema } from '@happier-dev/protocol/projects/projectSetupSetV1';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { z } from 'zod/mini';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1, projectSetupSelectionV1, projectSharedSetupDigestV1,
+  readAcceptedProjectSetupV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
+import { printActionCliSuccessWarning } from '@/cli/actions/commandPresentation';
 import { createCliActionDeps } from './createCliActionDeps';
-import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
@@ -197,6 +207,14 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
           .catch(error => ({ errorCode: error.code }));
         expect.soft(usage).toEqual({ sources: [] });
         expect(usageHop).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a', method: 'usage.sources.discover' }));
+        // A Stop that never left this computer keeps its own reason; one without an answer stays uncertain.
+        const stopUsage = () => actions.usageSourceAction!({ actionId: 'usage.sources.stop',
+          input: { serverId: homeId, machineId: 'machine-a', sourceId: 'source-a' } }, context);
+        const refused = Object.assign(new Error('Machine unavailable'), { code: 'MACHINE_RPC_UNREACHABLE' });
+        usageHop.mockRejectedValueOnce(markRpcRequestDisposition(refused, 'notSent'));
+        expect.soft(await stopUsage()).toMatchObject({ ok: false, errorCode: 'MACHINE_RPC_UNREACHABLE' });
+        usageHop.mockRejectedValueOnce(markRpcRequestDisposition(refused, 'outcomeUnknown'));
+        expect.soft(await stopUsage()).toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });
         usageHop.mockRestore();
         const listed = await executor.execute('projects.list', { serverId: homeId }, context);
         expect(listed, JSON.stringify(listed))
@@ -509,6 +527,67 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
     });
     expect(boundary.get).not.toHaveBeenCalled();
     expect(boundary.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps private setup and warns when detaching Shared setup from a checkout with an invalid Project file', async () => {
+    await withTempDir('project-setup-detach-', async rootPath => {
+      const checkout = { ...ref, rootPath };
+      const workspace = workspaceAddressFromRefV1(checkout);
+      const projectRef = { serverId: ref.serverId, projectKey: ref.projectKey };
+      const revision = { headerVersion: 1, bodyVersion: 1 };
+      const manifest = { version: 1 as const };
+      const setupOverrides = { ...manifest, scripts: { personal: { source: { kind: 'command' as const, command: 'echo personal' } } } };
+      const acceptedSharedSetup = { sourceId: 'original-source', contentRevision: revision, digest: projectSharedSetupDigestV1(manifest), manifest };
+      const originalId = 'original-setup';
+      const artifacts = new Map<string, z.infer<typeof ArtifactDocumentV1Schema>>();
+      const artifact = (artifactId: string, body: string) => ({
+        artifactId, body, header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }, revision, ownerAccountId: 'account-a',
+        access: 'owner' as const, publicAudience: 'none' as const, seq: 1, createdAt: 1, updatedAt: 1,
+      });
+      artifacts.set(originalId, artifact(originalId, JSON.stringify({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, acceptedSharedSetup, setupOverrides })));
+      accountRows([refRow(checkout), { key: organizationKey, revision: 1, content: { t: 'plain',
+        v: { key: organizationKey, value: { setupSelection: projectSetupSelectionV1(acceptedSharedSetup),
+          setupContent: { artifactId: originalId, ...revision } } } } }]);
+      const manifestPath = join(rootPath, '.happier', 'project.json');
+      await mkdir(join(rootPath, '.happier'));
+      await writeFile(manifestPath, '{');
+      const producer = createProjectDefinitionAction({ serverId: ref.serverId, machineId: ref.machineId,
+        workingDirectory: rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } });
+      const base = createCliActionDeps({ token, credentials: { token, encryption: null }, mode: 'plain', ctx: null,
+        serverId: ref.serverId, sessionId: 'session-a', serverHttpBaseUrl: 'https://home-a.example.test', projectDefinitionAction: producer });
+      const context = { surface: 'cli', authority: 'present_user', serverId: ref.serverId,
+        actionCaller: { kind: 'host' } } as const;
+      const result = await base.projectsSetupSet!({
+        input: { projectRef, workspace, expectedRevision: 1, intent: { kind: 'detach' } }, context,
+        executeCanonicalAction: async (actionId, input) => {
+          if (actionId === 'projects.inspect') return { ok: true, result: await producer({ actionId, input, context }) };
+          // The Home Artifact transport is the boundary. The CLI's checkout, inspection and row CAS stay real.
+          if (actionId === 'artifact.get') {
+            return { ok: true, result: { artifact: artifacts.get(ArtifactActionInputSchemasV1['artifact.get'].parse(input).artifactId) ?? null } };
+          }
+          if (actionId !== 'artifact.create') throw new Error(`Unexpected Artifact Action ${actionId}`);
+          const create = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+          if (!('body' in create) || typeof create.body !== 'string') throw new Error('Expected setup detail bytes');
+          const artifactId = 'detached-setup';
+          artifacts.set(artifactId, artifact(artifactId, create.body));
+          return { ok: true, result: { artifactId, revision } };
+        },
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, revision: 2,
+        compositionUnavailable: { code: 'invalid_manifest' }, effectiveDefinition: null });
+      const stored = await readProjectAccountRows({ credentials: { token, encryption: null }, serverId: ref.serverId,
+        selection: { key: organizationKey } });
+      const detail = await readAcceptedProjectSetupV1({ ...stored.organizations[0]?.value,
+        readArtifact: async id => artifacts.get(id) ?? null });
+      expect(detail).toEqual({ kind: 'ready', setupOverrides });
+      const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await printActionCliSuccessWarning(PROJECT_SETUP_SET_ACTION_ID_V1, result);
+      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/combined.*unavailable.*project file needs fixing/i));
+      expect(await producer({ actionId: 'projects.manifest.update', context,
+        input: { workspace, expectedBasis: { kind: 'absent' }, bytes: 'invalid replacement' },
+      })).toMatchObject({ status: 'refused', code: 'invalid_manifest' });
+      await expect(readFile(manifestPath, 'utf8')).resolves.toBe('{');
+    });
   });
 
   it('selects the Sync controller from Account rows without accessing settings', async () => {

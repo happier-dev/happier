@@ -23,6 +23,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
@@ -30,10 +31,12 @@ import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/l
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -46,6 +49,7 @@ import {
 } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -69,6 +73,8 @@ type Scenario = Readonly<{
   emptyDefaults?: true;
   /** The guest's CLI authors the request from the guest's own saved Settings. */
   cliDefaults?: true;
+  /** The request arrives while this daemon is handing over to a fresh one, which then takes over or never comes up. */
+  replacement?: 'takes over' | 'fails';
   expectRefusal?: Readonly<{ errorCode: string; reason: string | RegExp; phase?: string }>;
 }>;
 
@@ -83,6 +89,14 @@ const scenarios: readonly Scenario[] = [
   {
     name: "applies the defaults the guest's CLI captured, including the approval profile for this Machine",
     settingsVersion: 1, cliDefaults: true,
+  },
+  {
+    name: 'waits for a daemon that is being replaced and then leaves the start to the fresh one',
+    settingsVersion: 1, replacement: 'takes over',
+  },
+  {
+    name: 'waits for a daemon that is being replaced and starts here when no fresh one comes up',
+    settingsVersion: 1, replacement: 'fails',
   },
   {
     name: 'names the authorization phase when the signed root does not bind this envelope',
@@ -103,7 +117,9 @@ const scenarios: readonly Scenario[] = [
 
 it.each(scenarios)(
   "an e2ee guest Session start on the owner's Machine through the real daemon ingress $name",
-  async ({ settingsVersion, tamper, emptyDefaults, cliDefaults, expectRefusal }) => {
+  async ({ settingsVersion, tamper, emptyDefaults, cliDefaults, replacement, expectRefusal }) => {
+    const handoff = { begun: replacement !== undefined };
+    const admissionDrain = createDaemonAdmissionDrain({ isPluginHandoffQuiescing: () => handoff.begun });
     const directory = await mkdtemp(join(tmpdir(), 'happier-row4-guest-start-'));
     const homeId = 'srv_row4_guest_start';
     const endpoint = 'https://row4-guest-start.test';
@@ -156,10 +172,14 @@ it.each(scenarios)(
     const launches: Array<Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap; options: SpawnSessionOptions }>> = [];
     const lifecycle = createSpawnNewSessionLifecycleActionHandler({
       serverId: homeId,
+      // No case here gets as far as a running Agent.
+      awaitAgentSessionOpen: async () => { throw new Error('Unexpected Agent start'); },
+      stopSession: async () => { throw new Error('Unexpected Session stop'); },
       spawnSession: async options => {
         if (!options.requesterSessionBootstrap) throw new Error('Guest launch without the guest bootstrap');
         expect(await options.requesterSessionBootstrap.isCurrent()).toBe(true);
         launches.push({ bootstrap: options.requesterSessionBootstrap, options });
+        if (replacement) return await fixture.runtime.spawnSession(options);
         return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Physical child intentionally unavailable' };
       },
     });
@@ -185,6 +205,7 @@ it.each(scenarios)(
     vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
     const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle,
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) });
+    let machine: ApiMachineClient | null = null;
     const fixture = await createRequesterSessionControlRuntimeFixture({
       happyHomeDir: join(directory, 'daemon'),
       activeServerDir: join(directory, 'daemon', 'servers', homeId),
@@ -192,12 +213,22 @@ it.each(scenarios)(
       credentials: { token: aliceToken, encryption: null },
       connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
       registry: new ConnectedServiceRuntimeRegistry(),
+      getApiMachineForSessions: () => machine,
       trackedSessions: new Map(), getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
       startup: {
+        admissionDrain,
         resolveSessionSpawnDirectTargetTransport: () => transport,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeId }),
       },
     });
+    if (replacement) {
+      // The computer's own client owns the running Action, as it does in an installed daemon.
+      machine = new ApiMachineClient(aliceToken, { id: 'machine', encryptionMode: 'plain',
+        metadata: { host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: directory },
+        metadataVersion: 1, daemonState: null, daemonStateVersion: 0 });
+      vi.spyOn(machine, 'invokeLocalMachineAction').mockImplementation(async (method, request, options) =>
+        await invokeNative({ method, request, signal: options?.signal } as Parameters<typeof invokeNative>[0]));
+    }
     let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
     try {
       currentnessChannel = await createRequesterCurrentnessSocketHarness();
@@ -271,7 +302,8 @@ it.each(scenarios)(
         transportMaterial, invocation, ...await readOwnInstallationRecipient(installation),
         randomBytes: nacl.randomBytes,
       });
-      const outcome = await executeExternalAction({
+      const execution = executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId: 'session.spawn_new', envelope,
         principal: ExternalActionAccountServerPrincipalV1Schema.parse({ accountId: 'bob', authentication, authority: 'present_user' }),
         currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,
@@ -281,6 +313,12 @@ it.each(scenarios)(
         prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
         resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption, executor: ingress.executor,
       });
+      if (replacement) {
+        await Promise.race([execution, vi.waitFor(() => expect(launches).toHaveLength(1), { timeout: 30_000 })]);
+        if (replacement === 'takes over') admissionDrain.beginRetainedDrain();
+        else { handoff.begun = false; admissionDrain.notifyPluginHandoffChanged(); }
+      }
+      const outcome = await execution;
       const refusedPhases = phaseDiagnostics.mock.calls
         .filter(([message]) => message === '[external-action-phase]').map(([, diagnostic]) => diagnostic);
       if (!expectRefusal) {
@@ -293,6 +331,16 @@ it.each(scenarios)(
         expect(launches[0]?.bootstrap.attribution).toEqual({
           serverId: homeId, accountId: 'bob', machineId: 'machine', installationId: installation.installationId });
         expect(launches[0]?.bootstrap.credentials.token).toBe(bobToken);
+        if (replacement) {
+          const said = JSON.stringify(answered);
+          if (replacement === 'takes over') {
+            expect(said).toContain('daemon_draining');
+            expect(said).toContain(SESSION_PREPARATION_FAILURE_PREVIEWS.daemon_draining);
+          }
+          // This fixture has no Agent program: the start was tried here.
+          else expect(said).not.toContain('daemon_draining');
+          expect(said).not.toContain('requester_account_context');
+        }
         for (const read of machineReads) {
           expect(read).toContain('"x-happier-action-execution-authorization":"home-root"');
           expect(read).not.toContain(aliceToken);
@@ -330,6 +378,7 @@ it.each(scenarios)(
       expect(text).not.toContain(signedDigest);
     } finally {
       try {
+        await machine?.shutdown();
         await fixture.dispose();
       } finally {
         try {

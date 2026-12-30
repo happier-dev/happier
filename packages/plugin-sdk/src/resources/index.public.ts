@@ -1,5 +1,7 @@
 export { projectArtifactFolderTreeV1 } from '../resources.js';
-export { hasResourceAccessLevelV1 } from './artifacts.js';
+export { hasResourceAccessLevelV1, readArtifactRevisionDisplayAuthorV1 } from './artifacts.js';
+export { ArtifactHistoryWritersV1Schema, readArtifactHistoryAuthorV1 } from './artifacts.js';
+export type { ArtifactHistoryWriterV1 } from './artifacts.js';
 export { readIconifyJsonV1 } from './iconifyJson.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export { readTarGzipEntriesV1 } from './tarEntries.js';
@@ -16,6 +18,7 @@ export {
     ArtifactActionInputSchemasV1,
     ArtifactActionOutputSchemasV1,
     ArtifactBlobReferenceV1Schema,
+    ArtifactSavedByV1Schema,
     ArtifactDocumentV1Schema,
     ArtifactRevisionV1Schema,
     CanvasArtifactRefV1Schema,
@@ -96,5 +99,7 @@ export type { PluginSessionInboxResourceBindingV1, PluginSessionInboxRowV1, Plug
 
 export { createDeploymentTargetOptionsResource } from '../resources.js';
 export { createCloudSavedEnvironmentOptionsResource } from './cloudSavedEnvironmentOptions.js';
+
+export { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironment.js';
 
 export { readSkillFrontmatterV1 } from '../resources.js';

@@ -89,7 +89,7 @@ describe('runner activation client', () => {
             v: 1 as const, status: 'resolved' as const,
             credentialSelectionBinding: { v: 1 as const, resourceId: 'resource-a', brokerMachineId: 'broker-a', revision: 7,
                 application: input.application, sourceRevision: input.sourceRevision },
-            displayFacts: { v: 1 as const, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' },
+            displayFacts: { v: 1 as const, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } },
         };
         const request = vi.fn<ServerFetch>(async () => jsonResponse(200, output));
         const controller = new AbortController();
@@ -123,7 +123,7 @@ describe('runner activation client', () => {
             credentialSelectionBinding: { v: 1 as const, resourceId: 'resource-a', brokerMachineId: 'broker-a', revision: 1,
                 application: { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' as const },
                 sourceRevision: 'source-a' },
-            displayFacts: { v: 1 as const, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' },
+            displayFacts: { v: 1 as const, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } },
         };
         const materialization = {
             v: 1 as const,

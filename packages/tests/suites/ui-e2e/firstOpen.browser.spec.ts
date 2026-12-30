@@ -1,9 +1,13 @@
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import tweetnacl from 'tweetnacl';
 import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { readCliAccessKey } from '../../src/testkit/cliAccessKey';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { createTestAuth } from '../../src/testkit/auth';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
@@ -447,11 +451,37 @@ async function askFromHome(page: Page, prompt: string) {
     return decodeURIComponent(new URL(page.url()).pathname.split('/')[2]!);
 }
 
-test('J3 | a new person connects a computer, asks for something and reads the first reply', async ({ page }, testInfo) => {
+test('J3 | a new person connects a computer, reopens the Session and gets a second reply', async ({ page }, testInfo) => {
     test.setTimeout(900_000);
     const daemon = await connectOwnComputer(page, testInfo);
     try {
-        await askFromHome(page, 'Say hello from my new computer');
+        const firstPrompt = 'Say hello from my new computer';
+        const secondPrompt = 'Say hello again after reopening';
+        await askFromHome(page, firstPrompt);
+        const sessionPath = new URL(page.url()).pathname;
+        const messages = page.getByTestId('transcript-chat-list').locator(
+            '[data-testid^="transcript-message-"]:not([data-testid*=":"]):not([data-testid="transcript-message-cursor"])',
+        );
+
+        await test.step('Reload the same Session with exactly one prompt and one reply', async () => {
+            await page.reload({ waitUntil: 'commit' });
+            await expect(messages, 'Reopened transcript contains two messages').toHaveCount(2, { timeout: 120_000 });
+            await expect(messages.filter({ hasText: firstPrompt })).toHaveCount(1);
+            await expect(messages.filter({ hasText: 'FAKE_CLAUDE_OK_1' })).toHaveCount(1);
+            expect(new URL(page.url()).pathname).toBe(sessionPath);
+        });
+
+        await test.step('Send a second prompt and read its reply in the reopened Session', async () => {
+            await page.getByTestId('session-composer-input').fill(secondPrompt);
+            const send = page.getByTestId('session-composer-send');
+            await expect(send).toBeEnabled();
+            await send.click();
+            await expect(messages.filter({ hasText: 'FAKE_CLAUDE_OK_2' }), 'Second reply in reopened Session')
+                .toHaveCount(1, { timeout: 120_000 });
+            await expect(messages.filter({ hasText: secondPrompt })).toHaveCount(1);
+            await expect(messages).toHaveCount(4);
+            expect(new URL(page.url()).pathname).toBe(sessionPath);
+        });
     } finally {
         await daemon.stop();
     }
@@ -487,6 +517,44 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
         await expect(transcriptMessage(page, 'FAKE_CLAUDE_OK_1')).toBeVisible({ timeout: 60_000 });
         await page.goBack();
         await expect(row).toBeVisible();
+
+        await test.step('With more Sessions than one page, All loads the oldest only when continued', async () => {
+            const home = server!.baseUrl;
+            // No open App: Sessions that arrive live would be listed without reading a page.
+            await page.goto('about:blank');
+            // The approved terminal holds this Account's keys, so it can add stored Sessions without starting an Agent.
+            const credentials = decodeStoredCredentials(await readCliAccessKey(testInfo.outputPath('cli-home')));
+            if (!credentials) throw new Error('The connected computer has no Account credentials');
+            const seedSession = await prepareRetainedEncryptedSession(home, credentials);
+            const seedStoredSession = () => seedSession({ path: '/work/first-open', host: 'fixture', homeDir: '/work', flavor: 'claude' });
+            const oldest = await seedStoredSession();
+            for (let i = 0; i < SESSION_LIST_PAGE_DEFAULT_LIMIT; i += 5) {
+                await Promise.all(Array.from({ length: 5 }, seedStoredSession));
+            }
+
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await openApp(page, '/sessions');
+            const library = page.getByTestId('sessions-library');
+            await library.getByTestId('sessions-library:tab:all').click();
+            const next = library.getByTestId('sessions-library:continue');
+            const olderRow = library.getByTestId(`sessions-library-row:${sessionListOccurrenceId(await resolveCanonicalServerIdForUi(home), oldest.sessionId)}`);
+            await expect(next).toBeEnabled({ timeout: 60_000 });
+            // Only the rows near the viewport are drawn: look at the end of the loaded page.
+            await next.scrollIntoViewIfNeeded();
+            await expect(olderRow).toBeHidden();
+            const listed = countRequests(page, '/v2/sessions', 'GET');
+            const queried = countRequests(page, '/v2/sessions/query', 'POST');
+            try {
+                await next.click();
+                await expect(olderRow).toBeVisible();
+                await expect(next).toBeHidden();
+                console.log('firstOpen.05.F4 Sessions All continuation', { listed: listed.value(), queried: queried.value() });
+                expect(listed.value() + queried.value()).toBe(1);
+            } finally {
+                listed.stop();
+                queried.stop();
+            }
+        });
     } finally {
         await daemon.stop();
     }

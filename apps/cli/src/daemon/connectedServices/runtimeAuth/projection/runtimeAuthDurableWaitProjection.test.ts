@@ -43,22 +43,25 @@ describe('durable runtime-auth wait presentation', () => {
       expect(projections).toEqual([expect.objectContaining({
         sessionUsageLimitRecoveryV1: expect.objectContaining({
           status: 'waiting', runtimeAuthRecoveryAttemptId: intake.attemptId,
-          nextCheckAtMs: waiting?.nextRetryAtMs, resetAtMs: resetsAtMs,
+          nextCheckAtMs: resetsAtMs, resetAtMs: resetsAtMs,
           selectedAuth: { kind: 'group', serviceId: classification.serviceId, groupId: 'pool', profileId: 'only-member' },
         }),
       })]);
-      expect(waiting?.nextRetryAtMs).toBeGreaterThan(1_000);
+      expect(waiting?.nextRetryAtMs).toBe(resetsAtMs);
       diagnostics.length = 0;
       await scheduler.wake({ sessionId: 'session', reason: 'manual' });
-      expect(diagnostics.some((event) => event.event === 'runtime_auth_recovery_delayed' && event.transcriptEvent)).toBe(true);
-      await scheduler.drainPendingVisibleEvents(async () => {
-        await scheduler.settleResultByKey({
-          sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
-          expectedAttemptId: intake.attemptId,
-          classificationResetsAtMs: 90_000,
-          result: { status: 'no_eligible_member', groupExhausted: true },
-        });
+      expect(diagnostics.some((event) => event.event === 'runtime_auth_recovery_delayed' && event.transcriptEvent))
+        .toBe(resetsAtMs !== null);
+      const recordReset = async (resetAtMs: number) => await scheduler.settleResultByKey({
+        sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
+        expectedAttemptId: intake.attemptId,
+        classificationResetsAtMs: resetAtMs,
+        result: { status: 'no_eligible_member', groupExhausted: true },
       });
+      // Repeated exhaustion without a reset keeps the parked wait without publishing it again.
+      // When a reset arrives, verify that a newer reset survives delivery of the first one.
+      await recordReset(75_000);
+      await scheduler.drainPendingVisibleEvents(async () => { await recordReset(90_000); });
       const delayedProjections: unknown[] = [];
       await scheduler.drainPendingVisibleEvents(async (delivery) => {
         delayedProjections.push({ sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent) });
@@ -68,7 +71,78 @@ describe('durable runtime-auth wait presentation', () => {
       })]);
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it('publishes the new pool refusal while keeping the retry window of the interrupted turn', async () => {
+    let nowMs = 1_000;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs, recover: async () => ({ status: 'no_eligible_member', groupExhausted: true }),
+    });
+    const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!;
+    const key = { sessionId: 'session', serviceId, groupId: 'pool' };
+    const failure = { kind: 'usage_limit' as const, serviceId, groupId: key.groupId, resetsAtMs: null,
+      planType: null, rateLimits: null, source: 'structured_provider_error' as const };
+    const exhaust = { status: 'no_eligible_member', groupExhausted: true };
+    async function refuse(profileId: string, usageLimitContinuation: boolean) {
+      const runtimeIssueFingerprint = `usage-limit:codex:unknown-turn:${nowMs}:no-reset`;
+      const admitted = await scheduler.beginClassifiedFailure({
+        reportId: `runtime-auth-report:${profileId}`, sessionId: key.sessionId,
+        classification: { ...failure, profileId, runtimeIssueFingerprint }, usageLimitContinuation,
+      });
+      if (admitted.status !== 'scheduled') throw new Error('Expected the pool failure to be admitted');
+      const identity = { ...key, profileId, expectedAttemptId: admitted.attemptId };
+      const waiting = await scheduler.settleResultByKey({ ...identity, result: exhaust,
+        classificationFailureKind: 'usage_limit', classificationResetsAtMs: null });
+      if (!waiting) throw new Error('Expected the pool failure to be parked');
+      return { identity, projection: buildRuntimeAuthUsageLimitRecoveryProjection(waiting) };
+    }
+    try {
+      const first = await refuse('first', false);
+      await scheduler.markAwaitingProviderOutcomeProofByKey({ ...first.identity,
+        result: { status: 'switched', activeProfileId: 'second', generation: 2 } });
+      nowMs = 2_000;
+      const second = await refuse('second', true);
+      expect(second.projection).toMatchObject({ armedAtMs: 1_000, status: 'waiting', nextCheckAtMs: null });
+      expect(mergeUsageLimitRecoveryIntent(first.projection, second.projection)).toEqual(second.projection);
+      expect(mergeUsageLimitRecoveryIntent(second.projection, { ...first.projection, status: 'cancelled' })).toEqual(second.projection);
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
+  it('keeps a pool retry deadline separate from the reset shown in the Session', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-pool-retry-'));
+    const nowMs = 1_000;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      durableStore: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
+      recover: async () => ({ status: 'no_eligible_member', groupExhausted: true }),
+    });
+    try {
+      const classification = {
+        kind: 'usage_limit' as const, serviceId: readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!,
+        profileId: 'last-member', groupId: 'pool', resetsAtMs: null, retryAfterMs: 5_000,
+        planType: null, rateLimits: null, source: 'structured_provider_error' as const,
+      };
+      const intake = await scheduler.beginClassifiedFailure({
+        reportId: 'runtime-auth-report:pool-retry', sessionId: 'session', switchesThisTurn: 0, classification,
+      });
+      if (intake.status !== 'scheduled') throw new Error('Expected admitted recovery');
+      await scheduler.settleResultByKey({
+        sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
+        expectedAttemptId: intake.attemptId, classificationResetsAtMs: null,
+        result: { status: 'pool_used_up', resetsAtMs: null, preservePoolWait: true },
+      });
+      const deliveries: unknown[] = [];
+      await scheduler.drainPendingVisibleEvents(async (delivery) => {
+        deliveries.push(buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent));
+      });
+      expect(deliveries).toEqual([expect.objectContaining({ status: 'waiting', nextCheckAtMs: 6_000, resetAtMs: null })]);
+    } finally {
+      scheduler.dispose();
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -107,7 +181,7 @@ describe('durable runtime-auth wait presentation', () => {
     expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: 60_000 });
     return { scheduler, key, attemptId: intake.attemptId, readHome: () => home,
       reachReset: () => { nowMs = 60_000; },
-      close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true }); } };
+      close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true, maxRetries: 5 }); } };
   }
 
   it('tells the Home that the Session went on, and then that the wait is over', async () => {

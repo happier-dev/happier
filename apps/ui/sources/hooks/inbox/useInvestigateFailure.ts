@@ -7,7 +7,8 @@ import {
 } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { failureInvestigationSubjectKey, type FailureInvestigationSubject,
     type FailureAgentActionsReadResult, type FailureInvestigationExecutionOptions } from './accountNoticeInvestigation';
-import { useAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
+import { useAccountNoticeInvestigation, useScopedAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const MACHINE_UNREACHABLE = { kind: 'unavailable', code: 'machine_unreachable' } as const;
@@ -20,23 +21,36 @@ const samePresence = (left: readonly MachinePresenceSummary[], right: readonly M
 export type InvestigateFailureOptions = Readonly<{
     /** Read the page's records for its agent-action buttons: the task default and this subject's own, or only its own. */
     agentActions?: 'withDefault' | 'subjectOnly';
+    accountLifetime?: ServerAccountScopeLifetime | null;
     externalActionTarget?: FailureInvestigationExecutionOptions['externalActionTarget'];
 }>;
 
+/**
+ * One subject's reads and launch. A notice rewritten while its launch runs (it was read, or checked again) is still
+ * the same subject, so the launch goes on; the next press reads the newest revision.
+ */
+export function useFailureInvestigationBinding(owner: ReturnType<typeof useAccountNoticeInvestigation> | null | undefined,
+    subject: FailureInvestigationSubject | null, externalActionTarget?: InvestigateFailureOptions['externalActionTarget']) {
+    const key = subject ? failureInvestigationSubjectKey(subject) : null;
+    const latest = React.useRef(subject);
+    React.useLayoutEffect(() => { latest.current = subject; });
+    return React.useMemo((): BoundHealthNoticeInvestigation | null => !owner || !subject ? null : ({
+        readAgentActions: (includeDefault, options) => owner.readAgentActions(latest.current ?? subject, includeDefault, { ...options, externalActionTarget }),
+        launch: (intent, options) => owner.launch(latest.current ?? subject, intent, { ...options, externalActionTarget }),
+    }), [owner, key, externalActionTarget]);
+}
+
 /** Every app-shell failure surface borrows the same Account owner without mounting Inbox. */
 export function useInvestigateFailure(subject: FailureInvestigationSubject | null, options?: InvestigateFailureOptions) {
-    const owner = useAccountNoticeInvestigation();
+    const owner = useScopedAccountNoticeInvestigation(options?.accountLifetime);
     const key = subject ? failureInvestigationSubjectKey(subject) : null;
     const externalActionTarget = options?.externalActionTarget;
     const catalogMachineId = options?.agentActions && externalActionTarget?.kind === 'machine'
         && subject && owner.isEligible(subject) ? externalActionTarget.machineId : null;
     const [catalogMachine] = useMachinePresenceSummaries(owner.scope?.serverId,
         catalogMachineId ? [catalogMachineId] : [], undefined, samePresence);
-    const investigation = React.useMemo((): BoundHealthNoticeInvestigation | null => !subject ? null : ({
-        readAgentActions: (includeDefault, options) => owner.readAgentActions(subject, includeDefault, { ...options, externalActionTarget }),
-        launch: (intent, options) => owner.launch(subject, intent, { ...options, externalActionTarget }),
-    }), [owner, key, externalActionTarget]);
-    return useBoundFailureInvestigation(investigation, options, catalogMachine?.presenceOnline === false);
+    const investigation = useFailureInvestigationBinding(owner, subject, externalActionTarget);
+    return { ...useBoundFailureInvestigation(investigation, options, catalogMachine?.presenceOnline === false), owner };
 }
 
 /** Native failures and Inbox's already-bound notice share the same launch and recovery flow. */
@@ -66,15 +80,15 @@ export function useBoundFailureInvestigation(investigation: BoundHealthNoticeInv
     const retryCatalog = React.useCallback(() => { setCatalogAttempt(value => value + 1); }, []);
     const outcome = intent.outcome;
     const needsComposerReview = outcome?.kind === 'placement_choice_required' && outcome.reason !== 'controller_required';
-    const { launch } = intent;
+    const { reviewPlacement } = intent;
     // Once only: if the composer itself still asks for a placement, its own chooser stays as the way forward.
     const openedComposerForPlacement = React.useRef(false);
     React.useEffect(() => { openedComposerForPlacement.current = false; }, [investigation]);
     React.useEffect(() => {
         if (!needsComposerReview || openedComposerForPlacement.current) return;
         openedComposerForPlacement.current = true;
-        void launch('review');
-    }, [needsComposerReview, launch]);
+        void reviewPlacement();
+    }, [needsComposerReview, reviewPlacement]);
     const showOutcome = outcome !== null
         && (!needsComposerReview || openedComposerForPlacement.current && !intent.pending);
     return { ...intent, actions: standIn ?? actions, catalogOutcome, retryCatalog, outcome, showOutcome };

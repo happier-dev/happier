@@ -15,7 +15,6 @@ import {
   defineUiSurface,
   usePluginTranslation,
   useSurfaceContext,
-  type HappierSeries,
 } from '@happier-dev/plugin-ui';
 import type { TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 
@@ -23,14 +22,9 @@ import {
   TELEMETRY_WIDGET_RANGE_MS,
   formatTelemetryMetric,
   formatWorkedShare,
-  intervalErrorRate,
-  intervalP95,
-  intervalRequestRate,
   readErrorRate,
-  readP95Ms,
-  readRequestRate,
+  readTelemetryWidgetFigure,
   readTelemetryWidgetInputs,
-  readTelemetryWidgetSeries,
   telemetryWidgetMeasure,
   type TelemetryWidgetMetricV1,
 } from './telemetryWidgetModel.js';
@@ -52,9 +46,7 @@ type Vital = Readonly<{
   id: string;
   label: string;
   metric: TelemetryWidgetMetricV1;
-  value: number | null;
-  series: HappierSeries | null;
-}>;
+}> & ReturnType<typeof readTelemetryWidgetFigure>;
 
 function readVitals(
   read: TelemetryMetricsReadResultV1,
@@ -65,22 +57,19 @@ function readVitals(
       id: 'requests',
       label: text('plugins.telemetry.widgets.requests', 'Requests'),
       metric: 'requests',
-      value: readRequestRate(read),
-      series: readTelemetryWidgetSeries(read, 'requests', intervalRequestRate),
+      ...readTelemetryWidgetFigure('requests', read),
     },
     {
       id: 'p95',
       label: text('plugins.telemetry.widgets.p95', 'p95'),
       metric: 'p95',
-      value: readP95Ms(read),
-      series: readTelemetryWidgetSeries(read, 'p95', intervalP95),
+      ...readTelemetryWidgetFigure('p95', read),
     },
     {
       id: 'errors',
       label: text('plugins.telemetry.widgets.errors', 'Errors'),
       metric: 'errorRate',
-      value: readErrorRate(read),
-      series: readTelemetryWidgetSeries(read, 'errors', intervalErrorRate),
+      ...readTelemetryWidgetFigure('errorRate', read, 'errors'),
     },
   ];
 }
@@ -100,6 +89,7 @@ export function TelemetryAppVitalsWidget(
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS['24h'],
     readKey: 'vitals',
+    requiresMetrics: true,
     read: async (reader) => {
       const read = await reader.metrics(telemetryWidgetMeasure('p95'));
       if (!read.selectedServiceName) throw new TelemetryWidgetQuiet();
@@ -129,7 +119,12 @@ export function TelemetryAppVitalsWidget(
           <Stack gap="small">
             {(vitals ?? []).map(vital => (
               <Row key={vital.id} testID={`${TEST_ID}.${vital.id}`} gap="medium" align="center">
-                <Stack grow gap="none"><Text tone="secondary" value={vital.label} numberOfLines={1} /></Stack>
+                <Stack grow gap="none">
+                  <Text tone="secondary" value={vital.label} numberOfLines={1} />
+                  {vital.latestMeasuredInterval ? (
+                    <Text tone="secondary" value={text('plugins.telemetry.widgets.latestMeasuredInterval', 'Latest measured interval')} />
+                  ) : null}
+                </Stack>
                 <TelemetryWidgetLine series={vital.series} variant="line" width={SPARK_WIDTH} height={SPARK_HEIGHT} />
                 <Text variant="label" emphasis="semiBold" testID={`${TEST_ID}.${vital.id}.value`}
                   value={formatTelemetryMetric(vital.metric, vital.value, locale)} />

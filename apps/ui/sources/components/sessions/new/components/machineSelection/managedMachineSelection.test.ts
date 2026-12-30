@@ -8,9 +8,12 @@ import {
     buildManagedMachineSelectionOffers,
     resolveManagedMachineArchiveChoiceAvailability,
     managedOneOffEditContinuation,
+    readScheduledPresetRule,
 } from './managedMachineSelection';
 import { buildMachineDestinationModel } from './buildMachineDestinationModel';
 import { createMachineFixture } from '@/dev/testkit';
+import { formatRetentionDuration } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { t } from '@/text';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
@@ -33,6 +36,18 @@ describe('managed machine selection draft', () => {
             presetOrigin: { id: selection.id, homeId: selection.homeId, revision: selection.revision, controller: receipt.controller } });
         expect(resolveManagedMachineArchiveChoiceAvailability({ draft, controllerOwnership: 'shared', custodianAccountId: 'alice' }))
             .toMatchObject({ supportedEffects: ['keep'], nativeUnsupportedEffects: ['stop', 'delete'] });
+    });
+    it('says the rule a schedule follows only where the review had chosen another', () => {
+        const hours = (count: number) => ({ kind: 'unused' as const, afterMs: count * 3_600_000, effect: 'stop' as const });
+        const preset = { retention: hours(1), stopWhenQuiet: true };
+        const read = (patch: Partial<typeof receipt> | { retention: ReturnType<typeof hours> }, archiveEffect?: 'delete') => readScheduledPresetRule(
+            createManagedMachineSelectionDraft({ selection, receipt: { ...receipt, ...patch }, ...(archiveEffect ? { archiveEffect } : {}) }), preset);
+        const rule = t('managedOneOff.presetRuleStops', { duration: formatRetentionDuration(3_600_000) });
+        expect(read({ retention: hours(2) })).toBe(rule);
+        expect(read({ retention: hours(1) }, 'delete')).toBe(rule);
+        expect(read({ retention: hours(1) })).toBeNull();
+        // Still being read: nothing is claimed about it.
+        expect(readScheduledPresetRule(createManagedMachineSelectionDraft({ selection, receipt }), undefined)).toBeNull();
     });
     it('offers retained archive Delete for an admitted shared controller', () => {
         const draft = createManagedMachineSelectionDraft({ selection, receipt, archiveEffect: 'delete' });

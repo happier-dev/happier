@@ -14,7 +14,6 @@ import { detectDevinCliAuthStatus } from './agent/auth/status.js';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaration.js';
 import { DEVIN_ACP_COMMAND } from './agent/acp/preflight.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { DEVIN_TERMINAL_SURFACE } from './agent/terminal/contribution.js';
 import { DEVIN_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 
 import { DEVIN_CLOUD_SOURCE_KIND } from './agent/externalSessions/cloud.js';
@@ -93,6 +92,7 @@ export const DEVIN_PLUGIN = definePlugin({
         title: 'Devin',
         capabilities: ['usage'],
         accountQuota: true,
+        requiresMachineInBrowser: true,
         accountStatusConsent: {
           notice: {
             key: 'connectedServices.accountStatusConsent.devinNoticeBody',
@@ -265,7 +265,6 @@ export const DEVIN_PLUGIN = definePlugin({
             }),
           }),
       },
-      terminal: DEVIN_TERMINAL_SURFACE,
     },
   },
   systemTools: {

@@ -1,12 +1,16 @@
+import { projectPendingActivationFailureDetailsForRecipient } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PrimaryTurnStatusV1Schema, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_UPDATED_MESSAGE_HINT_KEYS, SessionSystemRecordChangeHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt } from './messages/storedSessionInputAdmissionReceipt';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
@@ -15,6 +19,14 @@ import {
     type SessionTurnStoredRow,
 } from "@/app/session/turns/parseSessionTurnState";
 import { db } from "@/storage/db";
+import { decodeStoredSessionMessage, type StoredSessionMessageContent } from "@/storage/sessionMessageContent";
+import { isRawTranscriptEventRecord, readRawTranscriptEventPayload } from '@happier-dev/session-core/raw';
+import {
+    isPublicLinkOmittedSessionEventLocalId,
+    PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS,
+    TranscriptRawAgentEventV1Schema,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 
 const MAX_SERVER_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -145,6 +157,32 @@ export function isFiniteSessionTranscriptPublicationRecipient(
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function projectSessionDiagnosticContentForRecipient<T>(content: T, isOwner: boolean): T {
+    if (isOwner || !isRecord(content) || content.t !== 'plain' || !isRecord(content.v)) return content;
+    const record = content.v;
+    const meta = record.meta;
+    if (!isRecord(meta) || meta.source !== 'runtime' || !('runtimeIssueV1' in meta)) return content;
+    const { runtimeIssueV1, ...rest } = meta;
+    const issue = SessionRuntimeIssueV1Schema.safeParse(runtimeIssueV1);
+    const projected = issue.success ? projectSessionRuntimeIssueForRecipientV1(issue.data, false) : undefined;
+    return { ...content, v: { ...record, meta: { ...rest, ...(projected ? { runtimeIssueV1: projected } : {}) } } };
+}
+
+export function projectSessionNotDeliveredForRecipient(
+    facts: SessionMessageNotDeliveredV1 | undefined, isOwner: boolean,
+): SessionMessageNotDeliveredV1 | undefined {
+    if (isOwner || !facts?.runtimeIssueV1) return facts;
+    const issue = SessionRuntimeIssueV1Schema.safeParse(facts.runtimeIssueV1);
+    if (!issue.success) {
+        const { runtimeIssueV1: _issue, ...rest } = facts;
+        return rest;
+    }
+    const runtimeIssueV1 = projectSessionRuntimeIssueForRecipientV1(issue.data, false);
+    if (runtimeIssueV1 === issue.data) return facts;
+    const { runtimeIssueV1: _issue, ...rest } = facts;
+    return runtimeIssueV1 ? { ...rest, runtimeIssueV1 } : rest;
 }
 
 function hasOnlyKeys(
@@ -528,20 +566,16 @@ export function isSessionTranscriptPublicationBlocked(publication: object): bool
     return acceptedThroughServerSeq === null || acceptedThroughServerSeq > ceiling;
 }
 
-/**
- * Shared external projection admission for stored turns. The message endpoint
- * and the legacy turns endpoint consume this same publication decision.
- */
-export function isExternalShareableSessionTurnVisible(params: Readonly<{
-    row: SessionTurnStoredRow;
-    publication: object;
-}>): boolean {
-    const ceiling = resolveSessionTranscriptPublicationCeiling(params.publication);
-    // With its conversation kept outside the Home only its owner is admitted, and no turn has a message number.
-    if (ceiling === null || hasSessionTranscriptPublicationLiveFacts(params.publication)) return true;
-    if (!isSessionTranscriptShareable(params.publication)) return false;
+/** For admitted readers, null allows live turn facts and undefined withholds all turn facts. */
+export function resolveSessionTurnPublicationCeiling(publication: object): number | null | undefined {
+    // Machine-only admission is owner-only and its turns have no message numbers.
+    if (hasSessionTranscriptPublicationLiveFacts(publication)) return null;
+    return isSessionTranscriptShareable(publication) ? resolveSessionTranscriptPublicationCeiling(publication) : undefined;
+}
 
-    const anchors = parseStoredSessionTurnTranscriptAnchors(params.row.transcriptAnchorsJson);
+export function isSessionTurnVisibleWithinPublication(row: SessionTurnStoredRow, ceiling: number | null): boolean {
+    if (ceiling === null) return true;
+    const anchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
     if (!anchors || typeof anchors.endSeqInclusive !== "number") return false;
     const sequenceFacts = [
         anchors.startUserMessageSeq,
@@ -551,6 +585,14 @@ export function isExternalShareableSessionTurnVisible(params: Readonly<{
         anchors.finalAssistantMessageSeq,
     ].filter((value): value is number => typeof value === "number");
     return sequenceFacts.every((value) => value <= ceiling);
+}
+
+export function isExternalShareableSessionTurnVisible(params: Readonly<{
+    row: SessionTurnStoredRow;
+    publication: object;
+}>): boolean {
+    const ceiling = resolveSessionTurnPublicationCeiling(params.publication);
+    return ceiling !== undefined && isSessionTurnVisibleWithinPublication(params.row, ceiling);
 }
 
 function resolveExternalShareableTurnStartSeq(row: SessionTurnStoredRow): number | null {
@@ -675,7 +717,6 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
         return false;
     };
 
-    const storedAdmissionReceiptSchema = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
     for (const message of [...params.messages].sort((left, right) => {
         const leftSeq = readServerSequence(left.seq) ?? Number.MAX_SAFE_INTEGER;
         const rightSeq = readServerSequence(right.seq) ?? Number.MAX_SAFE_INTEGER;
@@ -683,7 +724,7 @@ export function resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq(p
     })) {
         const seq = readServerSequence(message.seq);
         if (seq === null) continue;
-        if (!storedAdmissionReceiptSchema.safeParse(message.inputAdmissionReceipt).success) continue;
+        if (!readStoredSessionInputAdmissionReceipt(message.inputAdmissionReceipt)) continue;
         if (readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution)?.kind === "manual_handled") continue;
         if (hasTerminalOwner(seq)) continue;
 
@@ -804,6 +845,7 @@ export type SessionTranscriptPublicationRealtimeProjection = Readonly<{
     activeAt?: number;
     lastViewedSessionSeq?: number;
     pendingPermissionRequestCount?: number;
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     pendingUserActionRequestCount?: number;
     pendingRequestObservedAt?: number | null;
     latestReadyEventSeq?: number | null;
@@ -873,6 +915,10 @@ export function projectSessionTranscriptPublicationRealtimeProjection(
     session: SessionTranscriptPublicationRecipientProjectionRow,
     recipientAccountId: string,
 ): SessionTranscriptPublicationRecipientDecision<SessionTranscriptPublicationRealtimeProjection> {
+    if (session.accountId !== recipientAccountId && projection.lastRuntimeIssue) {
+        const lastRuntimeIssue = projectSessionRuntimeIssueForRecipientV1(projection.lastRuntimeIssue, false);
+        if (lastRuntimeIssue !== projection.lastRuntimeIssue) projection = { ...projection, lastRuntimeIssue };
+    }
     if (!isFiniteSessionTranscriptPublicationRecipient(session, recipientAccountId)) {
         return publishSessionTranscriptPublicationRecipientValue(projection);
     }
@@ -887,6 +933,7 @@ export function projectSessionTranscriptPublicationRealtimeProjection(
 }
 
 export type SessionTranscriptPublicationPendingProjection = Readonly<{
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     pendingVersion: number;
     pendingCount: number;
     pendingBlockedCount?: number;
@@ -895,6 +942,7 @@ export type SessionTranscriptPublicationPendingProjection = Readonly<{
     meaningfulActivityAt?: Date | number;
     pendingActivationRequestId?: string;
     pendingActivationAuthorization?: import('@happier-dev/protocol').PendingActivationAuthorizationV1 | null;
+    pendingActivationFailureDetails?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationFailureDetailsV1 | null;
 }>;
 
 /**
@@ -907,9 +955,13 @@ export function projectSessionTranscriptPublicationPendingProjection(
     recipientAccountId: string,
 ): SessionTranscriptPublicationRecipientDecision<SessionTranscriptPublicationPendingProjection> {
     const fields = publication as SessionTranscriptPublicationFields;
-    return isFiniteSessionTranscriptPublicationRecipient(fields, recipientAccountId)
-        ? suppressSessionTranscriptPublicationRecipientValue()
-        : publishSessionTranscriptPublicationRecipientValue(projection);
+    if (isFiniteSessionTranscriptPublicationRecipient(fields, recipientAccountId)) {
+        return suppressSessionTranscriptPublicationRecipientValue();
+    }
+    const pendingActivationFailureDetails = projectPendingActivationFailureDetailsForRecipient(
+        projection.pendingActivationFailureDetails, fields.accountId === recipientAccountId);
+    return publishSessionTranscriptPublicationRecipientValue(pendingActivationFailureDetails === projection.pendingActivationFailureDetails
+        ? projection : { ...projection, pendingActivationFailureDetails });
 }
 
 /**
@@ -998,6 +1050,58 @@ export function buildShareableSessionMessagePublicationWhere(params: Readonly<{
             }
             : createSessionTranscriptShareableWhere(),
     };
+}
+
+export function isPublicLinkSessionMessageVisible(row: Readonly<{
+    content: PrismaJson.SessionMessageContent;
+    localId: string | null;
+    messageRole: string | null;
+}>): boolean {
+    if (row.messageRole === 'event' && isPublicLinkOmittedSessionEventLocalId(row.localId)) return false;
+    if (row.content?.t !== "plain" || !isRawTranscriptEventRecord(row.content.v)) return true;
+    const payload = readRawTranscriptEventPayload(row.content.v);
+    if (!isRecord(payload) || typeof payload.type !== 'string' || !PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS.has(payload.type)) return false;
+    if (payload.type === 'message' && readSessionMessageInvocationV1(payload) === null) return false;
+    return TranscriptRawAgentEventV1Schema.safeParse(payload).success;
+}
+
+export async function readPublicLinkSessionMessagePage<Row extends StoredSessionMessageContent & {
+    seq: number;
+    messageRole: string | null;
+    localId: string | null;
+}>(params: Readonly<{
+    sessionId: string;
+    publication: object;
+    limit: number;
+    beforeSeq: number | undefined;
+    readRows: (query: {
+        where: Prisma.SessionMessageWhereInput;
+        orderBy: { seq: "desc" };
+        take: number;
+    }) => Promise<readonly Row[]>;
+}>) {
+    const { sessionId, publication, limit, readRows } = params;
+    const take = limit + 1;
+    const messages: NonNullable<ReturnType<typeof decodeStoredSessionMessage<Row>>>[] = [];
+    let beforeSeq = params.beforeSeq;
+    for (;;) {
+        const batch = await readRows({
+            where: buildShareableSessionMessagePublicationWhere({
+                where: { sessionId, sidechainId: null, ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }) },
+                publication,
+            }),
+            orderBy: { seq: "desc" },
+            take,
+        });
+        for (const row of batch) {
+            const message = decodeStoredSessionMessage(row);
+            if (!isPublicLinkSessionMessageVisible(message)) continue;
+            if (messages.length === limit) return { messages, hasMore: true };
+            messages.push(message);
+        }
+        if (batch.length < take) return { messages, hasMore: false };
+        beforeSeq = batch.at(-1)!.seq;
+    }
 }
 
 export function buildSessionMessagesPublicationWhere(

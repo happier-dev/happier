@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceVisualComputerBinding, VoiceVisualGuidanceRenderer } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { createVoicePictureMarks } from './computerSharing.js';
-import { createComputerDesktopGuidanceSource } from './desktopGuidancePresentation.js';
+import { connectDesktopGuidancePresenter, createComputerDesktopGuidanceSource, presentDesktopGuidance } from './desktopGuidancePresentation.js';
 import { acknowledgeDesktopGuidancePaint, showDesktopGuidance, type DesktopGuidancePlacement, type DesktopOverlayInvoke } from './desktopGuidance.js';
 
 function fixture() {
@@ -46,6 +47,65 @@ it('opens passively, acknowledges paint in the overlay, follows the picture and 
         ['desktop_native_overlay_close'],
     ]);
     expect(release).toHaveBeenCalledOnce();
+});
+
+it.each(['ready', 'retired', 'unavailable'] as const)('settles presentation only after the delayed native paint is %s', async outcome => {
+    const { source, placement, presentation, controller, invoke } = fixture();
+    const document: ImageMarksDocumentV1 = { v: 1, image: { width: 300, height: 200, scale: 1 }, marks: [] };
+    let receiveOwner: (payload: unknown) => void = () => {};
+    let receiveRenderer: (payload: unknown) => void = () => {};
+    let overlay: VoiceVisualGuidanceRenderer | null = null;
+    let settlePaint!: () => void;
+    const paint = new Promise<void>((resolve, reject) => {
+        settlePaint = () => outcome === 'unavailable' ? reject({ code: 'surface_unavailable' }) : resolve();
+    });
+    const rendererInvoke = vi.fn<DesktopOverlayInvoke>(() => paint);
+    const pending = presentDesktopGuidance(
+        (picture, options) => showDesktopGuidance(invoke, picture, options),
+        { ...source, initial: { ...placement, assistantDocument: document, personDocument: document }, recordDocument() {},
+            subscribe: update => source.subscribe(() => update(null)) },
+        presentation,
+        { route: presentation.route,
+            async listen(receive) { receiveOwner = receive; return () => { receiveOwner = () => {}; }; },
+            async send(payload) { receiveRenderer(payload); },
+            async onFocusReleased() { return () => {}; } },
+    );
+    try {
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_open', expect.anything()));
+        const disconnect = await connectDesktopGuidancePresenter({
+            async listen(receive) { receiveRenderer = receive; return () => { receiveRenderer = () => {}; }; },
+            async send(payload) { receiveOwner(payload); },
+        }, rendererInvoke, snapshot => { overlay = snapshot; });
+        try {
+            const painted = overlay as VoiceVisualGuidanceRenderer | null;
+            if (!painted) throw new Error('Expected the held picture in the overlay');
+            painted.painted();
+            expect(rendererInvoke).toHaveBeenCalledWith('desktop_native_overlay_ready');
+            const exposed = vi.fn();
+            void pending.then(exposed);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(exposed).not.toHaveBeenCalled();
+            if (outcome === 'retired') {
+                controller.abort();
+                await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'picture_retired' } });
+                settlePaint();
+            } else {
+                settlePaint();
+                const shown = await pending;
+                if (outcome === 'unavailable') {
+                    expect(shown).toMatchObject({ ok: false, error: { code: 'surface_unavailable' } });
+                } else {
+                    if (!shown.ok) throw new Error('Expected guidance after native paint');
+                    await shown.annotate('point');
+                    expect(overlay).toMatchObject({ mode: 'point' });
+                    await shown.annotate('draw');
+                    expect(overlay).toMatchObject({ mode: 'draw' });
+                    await shown.close();
+                }
+            }
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_native_overlay_close')).toHaveLength(1);
+        } finally { disconnect(); }
+    } finally { controller.abort(); }
 });
 
 it('moves the native overlay with the shared window and keeps the mark on the same window point', async () => {

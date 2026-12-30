@@ -6,11 +6,14 @@ import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSour
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
-/** The parts of Workflow settings the Starts card names. */
-export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles';
+/** The parts of Workflow settings that other controls can reveal. */
+export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles' | 'reports' | 'suite';
 
 /** One press asking for a part; each press is a new object, so a part already asked for comes back into view. */
 export type WorkflowSettingsReveal = Readonly<{ part: WorkflowSettingsPart }>;
+
+/** Opens Workflow settings at a part, for what the page's host draws in it ("When it runs"). Absent, there is no such page. */
+export const WorkflowSettingsOpenerContext = React.createContext<((part: WorkflowSettingsPart) => void) | null>(null);
 
 /** Brings `ref` into view once per request that names `part`, in the list that scrolls it. */
 export function useWorkflowSettingsReveal(

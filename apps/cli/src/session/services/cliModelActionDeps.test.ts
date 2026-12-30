@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { listCompiledActionCliCommandsForRoot } from '@/cli/actions/compiledCommands';
@@ -10,16 +11,18 @@ import { createCliSessionModelActionDeps } from './cliModelActionDeps';
 // Collect the real lazy service before cases; shared-host module loading is not a turn deadline.
 import './setSessionModel';
 
-const { fetchSessionById, fetchAccountEncryptionCurrentness, callSessionRpc } = vi.hoisted(() => ({
+const { fetchSessionById, fetchAccountEncryptionCurrentness, callSessionRpc, patchSessionMetadataEnvelopeTuple } = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
   fetchAccountEncryptionCurrentness: vi.fn(),
   callSessionRpc: vi.fn(),
+  patchSessionMetadataEnvelopeTuple: vi.fn(),
 }));
 
 // Home HTTP and Session RPC are network boundaries; selection and result owners stay real.
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById,
+  patchSessionMetadataEnvelopeTuple,
 }));
 vi.mock('@/api/client/credentialAxios', async importOriginal => {
   const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
@@ -64,6 +67,55 @@ describe('CLI model transition recovery', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'owner_unavailable',
       details: { status: 'owner_unavailable', activeSelection: null, requestedSelection,
         failureCause: { phase: 'turn_start', failureReason: 'unknown' } } });
+  });
+
+  it('says what to do when the Home refuses another shared model on a borrowed computer', async () => {
+    const converted = createSessionOwnerMetadataV1({ metadata: { flavor: 'codex' } });
+    if (!converted.ok) throw new Error('Invalid owner fixture');
+    fetchSessionById.mockResolvedValue({
+      id: sessionId, active: false, activeAt: 1, metadataLayoutVersion: 1, encryptionMode: 'plain',
+      metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata), ownerMetadataVersion: 1,
+      agentState: null, agentStateVersion: 0,
+    });
+    patchSessionMetadataEnvelopeTuple.mockResolvedValue({ success: false,
+      error: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' });
+    const deps = createCliSessionModelActionDeps({
+      token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+    }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
+
+    const result = await deps.sessionModelSet!({ sessionId, modelId: 'shared-model', teamCredentialModel: {
+      kind: 'team_credential_provider_model', resourceId: 'model-b', teamId: 'team-1', expectedResourceRevision: 0,
+      deliveryMode: 'direct', agentTargetKey: activeSelection.agentTargetKey, modelId: 'shared-model' } });
+
+    expect(result).toEqual({ ok: false, errorCode: 'session_team_credential_binding_rejected',
+      error: 'This Team’s sign-in policy couldn’t be checked. Try again in a moment.',
+      details: { reason: 'authentication_unavailable' } });
+  });
+
+  it.each([
+    ['the Home refuses it', 'session_team_credential_binding_rejected', 'This Team model is turned off. Choose another model.',
+      { success: false, error: 'session_team_credential_binding_rejected', reason: 'disabled' }],
+    ['the Home cannot be reached', 'publication_failed_rolled_back',
+      'The model change couldn’t be saved, so the previous model is still in use. Choose the model again.', new Error('connect ECONNREFUSED')],
+  ] as const)('says what to do when a cancelled switch cannot go back to the shared model because %s', async (_name, errorCode, error, answer) => {
+    const converted = createSessionOwnerMetadataV1({ metadata: { flavor: 'codex' } });
+    if (!converted.ok) throw new Error('Invalid owner fixture');
+    fetchSessionById.mockResolvedValue({
+      id: sessionId, active: true, activeAt: 1, share: null, metadataLayoutVersion: 1, encryptionMode: 'plain',
+      metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata), ownerMetadataVersion: 1,
+      agentState: null, agentStateVersion: 0,
+    });
+    callSessionRpc.mockResolvedValue({ ok: true, status: 'applied', activeSelection: { ...requestedSelection, providerConnectionId: null },
+      unsavedIntent: { updatedAt: 9, ref: { source: 'team_resource', resourceId: 'model-b', teamId: 'team-1', expectedResourceRevision: 0,
+        deliveryMode: 'brokered', agentTargetKey: activeSelection.agentTargetKey, modelId: 'shared-model' } } });
+    if (answer instanceof Error) patchSessionMetadataEnvelopeTuple.mockRejectedValue(answer);
+    else patchSessionMetadataEnvelopeTuple.mockResolvedValue(answer);
+    const deps = createCliSessionModelActionDeps({
+      token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+    }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
+    await expect(deps.sessionModelUnarm!({ sessionId, context: {} })).resolves.toMatchObject({ ok: false, errorCode, error });
   });
 
   it('forwards a Connected Account selection to the active runner without applying the ambient connection', async () => {

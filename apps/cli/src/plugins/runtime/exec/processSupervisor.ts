@@ -43,6 +43,9 @@ export function createProcessStdinWriter(stdin: Writable): (data: Uint8Array) =>
 
 type DisposeReason = Extract<PluginProcessTerminationRequest, { kind: 'dispose' }>['reason'];
 export type SupervisedPluginGracefulStop = (signal: AbortSignal) => Promise<void>;
+type SupervisedPluginDisposeOptions =
+    | Readonly<{ beforeTerminate: SupervisedPluginGracefulStop; onExitGraceExpired?: never }>
+    | Readonly<{ beforeTerminate?: never; onExitGraceExpired: () => void }>;
 export { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 
 // Host-internal workload guard pending RA21 traffic/platform measurement. Authors may
@@ -79,7 +82,7 @@ export type SupervisedPluginProcess = Readonly<{
     handle: PluginProcessHandle;
     readBufferedStderr(): Uint8Array;
     requestTermination(request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>): Promise<void>;
-    dispose(reason?: DisposeReason, options?: Readonly<{ beforeTerminate?: SupervisedPluginGracefulStop }>): Promise<void>;
+    dispose(reason?: DisposeReason, options?: SupervisedPluginDisposeOptions): Promise<void>;
     /** An unobserved shared-owner remainder is not a cleanup guarantee. */
     waitForSettlement(): Promise<SupervisedProcessSettlement>;
     onOutcomeUncertain(listener: (error: unknown) => void): () => void;
@@ -179,15 +182,15 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
 }>;
 
 function appendBounded(
-    chunks: readonly Buffer[],
+    chunks: Buffer[],
     currentBytes: number,
     chunk: Buffer,
     maximum: number,
-): Readonly<{ chunks: readonly Buffer[]; bytes: number; truncated: boolean }> {
+): Readonly<{ bytes: number; truncated: boolean }> {
     const remaining = Math.max(0, maximum - currentBytes);
     const retained = remaining === 0 ? Buffer.alloc(0) : chunk.subarray(0, remaining);
+    if (retained.byteLength > 0) chunks.push(retained);
     return {
-        chunks: retained.byteLength === 0 ? chunks : [...chunks, retained],
         bytes: currentBytes + retained.byteLength,
         truncated: chunk.byteLength > remaining,
     };
@@ -313,8 +316,8 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         && !input.terminateProcessTree && !input.processCustody;
     let leftInGroup: ReturnType<typeof captureEndedProcessGroup> | undefined;
     const outputListeners = new Set<(chunk: PluginProcessOutput) => void>();
-    let stdoutChunks: readonly Buffer[] = [];
-    let stderrChunks: readonly Buffer[] = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stdoutTruncated = false;
@@ -377,7 +380,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (!chunk.length) return;
         publishOutput('stdout', chunk);
         const next = appendBounded(stdoutChunks, stdoutBytes, chunk, stdoutMaximum);
-        stdoutChunks = next.chunks;
         stdoutBytes = next.bytes;
         stdoutTruncated ||= next.truncated;
         if (recordRuntimeLimitMeasurement && outputMeasurement) {
@@ -396,7 +398,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (!chunk.length) return;
         publishOutput('stderr', chunk);
         const next = appendBounded(stderrChunks, stderrBytes, chunk, stderrMaximum);
-        stderrChunks = next.chunks;
         stderrBytes = next.bytes;
         stderrTruncated ||= next.truncated;
         if (recordRuntimeLimitMeasurement && outputMeasurement) {
@@ -464,12 +465,13 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     };
     const seal = (): void => {
         if (terminalResult || !observed || !requestedBy) return;
+        const outputMayBeIncomplete = child instanceof SessionHolderChild && child.holderConnectionFailed;
         terminalResult = Object.freeze({
             termination: Object.freeze({ observed, requestedBy }),
             stdout: new Uint8Array(Buffer.concat(stdoutChunks, stdoutBytes)),
             stderr: new Uint8Array(Buffer.concat(stderrChunks, stderrBytes)),
-            stdoutTruncated,
-            stderrTruncated,
+            stdoutTruncated: stdoutTruncated || outputMayBeIncomplete,
+            stderrTruncated: stderrTruncated || outputMayBeIncomplete,
         });
         resolveWait(terminalResult);
     };
@@ -503,13 +505,19 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         seal();
     });
 
-    const requestTermination = (request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>, beforeTerminate?: SupervisedPluginGracefulStop): Promise<void> => {
+    const requestTermination = (
+        request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>,
+        options?: SupervisedPluginDisposeOptions,
+    ): Promise<void> => {
+        const { beforeTerminate, onExitGraceExpired } = options ?? {};
         if (!observed && (child.exitCode !== null || child.signalCode !== null)) {
             freezeObserved(observedTermination(child.exitCode, child.signalCode));
         }
-        if (!observed && !requestedBy) {
-            requestedBy = Object.freeze({ ...request });
-        }
+        const markRequested = () => {
+            if (!observed && !requestedBy) requestedBy = Object.freeze({ ...request });
+        };
+        // Passive EOF recovery gives a natural exit its original attribution.
+        if (!onExitGraceExpired) markRequested();
         if (input.descendantDisposition === 'preserve-on-success'
             && !input.processCustody && observed?.kind === 'exit' && observed.exitCode === 0
             && requestedBy?.kind === 'none') {
@@ -525,7 +533,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (terminationPromise) return terminationPromise;
         const attempt = (async () => {
             let gracefulStopDeadline: number | undefined;
-            if (beforeTerminate && !observed) {
+            if ((beforeTerminate || onExitGraceExpired) && !observed) {
                 gracefulStopDeadline = Date.now() + PROCESS_TERMINATION_GRACE_MS;
                 const controller = new AbortController();
                 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -534,12 +542,18 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 });
                 try {
                     await Promise.race([
-                        Promise.resolve().then(() => beforeTerminate(controller.signal)).catch(error => {
-                            logger.infoFile('[PluginExec] Graceful protocol stop did not complete', error);
-                        }),
+                        beforeTerminate
+                            ? Promise.resolve().then(() => beforeTerminate(controller.signal)).catch(error => {
+                                logger.infoFile('[PluginExec] Graceful protocol stop did not complete', error);
+                            })
+                            : observedPromise,
                         expired,
                     ]);
                 } finally { if (timer) clearTimeout(timer); }
+                if (onExitGraceExpired && !observed) {
+                    markRequested();
+                    onExitGraceExpired();
+                }
             }
             const rootExitGraceMs = typeof input.waitForGracefulRootExitBeforeTreeStop === 'number'
                 ? input.waitForGracefulRootExitBeforeTreeStop : undefined;
@@ -713,7 +727,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         child.stdin.end(input.stdin);
     }
 
-    const dispose = (reason: DisposeReason = 'caller', options?: Readonly<{ beforeTerminate?: SupervisedPluginGracefulStop }>): Promise<void> => {
+    const dispose = (reason: DisposeReason = 'caller', options?: SupervisedPluginDisposeOptions): Promise<void> => {
         // A new explicit Stop may arrive from the uncertainty observer before
         // the previous disposal's rejection reaches its outer cleanup. Join a
         // successful attempt, but retry THIS request after a failed attempt;
@@ -727,7 +741,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 clearTimeout(timeout);
                 timeout = null;
             }
-            await requestTermination({ kind: 'dispose', reason }, options?.beforeTerminate);
+            await requestTermination({ kind: 'dispose', reason }, options);
             outputListeners.clear();
         })();
         disposePromise = attempt;
@@ -739,6 +753,13 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         return attempt;
     };
     const handle: PluginProcessHandle = Object.freeze({
+        ...(process.platform !== 'win32' ? {
+            async interrupt(): Promise<boolean> {
+                if (observed || requestedBy || child.exitCode !== null || child.signalCode !== null
+                    || (child instanceof SessionHolderChild && child.hasExitedAgent)) return false;
+                return child.kill('SIGINT');
+            },
+        } : {}),
         async write(data: Uint8Array) {
             await writeStdin(data);
         },

@@ -5,16 +5,19 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { useStickySectionHeads } from '@/components/ui/lists/stickySectionHeads';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
-import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     CheckoutReachabilityLineView,
     CheckoutUnreachableState,
+    type CheckoutMachineScope,
     type CheckoutReachability,
 } from '@/components/workspaces/reachability/checkoutReachability';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import type { BrowserLaunchpadRow, BrowserLaunchpadSection } from '@/sync/domains/browser/targets';
+import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
+import { selectLaunchpadServiceRowForAddress, type BrowserLaunchpadRow, type BrowserLaunchpadSection } from '@/sync/domains/browser/targets';
+import { readBrowserLoopbackAddressPort } from '@/sync/domains/browser/shell/address';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell';
@@ -29,10 +32,13 @@ import {
     evaluateBrowserTargetPolicy,
     resolveBrowserTargetProfileUnavailableReason,
 } from '@/sync/domains/browser/policy/evaluate';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { EntranceView } from '@/components/settings/usage/usageEntrance';
 import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { ServiceRowView } from '@/components/sessions/localServices/ServiceRowView';
+import { useLocalServiceActionRunner } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { useLocalServiceEntryActions } from '@/components/sessions/localServices/useLocalServiceEntryActions';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useLocalServicePreviewState } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
@@ -45,6 +51,8 @@ import { BrowserUrlField } from '../BrowserUrlField';
 import { useBrowserSessionAgentIdentity, type BrowserShellAgentPresence } from '../copresence/BrowserShellPresence';
 import type { BrowserStreamedSurfaceRuntime } from '../adapters/BrowserStreamedTarget';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
+import { BrowserFirstUseFailurePresentationContext } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { bindServicesOpenInBrowser, type OpenBrowserViewTarget } from '../surfaces/openBrowserTargetInWorkspace';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeBrowserSandboxAllowance, useBrowserSandboxAllowance } from '../streamed/useBrowserSandboxAllowance';
@@ -89,7 +97,7 @@ type ResolvedBrowserLaunchpadRow = BrowserLaunchpadRow & Readonly<{
  * in-app browser below still works, so this explains the agent's side and never blocks the page.
  */
 export type BrowserLaunchpadAgentBrowser = Readonly<{
-    reasonCode: 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'daemon_restarted';
+    reasonCode: 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_root_unsupported' | 'daemon_restarted' | 'session_not_running';
     agent: BrowserShellAgentPresence | null;
     onRetry?: () => void;
     actionFailure?: BrowserStreamedSurfaceRuntime['firstUseFailure'];
@@ -113,7 +121,9 @@ export function resolveAgentBrowserPrerequisite(
     }
     if (runtime.firstUse === 'installFailed') return { reasonCode: 'browser_runtime_provisioning_failed', agent,
             ...(runtime.firstUseFailure ? { actionFailure: runtime.firstUseFailure } : {}) };
+    if (runtime.firstUse === 'rootUnsupported') return { reasonCode: 'browser_root_unsupported', agent, onRetry: runtime.onRetry };
     if (runtime.firstUse === 'sandboxUnavailable') return { reasonCode: 'sandbox_unavailable', agent, onAllowSandbox, onRetry: runtime.onRetry };
+    if (runtime.unavailableReason === 'session_not_running') return { reasonCode: runtime.unavailableReason, agent, onRetry: runtime.onRetry };
     return runtime.unavailableReason === 'managed_package_missing'
         ? { reasonCode: runtime.unavailableReason, agent, onRetry: runtime.onRetry }
         : undefined;
@@ -133,6 +143,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     list: {},
     listContent: {
         paddingBottom: theme.space.s16,
+    },
+    // Air under a pinned label, so a row passing beneath it is not cut right at the words.
+    pinnedHead: {
+        paddingBottom: theme.space.s4,
     },
     urlEntry: {
         marginHorizontal: theme.space.s16,
@@ -165,7 +179,7 @@ function titleForSection(section: BrowserLaunchpadSection): string {
             return t('browserLaunchpad.sections.running');
         // The workspace's declared Services that are not running: Local services' own section names.
         case 'failed':
-            return t('localServices.pane.sectionFailed');
+            return t('localServices.rowStatus.failed');
         case 'ready':
             return t('localServices.pane.sectionReady');
         case 'plugin':
@@ -301,6 +315,7 @@ export function BrowserLaunchpad(props: Readonly<{
      * reach the launchpad says so once, in the same words as Local services and the Project.
      */
     machineReachability?: CheckoutReachability | null;
+    machine?: CheckoutMachineScope | null;
     /**
      * Whether the launchpad draws its own address entry. A host whose chrome already shows an address
      * bar turns it off, so a page never offers two address fields (DA3 D13); the launchpad keeps it
@@ -332,6 +347,7 @@ export function BrowserLaunchpad(props: Readonly<{
     );
     const grouped = React.useMemo(() => rowsBySection(resolvedRows), [resolvedRows]);
     const firstSection = SECTION_ORDER.find((section) => (grouped.get(section)?.length ?? 0) > 0);
+    const { run: runPreviewOpen } = useLocalServiceActionRunner();
     const handleOpenTarget = React.useCallback(async (row: ResolvedBrowserLaunchpadRow) => {
         if (!row.target || row.disabledReason) {
             return;
@@ -341,11 +357,17 @@ export function BrowserLaunchpad(props: Readonly<{
             : props.onOpenTarget;
         if (row.target.kind === 'localServicePreview') {
             if (!open) return;
-            await openLaunchpadServicePreview({ title: row.title, target: row.target }, {
-                onOpenTarget: open,
-                platform: props.platform,
-                serverId: props.localServicePreviewServerId,
-                accountLifetime: props.previewAccountLifetime, credentialKey: props.previewCredentialKey,
+            const target = row.target;
+            await runPreviewOpen({
+                id: row.id,
+                failureTitle: row.title,
+                serviceName: row.title,
+                action: () => openLaunchpadServicePreview({ title: row.title, target }, {
+                    onOpenTarget: open,
+                    platform: props.platform,
+                    serverId: props.localServicePreviewServerId,
+                    accountLifetime: props.previewAccountLifetime, credentialKey: props.previewCredentialKey,
+                }),
             });
             return;
         }
@@ -357,7 +379,7 @@ export function BrowserLaunchpad(props: Readonly<{
             ...(row.desktopWebViewAvailability ? { desktopWebViewAvailability: row.desktopWebViewAvailability } : {}),
         });
     }, [props.onNavigateInPlace, props.onOpenTarget, props.platform, props.localServicePreviewServerId,
-        props.previewAccountLifetime, props.previewCredentialKey]);
+        props.previewAccountLifetime, props.previewCredentialKey, runPreviewOpen]);
 
     // Running previews are the Local services rows: they open through the same one-tap Open, which
     // reaches this launchpad's own open seam (a new tab beside this one) with a typed outcome.
@@ -390,6 +412,7 @@ export function BrowserLaunchpad(props: Readonly<{
     const servicePreviews = useLocalServicePreviewState({ machineId: serviceMachineId, serverId: props.localServicePreviewServerId, enabled: opensPreview });
     const serviceMachineName = useMachinePresenceSummary(props.localServicePreviewServerId ?? null, serviceMachineId).name;
     const { theme } = useUnistyles();
+    const stickyHeads = useStickySectionHeads();
     const recentMark = React.useMemo(
         () => <Icon name="clock-counter-clockwise" size={18} color={theme.colors.text.secondary} />,
         [theme.colors.text.secondary],
@@ -406,26 +429,19 @@ export function BrowserLaunchpad(props: Readonly<{
 
     const hasRows = resolvedRows.length > 0;
     const offline = props.machineReachability?.unreachable ? props.machineReachability : null;
+    const showDevServerHint = !offline && props.refreshStatus === 'idle' && (grouped.get('recent')?.some(({ target }) => {
+        const address = target?.kind === 'externalUrl' ? target.url
+            : target?.kind === 'localServicePreview' ? target.display?.addressLabel : undefined;
+        return Boolean(address && readBrowserLoopbackAddressPort(address) && !selectLaunchpadServiceRowForAddress(props.rows, address));
+    }) ?? false);
     const refreshReason = props.refreshStatus === 'error'
         ? resolveReasonCopy({ reasonCode: props.refreshError, kind: 'browserLaunchpad' })
         : null;
 
-    return (
-        <ItemList presentation="grouped"
-            testID={testID}
-            style={stylesheet.list}
-            containerStyle={stylesheet.listContent}
-            keyboardShouldPersistTaps="handled"
-        >
-            {/*
-              * The launchpad is a READING surface — a list of names and ports — not a rendered page,
-              * so it takes the app's content width instead of the pane's. At 2560px the rows and the
-              * URL entry used to stretch edge to edge, which is the widest-viewport defect the
-              * capture brief's C1/C4 target. `ConstrainedScreenContent` is the canonical owner and it
-              * reads the user's own `uiContentWidthMode`, so this is a preference, not a magic number.
-              * The page frame is deliberately NOT constrained: a webview must fill its pane.
-              */}
-            <ConstrainedScreenContent>
+    // A reading surface, a list of names and ports, not a rendered page: each block takes the app's content width
+    // (`useStickySectionHeads`), so a wide pane never stretches the rows edge to edge.
+    const list = stickyHeads.layout([
+        { key: 'lead', content: <>
                 {props.urlEntry === false ? null : <View style={stylesheet.urlEntry}>
                     <View style={stylesheet.urlEntryField}>
                     <BrowserUrlField
@@ -452,7 +468,7 @@ export function BrowserLaunchpad(props: Readonly<{
                 {!hasRows ? (
                     <View style={stylesheet.terminalState}>
                         {offline ? (
-                            <CheckoutUnreachableState reachability={offline} testID={`${testID}-offline`} />
+                            <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} />
                         ) : props.agentBrowser ? (
                             <AgentBrowserPrerequisite testID={`${testID}-agent-browser`} {...props.agentBrowser} />
                         ) : props.refreshStatus === 'refreshing' ? (
@@ -483,92 +499,122 @@ export function BrowserLaunchpad(props: Readonly<{
                             />
                         )}
                     </View>
-                ) : (
-                    <>
-                        {offline ? (
-                            <CheckoutReachabilityLineView reachability={offline} testID={`${testID}-offline`} />
-                        ) : props.refreshStatus !== 'idle' ? (
-                            <View style={stylesheet.banner}>
-                                <ItemGroup>
-                                    <BrowserLaunchpadRefreshBanner
-                                        testID={testID}
-                                        status={props.refreshStatus}
-                                        reason={refreshReason?.body}
-                                        onRefresh={props.onRefresh}
+                ) : offline ? (
+                    <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} hasRows />
+                ) : props.refreshStatus !== 'idle' ? (
+                    <View style={stylesheet.banner}>
+                        <ItemGroup>
+                            <BrowserLaunchpadRefreshBanner
+                                testID={testID}
+                                status={props.refreshStatus}
+                                reason={refreshReason?.body}
+                                onRefresh={props.onRefresh}
+                            />
+                        </ItemGroup>
+                    </View>
+                ) : null}
+        </> },
+        ...(hasRows ? SECTION_ORDER.flatMap((section) => {
+            const rows = grouped.get(section) ?? [];
+            if (rows.length === 0) return [];
+            return [
+                { key: `${section}-head`, head: true, content: (
+                    // The same group label as Local services (lab Lp): what the rows share, and how many.
+                    <View style={stylesheet.pinnedHead}>
+                        <CollectionListGroupLabel
+                            testID={`${testID}-section-${section}-label`}
+                            title={titleForSection(section)}
+                            count={rows.length}
+                            first={section === firstSection && props.refreshStatus === 'idle'}
+                        />
+                    </View>
+                ) },
+                { key: `${section}-rows`, content: <>
+                    {section === 'recent' && showDevServerHint ? (
+                        <SurfaceStateCard kind="empty" size="line" title={t('browserLaunchpad.guidance.restartDevServer')} />
+                    ) : null}
+                    {/* Flat rows under the label, as Local services draws the same rows (lab Lp): no second sheet. */}
+                    <ItemGroup
+                        header="none"
+                        accessibilityLabel={titleForSection(section)}
+                        surface="none"
+                        selectableItemCountOverride={rows.length}
+                    >
+                        {rows.map((row, index) => {
+                            if (row.serviceRow) {
+                                const serviceRowId = row.serviceRow.id;
+                                const serviceRow = (
+                                    <ServiceRowView
+                                        key={row.id}
+                                        row={row.serviceRow}
+                                        {...serviceActions.handlers}
+                                        onOpenServiceInBrowser={openService}
+                                        previews={row.serviceRow.target.machineId === serviceMachineId ? servicePreviews : null}
+                                        machineName={row.serviceRow.target.machineId === serviceMachineId ? serviceMachineName : null}
+                                        expanded={expandedServiceId === serviceRowId}
+                                        onExpandedChange={(next) => setExpandedServiceId(next ? serviceRowId : null)}
+                                        testID={`${testID}-service:${serviceRowId}`}
                                     />
-                                </ItemGroup>
-                            </View>
-                        ) : null}
-                        {SECTION_ORDER.map((section) => {
-                            const rows = grouped.get(section) ?? [];
-                            if (rows.length === 0) {
-                                return null;
+                                );
+                                return section === 'running'
+                                    ? <RunningRowEntrance key={row.id} rowId={row.id} index={index}>{serviceRow}</RunningRowEntrance>
+                                    : serviceRow;
                             }
+                            const openDisabled = row.launchMode === 'currentView'
+                                ? !props.onNavigateInPlace
+                                : !props.onOpenTarget;
+                            const disabled = Boolean(openDisabled || row.disabledReason || !row.target);
                             return (
-                                <React.Fragment key={section}>
-                                {/* The same group label as Local services (lab Lp): what the rows share, and how many. */}
-                                <CollectionListGroupLabel
-                                    testID={`${testID}-section-${section}-label`}
-                                    title={titleForSection(section)}
-                                    count={rows.length}
-                                    first={section === firstSection && props.refreshStatus === 'idle'}
+                                <Item
+                                    key={row.id}
+                                    testID={`${testID}-card:${row.id}`}
+                                    title={row.title}
+                                    subtitle={row.subtitle}
+                                    subtitleStyle={row.sourceKind === 'recent' ? stylesheet.monoSubtitle : undefined}
+                                    icon={row.sourceKind === 'recent' ? recentMark : undefined}
+                                    detail={reasonForRow(row)}
+                                    detailTestID={disabled ? `${testID}-card:${row.id}-disabled` : `${testID}-card:${row.id}-available`}
+                                    disabled={disabled}
+                                    mode="interactive"
+                                    showChevron={!disabled}
+                                    onPress={() => {
+                                        if (!disabled) return handleOpenTarget(row);
+                                    }}
                                 />
-                                {/* Flat rows under the label, as Local services draws the same rows (lab Lp): no second sheet. */}
-                                <ItemGroup
-                                    header="none"
-                                    accessibilityLabel={titleForSection(section)}
-                                    surface="none"
-                                    selectableItemCountOverride={rows.length}
-                                >
-                                    {rows.map((row) => {
-                                        if (row.serviceRow) {
-                                            const serviceRowId = row.serviceRow.id;
-                                            return (
-                                                <ServiceRowView
-                                                    key={row.id}
-                                                    row={row.serviceRow}
-                                                    {...serviceActions.handlers}
-                                                    onOpenServiceInBrowser={openService}
-                                                    previews={row.serviceRow.target.machineId === serviceMachineId ? servicePreviews : null}
-                                                    machineName={row.serviceRow.target.machineId === serviceMachineId ? serviceMachineName : null}
-                                                    expanded={expandedServiceId === serviceRowId}
-                                                    onExpandedChange={(next) => setExpandedServiceId(next ? serviceRowId : null)}
-                                                    testID={`${testID}-service:${serviceRowId}`}
-                                                />
-                                            );
-                                        }
-                                        const openDisabled = row.launchMode === 'currentView'
-                                            ? !props.onNavigateInPlace
-                                            : !props.onOpenTarget;
-                                        const disabled = Boolean(openDisabled || row.disabledReason || !row.target);
-                                        return (
-                                            <Item
-                                                key={row.id}
-                                                testID={`${testID}-card:${row.id}`}
-                                                title={row.title}
-                                                subtitle={row.subtitle}
-                                                subtitleStyle={row.sourceKind === 'recent' ? stylesheet.monoSubtitle : undefined}
-                                                icon={row.sourceKind === 'recent' ? recentMark : undefined}
-                                                detail={reasonForRow(row)}
-                                                detailTestID={disabled ? `${testID}-card:${row.id}-disabled` : `${testID}-card:${row.id}-available`}
-                                                disabled={disabled}
-                                                mode="interactive"
-                                                showChevron={!disabled}
-                                                onPress={() => {
-                                                    if (!disabled) return handleOpenTarget(row);
-                                                }}
-                                            />
-                                        );
-                                    })}
-                                </ItemGroup>
-                                </React.Fragment>
                             );
                         })}
-                    </>
-                )}
-            </ConstrainedScreenContent>
-            {serviceActions.review}
+                    </ItemGroup>
+                </> },
+            ];
+        }) : []),
+        { key: 'review', content: serviceActions.review },
+    ]);
+
+    return (
+        <ItemList presentation="grouped"
+            testID={testID}
+            style={[stylesheet.list, stickyHeads.scrollStyle]}
+            containerStyle={stylesheet.listContent}
+            keyboardShouldPersistTaps="handled"
+            stickyHeaderIndices={list.stickyHeaderIndices}
+        >
+            {list.children}
         </ItemList>
+    );
+}
+
+/** Running services arrive one after the other, once each. Its group gives a row its divider; this passes it on. */
+function RunningRowEntrance(props: Readonly<{
+    rowId: string;
+    index: number;
+    showDivider?: boolean;
+    children: React.ReactElement<{ showDivider?: boolean }>;
+}>): React.ReactElement {
+    return (
+        <EntranceView entranceId={`browser-launchpad:${props.rowId}`} index={props.index}
+            staggerStepMs={motionTokens.successMoment.fillStaggerMs}>
+            {React.cloneElement(props.children, { showDivider: props.showDivider })}
+        </EntranceView>
     );
 }
 
@@ -578,6 +624,21 @@ export function BrowserLaunchpad(props: Readonly<{
  */
 function AgentBrowserPrerequisite(props: BrowserLaunchpadAgentBrowser & Readonly<{ testID: string }>): React.ReactElement {
     const identity = useBrowserSessionAgentIdentity(props.agent);
+    const acknowledgeFailure = React.useContext(BrowserFirstUseFailurePresentationContext);
+    const presented = useLayoutPresentationActive();
+    React.useEffect(() => {
+        if (!presented) return;
+        if (props.reasonCode === 'browser_runtime_provisioning_failed') acknowledgeFailure?.('installFailed');
+        if (props.reasonCode === 'sandbox_unavailable') acknowledgeFailure?.('sandboxUnavailable');
+        if (props.reasonCode === 'browser_root_unsupported') acknowledgeFailure?.('rootUnsupported');
+    }, [acknowledgeFailure, presented, props.reasonCode]);
+    if (props.reasonCode === 'session_not_running') {
+        return <SurfaceStateCard testID={props.testID} kind="unavailable" iconName="browsers"
+            title={t('browserPresence.stream.unavailableTitleAgentless')}
+            reason={t('errors.sessionNotRunning')}
+            action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined}
+            accessibilitySemantics="status" />;
+    }
     const reason = resolveReasonCopy({ reasonCode: props.reasonCode, kind: 'browserLaunchpad' });
     if (props.reasonCode === 'daemon_restarted') {
         return <SurfaceStateCard testID={props.testID} kind="empty" iconName="browsers"
@@ -608,7 +669,9 @@ function AgentBrowserPrerequisite(props: BrowserLaunchpadAgentBrowser & Readonly
             testID={props.testID}
             kind={installFailed ? 'error' : 'unavailable'}
             iconName={installFailed ? undefined : 'browsers'}
-            title={installFailed ? t('browserPresence.stream.installFailedTitle') : t('browserPresence.stream.setupTitle', { agent: identity.name })}
+            title={installFailed ? t('browserPresence.stream.installFailedTitle')
+                : props.reasonCode === 'browser_root_unsupported' ? reason.title
+                : t('browserPresence.stream.setupTitle', { agent: identity.name })}
             reason={presentation?.reason ?? reason.body}
             diagnosticCode={reason.diagnosticCode}
             diagnosticDetail={presentation?.technicalDetails.filter(line => line.key !== 'code')
@@ -662,6 +725,24 @@ function BrowserSandboxPrerequisite(props: Readonly<{
             accessibilitySemantics="status"
         />
     );
+}
+
+function BrowserLaunchpadOffline(props: Readonly<{
+    reachability: CheckoutReachability;
+    machine?: CheckoutMachineScope | null;
+    testID: string;
+    hasRows?: boolean;
+}>): React.ReactElement {
+    const { reachability, testID, hasRows } = props;
+    const machine = reachability.gone || reachability.reachedThrough ? null : props.machine;
+    const waiting = useSleepingMachine(machine?.serverId ?? null, machine?.machineId ?? null, true);
+    if (waiting) {
+        return <SurfaceStateCard testID={testID} kind="unavailable" size={hasRows ? 'line' : undefined}
+            iconName="wifi-slash" title={waiting.title} reason={waiting.reason} action={waiting.action} />;
+    }
+    return hasRows
+        ? <CheckoutReachabilityLineView reachability={reachability} testID={testID} />
+        : <CheckoutUnreachableState reachability={reachability} testID={testID} />;
 }
 
 /**

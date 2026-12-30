@@ -69,13 +69,16 @@ export const BotTemplateStartRefusalDetailsV1Schema = lazyZodSchema(() => z.stri
   savedSetup: BotTemplateSavedSetupV1Schema, refusal: z.optional(z.unknown()),
 }));
 
-/** Uses the existing ordinary creation vocabulary; the owner replaces first input and Bot identity. */
+/** Uses ordinary creation; the host supplies onboarding unless the person will send the first input. */
 export const BotTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: BotTemplateReleaseSourceV2Schema, expectedVersion: BotTemplateVersionV1Schema,
   expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewMachineActionInputV2Schema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))), face: z.optional(SessionBotFaceV1AuthoringSchema),
   setup: z.optional(BotTemplateSetupSelectionsV1Schema),
   savedSetup: z.optional(BotTemplateSavedSetupV1Schema),
+  personWillSendFirstInput: z.optional(z.boolean()),
+  leaveRequiredNeedsOpen: z.optional(z.boolean()),
+  instructions: z.optional(z.string()),
 }));
 export type BotTemplateInstantiateInputV1 = z.infer<typeof BotTemplateInstantiateInputV1Schema>;
 /** Authenticated Agent Sessions inherit omitted Machine and Agent choices at the ordinary start owner. */

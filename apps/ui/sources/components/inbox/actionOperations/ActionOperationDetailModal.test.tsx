@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createSessionFixture, flushHookEffects, pressTestInstanceAsync, standardCleanup } from '@/dev/testkit';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -13,6 +15,9 @@ import {
     ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV2RequestSchema, ActionOperationSnapshotV1Schema,
     projectActionOperationListSnapshotV1, type ActionOperationSnapshotV1,
 } from '@happier-dev/protocol/actions/operations/v1';
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
@@ -322,12 +327,12 @@ describe('ActionOperationDetailModal', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['ready', 'outcomeUnknown'] as const)('reopens the selected Home’s %s Starter after Details was closed', async (kind) => {
+    it.each(['ready', 'outcomeUnknown', 'refused'] as const)('reopens the selected Home’s %s Starter after Details was closed', async (kind) => {
         const [{ AppPaneModalProvider }, { renderScreen: renderRoot, waitForTestEvent }, { openActionOperationDetail }] = await Promise.all([
             import('@/components/appShell/providers/AppPaneModalProvider'), import('@/dev/testkit'), import('./openActionOperationDetail'),
         ]);
         const ownHome = await homes.addHome({ name: 'Project Home', serverUrl: 'https://starter-operation.test',
-            accountId: 'project-owner', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: false, active: false });
+            accountId: 'project-owner', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true, active: false });
         const otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-starter-operation.test',
             accountId: 'other-owner', serverIdentityId: `srv_${'b'.repeat(32)}`, currentAccount: true });
         const machineId = 'builder';
@@ -349,7 +354,10 @@ describe('ActionOperationDetailModal', () => {
         const receipt = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 3,
             actionId: PROJECT_STARTER_CREATE_ACTION_ID_V1, state: 'succeeded', scope: { accountId: 'project-owner', machineId },
             title: 'Create a Project', createdAt: 100, startedAt: 110, settledAt: 120, cancellation: 'unsupported',
-            result: kind === 'ready' ? ready : uncertain,
+            result: kind === 'ready' ? ready : kind === 'refused' ? {
+                kind: 'partial', phase: 'publish', code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
+                directory, resume: uncertain.resume,
+            } : uncertain,
         });
         const receipts = new Map<string, ActionOperationSnapshotV1>([[ownHome, receipt], [otherHome,
             ActionOperationSnapshotV1Schema.parse({ ...receipt, scope: { accountId: 'other-owner', machineId },
@@ -376,13 +384,36 @@ describe('ActionOperationDetailModal', () => {
             await act(async () => openActionOperationDetail(address));
             await waitForHomeGovernance(() => expect(screen.findByTestId('action-operation-continue-starter')).not.toBeNull());
             await screen.pressByTestIdAsync('action-operation-continue-starter');
-            const expected = kind === 'ready' ? 'newApp.startBuilding' : 'newApp.unknown';
+            const expected = kind === 'ready' ? 'newApp.startBuilding' : kind === 'refused' ? 'newApp.retry' : 'newApp.unknown';
             const unexpected = kind === 'ready' ? 'newApp.unknown' : 'newApp.startBuilding';
             await waitForHomeGovernance(() => expect(screen.findByTestId(expected)).not.toBeNull());
             expect(screen.findByTestId(unexpected)).toBeNull();
             expect(screen.findByTestId('newApp.create')).toBeNull();
-            expect(screen.findByTestId('newApp.retry')).toBeNull();
             expect(screen.findByTestId('newApp.back')).toBeNull();
+            if (kind === 'refused') {
+                // The selected Home cannot reach the computing installation after Activity fetched its receipt.
+                const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'project-owner' }),
+                    installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+                homes.answer(ownHome, '/v1/machines', { body: [row] });
+                homes.answer(ownHome, 'POST /v1/machines/read-batch', { select: async body => ({
+                    body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+                }) });
+                const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(PROJECT_STARTER_CREATE_ACTION_ID_V1);
+                homes.answer(ownHome, authorizationPath, { select: body => {
+                    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                    expect(envelope).toMatchObject({ target: { kind: 'machine', machineId },
+                        input: { machineId, resumeOperationId: operationId } });
+                    return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId } };
+                } });
+                await screen.pressByTestIdAsync('newApp.retry');
+                await waitForHomeGovernance(() => expect(screen.getTextContent(),
+                    JSON.stringify(screen.findAll(node => typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode)))
+                    .toContain('newSession.machineOfflineInlineTitle'));
+                expect(homes.requests).toContainEqual(expect.objectContaining({ serverId: ownHome, path: authorizationPath }));
+                expect(screen.findByTestId('newApp.retry')).not.toBeNull();
+                return;
+            }
+            expect(screen.findByTestId('newApp.retry')).toBeNull();
             if (kind === 'outcomeUnknown') {
                 expect(screen.getTextContent()).toContain('newApp.checkRepository');
             } else {
@@ -693,6 +724,29 @@ describe('ActionOperationDetailModal', () => {
 
         expect(screen.findByTestId('action-operation-result.published')).not.toBeNull();
         expect(screen.findByTestId('action-operation-result.url')).not.toBeNull();
+    });
+
+    it.each(['fork', 'takeover'] as const)('opens the recorded Session and Home only when asked during %s recovery', async (kind) => {
+        const serverId = 'recovery-home';
+        const machineId = 'recovery-machine';
+        const sessionId = kind === 'fork' ? 'parent-session' : 'retained-session';
+        const snapshot = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'session-recovery', revision: 1, state: 'running',
+            actionId: kind === 'fork' ? 'session.fork' : 'sessions.external.takeover.start',
+            scope: { accountId: 'account-1', machineId, sessionId },
+            title: 'Resume work', createdAt: 1_000, startedAt: 1_100, cancellation: 'unsupported',
+            ...(kind === 'fork' ? { domainRef: { kind: 'forkRequest', id: 'fork-1' } }
+                : { progress: { kind: 'phase', phase: 'awaiting_user_resume', label: 'Needs resume' } }),
+        });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
+        if (kind === 'fork') actionOperationStore.setMachineObservation({ serverId, machineId }, 'unavailable');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<ActionOperationDetailModal serverId={serverId}
+            operationId={snapshot.operationId} onClose={onClose} />);
+        expect(routerPush).not.toHaveBeenCalled();
+        await pressTestInstanceAsync(screen.findByTestId('action-operation-open-session'));
+        expect(routerPush).toHaveBeenCalledWith(`/session/${sessionId}?serverId=${serverId}`);
+        expect(onClose).toHaveBeenCalledOnce();
     });
 
     it('opens the spawned session only through the explicit completion action', async () => {

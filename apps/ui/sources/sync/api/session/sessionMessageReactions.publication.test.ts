@@ -2,10 +2,11 @@ import { afterEach, expect, it } from 'vitest';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { clearSessionMessageReactions, publishSessionMessagePageReactions, readSessionMessageReactions, useSessionMessageReactions } from './sessionMessageReactions';
+import { clearSessionMessageReactions, mutateSessionMessageReaction, publishSessionMessagePageReactions, readSessionMessageReactions, useSessionMessageReactions } from './sessionMessageReactions';
 
 afterEach(() => { standardCleanup(); clearSessionMessageReactions(); });
 
@@ -45,9 +46,45 @@ it('keeps unchanged page reactions stable while publishing a changed actor and c
         expect(targetCount.read().commits).toBe(1);
         expect(siblingCount.read().commits).toBe(0);
 
-        await act(async () => { await publishSessionMessagePageReactions(lifetime, 'session', [{ id: 'target' }], null); });
+        await act(async () => {
+            const older = publishSessionMessagePageReactions(lifetime, 'session', [
+                { id: 'target', reactions: [fact('target', 'alice', '👍')] },
+            ], null);
+            const removal = publishSessionMessagePageReactions(lifetime, 'session', [{ id: 'target' }], null);
+            await Promise.all([older, removal]);
+        });
         expect(target.getCurrent()).toEqual([]);
         expect(targetCount.read().commits).toBe(2);
         expect(siblingCount.read().commits).toBe(0);
     } finally { await target.unmount(); await sibling.unmount(); }
+});
+
+it('keeps a successful removal when a previously received page finishes opening later', async () => {
+    const scope = { serverId: 'reaction-publication-home', accountId: 'reader' };
+    const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const target = { targetKind: 'session_message', targetId: 'target', actorId: scope.accountId } as const;
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const equalityToken = deriveMessageReactionEqualityTokenV1(target, reaction, null);
+    const fact: ReactionFactV1 = { ...target, equalityToken, encryptedPayload: { t: 'plain', v: reaction } };
+    const messages = [{ id: target.targetId, reactions: [fact] }];
+    await publishSessionMessagePageReactions(lifetime, 'session', messages, null);
+    expect(readSessionMessageReactions(scope, 'session', target.targetId)).toHaveLength(1);
+
+    // Hold the opening at the encryption boundary while the real mutation owner receives the removal.
+    const decoded = createDeferred<MessageReactionV1>();
+    const older = publishSessionMessagePageReactions(lifetime, 'session', messages, {
+        sealMessageReaction: async () => null,
+        openMessageReaction: () => decoded.promise,
+    });
+    try {
+        expect(await mutateSessionMessageReaction({
+            sessionId: 'session', messageId: target.targetId, actorId: scope.accountId, accountLifetime: lifetime,
+            encryptionMode: 'plain', encryption: null, change: { operation: 'remove', equalityToken },
+            request: async () => Response.json({ facts: [] }),
+        })).toEqual({ kind: 'succeeded', value: [] });
+    } finally {
+        decoded.resolve(reaction);
+        await older;
+    }
+    expect(readSessionMessageReactions(scope, 'session', target.targetId)).toEqual([]);
 });

@@ -86,6 +86,9 @@ describe('collection spaces', () => {
         const selection = selectCollectionSpaceV1({ v: 1, byAccountScope: {} }, 'scope', 'deploymentEnvironment', 'failing');
         expect(resolveCollectionSpaceSelectionV1(selection, 'scope', 'deploymentEnvironment',
             resolveCollectionSpacesV1(created, 'deploymentEnvironment'), { authoritative: true })).toBe('failing');
+        const edited = invoke(created, { kind: 'collection_space', entityKind: 'deploymentEnvironment',
+            mutation: { op: 'edit', spaceId: 'failing', changes: { filter: {} } } });
+        expect(CollectionSpacesStoredReadV1Schema.parse(edited).spaces[0]?.filter).toEqual({});
     });
 
     it('admits Run spaces through the existing settings Action independently of Workflow spaces', () => {

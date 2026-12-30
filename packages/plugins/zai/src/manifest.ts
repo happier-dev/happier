@@ -1,7 +1,7 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
 import { ZAI_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { parseZaiCodingPlanQuota } from './provider/usage.js';
+import { accountParsers, usageParsers } from './accountProviderParsers.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.zai',
@@ -15,6 +15,6 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   },
   hostAccess: { required: [], optional: [] },
   providers: {
-    zai: { declaration: ZAI_PROVIDER_CONTRIBUTION, usageParsers: { 'zai-coding-plan-quota': parseZaiCodingPlanQuota } },
+    zai: { declaration: { ...ZAI_PROVIDER_CONTRIBUTION, accountParsers }, usageParsers },
   },
 });

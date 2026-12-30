@@ -3,12 +3,16 @@ import type { PluginAccountDataObservationV1, PluginAccountDataChangeV1 } from '
 import { buildTaskResourceChangeEntityIdV1, readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { ChangeEntrySchema, PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
+import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
 import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 export type PluginCollectionChangeWatchV1 = Readonly<{ dispose(): void }>;
 
@@ -36,6 +40,12 @@ type ActivePluginCollectionChangeWatch = Readonly<{
 
 const activeWatches = new Set<ActivePluginCollectionChangeWatch>();
 
+function watchesForAccount(scope: ServerAccountScope | null): ActivePluginCollectionChangeWatch[] {
+    if (!scope) return [];
+    return [...activeWatches].filter(watch => watch.lifetime.scope.accountId === scope.accountId
+        && areServerProfileIdentifiersEquivalent(watch.lifetime.scope.serverId, scope.serverId));
+}
+
 export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     pluginId: string;
     collectionId?: string;
@@ -55,14 +65,35 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     };
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | null = null;
+    let unsubscribeHome: (() => void) | undefined;
     const dispose = (): void => {
         if (disposed) return;
         disposed = true;
         activeWatches.delete(watch);
+        unsubscribeHome?.();
         retirement?.dispose();
         retirement = null;
     };
     activeWatches.add(watch);
+    if (watch.internalTasks === true || watch.kvKey !== undefined) {
+        // A failed keyed read may need retry even when catch-up finds no changed entities.
+        unsubscribeHome = subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') notifyWatches([watch]);
+        }, { serverIds: [watch.lifetime.scope.serverId], reconnect: { readNotCurrent: () => true } });
+    } else if (watch.collectionId !== undefined) {
+        unsubscribeHome = subscribeHomeAccountChange(event => {
+            // Secondary Homes have no local change cursor. Re-read on their socket wakes
+            // and reconnects. A Home with catch-up supplies the exact change below.
+            if ((event.source !== 'socket' && event.source !== 'connected') || event.changesCatchUp) return;
+            if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
+            if (event.entityIds && !event.entityIds.some(entityId => {
+                const identity = readPluginDomainAccountChangeIdentity(entityId);
+                return identity === null || (identity?.domain === 'dataCollection'
+                    && identity.pluginId === watch.pluginId && identity.collectionId === watch.collectionId);
+            })) return;
+            notifyWatches([watch]);
+        }, { serverIds: [watch.lifetime.scope.serverId] });
+    }
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
     return Object.freeze({ dispose });
@@ -130,31 +161,41 @@ export function registerActivePluginAccountDataChangeWatch(input: Readonly<{
     });
 }
 
-export function publishActivePluginCollectionChanges(changes: readonly unknown[], kv?: PlannedKvAction): void {
+export function publishActivePluginCollectionChanges(
+    changes: readonly unknown[],
+    kv?: PlannedKvAction,
+    scope = captureActiveServerAccountScopeLifetime()?.scope ?? null,
+): void {
+    const watches = watchesForAccount(scope);
+    if (watches.length === 0) return;
     // Sync already normalized the content-free KV hint. Consume that fact
     // rather than parsing a second copy of the hinted-key/full contract.
     const taskKeysChanged = kv?.type === 'refresh-feature'
         || kv?.type === 'bulk-keys' && kv.keys.some(key => classifyAccountJsonKvKey(key) === 'todo');
     const affected = new Map<ActivePluginCollectionChangeWatch, number>();
-    const taskChanges = new Map<ActivePluginCollectionChangeWatch, Map<string, PluginAccountDataChangeV1['tasks'][number]>>();
+    const taskChanges = new Map<ActivePluginCollectionChangeWatch, Map<string, PluginAccountDataChangeV1['tasks'][number]> | null>();
     for (const rawChange of changes) {
         const accountChange = ChangeEntrySchema.safeParse(rawChange);
         if (accountChange.success && accountChange.data.kind === 'kv') {
             const { entityId, cursor } = accountChange.data;
             const qualifiedTask = readTaskResourceChangeEntityIdV1(entityId);
             if (taskKeysChanged || qualifiedTask || classifyAccountJsonKvKey(entityId) === 'todo') {
-                for (const watch of activeWatches) {
+                for (const watch of watches) {
                     if (!watch.internalTasks || (watch.lastObservedCursor !== null && cursor <= watch.lastObservedCursor)) continue;
                     affected.set(watch, Math.max(affected.get(watch) ?? cursor, cursor));
                     watch.lastObservedCursor = cursor;
                     const keys = kv?.type === 'bulk-keys' ? kv.keys : [entityId];
                     const tasks = qualifiedTask ? [qualifiedTask] : keys.flatMap(key => classifyAccountJsonKvKey(key) === 'todo' && key !== 'todo.index'
                         ? [{ ownerAccountId: watch.lifetime.scope.accountId, taskId: key.slice('todo.'.length) }] : []);
-                    if (tasks.length > 0) {
-                        let identities = taskChanges.get(watch);
-                        if (!identities) { identities = new Map(); taskChanges.set(watch, identities); }
-                        for (const task of tasks) identities.set(buildTaskResourceChangeEntityIdV1(task), task);
+                    let identities = taskChanges.get(watch);
+                    if (identities === null) continue;
+                    if (tasks.length === 0) {
+                        // An unidentified change needs the existing broad source refresh.
+                        taskChanges.set(watch, null);
+                        continue;
                     }
+                    if (!identities) { identities = new Map(); taskChanges.set(watch, identities); }
+                    for (const task of tasks) identities.set(buildTaskResourceChangeEntityIdV1(task), task);
                 }
             }
             continue;
@@ -163,7 +204,7 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
         if (!parsed.success) continue;
         if (parsed.data.hint.pluginDomain === 'dataKv') {
             const { hint, cursor } = parsed.data;
-            for (const watch of activeWatches) {
+            for (const watch of watches) {
                 if ((watch.kvKey === undefined && watch.kvPrefix === undefined) || watch.pluginId !== hint.pluginId
                     || (watch.lastObservedCursor !== null && cursor <= watch.lastObservedCursor)) continue;
                 if ('full' in hint || hint.keys.some(key => key === watch.kvKey || watch.kvPrefix !== undefined && key.startsWith(watch.kvPrefix))) affected.set(watch, cursor);
@@ -174,7 +215,7 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
         if (parsed.data.hint.pluginDomain !== 'dataCollection') continue;
         const { hint } = parsed.data;
         const { pluginId, collectionId } = hint;
-        for (const watch of activeWatches) {
+        for (const watch of watches) {
             if (watch.pluginId !== pluginId || watch.collectionId !== collectionId) continue;
             const observed = watch.lastObservedCursor;
             const awaitingBasis = watch.acquiringReads > 0 && observed === null;
@@ -204,7 +245,7 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
     }
     for (const [watch, changeCursor] of affected) {
         const tasks = taskChanges.get(watch);
-        notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor }), tasks === undefined ? undefined
+        notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor }), tasks == null ? undefined
             : { kind: 'internalTasks', accountId: watch.lifetime.scope.accountId, tasks: [...tasks.values()] });
     }
 }
@@ -214,8 +255,10 @@ export function resetActivePluginCollectionChanges(): void {
 }
 
 /** Snapshot repair covers observations that precede its base, not later fresh reads. */
-export function captureActivePluginCollectionChangeReset(): () => void {
-    const watches = [...activeWatches];
+export function captureActivePluginCollectionChangeReset(
+    scope = captureActiveServerAccountScopeLifetime()?.scope ?? null,
+): () => void {
+    const watches = watchesForAccount(scope);
     return () => {
         for (const watch of watches) {
             if (activeWatches.has(watch)) watch.lastObservedCursor = null;

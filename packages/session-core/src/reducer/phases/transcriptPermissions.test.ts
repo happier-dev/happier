@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
-import type { Message } from '../../messages/index.js';
 import { normalizeRawMessage, type NormalizedMessage } from '../../raw/index.js';
 import { AgentStateSchema } from '../../state/agentState.js';
+import { applyReducedMessages, type OrderedTranscript } from '../../transcript/orderedMessages.js';
 import { createReducer, projectSidechainMessages, reducer } from '../reducer.js';
 
 const nativeChoices = { requirementId: 'write', source: 'agent', choices: [
@@ -26,12 +26,42 @@ const settled = (seq: number, status = 'approved') => row(seq, { type: 'tool-cal
 
 function apply(batches: readonly NormalizedMessage[][]) {
     const state = createReducer();
-    const messages = new Map<string, Message>();
-    for (const batch of batches) for (const message of reducer(state, batch).messages) messages.set(message.id, message);
-    return [...messages.values()].flatMap(message => message.kind === 'tool-call' ? [message] : []);
+    let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+    for (const batch of batches) {
+        const update = reducer(state, batch);
+        transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+    }
+    return transcript.messageIdsOldestFirst.flatMap(id => {
+        const message = transcript.messagesById[id];
+        return message?.kind === 'tool-call' ? [message] : [];
+    });
 }
 
 describe('permission rows in the transcript', () => {
+    it('keeps a permission without its tool call in sequence when paging through older history', () => {
+        const state = createReducer();
+        let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+        const text = (seq: number, label: string, createdAt = seq * 100): NormalizedMessage => ({
+            id: `row-${seq}`, localId: null, seq, createdAt,
+            isSidechain: false, role: 'user', content: { type: 'text', text: label },
+        });
+        const loadPage = (rows: NormalizedMessage[], atStart: boolean) => {
+            const update = reducer(state, rows, null, [], { mainHistoryStartLoaded: atStart });
+            transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+            return transcript.messageIdsOldestFirst.map(id => {
+                const message = transcript.messagesById[id]!;
+                if (message.kind === 'user-text') return message.text;
+                if (message.kind === 'tool-call') return message.tool.permission?.status;
+                return message.kind;
+            });
+        };
+        // The call is on a newer, unloaded page. Adjacent stored rows can share a millisecond.
+        expect(loadPage([text(803, 'before'), pending(804), text(805, 'after', 80400)], false))
+            .toEqual(['before', 'pending', 'after']);
+        expect(loadPage([text(801, 'earlier'), text(802, 'next earlier')], false))
+            .toEqual(['earlier', 'next earlier', 'before', 'pending', 'after']);
+    });
+
     it('mark a subagent call in place, live and after reopening', () => {
         const rows = [task(1), call(2), pending(3)];
         for (const batches of [rows.map(item => [item]), [rows]]) {
@@ -44,13 +74,78 @@ describe('permission rows in the transcript', () => {
         }
     });
 
+    it.each(['same batch', 'settlement first', 'call first'])('applies a Run refusal to its own call (%s)', order => {
+        const originalCall = call(2);
+        const otherCall = row(3, { type: 'tool-call', callId: 'write', name: 'Write', input: { file_path: 'b.txt' }, sidechainId: 'other' });
+        const refusal = row(4, { type: 'tool-call', callId: 'run-request', id: 'permission-request:run-request:200:settled',
+            name: 'Write', input: {}, sidechainId: 'task',
+            permission: { id: 'run-request', status: 'denied', decision: 'denied', toolCallId: 'write' } });
+        const batches = order === 'same batch' ? [[originalCall, otherCall, refusal]]
+            : order === 'settlement first' ? [[otherCall, refusal], [originalCall]] : [[originalCall, otherCall], [refusal]];
+        const state = createReducer();
+        for (const batch of batches) reducer(state, batch);
+        expect(toolRows(projectSidechainMessages(state, 'task'))).toMatchObject([
+            { id: 'write', input: { file_path: 'a.txt' }, permission: { status: 'denied', decision: 'denied' } },
+        ]);
+        expect(toolRows(projectSidechainMessages(state, 'other'))).toMatchObject([{ id: 'write', input: { file_path: 'b.txt' } }]);
+        expect(toolRows(projectSidechainMessages(state, 'other'))[0]!.permission).toBeUndefined();
+    });
+
     it('settle a subagent call that arrived after its request', () => {
         const [root] = apply([[task(1)], [pending(2)], [call(3)], [settled(4)]]).filter(message => message.tool.id === 'task');
         expect(root!.children).toMatchObject([{ tool: { id: 'write', permission: { status: 'approved' } } }]);
     });
 
+    it.each(['approved', 'denied'])('reuses the command card for a %s request in every arrival order', status => {
+        const parent = row(1, { type: 'tool-call', callId: 'script', id: 'script', name: 'Script', input: { code: 'run()' } });
+        const input = { command: 'echo made', cwd: '/work' };
+        const bash = row(2, { type: 'tool-call', callId: 'exec-1', id: 'exec-1', name: 'Bash', input, sidechainId: 'script' });
+        const offer = row(3, { type: 'tool-call', callId: 'exec-1', id: 'permission-request:exec-1:300:pending',
+            name: 'Bash', input, permission: { id: 'exec-1', status: 'pending', turnId: 'native-turn-1', nativeChoices } });
+        const answer = row(4, { type: 'tool-call', callId: 'exec-1', id: 'permission-request:exec-1:300:settled',
+            name: 'Bash', input, permission: { id: 'exec-1', status, turnId: 'native-turn-1' } });
+        const output = status === 'approved'
+            ? { status: 'failed', aggregatedOutput: 'namespace failure', exitCode: 1 }
+            : { status: 'declined', aggregatedOutput: null, exitCode: null };
+        const result = row(5, { type: 'tool-result', callId: 'exec-1', id: 'result', output,
+            isError: status === 'approved', sidechainId: 'script' }, { source: 'runtime', runtimeEventKind: 'tool-result' });
+        for (const batches of [
+            [[parent, bash, offer, answer, result]],
+            [[parent], [offer], [answer], [bash], [result]],
+            [[parent], [answer], [offer], [result], [bash]],
+            [[offer], [answer], [result], [bash], [parent]],
+            [[parent, bash], [offer], [result], [answer]],
+        ]) {
+            const roots = apply(batches);
+            expect(roots.map(message => message.tool.name), batches.map(batch => batch.map(message => message.seq).join(',')).join(' / ')).toEqual(['Script']);
+            expect(roots[0]!.children).toMatchObject([{ tool: { id: 'exec-1', permission: { status }, result: output } }]);
+        }
+    });
+
+    it.each([undefined, 'native-turn'])('shows a stored write refusal even without a tool call (%s)', turnId => {
+        const refusal = row(1, { type: 'tool-call', callId: 'write', name: 'Write', input: { file_path: 'a.txt' },
+            permission: { id: 'write', status: 'denied', decision: 'denied', reason: 'plan_write_refused',
+                ...(turnId ? { turnId, toolCallId: 'write' } : {}) } });
+        expect(apply([[refusal]])).toMatchObject([
+            { tool: { name: 'Write', state: 'error', permission: { status: 'denied', reason: 'plan_write_refused' } } },
+        ]);
+    });
+
     it('finish an approved request that belongs to no call', () => {
         expect(apply([[pending(1)], [settled(2)]])).toMatchObject([{ tool: { id: 'write', state: 'completed', permission: { status: 'approved' } } }]);
+    });
+
+    it.each([[[1], [2]], [[1, 2]]])('say what a call that came without its command wants to run (%j)', (...batches) => {
+        const rows = [
+            row(1, { type: 'tool-call', callId: 'bash', id: 'bash', name: 'Bash', input: { description: 'Print' } }),
+            row(2, { type: 'tool-call', callId: 'bash', id: 'asked', name: 'Bash', input: { command: 'printf hello' },
+                permission: { id: 'bash', status: 'pending', nativeChoices } }),
+        ];
+        const answered = apply([...batches.map(seqs => seqs.map(seq => rows[seq - 1]!)),
+            [row(3, { type: 'tool-call', callId: 'bash', id: 'settled', name: 'Bash', input: {}, permission: { id: 'bash', status: 'approved' } })]]);
+        expect(answered).toMatchObject([{ tool: { input: { description: 'Print', command: 'printf hello' }, permission: { status: 'approved' } } }]);
+        expect(apply(batches.map(seqs => seqs.map(seq => rows[seq - 1]!)))).toMatchObject([
+            { tool: { id: 'bash', input: { description: 'Print', command: 'printf hello' }, permission: { status: 'pending' } } }]);
     });
 
     it('do not reopen a call that already has its result', () => {
@@ -76,6 +171,64 @@ function nativeCall(seq: number, scope: { turnId?: string; sidechainId?: string 
 }
 
 const toolRows = (messages: readonly Message[]) => messages.flatMap(message => message.kind === 'tool-call' ? [message.tool] : []);
+
+describe('Claude terminal Edit refusals', () => {
+    const id = 'toolu_walk35_000018';
+    const turn = 'native-turn-walk35-5';
+    const input = { file_path: 'refusal.txt', old_string: 'original', new_string: 'unexpected edit' };
+    const refusal = {
+        id, toolCallId: id, turnId: turn, status: 'denied', decision: 'denied', reason: 'plan_write_refused',
+    };
+    const call = row(36, { type: 'tool-call', callId: id, name: 'Edit', input },
+        { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: turn });
+    const settlement = row(37, { type: 'tool-call', callId: id, name: 'Edit', input, permission: refusal });
+    const output = { content: 'Tool use rejected', tool_use_result: 'User rejected tool use' };
+    const result = (runtimeTurnId: string) => row(38, { type: 'tool-result', callId: id, isError: true, output },
+        { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId });
+
+    function reduceTranscript() {
+        const state = createReducer();
+        let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+        return (rows: NormalizedMessage[], agentState: ReturnType<typeof AgentStateSchema.parse> | null = null) => {
+            const update = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+            transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+            return transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]);
+        };
+    }
+
+    function completed(turnId: string) {
+        return AgentStateSchema.parse({ completedRequests: {
+            [id]: {
+                ...refusal, turnId, tool: 'Edit', arguments: { description: 'Edit file refusal.txt -----' },
+                createdAt: 3800, completedAt: 3907, source: 'claude_unified_terminal_dialog_choice',
+            },
+        } });
+    }
+
+    it.each(['transcript first', 'state first'] as const)('keeps one Edit and its stored result after %s', order => {
+        const deliver = reduceTranscript();
+        const agentState = completed(turn);
+        if (order === 'state first') deliver([], agentState);
+        deliver([call, settlement]);
+        deliver([result('native-result-walk35')]);
+        expect(deliver([], agentState)).toMatchObject([
+            { seq: 36, tool: { name: 'Edit', input, result: output, permission: {
+                ...refusal, source: 'claude_unified_terminal_dialog_choice',
+            } } },
+        ]);
+    });
+
+    it('keeps two refusals when another turn reuses the tool and request id', () => {
+        const deliver = reduceTranscript();
+        deliver([call, settlement]);
+        const laterTurn = 'native-turn-walk35-6';
+        deliver([result(laterTurn)]);
+        expect(deliver([], completed(laterTurn))).toMatchObject([
+            { seq: 36, tool: { name: 'Edit', input, result: output, permission: refusal } },
+            { realID: null, tool: { name: 'Edit', permission: { ...refusal, turnId: laterTurn } } },
+        ]);
+    });
+});
 
 describe('linked AgentState approvals without a matching call', () => {
     it.each(['turn-previous', undefined])('keeps the Session approval answerable beside a call from %s', previousTurnId => {
@@ -114,6 +267,29 @@ describe('linked AgentState approvals without a matching call', () => {
         })]);
     });
 
+    it.each(['request first', 'call first'])('indexes the nested approval by its own request ID (%s)', order => {
+        const state = createReducer();
+        const scope = { turnId, sidechainId };
+        const approval = AgentStateSchema.parse({ requests: { [requestId]: { ...linkedRequest, ...scope } } });
+        const call = nativeCall(2, scope);
+        const otherSidechainId = 'unrelated-run';
+        reducer(state, [nativeCall(1, { turnId, sidechainId: otherSidechainId })]);
+        if (order === 'request first') {
+            reducer(state, [], approval);
+            const [placeholder] = projectSidechainMessages(state, sidechainId);
+            expect(state.sidechainToolIdToMessageId.get(requestId)).toBe(placeholder?.id);
+            reducer(state, [call]);
+        } else {
+            reducer(state, [call]);
+            reducer(state, [], approval);
+        }
+        const [nested] = projectSidechainMessages(state, sidechainId);
+        const [unrelated] = projectSidechainMessages(state, otherSidechainId);
+        expect(nested).toMatchObject({ realID: call.id, tool: { permission: { id: requestId } } });
+        expect(state.sidechainToolIdToMessageId.get(requestId)).toBe(nested?.id);
+        expect(state.sidechainToolIdToMessageId.get(namespaceSidechainCallId({ sidechainId: otherSidechainId, toolCallId }))).toBe(unrelated?.id);
+    });
+
     it.each(['Session', 'attached Run'] as const)('keeps the %s request when its call arrives on a later pass without AgentState', surface => {
         const scope = surface === 'Session' ? { turnId } : { turnId, sidechainId };
         const state = createReducer();
@@ -132,6 +308,68 @@ describe('linked AgentState approvals without a matching call', () => {
         })]);
     });
 
+    it.each([
+        { order: 'pending', output: 'written' },
+        { order: 'answered', output: 'written' },
+        { order: 'answered before result', output: 'written' },
+        { order: 'answered before result', output: 'Approved' },
+    ] as const)(
+        'settles a late scoped call with output $output when the approval is $order', ({ order, output }) => {
+            const state = createReducer();
+            const scope = { turnId, sidechainId };
+            const id = namespaceSidechainCallId({ sidechainId, toolCallId });
+            const outcome = row(3, { type: 'tool-result', callId: id, output, sidechainId });
+            const request = { ...linkedRequest, ...scope };
+            const approval = AgentStateSchema.parse(order === 'pending' ? {
+                requests: { [requestId]: request },
+            } : {
+                completedRequests: { [requestId]: { ...request, status: 'approved', completedAt: 150 } },
+            });
+            if (order !== 'answered before result') reducer(state, [outcome], null);
+            reducer(state, [], approval, [], { mainHistoryStartLoaded: true });
+            const [placeholder] = projectSidechainMessages(state, sidechainId);
+            expect(placeholder).toMatchObject({
+                tool: { permission: { id: requestId, status: order === 'pending' ? 'pending' : 'approved' } },
+            });
+            if (order === 'answered before result') {
+                reducer(state, [outcome], null);
+                expect(toolRows(projectSidechainMessages(state, sidechainId))).toMatchObject([
+                    { state: 'completed', result: output },
+                ]);
+            }
+
+            reducer(state, [nativeCall(2, scope)], null);
+            expect(projectSidechainMessages(state, sidechainId)).toMatchObject([{
+                id: placeholder!.id,
+                realID: 'row-2',
+                tool: { state: 'completed', result: output, permission: { id: requestId } },
+            }]);
+        },
+    );
+
+    it.each([
+        { order: 'result first', output: 'written' },
+        { order: 'approval first', output: 'written' },
+        { order: 'approval first', output: 'Approved' },
+    ] as const)('keeps output $output of a Session call that arrives last ($order)', ({ order, output }) => {
+        const state = createReducer();
+        const outcome = row(3, { type: 'tool-result', callId: toolCallId, output }, { source: 'runtime', runtimeTurnId: turnId });
+        const approval = AgentStateSchema.parse({ completedRequests: {
+            [requestId]: { ...linkedRequest, status: 'approved', completedAt: 150 },
+        } });
+        const messages = new Map<string, Message>();
+        const deliver = (rows: NormalizedMessage[], agentState: typeof approval | null) => {
+            for (const message of reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true }).messages) messages.set(message.id, message);
+        };
+        if (order === 'result first') deliver([outcome], null);
+        deliver([], approval);
+        if (order === 'approval first') deliver([outcome], null);
+        deliver([nativeCall(2, { turnId })], null);
+        expect(toolRows([...messages.values()])).toMatchObject([
+            { state: 'completed', result: output, permission: { id: requestId, status: 'approved' } },
+        ]);
+    });
+
     it.each(['Session', 'attached Run'] as const)('keeps a completed %s approval whose call never arrived', surface => {
         const scope = surface === 'Session' ? {} : { sidechainId };
         const completed = AgentStateSchema.parse({ completedRequests: {
@@ -146,5 +384,109 @@ describe('linked AgentState approvals without a matching call', () => {
         const partial = createReducer();
         expect(toolRows(reducer(partial, [], completed).messages)).toEqual([]);
         expect(projectSidechainMessages(partial, sidechainId)).toEqual([]);
+    });
+});
+
+describe('linked Session permission deliveries', () => {
+    it.each(['approved', 'denied'] as const)('shows each %s call once across state, transcript and paging', status => {
+        const orders = ['state first', 'offer first', 'call first', 'result first', 'newest page first', 'distinct request ids', 'distinct request ids on reload'] as const;
+        for (const order of orders) {
+            const state = createReducer();
+            let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+            let completedRequests: NonNullable<ReturnType<typeof AgentStateSchema.parse>['completedRequests']> = {};
+            const deliver = (rows: NormalizedMessage[], requests?: unknown, mainHistoryStartLoaded = true) => {
+                const agentState = AgentStateSchema.parse({ requests, completedRequests });
+                const update = reducer(state, rows, agentState, [], { mainHistoryStartLoaded });
+                transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+                return transcript.messageIdsOldestFirst.flatMap(id => {
+                    const message = transcript.messagesById[id];
+                    return message?.kind === 'tool-call' ? [message] : [];
+                });
+            };
+
+            for (const offset of order === 'state first' ? [0, 4] : [0]) {
+                const turnId = `native-turn-${offset}`;
+                const requestId = `${toolCallId}:write:approval-${offset}`;
+                const seq = offset + 1;
+                const request = { ...linkedRequest, turnId, createdAt: (seq + 1) * 100 };
+                const nativeRequestId = 'c0c27adf-4637-4019-afc1-d0da4cb37fc1';
+                const nativeRequest = { ...request, createdAt: request.createdAt - 10 };
+                const { tool: name, arguments: input, createdAt } = request;
+                const permission = { id: requestId, turnId, toolCallId };
+                const offered = row(seq + 1, {
+                    type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:${createdAt}:pending`,
+                    name, input, permission: { ...permission, status: 'pending', nativeChoices },
+                });
+                const call = row(seq, { type: 'tool-call', callId: toolCallId, name, input }, {
+                    source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: turnId,
+                });
+                const settled = row(seq + 2, {
+                    type: 'tool-call', callId: requestId, id: `permission-request:${requestId}:${createdAt}:settled`,
+                    name, input: {}, permission: { ...permission, status, decision: status },
+                });
+                const output = status === 'approved' ? { written: turnId } : { error: 'Declined' };
+                const result = row(seq + 3, {
+                    type: 'tool-result', callId: toolCallId, output, isError: status === 'denied',
+                }, { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId: turnId });
+                const requests = { [requestId]: request };
+                const complete = () => {
+                    completedRequests = {
+                        ...completedRequests,
+                        [requestId]: { ...request, status, decision: status, completedAt: (seq + 2) * 100 },
+                    };
+                };
+                const check = (stage: string, rows: ReturnType<typeof deliver>) => {
+                    expect.soft(rows.length, `${order}, ${turnId}, ${stage}`).toBeLessThanOrEqual(offset === 0 ? 1 : 2);
+                };
+
+                if (order === 'newest page first' || order === 'distinct request ids on reload') {
+                    if (order === 'distinct request ids on reload') {
+                        completedRequests = {
+                            [nativeRequestId]: { ...nativeRequest, status: 'approved', completedAt: request.createdAt - 5 },
+                        };
+                    }
+                    complete();
+                    check('newest page', deliver([settled, result], undefined, false));
+                    check('offer page', deliver([offered], undefined, false));
+                    check('call page', deliver([call]));
+                } else {
+                    if (order === 'call first' || order === 'result first' || order === 'distinct request ids') deliver([call]);
+                    if (order === 'distinct request ids') {
+                        check('native request', deliver([], { [nativeRequestId]: nativeRequest }));
+                        completedRequests = {
+                            [nativeRequestId]: { ...nativeRequest, status: 'approved', completedAt: request.createdAt - 5 },
+                        };
+                        check('native completion', deliver([]));
+                    }
+                    if (order === 'result first') deliver([result]);
+                    if (order === 'offer first') deliver([offered]);
+                    const pendingRows = deliver([], requests);
+                    check('request', pendingRows);
+                    if (order === 'result first') {
+                        expect.soft(pendingRows.at(-1)?.tool.permission?.status, order).not.toBe('pending');
+                    } else {
+                        expect.soft(pendingRows.at(-1)?.tool.permission, order).toMatchObject({ ...permission, status: 'pending' });
+                    }
+                    if (order !== 'offer first') check('stored offer', deliver([offered], requests));
+                    if (order === 'state first' || order === 'offer first') check('call', deliver([call], requests));
+                    complete();
+                    check('completed request', deliver([], undefined));
+                    check('stored settlement', deliver([settled]));
+                    if (order !== 'result first') check('result', deliver([result]));
+                }
+
+                const expected = Object.entries(completedRequests).filter(([id]) => id !== nativeRequestId).map(([id, completed], index) => ({
+                    seq: index * 4 + 1,
+                    realID: `row-${index * 4 + 1}`,
+                    tool: {
+                        id: toolCallId,
+                        state: status === 'approved' ? 'completed' : 'error',
+                        result: status === 'approved' ? { written: completed.turnId } : output,
+                        permission: { id, toolCallId, turnId: completed.turnId, status },
+                    },
+                }));
+                expect.soft(deliver([]), `${order}, ${turnId}, settled`).toMatchObject(expected);
+            }
+        }
     });
 });

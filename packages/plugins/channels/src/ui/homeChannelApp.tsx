@@ -53,7 +53,7 @@ export function HomeChannelAppProgress(props: Readonly<{
       : progress.code === 'installation_conflict'
         ? props.forPlace
           ? t('plugins.channels.surface.homeAppPlaceConflict', 'The approval expired, you’re not an administrator of that server, or someone else on this Home already connected it. Try again, or use your own app.', values)
-          : t('plugins.channels.surface.homeAppConflict', 'The approval expired, or someone else on this Home already connected that workspace. Try again, or use your own app.', values)
+          : t('plugins.channels.surface.homeAppConflict', 'The approval expired or was already used, or someone else on this Home already connected that workspace. Try again, or use your own app.', values)
         : progress.reason ?? t('plugins.channels.surface.homeAppFailed', 'Try again, or connect {provider} with your own app.', values);
   return (
     <Banner
@@ -61,6 +61,8 @@ export function HomeChannelAppProgress(props: Readonly<{
       tone="warning"
       title={t('plugins.channels.surface.homeAppFailedTitle', '{provider} isn’t connected yet', values)}
       description={reason}
+      action={progress.retry ? <Button testID="channels-home-app-retry" variant="secondary"
+        title={t('plugins.channels.surface.tryAgain', 'Try again')} onPress={progress.retry} /> : undefined}
     />
   );
 }

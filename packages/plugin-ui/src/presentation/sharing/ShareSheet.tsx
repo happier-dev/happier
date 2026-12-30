@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -26,9 +26,15 @@ export type HappierShareSheetProps = Readonly<{
   done?: HappierShareAction;
   /** The sheet's one commit (a reviewed Share), drawn filled in place of `done`. */
   primary?: HappierShareAction;
+  /** Leaves without the commit, beside it: the step then keeps one row on a phone too. */
+  cancel?: HappierShareAction;
   /** The footer's one consequence line ("Their agents use it through your machine"): words, or words with a link. */
   note?: ReactNode;
+  /** The mark before the footer's line, on its text line. */
+  noteIcon?: ReactNode;
   Button?: ComponentType<HappierShareSheetButtonProps>;
+  /** The action bar's size, for a host that keeps its own floating notices off it. */
+  onFooterLayout?: (event: LayoutChangeEvent) => void;
   host?: HappierShareHost;
   testID?: string;
 }>;
@@ -52,30 +58,44 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   const Button = props.Button ?? DefaultButton;
   const { Text } = host;
   const handoffCount = props.handoffs?.length ?? 0;
-  const hasLead = Boolean(props.note || handoffCount);
+  // Two buttons already fill a phone's row; there the step itself has said its consequence.
+  const note = props.phone && props.cancel ? undefined : props.note;
+  const hasLead = Boolean(note || handoffCount);
   const actionCount = handoffCount + Number(Boolean(props.primary || props.done));
   // A lone Done keeps the trailing edge beside the note; a commit, or several actions, take the phone's width.
-  const stackPhoneFooter = props.phone && (Boolean(props.primary) || actionCount > 1);
+  // A filled Done is still only closing: it stays beside the note. A commit takes the full width.
+  const commits = Boolean(props.primary) && props.primary !== props.done && !props.cancel;
+  const stackPhoneFooter = props.phone && (commits || actionCount > 1);
   const actionStyle = stackPhoneFooter ? styles.phoneAction : styles.action;
   return <View testID={props.testID} style={props.presentation === 'full' ? styles.full : styles.compact}>
     {props.children}
-    {props.presentation === 'full' && (hasLead || props.done || props.primary) ? <View style={[
+    {props.presentation === 'full' && (hasLead || props.done || props.primary || props.cancel) ? <View onLayout={props.onFooterLayout} testID={props.testID ? `${props.testID}:footer` : undefined} style={[
       styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneStack : null,
     ]}>
       {hasLead || !stackPhoneFooter ? <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneStack : null]}>
-        {props.note ? <View style={styles.footerNote}><Text tone="secondary" variant="meta">{props.note}</Text></View> : null}
+        {note ? <View style={styles.footerNote}>{props.noteIcon}<Text tone="secondary" variant="meta">{note}</Text></View> : null}
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
           style={actionStyle} />)}
       </View> : null}
-      {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
-        : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
+      {/* Leaving stands beside the commit it declines, never adrift between it and the note. */}
+      <View style={stackPhoneFooter ? styles.phoneStack : styles.closing}>
+        {props.cancel ? <Button {...props.cancel} emphasis="secondary" style={actionStyle} /> : null}
+        {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
+          : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
+      </View>
     </View> : null}
   </View>;
 }
 
 export type HappierShareSummaryProps = Readonly<{
   /** One short fact each, already worded by the sharing domain. */
-  facts: readonly Readonly<{ text: string; icon?: ReactNode }>[];
+  facts: readonly Readonly<{ text: string; icon?: ReactNode; testID?: string }>[];
+  /** Names whose view the facts describe ("What guests see"). */
+  title?: string;
+  /** An operation on what the facts describe, under them. */
+  action?: ReactNode;
+  /** The block stands inside content that already keeps the sheet's edges. */
+  inset?: boolean;
   host?: HappierShareHost;
   testID?: string;
 }>;
@@ -85,11 +105,13 @@ export function HappierShareSummary(props: HappierShareSummaryProps) {
   const host = useHappierShareHost(props.host);
   const { Text } = host;
   if (!props.facts.length) return null;
-  return <View testID={props.testID} style={[styles.summary, { backgroundColor: host.noteColor }]}>
-    {props.facts.map((fact, index) => <View key={index} style={styles.summaryFact}>
+  return <View testID={props.testID} style={[styles.summary, props.inset ? styles.summaryInset : null, { backgroundColor: host.noteColor }]}>
+    {props.title ? <Text tone="strong" variant="meta">{props.title}</Text> : null}
+    {props.facts.map((fact, index) => <View key={index} testID={fact.testID} style={styles.summaryFact}>
       {fact.icon ? <View style={styles.summaryGlyph}>{fact.icon}</View> : null}
       <View style={{ flex: 1, minWidth: 0 }}><Text tone="secondary" variant="meta">{fact.text}</Text></View>
     </View>)}
+    {props.action}
   </View>;
 }
 
@@ -122,13 +144,15 @@ const styles = StyleSheet.create({
     gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   // Done keeps the trailing edge: a long note or several hand-offs wrap inside this side, never push Done to a line of its own.
   handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
-  footerNote: { flexShrink: 1, minWidth: 0 },
+  footerNote: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx, flexShrink: 1, minWidth: 0 },
+  closing: { flexDirection: 'row', alignItems: 'center', flexShrink: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   action: { flexGrow: 0 },
   phoneStack: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
   phoneAction: { alignSelf: 'stretch' },
-  summary: { marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, marginTop: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
+  summary: { marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, marginTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
     marginBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx, paddingHorizontal: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
     paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
+  summaryInset: { marginHorizontal: 0, marginTop: 0, marginBottom: 0 },
   summaryFact: { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   // The glyph sits on the fact's first line (a 16 pt meta line).
   summaryGlyph: { height: HAPPIER_TYPE_SCALE.meta.lineHeight, justifyContent: 'center' },

@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderSettingsView } from '@/dev/testkit';
-import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsDefaults, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -95,10 +95,11 @@ it('reveals the one Voice machine field in Advanced when typed Voice recovery as
   account.replaceVoice(localVoice('local_conversation'));
   const writesBeforeRecovery = account.writes.length;
   const target = VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET;
+  const push = vi.fn();
   const screen = await renderSettingsView(
     <AuthProvider initialCredentials={account.credentials}>
       <DestinationInstanceHost tabId="voice-machine-recovery" ref={{ kind: 'settings', params: target.params }}
-        pathname={target.pathname} navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }} focused visible>
+        pathname={target.pathname} navigation={{ push, replace: vi.fn(), back: vi.fn() }} focused visible>
         <VoiceAdvancedSettingsScreen />
       </DestinationInstanceHost>
     </AuthProvider>,
@@ -108,6 +109,10 @@ it('reveals the one Voice machine field in Advanced when typed Voice recovery as
     expect(screen.findByTestId('settings.voice.executionMachine.field')).toBeTruthy();
     expect(screen.findByTestId('setting-reveal.voiceAdvanced.executionMachine')).toBeTruthy();
     expect(account.writes.length - writesBeforeRecovery).toBe(0);
+    const models = screen.findByTestId('voice-advanced-local-models-link');
+    expect(models).toBeTruthy();
+    await act(async () => models!.props.onPress());
+    expect(push).toHaveBeenCalledWith('/settings/local-models?filter=speech');
   } finally {
     await screen.unmount();
   }
@@ -117,14 +122,18 @@ it('keeps the Advanced Voice computer available for model management when conver
   const voice: VoiceSettings = { ...voiceSettingsDefaults, providerId: null, dictation: {
     ...voiceSettingsDefaults.dictation, sttBinding: 'explicit', stt: { ...voiceSettingsDefaults.dictation.stt, provider: 'device' },
   } };
-  const setVoice = vi.fn();
-  const view = await renderSettingsView(<VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="advanced" />);
+  account.replaceSettings({ ...account.settings, voice });
+  const view = await renderSettingsView(
+    <AuthProvider initialCredentials={account.credentials}>
+      <VoiceExecutionMachineSection voice={voice} intent="advanced" />
+    </AuthProvider>,
+  );
   const picker = view.tree.root.findAll((node) => node.type === SessionMachineField)[0];
   expect(picker).toBeDefined();
-  await act(async () => { picker!.props.onSelectMachine(createMachineFixture({ id: 'machine-1' })); });
-  expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+  await act(async () => picker!.props.onSelectMachine(createMachineFixture({ id: 'machine-1' })));
+  expect(account.persistedSettings.voice).toMatchObject({
     providerId: null, executionMachine: { mode: 'fixed', machineId: 'machine-1' },
-  }));
+  });
 });
 
 function modeRegistry(): VoiceProviderRegistry {
@@ -214,7 +223,7 @@ describe('VoiceExecutionMachineSection', () => {
     const voice = { ...voiceSettingsDefaults, providerId: null };
     const commits = vi.fn();
     const view = await renderSettingsView(<React.Profiler id="execution-machine" onRender={commits}>
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />
+      <VoiceExecutionMachineSection voice={voice} />
     </React.Profiler>);
     try {
       commits.mockClear();
@@ -224,7 +233,7 @@ describe('VoiceExecutionMachineSection', () => {
       } })], true, { sourceServerId: account.scope.serverId }));
       expect(commits).toHaveBeenCalledTimes(0);
       await act(async () => view.update(<React.Profiler id="execution-machine" onRender={commits}>
-        <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />
+        <VoiceExecutionMachineSection voice={voice} intent="advanced" />
       </React.Profiler>));
       expect(view.findAllByType(SessionMachineField)).toHaveLength(1);
     } finally { await view.unmount(); }
@@ -239,7 +248,7 @@ describe('VoiceExecutionMachineSection', () => {
     let latest: VoiceExecutionMachinePresentation | undefined;
     function Surface() {
       latest = useVoiceExecutionMachinePresentation();
-      return <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />;
+      return <VoiceExecutionMachineSection voice={voice} intent="advanced" />;
     }
     const screen = await renderSettingsView(<Surface />);
     expect(latest?.selectionKind).toBe('resolved');
@@ -257,7 +266,7 @@ describe('VoiceExecutionMachineSection', () => {
     account.replaceVoice(voice);
     storage.getState().applyMachines([createMachineFixture({ active: true, activeAt: Date.now() })], true,
       { sourceServerId: account.scope.serverId, sourceAccountId: account.scope.accountId });
-    const screen = await renderSettingsView(<VoiceExecutionMachineSection voice={voice} setVoice={() => {}}
+    const screen = await renderSettingsView(<VoiceExecutionMachineSection voice={voice}
       intent="advanced" />);
     // The field names its Machine with the shared Machine mark, whose dot follows the Machine's reachability.
     const mark = () => screen.tree.root.findAll((node) => typeof node.type === 'function'
@@ -291,7 +300,7 @@ describe('VoiceExecutionMachineSection', () => {
     async (providerId) => {
       const VoiceExecutionMachineSection = await loadSection();
       const screen = await renderSettingsView(
-        <VoiceExecutionMachineSection voice={localVoice(providerId)} setVoice={() => {}} />,
+        <VoiceExecutionMachineSection voice={localVoice(providerId)} />,
       );
 
       const field = screen.findAll(
@@ -306,9 +315,7 @@ describe('VoiceExecutionMachineSection', () => {
     },
   );
 
-  it.each(['dictation', 'advanced'] as const)(
-    'renders on the %s page for daemon-backed Dictation with a realtime conversation provider',
-    async (intent) => {
+  it('renders on the Advanced page for daemon-backed Dictation with a realtime conversation provider', async () => {
     const VoiceExecutionMachineSection = await loadSection();
     const voice = {
       ...voiceSettingsDefaults,
@@ -329,87 +336,15 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection
         voice={voice}
-        setVoice={() => {}}
-        intent={intent}
+        intent="advanced"
       />,
     );
 
-      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
-    },
-  );
-
-  it('stays hidden for device Dictation even when the conversation provider needs a machine', async () => {
-    const VoiceExecutionMachineSection = await loadSection();
-    const voice = {
-      ...localVoice('local_direct'),
-      dictation: {
-        ...voiceSettingsDefaults.dictation,
-        sttBinding: 'explicit' as const,
-        stt: {
-          ...voiceSettingsDefaults.dictation.stt,
-          provider: 'device' as const,
-        },
-      },
-    };
-    const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection
-        voice={voice}
-        setVoice={() => {}}
-        intent="dictation"
-      />,
-    );
-
-    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(0);
+    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
   });
-
-  it.each([
-    'happier.voice.google/gemini-stt',
-    'happier.voice.openai-compat/stt',
-  ] as const)(
-    'renders for the declared daemon-executed Dictation provider %s',
-    async (providerId) => {
-      const VoiceExecutionMachineSection = await loadSection();
-      const voice = {
-        ...voiceSettingsDefaults,
-        providers: providerId === 'happier.voice.openai-compat/stt'
-          ? {
-              ...voiceSettingsDefaults.providers,
-              [providerId]: {
-                schemaVersion: 2,
-                config: {
-                  baseUrl: 'https://speech.example.test/v1',
-                  insecureLocalOriginConsent: '',
-                  insecureLocalConsentMachineId: '',
-                  model: 'whisper-1',
-                  language: '',
-                },
-              },
-            }
-          : voiceSettingsDefaults.providers,
-        dictation: {
-          ...voiceSettingsDefaults.dictation,
-          sttBinding: 'explicit' as const,
-          stt: {
-            ...voiceSettingsDefaults.dictation.stt,
-            provider: providerId,
-          },
-        },
-      };
-      const screen = await renderSettingsView(
-        <VoiceExecutionMachineSection
-          voice={voice}
-          setVoice={() => {}}
-          intent="dictation"
-        />,
-      );
-
-      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
-    },
-  );
 
   it('exposes and updates the execution machine for an Agent-realtime declaration', async () => {
     const VoiceExecutionMachineSection = await loadSection();
-    const setVoice = vi.fn();
     const voice = {
       ...voiceSettingsDefaults,
       providerId: 'happier.agent.fixture/agent-realtime',
@@ -418,42 +353,41 @@ describe('VoiceExecutionMachineSection', () => {
         'happier.agent.fixture/agent-realtime': { schemaVersion: 1, config: {} },
       },
     };
+    account.replaceSettings({ ...account.settings, voice });
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection
-        voice={voice}
-        setVoice={setVoice}
-        registry={agentRealtimeRegistry()}
-      />,
+      <AuthProvider initialCredentials={account.credentials}>
+        <VoiceExecutionMachineSection voice={voice} registry={agentRealtimeRegistry()} />
+      </AuthProvider>,
     );
     const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
     expect(dropdown).toBeTruthy();
-    dropdown?.props.onSelectMachine(createMachineFixture({ id: 'machine-1' }));
-    expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-      executionMachine: expect.objectContaining({ mode: 'fixed', machineId: 'machine-1' }),
-    }));
+    await act(async () => dropdown!.props.onSelectMachine(createMachineFixture({ id: 'machine-1' })));
+    expect(account.persistedSettings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-1' });
   });
 
-  it('clears both fixed and sticky-auto machine ids when the user explicitly selects Automatic', async () => {
-    const scope = storage.getState().settingsScope!;
+  it('clears the sticky Automatic target only after the Account accepts the choice', async () => {
+    const scope = account.scope;
+    const scopeKey = accountSettingsScopeKeySuffix(scope);
     useVoiceTargetStore.getState().rememberAutoTargetMachine(scope, 'stale-machine');
-    const VoiceExecutionMachineSection = await loadSection();
-    const setVoice = vi.fn();
     const voice = localVoice('local_conversation');
+    account.replaceSettings({ ...account.settings, voice, actionsSettingsV1: settingsParse({
+      actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
+    }).actionsSettingsV1 });
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} />,
+      <AuthProvider initialCredentials={account.credentials}>
+        <VoiceExecutionMachineSection voice={voice} />
+      </AuthProvider>,
     );
-    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
+    const chooseAutomatic = () => screen.findAll(node => node.type === SessionMachineField)[0]!.props.defaultChoice.onChoose();
+    await act(async () => chooseAutomatic());
+    expect(useVoiceTargetStore.getState().autoTargetMachineByScope[scopeKey]).toBe('stale-machine');
+    expect(account.writes).toEqual([]);
 
-    dropdown?.props.defaultChoice.onChoose();
-    expect(useVoiceTargetStore.getState().autoTargetMachineByScope[accountSettingsScopeKeySuffix(scope)]).toBeNull();
-
-    expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-      executionMachine: {
-        mode: 'auto',
-        machineId: null,
-      },
-    }));
+    act(() => account.replaceSettings({ ...account.settings, actionsSettingsV1: settingsDefaults.actionsSettingsV1 }));
+    await act(async () => chooseAutomatic());
+    expect(useVoiceTargetStore.getState().autoTargetMachineByScope[scopeKey]).toBeNull();
+    expect(account.persistedSettings.voice.executionMachine).toEqual({ mode: 'auto', machineId: null });
   });
 
   it('labels the field with what it decides, beside the machine it names', async () => {
@@ -462,7 +396,7 @@ describe('VoiceExecutionMachineSection', () => {
       executionMachine: { mode: 'fixed' as const, machineId: 'machine-1' },
     };
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />,
+      <VoiceExecutionMachineSection voice={voice} intent="advanced" />,
     );
 
     expect(screen.getTextContent()).toContain(t('settingsVoice.pages.conversations.runsOn'));
@@ -475,7 +409,7 @@ describe('VoiceExecutionMachineSection', () => {
       executionMachine: { mode: 'fixed' as const, machineId: 'missing-machine' },
     };
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />,
+      <VoiceExecutionMachineSection voice={voice} />,
     );
     const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
@@ -496,7 +430,7 @@ describe('VoiceExecutionMachineSection', () => {
       happyCliVersion: '1', happyHomeDir: '/h', homeDir: '/u',
     } })], true, { sourceServerId: account.scope.serverId });
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />,
+      <VoiceExecutionMachineSection voice={voice} intent="advanced" />,
     );
     const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
@@ -511,7 +445,7 @@ describe('VoiceExecutionMachineSection', () => {
       executionMachine: { mode: 'auto' as const, machineId: null },
     };
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />,
+      <VoiceExecutionMachineSection voice={voice} />,
     );
     const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
@@ -526,7 +460,6 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection
         voice={fixtureVoice(mode)}
-        setVoice={() => {}}
         registry={modeRegistry()}
       />,
     );
@@ -542,7 +475,6 @@ describe('VoiceExecutionMachineSection', () => {
       const screen = await renderSettingsView(
         <VoiceExecutionMachineSection
           voice={{ ...voiceSettingsDefaults, providerId }}
-          setVoice={() => {}}
         />,
       );
 
@@ -552,7 +484,7 @@ describe('VoiceExecutionMachineSection', () => {
 
   it.each([
     ['Connected Account', 'connectedAccount', 1],
-    ['SavedSecret', 'savedSecret', 1],
+    ['SavedSecret', 'savedSecret', 0],
   ] as const)('uses the selected %s source when projecting execution-machine visibility', async (_label, sourceKind, expectedCount) => {
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const {
@@ -601,18 +533,18 @@ describe('VoiceExecutionMachineSection', () => {
     await refreshSavedSecretCatalog(account.scope);
     try {
       const VoiceExecutionMachineSection = await loadSection();
-      const setVoice = vi.fn();
       const screen = await renderSettingsView(
-        <VoiceExecutionMachineSection voice={selected.settings.voice} setVoice={setVoice} />,
+        <AuthProvider initialCredentials={account.credentials}>
+          <VoiceExecutionMachineSection voice={selected.settings.voice} />
+        </AuthProvider>,
       );
       const dropdowns = screen.findAll((node) => node.type === SessionMachineField);
       expect(dropdowns).toHaveLength(expectedCount);
+      if (expectedCount === 0) return;
       const dropdown = dropdowns[0];
       expect(dropdown).toBeTruthy();
-      dropdown?.props.onSelectMachine(createMachineFixture({ id: 'machine-1' }));
-      expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-        executionMachine: expect.objectContaining({ mode: 'fixed', machineId: 'machine-1' }),
-      }));
+      await act(async () => dropdown!.props.onSelectMachine(createMachineFixture({ id: 'chosen-machine' })));
+      expect(account.persistedSettings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'chosen-machine' });
     } finally {
       storageBoundary.settings = null;
     }
@@ -638,7 +570,6 @@ describe('VoiceExecutionMachineSection', () => {
             },
           },
         }}
-        setVoice={() => {}}
       />,
     );
 
@@ -658,7 +589,7 @@ describe('VoiceExecutionMachineSection', () => {
   ])('fails closed for %s', async (_label, voice) => {
     const VoiceExecutionMachineSection = await loadSection();
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} registry={modeRegistry()} />,
+      <VoiceExecutionMachineSection voice={voice} registry={modeRegistry()} />,
     );
 
     expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(0);

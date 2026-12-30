@@ -7,20 +7,23 @@ import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionE
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { EXTERNAL_SESSIONS_SETTINGS } from './externalSessionsSettings';
 
 /** Both painted controls submit the same admitted, field-scoped Settings intent. */
 export function useRestartFollowSetting(confirmedEnabled: boolean) {
     const write = useSettingActionWriter();
-    const active = React.useRef<{ desired: boolean; completion: Promise<void> } | null>(null);
-    const [desired, setDesired] = React.useState<boolean | null>(null);
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const active = React.useRef<{ lifetime: ActiveServerAccountScopeLifetime | null; desired: boolean; completion: Promise<void> } | null>(null);
+    const [desired, setDesired] = React.useState<{ lifetime: ActiveServerAccountScopeLifetime | null; enabled: boolean } | null>(null);
     const setEnabled = React.useCallback((enabled: boolean) => {
-        setDesired(enabled);
-        if (active.current) {
+        setDesired({ lifetime, enabled });
+        if (active.current?.lifetime === lifetime) {
             active.current.desired = enabled;
             return active.current.completion;
         }
-        const mutation = { desired: enabled, completion: Promise.resolve() };
+        const mutation = { lifetime, desired: enabled, completion: Promise.resolve() };
         active.current = mutation;
         mutation.completion = (async () => {
             let failureMessage: string | null = null;
@@ -40,13 +43,15 @@ export function useRestartFollowSetting(confirmedEnabled: boolean) {
                     failureMessage = resolveActionExecutionErrorMessage(error, t('externalSessions.settingsRestoreUpdateFailed'), { closedCodesOnly: true });
                 }
             } finally {
-                active.current = null;
-                setDesired(null);
+                if (active.current === mutation) {
+                    active.current = null;
+                    setDesired(null);
+                }
             }
             // The switch already shows the saved value when the alert says the change failed.
             if (failureMessage) await Modal.alertAsync(t('common.error'), failureMessage);
         })();
         return mutation.completion;
-    }, [write]);
-    return { enabled: desired ?? confirmedEnabled, setEnabled };
+    }, [lifetime, write]);
+    return { enabled: desired?.lifetime === lifetime ? desired.enabled : confirmedEnabled, setEnabled };
 }

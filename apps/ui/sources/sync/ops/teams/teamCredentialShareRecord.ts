@@ -1,11 +1,11 @@
 import type { TeamCredentialShareRecordHost } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
-import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1,
-    type TeamCredentialShareStateV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { TeamCredentialObservedShareAvailability, TeamCredentialObservedShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openShareRecordTransport, type ShareRecordAccount } from './shareRecordTransport';
 
@@ -26,14 +26,13 @@ async function withRecord<T>(scope: ServerAccountScope, signal: AbortSignal | un
     finally { account.dispose(); }
 }
 
-export type TeamCredentialShareAvailability = Readonly<{ kind: 'unavailable' | 'needs_key' | 'ready' }>;
-
 /** Whether this device can share at all, before any share exists. */
-export async function readTeamCredentialShareAvailability(scope: ServerAccountScope, signal?: AbortSignal): Promise<TeamCredentialShareAvailability> {
+export async function readTeamCredentialShareAvailability(scope: ServerAccountScope, signal?: AbortSignal): Promise<TeamCredentialObservedShareAvailability> {
     try {
         return await withRecord(scope, signal, async host => {
-            if (host.mode === 'e2ee') await host.store.read();
-            return { kind: host.mode === 'needs_key' ? 'needs_key' : 'ready' };
+            if (host.mode !== 'e2ee') return { kind: host.mode };
+            await host.store.read();
+            return { kind: 'ready' };
         });
     } catch (error) {
         if (signal?.aborted) throw error;
@@ -41,18 +40,15 @@ export async function readTeamCredentialShareAvailability(scope: ServerAccountSc
     }
 }
 
-export type TeamCredentialShareState = TeamCredentialShareStateV1 | Readonly<{ kind: 'unavailable' | 'needs_key' }>;
-
 /** The state of the person's own shares, keyed by share id. */
 export async function readTeamCredentialShareStates(scope: ServerAccountScope, resources: readonly TeamCredentialResourceSummaryV1[],
-    signal?: AbortSignal): Promise<ReadonlyMap<string, TeamCredentialShareState>> {
+    signal?: AbortSignal): Promise<ReadonlyMap<string, TeamCredentialObservedShareState>> {
     const own = resources.filter(resource => resource.custodianAccountId === scope.accountId);
-    const all = (state: TeamCredentialShareState) => new Map(own.map(resource => [resource.id, state]));
+    const all = (state: TeamCredentialObservedShareState) => new Map(own.map(resource => [resource.id, state]));
     if (!own.length) return new Map();
     try {
         return await withRecord(scope, signal, async (host, account) => {
-            if (host.mode === 'needs_key') return all({ kind: 'needs_key' });
-            if (host.mode === 'plain') return all({ kind: 'shared', recorded: null });
+            if (host.mode !== 'e2ee') return all({ kind: host.mode });
             const document = await host.store.read();
             const pools = own.some(resource => resource.source?.kind === 'connected_pool')
                 ? AccountProfileSchema.parse(await (await account.request('/v1/account/profile', { signal })).json()).connectedAccountGroupsV4 : [];

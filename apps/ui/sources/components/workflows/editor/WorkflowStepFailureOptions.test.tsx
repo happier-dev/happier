@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -57,15 +56,42 @@ async function renderRetry(initial: WorkflowEditorDraft, blockId: string) {
     return { screen, retry: () => (findWorkflowBlock(latest, blockId) as { retry?: unknown }).retry };
 }
 
+describe('the error branch of a step', () => {
+  it('adds the first step of the branch and opens each of its steps', async () => {
+    let latest = draftWith([agent]);
+    const opened: string[] = [];
+    function Host() {
+      const [draft, setDraft] = React.useState(latest);
+      return <WorkflowStepFailureOptions draft={draft} block={findWorkflowBlock(draft, 'work')!} testIDPrefix="options"
+        onChange={(next) => { latest = next; setDraft(next); }} onOpenBlock={(id) => { opened.push(id); }} />;
+    }
+    const branch = () => {
+      const block = findWorkflowBlock(latest, 'work');
+      return block?.kind === 'step' ? block.onFailure : undefined;
+    };
+    const screen = await renderScreen(<Host />);
+    await screen.pressByTestIdAsync('options-add-failure-step');
+    const first = branch()!.steps![0]!.id;
+    expect(branch()).toMatchObject({ then: 'stop', steps: [{ kind: 'step' }] });
+    expect(opened).toEqual([first]);
+    await screen.pressByTestIdAsync('options-add-failure-step');
+    expect(branch()!.steps!.map((step) => step.id)).toEqual([first, opened[1]]);
+    await screen.pressByTestIdAsync(`options-failure-step-${first}`);
+    expect(opened).toEqual([first, opened[1], first]);
+    await screen.unmount();
+  });
+});
+
 describe('retry consent beside Attempts (F18)', () => {
   it('asks before an Agent step repeats its work, and never grants consent from the Attempts number', async () => {
     const { screen, retry } = await renderRetry(draftWith([agent]), 'work');
     // Retries are off and say why; the number field waits for consent.
-    expect(screen.findByTestId('options-retry')).toBeNull();
+    expect(screen.findByTestId('options-retry.increment')).toBeNull();
     expect(screen.findByTestId('options-retry-allow')).not.toBeNull();
     await screen.pressByTestIdAsync('options-retry-allow');
     expect(retry()).toEqual({ maxAttempts: 2, allowSideEffects: true });
-    await act(async () => screen.changeTextByTestId('options-retry', '3'));
+    expect(screen.findByTestId('options-retry.increment')?.props.accessibilityLabel).toBe('common.increase workflows.stepFailure.attempts');
+    await screen.pressByTestIdAsync('options-retry.increment');
     expect(retry()).toEqual({ maxAttempts: 3, allowSideEffects: true });
     await screen.pressByTestIdAsync('options-retry-off');
     expect(retry()).toBeUndefined();
@@ -77,7 +103,7 @@ describe('retry consent beside Attempts (F18)', () => {
       draftWith([{ ...agent, retry: { maxAttempts: 3 } }]),
       'work',
     );
-    await act(async () => screen.changeTextByTestId('options-retry', '4'));
+    await screen.pressByTestIdAsync('options-retry.increment');
     expect(retry()).toEqual({ maxAttempts: 4 });
     await screen.pressByTestIdAsync('options-retry-allow');
     expect(retry()).toEqual({ maxAttempts: 4, allowSideEffects: true });
@@ -97,8 +123,14 @@ describe('retry consent beside Attempts (F18)', () => {
       'list',
     );
     expect(screen.findByTestId('options-retry-allow')).toBeNull();
-    await act(async () => screen.changeTextByTestId('options-retry', '3'));
+    // One attempt is no retry: the stepper cannot go below it, and going back to it removes the field.
+    expect(screen.findByTestId('options-retry.decrement')?.props.disabled).toBe(true);
+    await screen.pressByTestIdAsync('options-retry.increment');
+    await screen.pressByTestIdAsync('options-retry.increment');
     expect(retry()).toEqual({ maxAttempts: 3 });
+    await screen.pressByTestIdAsync('options-retry.decrement');
+    await screen.pressByTestIdAsync('options-retry.decrement');
+    expect(retry()).toBeUndefined();
     await screen.unmount();
   });
 });

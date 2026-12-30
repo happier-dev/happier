@@ -30,10 +30,11 @@ export function usePoolGatewayChoices(input: Readonly<{
     const accountMatchesTarget = Boolean(scope && input.accountAddressAvailable && input.accountServerId
         && areServerProfileIdentifiersEquivalent(scope.serverId, input.accountServerId));
     const catalog = useProviderCatalog(input.enabled ? scope : null);
-    const choices = React.useMemo(() => accountMatchesTarget && catalog?.data
-        ? buildPoolGatewayChoices({ connections: catalog.data.connections, target: input.target,
+    const gatewayServerId = catalog?.scope.serverId;
+    const choices = React.useMemo(() => accountMatchesTarget && catalog?.data && gatewayServerId
+        ? buildPoolGatewayChoices({ connections: catalog.data.connections, serverId: gatewayServerId, target: input.target,
             accountGrants: catalog.data.accountGrants, machineGrants: catalog.data.machineGrants })
-        : NO_CHOICES, [accountMatchesTarget, catalog?.data, input.target]);
+        : NO_CHOICES, [accountMatchesTarget, catalog?.data, gatewayServerId, input.target]);
     const gatewayContributionChoice = React.useMemo(() => chooseProviderGatewayContributionV1(
         readAccountProviderDeclarations({ kind: 'account' }), { service: input.target.service }), [input.target.service]);
     const newGatewayAvailable = React.useMemo(() => {

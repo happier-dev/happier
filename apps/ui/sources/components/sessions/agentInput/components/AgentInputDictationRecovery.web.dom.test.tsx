@@ -108,6 +108,23 @@ describe('AgentInputDictationRecovery', () => {
       expect(button(container!, 'plugin-field-setup')).toBeDefined();
     },
   );
+  it('shows Set up and keeps Retry enabled for a recording refused in its selected language', async () => {
+    const onOpenSetup = vi.fn();
+    const onRetry = vi.fn(async () => ({ ok: true, result: { status: 'completed' } }) as never);
+    const host = await render({
+      failure: { id: 1, sessionId: 'dictation-1', kind: 'provider_error', reason: 'stt_language_unavailable', canRetry: true },
+      onOpenSetup,
+      onRetry,
+    });
+    expect(host.textContent).toContain('voice.readiness.language_unavailable');
+    const retry = button(host, 'agent-input-dictation-recovery-retry');
+    expect(isDisabled(retry)).toBe(false);
+    await act(async () => { button(host, 'agent-input-dictation-recovery-setup').click(); });
+    await act(async () => { retry.click(); });
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it('names the cause and offers Retry then Discard while the recording is kept', async () => {
     const onRetry = vi.fn(
       async () => ({ ok: true, result: { status: 'completed' } }) as never,

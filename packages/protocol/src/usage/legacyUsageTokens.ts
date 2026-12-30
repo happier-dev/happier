@@ -2,7 +2,8 @@ import type { UsageObservationTokens } from './usageAnalyticsContracts.js';
 
 const INPUT_KEYS = ['input', 'prompt', 'input_tokens'] as const;
 const OUTPUT_KEYS = ['output', 'completion', 'output_tokens'] as const;
-const REASONING_KEYS = ['reasoning', 'reasoning_tokens'] as const;
+// Released Agents stored their reasoning part as `thought`.
+const REASONING_KEYS = ['reasoning', 'reasoning_tokens', 'thought'] as const;
 const CACHE_READ_KEYS = ['cache_read', 'cacheRead', 'cache_read_input_tokens'] as const;
 const CACHE_WRITE_KEYS = ['cache_creation', 'cache_write', 'cacheWrite', 'cache_creation_input_tokens'] as const;
 

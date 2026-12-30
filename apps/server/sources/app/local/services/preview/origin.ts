@@ -49,6 +49,19 @@ export function isLocalServiceUpgradeOriginAdmitted(headers: Record<string, unkn
     }
 }
 
+/**
+ * The same cookie travels with a form or simple `fetch` from another preview, so a browser request
+ * that can change something is admitted only from the resource's own pages. `Origin` alone can't
+ * decide: a `no-referrer` page sends `Origin: null` with its own forms. A form that navigates the
+ * person's own tab stays admitted, because sign-in services return that way.
+ */
+export function isLocalServiceHttpRequestOriginAdmitted(method: string | undefined, headers: Record<string, unknown> | undefined): boolean {
+    if (['GET', 'HEAD', 'OPTIONS'].includes((method ?? 'GET').toUpperCase())) return true;
+    const site = headers?.['sec-fetch-site'];
+    if (site === undefined) return isLocalServiceUpgradeOriginAdmitted(headers);
+    return site === 'same-origin' || site === 'none' || headers?.['sec-fetch-dest'] === 'document';
+}
+
 export type ResolveLocalServicePreviewUrlInput = Readonly<{
     originMode: LocalServicePreviewOriginModeV1;
     publicBaseUrl: string;

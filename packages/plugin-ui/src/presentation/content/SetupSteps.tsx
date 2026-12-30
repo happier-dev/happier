@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { useOptionalHappierUiLocalization } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierSpinner, iconMatchedSpinnerSize } from '../feedback/Spinner.js';
@@ -119,6 +120,16 @@ const FONT_WEIGHT = {
   HappierFontWeight
 >;
 
+const PROGRESS_LABEL = {
+  upcoming: 'Pending',
+  current: 'Current',
+  running: 'Running',
+  waiting: 'Waiting for input',
+  done: 'Done',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+} as const satisfies Record<HappierSetupStepState, string>;
+
 function isGlyphState(
   state: HappierSetupStepState,
 ): state is HappierSetupStepGlyphState {
@@ -159,6 +170,7 @@ function resolveTitlePresentation(
  */
 export function HappierSetupSteps(props: HappierSetupStepsProps) {
   const theme = props.theme;
+  const localization = useOptionalHappierUiLocalization();
   const plain = props.plain === true;
   const variant = props.variant ?? 'numbered';
   const paint = GLYPH_PAINT[variant];
@@ -289,6 +301,7 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
       >
         {props.steps.map((step) => {
           const state = step.state ?? 'upcoming';
+          const status = localization?.translate(`happier.plugin-ui.setupSteps.${state}`, PROGRESS_LABEL[state]) ?? PROGRESS_LABEL[state];
           return (
             <View
               key={step.key}
@@ -297,7 +310,10 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
               style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small }}
             >
               <View
-                aria-hidden
+                accessible
+                role="img"
+                aria-label={status}
+                accessibilityLabel={status}
                 style={{
                   width: Math.max(paint.size, 16),
                   height: Math.max(paint.size, 16),

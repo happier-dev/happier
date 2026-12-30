@@ -14,6 +14,7 @@ import type { WorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspace
 import type { ManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorkspaceReturn';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import type { WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessionWorkspaceReturn';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { doesWorkspaceSyncTargetPrepareMatchAdmittedAction, type PrivateWorkspaceSyncTargetAdmission, type PrivateWorkspaceSyncTargetExecutionResolution } from './machineRpcAuthorization';
 import { ProjectWorkerDependencyQueryV1Schema, ProjectWorkerDependencyV1Schema,
@@ -113,6 +114,7 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
     operationId: string;
     sourceWorkspaceRefId: string;
     targetMachineId: string;
+    seedRequestKey: string;
     contentPolicy: WorkspaceContentPolicyV1;
   }>): Promise<Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope }>>;
   prepareConflictResolutionExport?(request: WorkspaceSyncTargetConflictStageV1, context?: RpcHandlerContext): Promise<Readonly<{
@@ -275,6 +277,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   service?: MachineWorkspaceSyncRpcService;
 }>): void {
+  registerSessionWorkspaceReturnRpcHandlers(params.rpcHandlerManager, params.service);
   const rpcHandlerManager = createWorkspaceSyncRpcRegistrar(params.rpcHandlerManager);
   const service = (): MachineWorkspaceSyncRpcService => params.service ?? unavailable();
   const requesterService = async (context?: RpcHandlerContext, options?: Readonly<{ includeAvailability?: boolean }>) => {
@@ -379,8 +382,8 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    await (await requesterService(context)).relationshipOwner.stop(request.relationshipId, signal(context?.signal));
-    return { ok: true as const };
+    const observation = await (await requesterService(context)).relationshipOwner.stop(request.relationshipId, signal(context?.signal));
+    return { ok: true as const, ...observation };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST, async (raw, context) => {
     const request = WorkspaceSyncConflictPageRequestV1Schema.parse(raw);

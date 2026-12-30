@@ -6,14 +6,27 @@ const launcher = '/usr/local/bin/happier-docker-rootless';
  * Keep the shared daemon running: existing applications may still use it.
  * Contract: https://docs.docker.com/engine/security/rootless/ */
 const installTemplate = "#!/bin/sh\nset -eu\nusername='{daemonUsername}'\n";
+const rootlessUserEnvironment = `export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+unset DOCKER_HOST DOCKER_CONTEXT
+export PATH="$HOME/bin:/usr/share/docker.io/contrib:$PATH"
+rootless_docker() {
+    docker "$@" info --format '{{range .SecurityOptions}}{{println .}}{{end}}' | grep -qx 'name=rootless'
+}
+`;
 const installBody = `
 if [ "$#" -eq 1 ] && [ "$1" = --check ]; then
     if [ "$(id -un)" = "$username" ]; then
-        docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}'
+        set -- sh -s
     else
-        runuser -u "$username" -- docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}'
-    fi | grep -qx 'name=rootless'
-    exit "$?"
+        set -- runuser -u "$username" -- sh -s
+    fi
+    exec "$@" <<'HAPPIER_ROOTLESS_CHECK'
+set -eu
+${rootlessUserEnvironment}
+rootless_docker
+test "$(systemctl --user is-enabled docker.service 2>/dev/null)" = enabled
+HAPPIER_ROOTLESS_CHECK
 fi
 # Ubuntu restricts unprofiled user namespaces. Grant only this user's official
 # RootlessKit executable; never disable the host's AppArmor restriction.
@@ -26,10 +39,16 @@ fi
 exec runuser -u "$username" -- sh -s <<'HAPPIER_ROOTLESS_USER'
 set -eu
 test "$(id -u)" -ne 0
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-unset DOCKER_HOST DOCKER_CONTEXT
-export PATH="$HOME/bin:/usr/share/docker.io/contrib:$PATH"
+${rootlessUserEnvironment}
+if rootless_docker --context rootless; then
+    case "$(systemctl --user is-enabled docker.service 2>/dev/null || true)" in
+        enabled|enabled-runtime|disabled)
+            systemctl --user enable --now docker.service
+            docker context use rootless
+            exit 0
+            ;;
+    esac
+fi
 tool=$(command -v dockerd-rootless-setuptool.sh || true)
 rootless=$(command -v dockerd-rootless.sh || true)
 # The upstream setup tool invokes Docker beside dockerd-rootless.sh. Some

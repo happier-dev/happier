@@ -1,16 +1,21 @@
-import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SessionMessageSendActionResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputEnqueueResultV1Schema, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { splitVoiceApprovalAsk, isVoiceShareUseApprovalId } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { VoiceAfterCallNotificationSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -22,6 +27,9 @@ const [, , settingsSetActionId] = SETTINGS_DECLARATION_ACTION_IDS_V1;
 const [approvalRequestDecideActionId] = DECISION_ACTION_IDS;
 
 export type SpokenActionOutcome = string | Readonly<{ kind: 'delegated_reply' }>;
+
+export const VOICE_FINISH_AFTER_READOUT_INSTRUCTION = 'The app has already told the person how this ended, so do not repeat the readout or the Action, '
+  + 'use the readout as the result, and do what remains of the person’s request or end silently if nothing remains.';
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -49,18 +57,19 @@ export function readSpokenActionOutcomeOwner(toolName: string, input: unknown) {
     SESSION_SPAWN_NEW_ACTION_ID_V1, VOICE_BRIEF_REQUEST_ACTION_ID_V1] as const)
     .find(actionId => requestedActionId === actionId) ?? null;
   if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    // An explicit answer belongs to the existing wait/return lifecycle.
-    if (args?.reply === 'wait' || args?.reply === 'return' || args?.wait === true) return null;
+    // A waited-for answer belongs to the existing reply lifecycle.
+    if (args?.reply === 'wait' || args?.wait === true) return null;
   }
   return owner;
 }
 
-export function readVoiceAfterCallFollowText(notification: unknown, event: unknown): string | null {
+export function readVoiceAfterCallFollowText(notification: unknown, event: unknown, watchingInCall?: unknown): string | null {
+  const followInCall = (reason: string) => watchingInCall === true ? `${reason} ${t('voiceSurface.followInCall')}` : reason;
   switch (VoiceAfterCallNotificationSchema.safeParse(notification).data) {
     case 'armed': return event === 'needs_you' ? t('voiceSurface.followAfterCallNeedsYou') : t('voiceSurface.followAfterCallFinished');
     case 'already_finished': return t('voiceSurface.followAfterCallAlreadyFinished');
-    case 'notifications_off': return t('voiceSurface.followAfterCallOff');
-    case 'no_device': return t('voiceSurface.followAfterCallNoDevice');
+    case 'notifications_off': return followInCall(t('voiceSurface.followAfterCallOff'));
+    case 'no_device': return followInCall(t('voiceSurface.followAfterCallNoDevice'));
     case 'notifications_unavailable': return t('voiceSurface.followAfterCallUnavailable');
     default: return null;
   }
@@ -73,45 +82,68 @@ function readOwnerOutput(envelope: Record<string, unknown>) {
   return { body, ask: ask.voiceApprovalGuidance ? ask : splitVoiceApprovalAsk(envelope).ask };
 }
 
-export function readDeliveredAnswerSessionId(result: unknown): string | undefined {
+function readSendPresentation(body: Record<string, unknown>) {
+  const { title, waitingBehindBlockedMessage, ...delivery } = body;
+  return {
+    title: typeof title === 'string' ? title : undefined,
+    waitingBehindBlockedMessage: waitingBehindBlockedMessage === true,
+    result: SessionMessageSendActionResultV1Schema.safeParse(delivery).data,
+  };
+}
+
+export function readSessionSendReplyTimeoutAdmission(result: unknown) {
+  const failure = record(result);
+  if (failure?.ok !== false || failure.errorCode !== 'session_reply_timeout') return undefined;
+  const admission = SessionInputEnqueueResultV1Schema.safeParse(record(failure.details)?.admission).data;
+  return admission?.status === 'accepted' ? admission : undefined;
+}
+
+export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
   const envelope = record(result);
   if (envelope?.ok !== true) return undefined;
   const { body } = readOwnerOutput(envelope);
   if (body.status !== 'replied') return undefined;
-  const reply = SessionMessageSendResultV1Schema.safeParse(body).data;
-  if (reply?.status !== 'replied' || reply.outcome.kind !== 'answer'
+  const reply = readSendPresentation(body).result;
+  if (!reply || 'kind' in reply || reply.status !== 'replied' || reply.outcome.kind !== 'answer'
     || !('text' in reply.outcome) || !reply.outcome.text.trim()) return undefined;
   const messageRef = 'messageRef' in reply.outcome ? reply.outcome.messageRef : reply.inputMessageRef;
-  return messageRef?.session.sessionId;
+  return messageRef?.session;
 }
 
 /** While its request is open, no Action has done anything: say so, and what the person has to do. */
-export function resolveOpenRequestOutcome(result: unknown): string | null {
+export function resolveOpenRequestOutcome(result: unknown, browserOnly = false): string | null {
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
   const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
   if (!request.success) return null;
+  const shareUse = isVoiceShareUseApprovalId(request.data.artifactId);
+  if (browserOnly && !request.data.browserForm && !shareUse) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
   const { browserForm } = request.data;
+  if (browserForm && ask.voiceApprovalFormOnCard) return t('voiceSurface.approvalAnswerRequired');
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
-/** A completed Git Action or a single queued send can be read out before the request continues. */
+/** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
+  if (readSessionSendReplyTimeoutAdmission(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
-  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? body);
-  if (!sent.success) return readGitReport(result)?.worked === true ? 'told' : undefined;
-  if ('kind' in sent.data) {
-    if (sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status))) return 'end';
-    return;
+  const sent = readSendPresentation(record(record(body.execution)?.result) ?? body).result;
+  if (!sent) return readGitReport(result)?.worked === true ? 'told' : undefined;
+  if ('kind' in sent) {
+    return sent.results.some(({ result }) => !result.ok || result.result.status === 'held' || sendReadoutEndsTurn(result.result))
+      ? 'end' : 'told';
   }
-  if (sent.data.status === 'held') return 'told';
-  if (isWaitingOrRefused(sent.data.status)) return 'end';
+  return sendReadoutEndsTurn(sent) ? 'end' : 'told';
 }
-const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
+
+function sendReadoutEndsTurn(result: SessionMessageSendResultV1): boolean {
+  return result.status === 'rejected' || result.status === 'outcomeUnknown'
+    || result.status === 'failed' || result.status === 'cancelled';
+}
 
 /** What a Git Action reports beside its result, also behind a yes: files it kept, or why it did not work. */
 export function readGitReport(result: unknown): Readonly<{ worked: boolean; says: string }> | null {
@@ -132,17 +164,103 @@ function describeUnsentMessage(errorCode: unknown): string {
   return refusedAccess ? `${notSent}. ${resolveActionExecutionFailureMessage({ ok: false, errorCode }, notSent)}` : notSent;
 }
 
+const describeUnconfirmedMessage = () => `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
+
+function describeHeldMessage(message: Extract<SessionMessageSendResultV1, { status: 'held' }>): string {
+  const errorCode = record(message.failureCause)?.errorCode;
+  const queued = t('session.pendingActivation.queued.title');
+  const failureMessage = errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : null;
+  return failureMessage ?? queued;
+}
+
+function describeResumeFailure(errorDetail: unknown): string {
+  const fallback = t('session.resumeFailed');
+  const failure = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, fallback);
+  return 'message' in failure ? failure.message : fallback;
+}
+
+function describeSessionSend(
+  message: SessionMessageSendResultV1,
+  title: string | undefined,
+  blocked = false,
+  includeRecipient = false,
+): string {
+  const nameRecipient = (text: string) => includeRecipient ? `${title}: ${text}` : text;
+  switch (message.status) {
+    case 'accepted':
+    case 'alreadyAccepted': {
+      const queued = message.status === 'accepted'
+        ? t('voiceSurface.sessionSendQueued', { title })
+        : t('voiceSurface.sessionSendAlreadyQueued', { title });
+      const admission = blocked ? [title && `${queued}.`, t('voiceSurface.sessionSendBehindBlockedMessage')].filter(Boolean).join(' ') : queued;
+      return 'startFailure' in message
+        ? `${admission}${blocked ? ' ' : '. '}${describeResumeFailure(message.startFailure)}`
+        : admission;
+    }
+    case 'held': return nameRecipient(describeHeldMessage(message));
+    case 'rejected': return nameRecipient(describeUnsentMessage(message.code));
+    case 'outcomeUnknown': return nameRecipient(describeUnconfirmedMessage());
+    case 'cancelled': return nameRecipient(t('voiceSurface.actionCanceled'));
+    case 'failed':
+      return message.code === 'session_input_turn_failed' ? nameRecipient(describeSessionLastTurnFailure(message.runtimeIssueV1))
+        : `${describeSessionSend(message.admissionResult, title)}. ${describeResumeFailure(message.errorDetail)}`;
+    case 'replied': {
+      const { outcome } = message;
+      if (outcome.kind === 'answer' && 'text' in outcome && outcome.text.trim()) return nameRecipient(outcome.text);
+      if (outcome.kind === 'failed') return nameRecipient(describeSessionLastTurnFailure(outcome.runtimeIssueV1));
+      if (outcome.kind === 'cancelled') return nameRecipient(t('voiceSurface.actionCanceled'));
+      if (outcome.kind === 'action_refused') return nameRecipient(describeUnsentMessage(outcome.code));
+      if (outcome.kind === 'waiting_for_approval') return nameRecipient(t('voiceSurface.approvalTapRequired'));
+      if (message.inputMessageRef) return title ? `${t('session.askRecord.sentTo')} ${title}` : t('session.askRecord.sent');
+      return nameRecipient(t('session.askRecord.noAnswer'));
+    }
+  }
+}
+
+function hasUnconfirmedSendOutcome(
+  envelope: ReturnType<typeof record>,
+  send: ReturnType<typeof readSendPresentation> | undefined,
+): boolean {
+  const message = send?.result;
+  return message && !('kind' in message) && message.status === 'outcomeUnknown'
+    || envelope?.ok === false && isActionOutcomeUnknownErrorCodeV1(envelope.errorCode ?? envelope.code);
+}
+
+/** The send readout owns uncertainty for both a Pending receipt and a failed dispatch. */
+export function isUnconfirmedVoiceSendResult(result: unknown): boolean {
+  const envelope = record(result);
+  return hasUnconfirmedSendOutcome(envelope,
+    envelope?.ok === true ? readSendPresentation(readOwnerOutput(envelope).body) : undefined);
+}
+
+type SendPresentationPrefs = Parameters<typeof resolveVoiceSessionLabel>[1];
+
+/** A recipient refusal with this recovery asks the person to identify the Session. */
+export function isVoiceSendRecipientQuestion(result: unknown): boolean {
+  const refusal = parseActionExecuteFailure(result);
+  const envelope = record(result);
+  const code = envelope?.ok === false ? envelope.errorCode : undefined;
+  return code === 'session_not_found' || code === 'session_id_ambiguous'
+    || record(refusal?.details)?.nextStep === voiceSendAskWhichSession;
+}
+
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
-export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry, options?: Readonly<{
-  resolveSentToLabel?: (input: Readonly<Record<string, unknown>> | null) => string | null;
-}>): SpokenActionOutcome | null {
+export function resolveSpokenActionOutcome(
+  entry: LocalVoiceAgentToolResultEntry,
+  prefs?: SendPresentationPrefs,
+): SpokenActionOutcome | null {
   if (isHeldApprovalToolResult(entry.result)) return t('voiceSurface.approvalResultHeld');
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;
   const envelope = record(entry.result);
-  if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'human_interrupted') {
-    const explanation = record(envelope.details)?.explanation;
+  const errorCode = envelope?.ok === false ? envelope.errorCode ?? envelope.code : undefined;
+  if (errorCode === 'human_interrupted' || errorCode === 'user_canceled') {
+    const explanation = errorCode === 'human_interrupted' && record(envelope?.details)?.explanation;
     if (typeof explanation === 'string') return explanation;
+    const actionId = resolveVoiceExecutionSpec(entry.t, entry.args)?.id;
+    if (actionId && isComputerVoiceShareActionId(actionId)) {
+      return errorCode === 'human_interrupted' ? t('errors.personHadControl') : t('voiceSurface.actionCanceled');
+    }
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'present_user_required') {
     return t('voiceSurface.approvalTapRequired');
@@ -153,15 +271,22 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
-  const unsure = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
+  let send: ReturnType<typeof readSendPresentation> | undefined;
   if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    if (readSessionSendReplyTimeoutAdmission(entry.result)) {
+      return `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+    }
     // No answer follows these, so they are said whether or not Voice waited for one.
-    const sent = envelope?.ok === true ? readOwnerOutput(envelope).body : null;
-    if (sent ? sent.status === 'outcomeUnknown' : isActionOutcomeUnknownErrorCodeV1(envelope?.errorCode ?? envelope?.code)) return unsure;
-    if (sent?.status === 'held') {
-      const errorCode = record(sent.failureCause)?.errorCode;
-      const queued = t('session.pendingActivation.queued.title');
-      return errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : queued;
+    if (isVoiceSendRecipientQuestion(entry.result)) {
+      return `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
+    }
+    send = envelope?.ok === true ? readSendPresentation(readOwnerOutput(envelope).body) : undefined;
+    const message = send?.result;
+    if (message && !('kind' in message) && message.status === 'held') {
+      return describeSessionSend(message, send?.title);
+    }
+    if (hasUnconfirmedSendOutcome(envelope, send)) {
+      return message && !('kind' in message) ? describeSessionSend(message, send?.title) : describeUnconfirmedMessage();
     }
     const explanation = record(envelope?.details)?.explanation;
     if (envelope?.ok === false && typeof explanation === 'string') return explanation;
@@ -186,7 +311,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
-      return t('voicePresence.browserWork.notSent');
+      const notSent = t('voicePresence.browserWork.notSent');
+      const reason = resolveActionExecutionFailureMessage(entry.result, '');
+      return reason ? `${notSent}. ${reason}` : notSent;
     }
     if (owner === approvalRequestDecideActionId && unconfirmed && record(envelope?.details)?.clicked === true) {
       if (record(envelope?.details)?.formEmptied === true) return t('voicePresence.browserWork.formEmptiedUnconfirmed');
@@ -204,7 +331,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   if (owner === VOICE_WATCH_START_ACTION_ID_V1) {
     if (body.notificationTold === true) return { kind: 'delegated_reply' };
     const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
-    return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall);
+    return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall, body.watchingInCall);
   }
   if (owner === VOICE_BRIEF_REQUEST_ACTION_ID_V1) {
     // Home may still be mounting Inbox. Its admitted delivery owns the answer;
@@ -227,29 +354,20 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return null;
   }
   if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const parsed = SessionMessageSendActionResultV1Schema.safeParse(body);
-    if (!parsed.success) return unknown;
-    if ('kind' in parsed.data) {
-      return parsed.data.results.every(({ result }) => result.ok
-        && (result.result.status === 'accepted' || result.result.status === 'alreadyAccepted'))
-        ? t('session.askRecord.sent') : unsure;
+    if (!send?.result) return describeUnconfirmedMessage();
+    if ('kind' in send.result) {
+      return send.result.results.map(({ target, result }, index) => {
+        const label = (prefs && resolveVoiceSessionLabel(target, prefs, { fallbackLabel: '' }))
+          || t('voiceSurface.sessionSendBatchRecipient', { number: index + 1 });
+        if (!result.ok) {
+          const message = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+            ? describeUnconfirmedMessage() : describeUnsentMessage(result.errorCode);
+          return `${label}: ${message}`;
+        }
+        return describeSessionSend(result.result, label, false, true);
+      }).join('\n');
     }
-    switch (parsed.data.status) {
-      case 'accepted':
-      case 'alreadyAccepted': {
-        // Provider summaries call without presentation context and receive no
-        // private target label. Local speech uses the existing disclosure owner.
-        const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
-        const label = options?.resolveSentToLabel?.(args);
-        return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
-      }
-      case 'rejected': return describeUnsentMessage(parsed.data.code);
-      case 'failed':
-      case 'cancelled': return t('session.askRecord.notSent');
-      case 'held':
-      case 'outcomeUnknown':
-      case 'replied': return unknown;
-    }
+    return describeSessionSend(send.result, send.title, send.waitingBehindBlockedMessage);
   }
   if (owner === settingsSetActionId) {
     return SettingsDeclarationActionOutputSchemasV1['settings.set'].safeParse(body).success
@@ -263,10 +381,12 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
   // The yes is given; what counts now is how the start or the message itself ended.
   const executed = record(body.execution)?.result;
+  const executedBody = record(executed);
   const executedId = SessionSpawnNewActionResultV1Schema.safeParse(executed).success ? SESSION_SPAWN_NEW_ACTION_ID_V1
-    : SessionMessageSendActionResultV1Schema.safeParse(executed).success ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : null;
+    : executedBody && readSendPresentation(executedBody).result ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : null;
   if (executedId) return resolveSpokenActionOutcome({ ...entry, t: VOICE_ACTION_EXECUTE_TOOL_NAME,
-    args: { actionId: executedId, input: {} }, result: { ok: true, result: executed } });
+    args: { actionId: executedId, input: {} }, result: { ok: true, result: executed } }, prefs);
+  if (body.status === 'executed' && isVoiceShareUseApprovalId(body.artifactId)) return null;
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   const decision = t(`approvals.status.${status.data}`);

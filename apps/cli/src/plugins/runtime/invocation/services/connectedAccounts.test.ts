@@ -3,6 +3,7 @@ import { createUnavailablePluginServices } from './unavailable';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler, PluginAccountActionContext, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { derivePluginAccountContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
@@ -40,7 +41,7 @@ import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepa
 import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { createPluginInvocationServiceBinding } from './factory';
@@ -731,6 +732,19 @@ describe('stable plugin Connected Accounts host', () => {
         });
     });
 
+    it('carries Broker credential custody through the public Action refusal boundary', async () => {
+        const owner = createOwner({
+            materialize: vi.fn(async () => { throw new QualifiedConnectedAccountCredentialSecretUnavailableError(); }),
+        });
+        const { seed } = createSeed();
+        const service = createStablePluginConnectedAccountsHost(owner).bind(seed, [scope]);
+        const failure: unknown = await service.materialize(scope.purpose, {
+            kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'],
+        }).catch((error: unknown) => error);
+        expect(isPluginError(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'connected_account_credential_secret_unavailable' });
+    });
+
     it('lets the actual Account adapter decide supported materialization kinds', async () => {
         const cases: readonly Readonly<{
             kind: PluginConnectedAccountMaterializationKind;
@@ -1274,7 +1288,7 @@ describe('stable plugin Connected Accounts host', () => {
         expect(registerExactForRedaction).not.toHaveBeenCalled();
     });
 
-    it('preserves one allowed producer header casing variant', async () => {
+    it('normalizes an allowed producer header name for consumers', async () => {
         const owner = createOwner({
             materialize: vi.fn(async () => ({
                 kind: 'httpHeaders' as const,
@@ -1290,7 +1304,7 @@ describe('stable plugin Connected Accounts host', () => {
             headerNames: ['authorization'],
         })).resolves.toEqual({
             kind: 'httpHeaders',
-            headers: { Authorization: 'Bearer secret' },
+            headers: { authorization: 'Bearer secret' },
         });
     });
 

@@ -15,6 +15,9 @@ const fsMetrics = vi.hoisted(() => ({
   inFlightLstat: 0,
   maxLstatConcurrency: 0,
   delayLstatMs: 0,
+  activeFiles: 0,
+  peakFiles: 0,
+  delayReadMs: 0,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -26,8 +29,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     open: (async (...args: Parameters<typeof actual.open>) => {
       if (fsMetrics.recording) fsMetrics.openCalls += 1;
       const handle = await actual.open(...args);
+      if (fsMetrics.recording) {
+        fsMetrics.activeFiles += 1;
+        fsMetrics.peakFiles = Math.max(fsMetrics.peakFiles, fsMetrics.activeFiles);
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          try { await close(); } finally { fsMetrics.activeFiles -= 1; }
+        };
+      }
       const origRead = handle.read.bind(handle);
       handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+        if (fsMetrics.delayReadMs > 0) await delay(fsMetrics.delayReadMs);
         const result = await origRead(...readArgs);
         if (fsMetrics.recording) fsMetrics.readBytes += result.bytesRead;
         return result;
@@ -87,6 +99,9 @@ function resetMetrics(opts: Readonly<{ delayLstatMs?: number }> = {}) {
   fsMetrics.inFlightLstat = 0;
   fsMetrics.maxLstatConcurrency = 0;
   fsMetrics.delayLstatMs = opts.delayLstatMs ?? 0;
+  fsMetrics.activeFiles = 0;
+  fsMetrics.peakFiles = 0;
+  fsMetrics.delayReadMs = 0;
 }
 
 async function createConversation(brainDir: string, conversationId: string, lines: readonly string[]): Promise<string> {
@@ -103,6 +118,37 @@ afterEach(() => {
 });
 
 describe('Antigravity cliPrint high-leverage cost contracts', () => {
+  it('bounds open transcript files while hydrating the whole local history', async () => {
+    const brainDir = await mkdtemp(join(tmpdir(), 'happier-agy-perf-history-'));
+    try {
+      const candidates = [];
+      for (let i = 0; i < 220; i += 1) {
+        const remoteSessionId = `history-${i}`;
+        const primaryPath = await createConversation(brainDir, remoteSessionId, [
+          JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: `<USER_REQUEST>Title ${i}</USER_REQUEST>` }),
+        ]);
+        candidates.push({ remoteSessionId, updatedAtMs: 0, logFacts: { primaryPath, sizeBytes: null } });
+      }
+
+      const contribution = createAntigravityExternalSessionsContribution({});
+      fsMetrics.recording = true;
+      fsMetrics.delayReadMs = 20;
+      const result = await contribution.hydrateCandidates({
+        signal: new AbortController().signal,
+        deadlineAtMs: Date.now() + 60_000,
+        maxSerializedBytes: 4 * 1024 * 1024,
+        source: { kind: 'antigravityCliPrint', brainDir },
+        candidates,
+      });
+      if (!result.ok) throw new Error(result.code);
+      expect(result.value.candidates.map((candidate) => candidate.title)).toEqual(candidates.map((_, i) => `Title ${i}`));
+      expect(fsMetrics.peakFiles).toBeLessThanOrEqual(16);
+      expect(fsMetrics.activeFiles).toBe(0);
+    } finally {
+      await rm(brainDir, { recursive: true, force: true });
+    }
+  });
+
   it('hoists brainDir realpath, runs candidate resolution concurrently, and avoids redundant stat calls', async () => {
     const brainDir = await mkdtemp(join(tmpdir(), 'happier-agy-perf-candidates-'));
     try {
@@ -141,6 +187,34 @@ describe('Antigravity cliPrint high-leverage cost contracts', () => {
       // 1 hoisted realpath(brainDir) + 24 transcript realpath()s (not 48!)
       expect(metrics.realpathCalls).toBeLessThanOrEqual(26);
       expect(metrics.maxLstatConcurrency).toBeGreaterThanOrEqual(4);
+    } finally {
+      await rm(brainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('links and relinks without opening the transcript for its title', async () => {
+    const brainDir = await mkdtemp(join(tmpdir(), 'happier-agy-perf-identity-'));
+    try {
+      const remoteSessionId = 'conversation-identity';
+      await createConversation(brainDir, remoteSessionId, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', text: 'Prompt' }),
+      ]);
+      const contribution = createAntigravityExternalSessionsContribution({});
+      const request = {
+        source: { kind: 'antigravityCliPrint', brainDir },
+        remoteSessionId,
+        signal: new AbortController().signal,
+      };
+      resetMetrics();
+      fsMetrics.recording = true;
+      const linked = await contribution.resolveLinkIdentity(request);
+      if (!linked.ok) throw new Error(linked.code);
+      const relinked = await contribution.resolveLinkedIdentity({
+        ...request, source: linked.value.source, linkData: linked.value.linkData,
+      });
+      fsMetrics.recording = false;
+      expect(relinked).toEqual(linked);
+      expect(fsMetrics.openCalls).toBe(0);
     } finally {
       await rm(brainDir, { recursive: true, force: true });
     }

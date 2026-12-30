@@ -3,7 +3,7 @@ import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/
 import type { ResolvedSessionMcpTransport } from '../runtimeTypes';
 
 /**
- * Points a selected catalog row at its plugin-materialized endpoint. The endpoint's own
+ * Applies the selected plugin program or endpoint to the catalog row. The endpoint's own
  * credential headers replace any same-named configured header, so they travel through the
  * canonical remote materializer (private bridge config file), never argv or MCP config env.
  */
@@ -11,6 +11,10 @@ export function applyAttachedPluginMcpTransport<Selected extends Readonly<{ conf
     selected: Selected,
     transport: ResolvedSessionMcpTransport,
 ): Selected {
+    if (transport.kind === 'stdio' && transport.config) {
+        const env = Object.fromEntries(Object.entries(transport.env ?? {}).map(([key, v]) => [key, { t: 'literal' as const, v }]));
+        return { ...selected, config: { ...selected.config, stdio: transport.config, env } };
+    }
     if (transport.kind !== 'http' && transport.kind !== 'sse') return selected;
     const remote = selected.config.remote!;
     const attached = Object.entries(transport.headers ?? {});

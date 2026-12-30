@@ -14,7 +14,8 @@ import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingCol
 import { useListPresentation, useWidgetBodyRowEdge } from '@/components/ui/lists/listPresentation';
 import type { PageRowShape } from '@/components/ui/lists/pageRowMetrics';
 import { t } from '@/text';
-import { useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { useReportedReadHomeEndpoint } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /**
  * What a section's rows are waiting for. It comes from the data owner, never from a timer here:
@@ -70,14 +71,16 @@ const HomeScopedFailedRow = React.memo(function HomeScopedFailedRow(props: Reado
     homeServerIds: readonly string[];
     testID?: string;
 }>) {
-    const deferred = useFailureExplainedByUnreachableHome(props.homeServerIds);
-    const wasDeferred = React.useRef(deferred);
+    const { serverId, status } = useReportedReadHomeEndpoint(props.homeServerIds);
+    const deferredHome = React.useRef<string | null>(null);
+    const sameHome = deferredHome.current !== null && serverId !== null
+        && areServerProfileIdentifiersEquivalent(deferredHome.current, serverId);
+    const deferred = status === 'offline' || (sameHome && status !== 'online');
     const { onRetry } = props.state;
     React.useEffect(() => {
-        // The Home answers again (after the banner's Retry, or by itself): read again.
-        if (wasDeferred.current && !deferred) void onRetry?.();
-        wasDeferred.current = deferred;
-    }, [deferred, onRetry]);
+        deferredHome.current = deferred ? serverId : null;
+        if (sameHome && status === 'online') void onRetry?.();
+    }, [deferred, onRetry, sameHome, serverId, status]);
 
     if (!deferred) return <FailedRow testID={props.testID} state={props.state} />;
     // The page's "can't reach" banner already says why: the section waits quietly in the same inline notice.

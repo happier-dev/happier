@@ -102,11 +102,11 @@ function xAtTime(
   return plot.centers[plot.centers.length - 1] ?? null;
 }
 
-/** Day ticks for multi-day windows, clock ticks inside a day; the last tick is "now". */
+/** Day ticks for multi-day windows, clock ticks inside a day. */
 function axisTicksFor(
   ats: readonly number[],
   locale: string,
-  now: string,
+  currentLabel: string | null,
   phone: boolean,
 ) {
   const span = ats[ats.length - 1]! - ats[0]!;
@@ -124,23 +124,19 @@ function axisTicksFor(
       : span > 2 * HOUR_MS
         ? HOUR_MS * (phone ? 8 : 4)
         : 10 * 60_000 * (phone ? 2 : 1);
+  const tickTime = (at: number) => formatWithCachedDateTimeFormatter(
+    at,
+    locale,
+    step >= DAY_MS ? { weekday: 'short', day: 'numeric' } : { hour: 'numeric', minute: '2-digit' },
+  );
   let next = Math.ceil(ats[0]! / step) * step;
   ats.forEach((at, bucket) => {
     if (at >= next && bucket < ats.length - 2) {
-      ticks.push({
-        bucket,
-        label: formatWithCachedDateTimeFormatter(
-          at,
-          locale,
-          step >= DAY_MS
-            ? { weekday: 'short', day: 'numeric' }
-            : { hour: 'numeric', minute: '2-digit' },
-        ),
-      });
+      ticks.push({ bucket, label: tickTime(at) });
       next = at + step;
     }
   });
-  ticks.push({ bucket: ats.length - 1, label: now });
+  ticks.push({ bucket: ats.length - 1, label: currentLabel ?? tickTime(ats[ats.length - 1]!) });
   return ticks;
 }
 
@@ -209,6 +205,10 @@ export function ProductTrendChart(
         : trend.map((bucket) => bucket.at),
     [impact, trend],
   );
+  const lastAt = ats.at(-1);
+  const currentBucketId = !impact && offlineSince === null && lastAt !== undefined
+    && lastAt <= now && now < lastAt + bucketMs ? String(lastAt) : null;
+  const partialBucketIds = React.useMemo(() => currentBucketId === null ? undefined : [currentBucketId], [currentBucketId]);
   const series = React.useMemo<readonly HappierSeries[]>(() => {
     if (impact) {
       return [
@@ -288,8 +288,9 @@ export function ProductTrendChart(
   );
   const nowWord = t('deploymentTelemetry.product.impact.now');
   const axisTicks = React.useMemo(() => {
-    if (ats.length < 2) return ats.map((at, bucket) => ({ bucket, label: formatCoordinate(at) }));
-    if (!impact) return axisTicksFor(ats, locale, nowWord, props.phone);
+    const currentLabel = currentBucketId === null ? null : nowWord;
+    if (ats.length < 2) return ats.map((at, bucket) => ({ bucket, label: currentLabel ?? formatCoordinate(at) }));
+    if (!impact) return axisTicksFor(ats, locale, currentLabel, props.phone);
     const boundary = ats.findIndex((at) => at >= impact.after.at);
     const clock = (at: number) =>
       formatWithCachedDateTimeFormatter(at, locale, {
@@ -312,7 +313,7 @@ export function ProductTrendChart(
         label: clock(ats[ats.length - 1]!),
       },
     ];
-  }, [impact, ats, formatCoordinate, locale, nowWord, props.phone]);
+  }, [impact, ats, currentBucketId, formatCoordinate, locale, nowWord, props.phone]);
   const plotHeight = props.phone
     ? PRODUCT_PLOT_HEIGHT_PHONE_PX
     : PRODUCT_PLOT_HEIGHT_PX;
@@ -472,6 +473,7 @@ export function ProductTrendChart(
           coordinateFormatter={formatCoordinate}
           axisTicks={axisTicks}
           gapBucketIds={gapBucketIds}
+          partialBucketIds={partialBucketIds}
           renderPlotOverlay={renderOverlay}
           testID={`${props.testID}.chart`}
         />}

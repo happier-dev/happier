@@ -10,7 +10,8 @@ import type { MachineNativeEffectContext } from './machineNativeEffectAdmission'
 import { MachineNativeEffectAdmissionError } from './machineNativeEffectAdmission';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
-import { NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE, readNativeComposeRegistryHost, readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
+import { readDeploymentImageRegistryHostV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE, readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
 import { logger } from '@/ui/logger';
 
 /** Host-only custody from the containing native admission, never receipt data. */
@@ -74,7 +75,7 @@ export type NativeComposeImageAcquisition = Readonly<{
 
 export function resolveNativeComposeRegistryForReference<T extends Pick<NativeComposeRegistryAcquisition, 'origin' | 'access'>>(
     reference: string, registries: readonly T[] | undefined) {
-    const registryHost = readNativeComposeRegistryHost(reference);
+    const registryHost = readDeploymentImageRegistryHostV1(reference);
     const matching = (registries ?? []).filter(candidate => {
         const host = new URL(candidate.origin).host;
         return (host === 'index.docker.io' ? 'docker.io' : host) === registryHost;
@@ -332,6 +333,13 @@ export type NativeComposeImageProof = Readonly<{ reference: string; config: Reco
 const nativeImageProofKey = (nativeId: string, image: DeploymentImageV1) =>
     JSON.stringify(['native', nativeId, image.configDigest, image.manifestDigest, image.platform]);
 
+type NativeComposeLocalImage = Readonly<{
+    nativeId: string;
+    repoTags: readonly string[];
+    repoDigests: readonly string[];
+    variants: readonly Readonly<{ configDigest: string; platform: string }>[];
+}>;
+
 /** Proves selected images and running-container references. Only native proofs cross stages. */
 export function createNativeComposeImageIdentity(input: Readonly<{
     /** undefined is local/source IO; null is explicit anonymous registry IO. */
@@ -489,6 +497,22 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                 () => rm(scratch, { recursive: true, force: true }), 'deployment.image.cleanup');
         }
     };
+    const inspectLocalImage = async (reference: string) => {
+        const result = await input.run(['image', 'inspect', reference]);
+        if (result.exitCode !== undefined && result.exitCode !== 0) return refuse('deployment_image_identity_unavailable');
+        const observed = readNativeImageJson(result.stdout);
+        if (!Array.isArray(observed) || observed.length !== 1 || !record(observed[0])) return refuse('deployment_image_identity_unavailable');
+        const native = observed[0];
+        // Engine Go slices may encode known-empty aliases as null.
+        // A missing/malformed field remains unknown, never tagless proof.
+        const rawTags = native.RepoTags === null ? [] : native.RepoTags;
+        const rawDigests = native.RepoDigests === null ? [] : native.RepoDigests;
+        if (typeof native.Id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(native.Id)
+            || !Array.isArray(rawTags) || !rawTags.every(value => typeof value === 'string')
+            || !Array.isArray(rawDigests) || !rawDigests.every(value => typeof value === 'string')) return refuse('deployment_image_identity_unavailable');
+        return { native, nativeId: native.Id, repoTags: rawTags.filter((value): value is string => typeof value === 'string'),
+            repoDigests: rawDigests.filter((value): value is string => typeof value === 'string') };
+    };
     const identity = {
         /** Host-private repo:tag from the canonical ownedTag/activationRef
          * producer, not a native ID, digest, pattern or inventory request.
@@ -498,33 +522,35 @@ export function createNativeComposeImageIdentity(input: Readonly<{
             if (inventory.exitCode !== 0) return { kind: 'unavailable' as const };
             return inventory.stdout.trim() ? { kind: 'present' as const } : { kind: 'absent' as const };
         },
-        /** Fresh local observation; native Id is only a save alias. Never
-         * resolves a mutable registry reference, pulls, loads or retains tags. */
-        async readLocalImage(reference: string) {
-            const result = await input.run(['image', 'inspect', reference]);
-            if (result.exitCode !== undefined && result.exitCode !== 0) return refuse('deployment_image_identity_unavailable');
-            const observed = readNativeImageJson(result.stdout);
-            if (!Array.isArray(observed) || observed.length !== 1 || !record(observed[0])) return refuse('deployment_image_identity_unavailable');
-            const native = observed[0];
-            // Engine Go slices may encode known-empty aliases as null.
-            // A missing/malformed field remains unknown, never tagless proof.
-            const rawTags = native.RepoTags === null ? [] : native.RepoTags;
-            const rawDigests = native.RepoDigests === null ? [] : native.RepoDigests;
-            if (typeof native.Id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(native.Id)
-                || !Array.isArray(rawTags) || !rawTags.every(value => typeof value === 'string')
-                || !Array.isArray(rawDigests) || !rawDigests.every(value => typeof value === 'string')) return refuse('deployment_image_identity_unavailable');
-            const nativeId = native.Id;
-            const repoTags = rawTags.filter((value): value is string => typeof value === 'string');
-            const repoDigests = rawDigests.filter((value): value is string => typeof value === 'string');
+        async readLocalImageId(reference: string) {
+            return (await inspectLocalImage(reference)).nativeId;
+        },
+        /** Refresh aliases even when the caller can lend immutable CONFIG proof. */
+        async readLocalImage(reference: string, known?: Readonly<{
+            configDigest?: string; previous?: NativeComposeLocalImage;
+        }>): Promise<NativeComposeLocalImage> {
+            const { native, ...observed } = await inspectLocalImage(reference);
+            const { nativeId } = observed;
             const manifestDigest = readNativeComposeImageManifestDigest(native);
+            // A manifest ID binds one CONFIG. An index ID can keep the same
+            // digest while the locally available variants change.
+            const previous = known?.previous;
+            if (previous?.nativeId === nativeId && (manifestDigest === nativeId
+                || native.Descriptor === undefined && previous.variants[0]?.configDigest === nativeId)) {
+                return { ...observed, variants: previous.variants };
+            }
+            // Matching a receipt's CONFIG digest identifies a classic-store
+            // image even when an older API does not expose a store descriptor.
+            const config = native.Descriptor === undefined && nativeId === known?.configDigest
+                ? projectInspectedImageConfig(native) : undefined;
+            if (config) return { ...observed, variants: [{ configDigest: nativeId, platform: nativeArchivePlatform(config) }] };
             const scratch = await mkdtemp(join(await input.directory(), 'local-'));
             const file = join(scratch, 'image.tar');
             try {
                 const saved = await input.run(['image', 'save', '--output', file, nativeId]);
                 if (saved.exitCode !== undefined && saved.exitCode !== 0) return refuse('deployment_image_identity_unavailable');
                 const image = await readNativeComposeImageArchiveConfig(file, { ...(manifestDigest ? { manifestDigest } : {}) });
-                return { nativeId, repoTags, repoDigests,
-                    variants: [{ configDigest: image.configDigest, platform: nativeArchivePlatform(image.config) }] };
+                return { ...observed, variants: [{ configDigest: image.configDigest, platform: nativeArchivePlatform(image.config) }] };
             } finally {
                 await settleDeploymentCleanup('native_image_observation_scratch',
                     () => rm(scratch, { recursive: true, force: true }), 'deployment.image.cleanup');

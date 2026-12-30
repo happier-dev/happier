@@ -1,3 +1,4 @@
+import { INPUT_STOPPED_DELIVERY_UNCERTAIN, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -77,11 +78,13 @@ export type SessionProviderInputOutcomeIdentity = Readonly<{
 
 export type SessionProviderInputRejectedBeforeEffectReason =
     | 'provider_rejected_before_acceptance'
+    | typeof TEAM_ACCESS_REMOVED
     | PreDispatchInputRejectionCodeV1
     | 'terminal_composer_draft'
     | 'runtime_config_blocked'
     | 'provider_unavailable_before_acceptance'
     | 'host_retired_before_dispatch'
+    | 'invalid_prompt_text'
     | 'steering_unavailable'
     | 'conditional_steer_unavailable'
     | 'unsupported_action';
@@ -98,10 +101,12 @@ function readSessionProviderInputRejectedBeforeEffectReason(
     value: unknown,
 ): SessionProviderInputRejectedBeforeEffectReason {
     return isPreDispatchInputRejectionCodeV1(value)
+        || value === TEAM_ACCESS_REMOVED
         || value === 'terminal_composer_draft'
         || value === 'runtime_config_blocked'
         || value === 'provider_unavailable_before_acceptance'
         || value === 'host_retired_before_dispatch'
+        || value === 'invalid_prompt_text'
         || value === 'steering_unavailable'
         || value === 'conditional_steer_unavailable'
         || value === 'unsupported_action'
@@ -182,6 +187,12 @@ export function projectSessionProviderInputRuntimeIssue(
     if (outcome.kind === 'effect_may_have_occurred' && isRecord(outcome.issue.details)
         && outcome.issue.details.firstConversationMayStillBeRunning === true) {
         return describeCloudInitialReceiptUnknown(occurredAt);
+    }
+    if (outcome.kind === 'effect_may_have_occurred' && outcome.issue.code === INPUT_STOPPED_DELIVERY_UNCERTAIN) {
+        return projectSessionRuntimeIssueMetadataV1({
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt,
+            code: INPUT_STOPPED_DELIVERY_UNCERTAIN, source: 'agent_session_error',
+        });
     }
     if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;
     const { diagnostic } = outcome;
@@ -337,6 +348,11 @@ function readIdentity(outcome: HostProviderInputOutcomeEvidence): SessionProvide
     };
 }
 
+/** A local configuration block already has its own user-facing outcome. */
+export function readNativeInputRejectionConfigBlock(diagnostic: NativeInputRejectedEvent['diagnostic']): 'runtime_config_blocked' | undefined {
+    return diagnostic?.code === 'runtime_config_blocked' ? diagnostic.code : undefined;
+}
+
 export function normalizeHostProviderInputOutcome(
     outcome: HostProviderInputOutcomeEvidence,
 ): SessionProviderInputOutcome | null {
@@ -355,17 +371,24 @@ export function normalizeHostProviderInputOutcome(
                     ? { acceptedAtMs: outcome.acceptedAtMs } : {}),
             };
         }
-        case 'input-rejected':
+        case 'input-rejected': {
+            const retiredUndispatched = outcome.diagnostic?.code === 'host_retired_before_dispatch';
             return {
                 kind: 'rejected_before_effect',
                 ...identity,
-                reason: outcome.retryable ? 'provider_unavailable_before_acceptance'
-                    : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
-                    : 'provider_rejected_before_acceptance',
+                reason: readNativeInputRejectionConfigBlock(outcome.diagnostic)
+                    ?? (retiredUndispatched ? 'host_retired_before_dispatch'
+                        : outcome.diagnostic?.code === 'invalid_prompt_text' ? outcome.diagnostic.code
+                        : outcome.diagnostic?.code === 'conditional_steer_unavailable' ? outcome.diagnostic.code
+                        : outcome.retryable ? 'provider_unavailable_before_acceptance'
+                        : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
+                        : 'provider_rejected_before_acceptance'),
                 diagnostic: outcome.diagnostic,
                 retryable: outcome.retryable,
                 ...(outcome.rejectedTurnId ? { rejectedTurnId: outcome.rejectedTurnId } : {}),
+                ...(retiredUndispatched ? { retireLocalCustodyAfterDurableBlock: true } : {}),
             };
+        }
         case 'input-rejected-before-provider':
             return {
                 kind: 'rejected_before_effect',
@@ -431,9 +454,10 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
     readRepresentedPendingInputs?(localId: string): readonly RepresentedProviderInput[];
     observeAcceptedEffect?(localId: string, pendingSettlement?: Promise<void>): void;
     discardAcceptedEffect?(localId: string): void;
+    retireRejectedTurn?(sessionId: string, turnId: string): Promise<void> | undefined;
     prepareRejectedInputSettlement?(sessionId: string, outcome: Extract<
         SessionProviderInputOutcome, { kind: 'rejected_before_effect' }
-    > & Readonly<{ occurredAt: number }>): ((retired: boolean) => void) | undefined;
+    > & Readonly<{ occurredAt: number }>, markerRetirement?: Promise<void>): ((retired: boolean) => void) | undefined;
 }>): (outcome: HostProviderInputOutcomeEvidence) => void {
     const decisiveOutcomeBySessionAndLocalId = new Map<
         string,
@@ -447,6 +471,12 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         precedingSettlement?: Promise<void>,
         primary = false,
     ): Promise<void> | undefined => {
+        const key = outcomeKey(target.sessionId, outcome.localId);
+        const decisiveOutcome = decisiveOutcomeBySessionAndLocalId.get(key);
+        const markerRetirement = primary && outcome.kind === 'rejected_before_effect' && outcome.rejectedTurnId && !decisiveOutcome
+            ? params.retireRejectedTurn?.(target.sessionId, outcome.rejectedTurnId)
+            : undefined;
+        void markerRetirement?.catch(() => undefined);
         if (!target.hasPendingProviderInput(outcome.localId)) {
             if (outcome.kind === 'accepted') {
                 // Context-only host effects, such as a committed Follow wake event, deliberately
@@ -462,8 +492,6 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
             }
             return precedingSettlement;
         }
-        const key = outcomeKey(target.sessionId, outcome.localId);
-        const decisiveOutcome = decisiveOutcomeBySessionAndLocalId.get(key);
         if (decisiveOutcome === 'accepted' || decisiveOutcome === 'rejected_before_effect') return;
         if (decisiveOutcome === 'effect_may_have_occurred' && outcome.kind !== 'accepted') return;
         if (outcome.kind === 'custody_observed') return;
@@ -502,7 +530,9 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         const refusedInput = primary && outcome.kind === 'rejected_before_effect'
             && outcome.reason === 'provider_rejected_before_acceptance' && !outcome.retryable
             ? { ...outcome, occurredAt: Date.now() } : undefined;
-        const finishRefusal = refusedInput ? params.prepareRejectedInputSettlement?.(target.sessionId, refusedInput) : undefined;
+        const finishRefusal = refusedInput
+            ? params.prepareRejectedInputSettlement?.(target.sessionId, refusedInput, markerRetirement)
+            : undefined;
         let settlement;
         try {
             settlement = target.observeProviderInputSettlement(refusedInput ?? outcome);

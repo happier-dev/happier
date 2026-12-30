@@ -1,4 +1,5 @@
-import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { classifyHomeDomainHttpMutationFailureV1, readPluginFetchTransportFailure } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import type { AgentSessionRuntimeRetryV1 } from '@happier-dev/protocol/runtime/agentSessionRuntimeRetryV1';
 import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, CLOUD_MESSAGE_REFUSED, formatCloudMessageRefusalPreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -9,8 +10,9 @@ import { isPluginError, PluginError } from '../errors.js';
 import { buildQualifiedPluginContributionKey } from '../identity.js';
 import { isRecord } from '../sessions/fileStores/records.js';
 import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
+import { readAgentInputImageReferences } from './verifiedInputImages.js';
 import { publishAgentSessionInputCustody } from './projections.js';
-import { buildAgentProviderLimitDiagnostic } from './providerFailureDiagnostic.js';
+import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic } from './providerFailureDiagnostic.js';
 import type {
   AgentSessionConfigurationResult,
   AgentSessionConfigurationSnapshot,
@@ -59,7 +61,8 @@ function readUnsentPrompt(error: unknown): PluginDiagnosticData | undefined {
 
 function readCloudHttpDetails(error: PluginError) {
   const details = isRecord(error.data.details) ? error.data.details : {};
-  const { status = details.httpStatus, retryAfter } = details;
+  const cause = isRecord(error.data.failureCause) ? error.data.failureCause : undefined;
+  const { status = details.httpStatus ?? cause?.httpStatus, retryAfter } = details;
   return { status, retryAfter };
 }
 
@@ -86,16 +89,47 @@ function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsag
   };
 }
 
+/** An existing vendor task can disappear before the next prompt. */
+function readMissingTaskForPrompt(error: unknown): PluginDiagnosticData | undefined {
+  if (!isPluginError(error) || readCloudHttpDetails(error).status !== 404) return undefined;
+  return buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code });
+}
+
 /** What a failed read says about the turn or retrying the vendor. */
-function readCloudVendorFailure(error: unknown, taskMayBePending: boolean | undefined) {
-  if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
+function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData, taskMayBePending: boolean | undefined) {
+  if (!isPluginError(error) || readPluginFetchTransportFailure(error)) return { reason: 'connection_failed' } as const;
   const { status, retryAfter } = readCloudHttpDetails(error);
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
+  if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required', retryAfterMs: null } as const;
+  if (diagnostic.code === 'credential_unavailable' || diagnostic.code === 'cloud_credential_missing'
+    || diagnostic.code === 'credential_snapshot_unavailable') {
+    // Acquisition stopped locally. Keep following on the normal gap without imposing a vendor pause.
+    return { reason: 'authentication_required', retryAfterMs: 0 } as const;
+  }
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
   return { reason: 'server_error', ...(retryAfterMs === null ? {} : { retryAfterMs }) } as const;
+}
+
+/** A refusal from a different pool member establishes only that member's access. */
+function describeCloudTaskAccountMismatch(error: unknown, input: Readonly<{
+  account: ConnectedAccountRef | undefined;
+  reachedBy: string | null;
+  vendor: string;
+  task: string;
+  answerPending: boolean;
+}>): PluginDiagnosticData | undefined {
+  if (!input.account || input.account.accountId === input.reachedBy || !isPluginError(error)) return undefined;
+  const { status } = readCloudHttpDetails(error);
+  if (status !== 403 && status !== 404) return undefined;
+  return buildAgentResumeStateMissingDiagnostic({
+    providerErrorCode: error.code,
+    message: `The pool's current account can't open this ${input.task}, because ${input.vendor} keeps it with the account that started it. `
+      + (input.answerPending ? `The answer to your last message is in ${input.vendor}. ` : '')
+      + 'Start a new Session to go on.',
+  });
 }
 
 export function createCloudTurnRuntime(
@@ -139,7 +173,7 @@ export function createCloudTurnRuntime(
   }
 
   /** The running Turn and why its last reading didn't get through; a change is told once, not with every reading. */
-  let unreached: Readonly<{ turnId: string; reason: 'connection_failed' | 'rate_limited' | 'server_error' }> | null = null;
+  let unreached: Readonly<{ turnId: string; reason: AgentSessionRuntimeRetryV1['reason'] }> | null = null;
 
   /** The accounts refused since a reading last got through. Their pool hears it once, not with every reading. */
   const refusedReadings = new Set<string>();
@@ -192,14 +226,14 @@ export function createCloudTurnRuntime(
     emit({ kind: 'turn-progress', turnId });
   }
 
-  /** Vendor HTTP errors carry `details: { status, retryAfter }`, or `httpStatus` for the status; anything that isn't a PluginError never reached the vendor. */
+  /** Publish the vendor's current read failure and pass its pacing advisory to the follower. */
   function readingFailed(
     error: unknown,
     diagnostic: PluginDiagnosticData,
     active: Readonly<{ turnId: string; agentTurnId?: string; taskMayBePending?: boolean; finish(): void }> | undefined,
     signal: AbortSignal,
   ) {
-    const failure = signal.aborted ? undefined : readCloudVendorFailure(error, active?.taskMayBePending);
+    const failure = signal.aborted ? undefined : readCloudVendorFailure(error, diagnostic, active?.taskMayBePending);
     if (failure?.code !== undefined) {
       const problem: PluginDiagnosticData = {
         code: failure.code,
@@ -230,15 +264,16 @@ export function createCloudTurnRuntime(
 
   function readTurnRefusal(input: AgentSessionSendRequest, signal: AbortSignal, invalidInput: PluginDiagnosticData): PluginDiagnosticData | undefined {
     const structured = input.input.structuredInput;
-    const suppliesImages = imageInput !== undefined && structured && typeof structured === 'object' && 'imageInputs' in structured;
+    const images = imageInput && readAgentInputImageReferences(structured);
+    const suppliesImages = Boolean(images?.length);
     if (signal.aborted || input.delivery.kind === 'steer' || (structured !== undefined && !suppliesImages)
-      || input.input.outputSchema !== undefined || !input.input.text.trim()) {
+      || input.input.outputSchema !== undefined || (!suppliesImages && !input.input.text.trim())) {
       return invalidInput;
     }
 
     const authority = input.causalPermissionAuthority;
     if (authority?.sourceAuthority
-      || (authority && !canCloudAgentFollowPermissionV1(authority.admittedPermissionCeiling, request.originalStartRequestedDefault === true))
+      || (authority && !canCloudAgentFollowPermissionV1(authority.admittedPermissionCeiling))
       || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
       return unsupportedCloudPermissionPolicy;
     }
@@ -303,5 +338,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readMissingTaskForPrompt, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
 }

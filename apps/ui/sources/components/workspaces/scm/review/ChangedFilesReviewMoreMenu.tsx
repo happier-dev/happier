@@ -1,14 +1,12 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
-import { normalizeDiffPresentationPreference, useDiffSplitFits } from '@/components/ui/code/diff/diffPresentationStyle';
+import { normalizeDiffPresentationPreference, useDiffSplitFits, useDiffWrapLinesPresentation } from '@/components/ui/code/diff/diffPresentationStyle';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ScmComparisonMoreMenu, type ScmComparisonMenuSection } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import { useSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { useEffectiveDiffWrapLines } from '@/components/ui/code/diff/diffPresentationStyle';
-import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 
 export type ChangedFilesReviewMoreMenuProps = Readonly<{
     diffArea: ScmDiffArea;
@@ -40,8 +38,7 @@ export function useChangedFilesReviewDisplayMenu(props: Omit<ChangedFilesReviewM
     const [wrapLinesSetting, setWrapLines] = useSettingMutable('wrapLinesInDiffs');
     const [styleSetting, setStyleSetting] = useSettingMutable('filesDiffPresentationStyle');
     const splitFits = useDiffSplitFits();
-    const phone = useSurfaceStateSize() === 'phone';
-    const wrapLines = useEffectiveDiffWrapLines(wrapLinesSetting !== false) === true;
+    const { wrapLines, forced: wrapForced } = useDiffWrapLinesPresentation(wrapLinesSetting !== false);
     const presentation = splitFits === false ? 'unified' : normalizeDiffPresentationPreference(styleSetting);
 
     const items = React.useMemo<DropdownMenuItem[]>(() => {
@@ -51,7 +48,7 @@ export function useChangedFilesReviewDisplayMenu(props: Omit<ChangedFilesReviewM
                 out.push({ id: `area:${area}`, title: props.diffAreaLabels[area], checked: area === props.diffArea });
             }
         }
-        out.push({ id: 'wrap', title: t('settingsAppearance.wrapLinesInDiffs'), checked: wrapLines, disabled: phone });
+        out.push({ id: 'wrap', title: t('settingsAppearance.wrapLinesInDiffs'), checked: wrapLines === true, disabled: wrapForced });
         if (Platform.OS === 'web') {
             out.push({ id: 'style:unified', title: t('settingsSourceControl.filesDisplay.diffPresentation.options.unified.title'), checked: presentation === 'unified' });
             out.push({
@@ -63,7 +60,7 @@ export function useChangedFilesReviewDisplayMenu(props: Omit<ChangedFilesReviewM
             });
         }
         return out;
-    }, [phone, presentation, props.availableDiffAreas, props.diffArea, props.diffAreaLabels, splitFits, wrapLines]);
+    }, [presentation, props.availableDiffAreas, props.diffArea, props.diffAreaLabels, splitFits, wrapForced, wrapLines]);
 
     const onDiffArea = props.onDiffArea;
     const select = React.useCallback((id: string) => {
@@ -72,12 +69,12 @@ export function useChangedFilesReviewDisplayMenu(props: Omit<ChangedFilesReviewM
             return;
         }
         if (id === 'wrap') {
-            if (phone) return;
+            if (wrapForced) return;
             setWrapLines(!wrapLines);
             return;
         }
         if (id === 'style:unified' || id === 'style:split') setStyleSetting(id === 'style:split' ? 'split' : 'unified');
-    }, [onDiffArea, phone, setStyleSetting, setWrapLines, wrapLines]);
+    }, [onDiffArea, setStyleSetting, setWrapLines, wrapForced, wrapLines]);
     return { items, select };
 }
 

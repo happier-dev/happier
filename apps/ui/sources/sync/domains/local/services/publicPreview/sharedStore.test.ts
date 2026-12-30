@@ -29,6 +29,7 @@ import { selectLocalServicePublicPreviewRows } from './store';
 import { createLocalServicesRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createLocalServicePublicPreviewExposureViaMachineRpc } from './machineRpc';
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
+import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
 
 const exposure = {
     exposureId: 'public_preview_1',
@@ -98,20 +99,43 @@ describe('shared local-service public-preview store', () => {
             expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(second))).toEqual([]);
         } finally { releaseFirst(); releaseSecond(); }
     });
-    it('reconciles an external revoke push once for the active Home and Account without reading unrelated scopes', async () => {
+    it('recovers a failed mounted Share read when its Machine reconnects on the same Home', async () => {
+        const key = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1' };
+        rpc.machine.mockRejectedValueOnce(new Error('Machine unavailable'))
+            .mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ exposures: [] }) });
+        const release = subscribeLocalServicePublicPreviewStore(key, () => {});
+        try {
+            await vi.waitFor(() => expect(getLocalServicePublicPreviewState(key).refreshState).toBe('error'));
+            expect(getLocalServicePublicPreviewState(key).generatedAt).toBeNull();
+            clearMachineRequestReachabilityForMachine({ ...key, accountId: 'other_account' }, key.machineId);
+            clearMachineRequestReachabilityForMachine(key, 'other_machine');
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+            clearMachineRequestReachabilityForMachine(key, key.machineId);
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(2);
+            expect(getLocalServicePublicPreviewState(key)).toMatchObject({
+                refreshState: 'idle', generatedAt: 2_000, policy: { enabled: true },
+            });
+        } finally { release(); }
+    });
+
+    it.each([exposure, nativeExposure])('reconciles an external revoke push for $mode once in the matching Home and Account', async (activeExposure) => {
         const key = { machineId: 'machine_1', serverId: 'server_1', accountId: 'account_1',
-            previewId: exposure.previewId, exposureId: exposure.exposureId };
-        rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ previewId: key.previewId }) });
+            previewId: activeExposure.previewId, exposureId: activeExposure.exposureId };
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ previewId: key.previewId, exposures: [activeExposure] }) });
         const release = subscribeLocalServicePublicPreviewStore(key, () => {});
         await flushMicrotasks();
-        const initialReads = rpc.machine.mock.calls.length;
         const push = (update: unknown, sourceServerId = key.serverId, sourceAccountId = key.accountId) =>
             handleEphemeralSocketUpdate({ update, sourceServerId, sourceAccountId,
                 addActivityUpdate: () => {}, addMachineActivityUpdate: () => {}, getSessionEncryption: () => null,
                 getSession: () => undefined, applyMessages: () => {} });
         const change = { type: 'local-service-public-preview-changed', machineId: key.machineId,
-            previewId: exposure.previewId, exposureId: exposure.exposureId };
+            previewId: key.previewId, exposureId: key.exposureId };
+        const initialReads = rpc.machine.mock.calls.length;
         try {
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([activeExposure]);
             for (let index = 0; index < 10; index++) {
                 await push({ ...change, machineId: 'other_machine' });
                 await push(change, 'other_home');
@@ -121,11 +145,13 @@ describe('shared local-service public-preview store', () => {
             }
             await flushMicrotasks();
             expect(rpc.machine).toHaveBeenCalledTimes(initialReads);
-            rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ generatedAt: 3_000, previewId: key.previewId,
-                exposures: [{ ...exposure, state: 'revoked', revokedAt: 3_000 }] }) });
+            rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: snapshot({ generatedAt: 4_000, previewId: key.previewId,
+                exposures: [{ ...activeExposure, state: 'revoked', revokedAt: 4_000 }] }) });
             await push(change);
             await flushMicrotasks();
-            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))[0]?.state).toBe('revoked');
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([
+                { ...activeExposure, state: 'revoked', revokedAt: 4_000 },
+            ]);
             expect(rpc.machine).toHaveBeenCalledTimes(initialReads + 1);
         } finally { release(); }
         await push(change);
@@ -196,7 +222,7 @@ describe('shared local-service public-preview store', () => {
     beforeEach(() => {
         rpc.machine.mockReset();
         const observation = { status: 'ready' as const,
-            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true }, temporaryPreview: { enabled: true } } } }),
+            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true }, temporaryPreview: { enabled: true, quickTunnel: { enabled: false } } } } }),
         };
         primeServerFeaturesSnapshot({ snapshot: observation });
         primeServerFeaturesSnapshot({ serverId: 'server_1', snapshot: observation });

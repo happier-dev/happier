@@ -20,6 +20,7 @@ import {
 } from '../designWorkIntents.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import { useDesignSheetOpener } from './designEditorParts.js';
 import { Segmented } from './designEffectControls.js';
 import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
@@ -746,6 +747,9 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   onClose(): void;
 }>) {
   const ids = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useDesignSheetOpener(true);
+  useEffect(() => { dialog.current?.focus({ preventScroll: true }); }, []);
   const { engines, retry } = models;
   const [picked, setEngine] = useState('');
   const [pickedJudge, setJudge] = useState('');
@@ -753,49 +757,58 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const [starting, setStarting] = useState(false);
   const [startFailed, setStartFailed] = useState<string>();
   const failed = startFailed ?? models.failed;
-  // Until the person picks, the sheet opens on the model that drew the design, or the Session's own when
-  // nothing says which one did, and the Session's own as the reviewer.
+  // Keep explicit picks while they are usable. During a reload, neither role has a current model.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
-  const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? (usable.find(isDesignPanelEngineReady) ?? usable[0])?.value ?? '';
+  const retryModels = engines !== null && usable.length === 0
+    ? <button type="button" className="dce-btn ghost" onClick={retry}>{say('plugins.design.ui.retry', 'Retry')}</button> : null;
+  const findUsable = (value?: string) => usable.find((row) => row.value === value);
+  const fallback = usable.find(isDesignPanelEngineReady) ?? usable[0];
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
   const sessionRow = engines?.find((row) => row.session);
-  const engine = picked || pick(drew?.value ?? sessionRow?.value);
-  const judge = pickedJudge || pick(sessionRow?.value);
+  const engine = findUsable(picked) ?? findUsable(drew?.value ?? sessionRow?.value) ?? fallback;
+  const judge = findUsable(pickedJudge) ?? findUsable(sessionRow?.value) ?? fallback;
   const detail = (row: DesignPanelEngine) => row.description ? row.description
     : row.value === drew?.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : row.session ? say('plugins.design.ui.thisSessionsAgent', 'This session’s agent') : undefined;
-  const ready = Boolean(engine && judge && !starting);
+  const ready = engine && judge && !starting;
   const submit = () => {
     if (!ready) return;
     setStarting(true);
     setStartFailed(undefined);
-    const improveLabel = usable.find(row => row.value === engine)?.label;
-    const judgeLabel = usable.find(row => row.value === judge)?.label;
-    const engineLabels = improveLabel && judgeLabel ? { improve: improveLabel, judge: judgeLabel } : undefined;
-    setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, async (error: unknown) => {
+    setup.start({
+      engine: designPanelEngineInput(usable, engine.value),
+      judge: designPanelEngineInput(usable, judge.value),
+      rounds,
+      engineLabels: { improve: engine.label, judge: judge.label },
+    }).then(onClose, async (error: unknown) => {
       const message = await refusalText(error, say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'));
       setStarting(false);
       setStartFailed(message);
     });
   };
+  const dismiss = () => { if (!starting) onClose(); };
   const start = sayCount(rounds, ['plugins.design.ui.start1Round', 'Start 1 round'], ['plugins.design.ui.startRounds', 'Start {count} rounds']);
   return (
-    <div className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
-      onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div ref={dialog} tabIndex={-1} className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        dismiss();
+      }}
+      onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
       <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
           <h2 id={`${ids}-title`}>{say('plugins.design.ui.keepImproving2', 'Keep improving {name}?', { name: setup.name })}</h2>
           <p>{say('plugins.design.ui.eachRoundRedrawsTheBest', 'Each round redraws the best version so far, and the review compares the two. Every round stays in the card.')}</p>
-          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={onClose}><DesignIcon name="x" /></button>
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} disabled={starting} onClick={dismiss}><DesignIcon name="x" /></button>
         </div>
         <div className="dce-libsave-body">
           {engines === null ? (
             <span className="dce-fbox quiet"><i className="dce-spin" />{say('plugins.design.ui.readingTheSessionsModels', "Reading the Session's models…")}</span>
           ) : engines.length ? (
             <>
-              <EngineField label={say('plugins.design.text.improveWith', 'Improve with')} engines={engines} value={engine} onPick={setEngine} detail={detail} machine={setup.machine}
-                help={!drew ? undefined : engine === drew.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : say('plugins.design.ui.anotherModelThanTheOne', 'Another model than the one that drew it ({label})', { label: drew.label })} />
-              <EngineField label={say('plugins.design.text.reviewWith', 'Review with')} engines={engines} value={judge} onPick={setJudge} detail={detail} machine={setup.machine}
+              <EngineField label={say('plugins.design.text.improveWith', 'Improve with')} engines={engines} value={engine?.value ?? ''} onPick={setEngine} detail={detail} machine={setup.machine}
+                help={!drew ? undefined : engine?.value === drew.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : say('plugins.design.ui.anotherModelThanTheOne', 'Another model than the one that drew it ({label})', { label: drew.label })} />
+              <EngineField label={say('plugins.design.text.reviewWith', 'Review with')} engines={engines} value={judge?.value ?? ''} onPick={setJudge} detail={detail} machine={setup.machine}
                 help={say('plugins.design.ui.seesEachRoundRenderedAnd', 'Sees each round rendered and leaves its notes on the design')} />
               <div className="dce-fld">
                 <span className="dce-lbl">{say('plugins.design.text.roundsAtMost', 'Rounds, at most')}</span>
@@ -810,13 +823,13 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
           {failed ? (
             <p className="dce-liberr" role="alert">
               {failed}
-              {engines?.length === 0 ? <>{' '}<button type="button" className="dce-btn ghost" onClick={retry}>{say('plugins.design.ui.retry', 'Retry')}</button></> : null}
+              {retryModels ? <>{' '}{retryModels}</> : null}
             </p>
-          ) : null}
+          ) : retryModels}
         </div>
         <div className="dce-libsave-foot">
           {sessionRow ? <span className="note">{say('plugins.design.ui.yourSessionStaysOn', 'Your session stays on {label}', { label: sessionRow.label })}</span> : <span className="sp" />}
-          <button type="button" className="dce-btn ghost" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+          <button type="button" className="dce-btn ghost" disabled={starting} onClick={dismiss}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
           <button type="submit" className="dce-btn primary" disabled={!ready}>
             {starting ? <i className="dce-spin" /> : <DesignIcon name="improve" />}{start}
           </button>

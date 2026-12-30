@@ -1,5 +1,6 @@
+import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { StoredPrivateWebhookBindingV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -29,6 +30,8 @@ import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from "./verifiers/catalog";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import { writeSep3415ReplayCursorTx, writeSep3415WebhookControlTx, type Sep3415WebhookControl } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
@@ -220,11 +223,11 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
         credentialIsCurrent: boolean;
         now: Date;
     }>,
-): Promise<void> {
+): Promise<boolean> {
     if (
         params.providerConfirmedAt !== null
         || !params.credentialIsCurrent
-    ) return;
+    ) return false;
     const pendingAttachment = {
         automation: { accountId: params.accountId, deletedAt: null },
         kind: "pluginEvent" as const,
@@ -233,17 +236,18 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
         webhookEndpointId: params.endpointId,
     };
     if (params.providerRepositoryHookId !== null) {
-        if (params.githubHookId !== params.providerRepositoryHookId) return;
+        if (params.githubHookId !== params.providerRepositoryHookId) return false;
     } else if (await tx.automationTrigger.findFirst({ where: pendingAttachment, select: { id: true } })) {
         // A push trigger is still waiting for a conclusive registration response.
-        return;
+        return false;
     }
     const confirmed = await tx.pluginWebhookEndpoint.updateMany({
         where: { id: params.endpointId, providerConfirmedAt: null,
             providerRepositoryHookId: params.providerRepositoryHookId },
         data: { providerConfirmedAt: params.now },
     });
-    if (confirmed.count !== 1 || params.providerRepositoryHookId === null) return;
+    if (confirmed.count !== 1) return false;
+    if (params.providerRepositoryHookId === null) return true;
     const promoted = await tx.automationTrigger.updateMany({
         where: pendingAttachment,
         data: { observationTransport: "durablePush",
@@ -256,12 +260,14 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
     if (promoted.count > 0) await ensureAutomationEventCatalogStateTx({
         tx, accountId: params.accountId, projectionChanged: true,
     });
+    return true;
 }
 
 function resolveVerifiedWebhookCredential(params: Readonly<{
     endpoint: {
         accountId: string;
         id: string;
+        revision: number;
         route: {
             privateBrokerCredential: unknown;
             currentCredential: { credentialVersionId: string } | null;
@@ -270,21 +276,22 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     };
     verifierKind: PluginWebhookVerifierV1['kind'];
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     now: Date;
 }>): Readonly<{ current: boolean }> | null {
     const { endpoint, credentialVersionId, privateCredential } = params;
     const { privateBrokerCredential, currentCredential, previousCredential } = endpoint.route;
     if (privateBrokerCredential !== null) {
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
-        if (!stored.success || !stored.data.active || !privateCredential
-            || privateCredential.accountId !== endpoint.accountId || privateCredential.endpointId !== endpoint.id
+        const pin = privateCredential && ('endpoint' in privateCredential ? privateCredential.endpoint : privateCredential);
+        if (!stored.success || !stored.data.active || !privateCredential || !pin
+            || privateCredential.accountId !== endpoint.accountId || pin.endpointId !== endpoint.id
             || createCanonicalJsonSigningInput(privateCredential) !== createCanonicalJsonSigningInput(stored.data.reference)) return null;
         return { current: true };
     }
     if (privateCredential) return null;
     if (params.verifierKind === "capabilityUrl_v1" || params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
-        return credentialVersionId === undefined ? { current: false } : null;
+        return credentialVersionId === undefined ? { current: params.verifierKind === "capabilityUrl_v1" } : null;
     }
     if (credentialVersionId === undefined) return null;
     if (currentCredential?.credentialVersionId === credentialVersionId) return { current: true };
@@ -314,6 +321,35 @@ async function compactExpiredTerminalWebhookRowsInTx(
     return compacted;
 }
 
+/** Commit the content-free receipt result and publish its existing managed wake together. */
+export async function publishVerifiedEmailDeliveryWake(input: Readonly<{
+    accountId: string;
+    deliveryId: string;
+    endpointId: string;
+    endpointRevision: number;
+    machineId: string;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const verifierKind = PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1;
+    await inTx(async tx => {
+        const updated = await tx.pluginWebhookDelivery.updateMany({
+            where: {
+                id: input.deliveryId, accountId: input.accountId, endpointId: input.endpointId,
+                targetMachineId: input.machineId, verifierKind, emailSenderVerifiedForWake: false, state: "queued",
+                endpoint: { ...activePluginWebhookEndpointWithRouteWhereV1, revision: input.endpointRevision },
+            },
+            data: { emailSenderVerifiedForWake: true },
+        });
+        if (updated.count !== 1) return;
+        await publishManagedWebhookDeliveryWakeInTx(tx, { ...input, verifierKind, emailSenderVerifiedForWake: true });
+    }, {
+        isolationLevel: "Serializable",
+        deadlineAtMs: resolveWebhookDeliveryTransactionDeadlineAtMsV1(input.deadlineAtMs),
+        signal: input.signal,
+    });
+}
+
 export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     endpointId: string;
     expectedEndpointRevision: number;
@@ -321,7 +357,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1['kind'];
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
     /** The rule this delivery's pairing code earns its sender; stored with the delivery or not at all. */
@@ -342,10 +378,23 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     }>
 )): Promise<
     | Readonly<{ kind: "admitted"; deliveryId: string; hostedStatusNotice?: PluginWebhookHostedStatusNoticeJob }>
-    | Readonly<{ kind: "duplicate"; deliveryId: string }>
+    | Readonly<{ kind: "duplicate"; deliveryId: string; retryEmailWake?: true }>
     | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" | "alwaysOnRequired" }>
 > {
     const { stored, sep3415Control } = params;
+    const duplicateSelect = {
+        id: true,
+        ...(params.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1
+            ? { state: true, emailSenderVerifiedForWake: true }
+            : {}),
+    } as const;
+    function projectDuplicate(row: { id: string; state?: string; emailSenderVerifiedForWake?: boolean }) {
+        return {
+            kind: "duplicate" as const,
+            deliveryId: row.id,
+            ...(row.state === "queued" && row.emailSenderVerifiedForWake === false ? { retryEmailWake: true as const } : {}),
+        };
+    }
     if (
         stored && (
             !Number.isSafeInteger(stored.payloadBytes)
@@ -440,10 +489,10 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
 
             const duplicate = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (duplicate) {
-                if (stored) await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
+                if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
                     endpointId: endpoint.id,
                     providerConfirmedAt: endpoint.providerConfirmedAt,
                     providerRepositoryHookId: endpoint.providerRepositoryHookId,
@@ -451,8 +500,10 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     accountId: endpoint.accountId,
                     credentialIsCurrent: credential.current,
                     now,
-                });
-                return { kind: "duplicate", deliveryId: duplicate.id };
+                })) {
+                    await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
+                }
+                return projectDuplicate(duplicate);
             }
 
         const deliveryIdentity = {
@@ -611,18 +662,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         if (params.sep3415ReplayCursor !== undefined) {
             await writeSep3415ReplayCursorTx(tx, endpoint.id, params.sep3415ReplayCursor);
         }
-        // The one canonical readiness fact: this delivery reached durable
-        // custody under the route's *current* credential, which proves the
-        // provider is configured with the secret every later delivery must
-        // also use. Retention compacting the delivery rows cannot regress it,
-        // and only credential rotation clears it. A delivery whose signature
-        // verified but which this transaction then refused (target
-        // unavailable, quota, encryption mismatch) does not confirm the
-        // endpoint, so a first delivery that arrives while the target machine
-        // is away leaves the binding unconfirmed until the next one lands. Nor
-        // does one still signed with a superseded secret inside the rotation
-        // overlap: it says nothing about the credential the provider now has
-        // to be reconfigured with.
+        // Confirmation follows durable custody of a delivery authenticated by
+        // the capability URL or current credential. Refused deliveries and
+        // deliveries signed with a superseded secret leave it unchanged.
         await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
             endpointId: endpoint.id,
             providerConfirmedAt: endpoint.providerConfirmedAt,
@@ -648,7 +690,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 });
             });
         }
-        const binding = wake?.power === "stopped" && endpoint.telegramStatusNoticeBinding
+        const binding = isManagedPowerAsleepV1(wake?.power) && endpoint.telegramStatusNoticeBinding
             ? PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(endpoint.telegramStatusNoticeBinding) : null;
         return { kind: "admitted", deliveryId: created.id, ...(binding?.success ? { hostedStatusNotice: {
             accountId, pluginId: endpoint.pluginId, deliveryId: created.id, bindingId: endpoint.id,
@@ -671,6 +713,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: {
                     id: true,
                     accountId: true,
+                    pluginId: true,
                     revision: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
@@ -685,16 +728,16 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     },
                 },
             });
-            if (!endpoint || endpoint.accountId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
+            if (!endpoint || endpoint.accountId === null || endpoint.pluginId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) return null;
             const credential = resolveVerifiedWebhookCredential({ ...params, endpoint: { ...endpoint, accountId: endpoint.accountId }, now });
             if (!credential) return null;
             const row = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (!row) return null;
-            if (stored) await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
+            if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
                 endpointId: endpoint.id,
                 providerConfirmedAt: endpoint.providerConfirmedAt,
                 providerRepositoryHookId: endpoint.providerRepositoryHookId,
@@ -702,10 +745,12 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 accountId: endpoint.accountId,
                 credentialIsCurrent: credential.current,
                 now,
-            });
+            })) {
+                await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
+            }
             return row;
         }, transactionOptions);
         if (!duplicate) throw error;
-        return { kind: "duplicate", deliveryId: duplicate.id };
+        return projectDuplicate(duplicate);
     }
 }

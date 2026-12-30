@@ -47,15 +47,15 @@ export interface FileSystemService {
         read(): Promise<Readonly<{ identity: string; size: number }> | null>;
     }>>;
     /**
-     * Publish acquired bytes from an admitted file-writing Action with operation metadata.
+     * Stage acquired bytes for an admitted file-writing Action. The daemon host
+     * opens a stream with its staging signal and validates its expected size when provided.
      * The host returns an accepted receipt to the Action caller before destination delivery;
      * this method remains pending until the incumbent receiver completes or fails, then
      * returns the final result to the handler. Accepted is not proof that bytes were saved.
      * The native transfer owns cancellation and effect-outcome reporting; the operation
      * still waits for any later handler work, whose failure is not erased by delivery.
      */
-    prepareDownload(input: Readonly<{ name: string; bytes: Uint8Array;
-        destination: import('../protocol/fileDownload.js').FileDownloadDestinationV1 }>,
+    prepareDownload(input: import('@happier-dev/protocol/actions/filesystemActionFamily').AcquiredFileDownloadInput,
         options?: { signal?: AbortSignal }): Promise<import('../protocol/fileDownload.js').FileDownloadResultV1>;
     /** Receive the exact selected file of this admitted write Action. Resolves at finite transfer settlement. */
     receiveUpload?(source: import('../protocol/fileUpload.js').FileUploadSourceV1): Promise<Uint8Array>;
@@ -152,6 +152,8 @@ export type PluginProcessResult = Readonly<{
 }>;
 
 export interface PluginProcessHandle extends Disposable {
+    /** Sends Ctrl-C through this process's launch handle. Acknowledges the local request only. */
+    interrupt?(): Promise<boolean>;
     write(data: Uint8Array): Promise<void>;
     closeStdin(): Promise<void>;
     /** Root exit or spawn failure; inherited pipes may still be open. */

@@ -229,6 +229,8 @@ describe('SessionPublicLinkSection', () => {
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
 
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkNetworkConsequence'));
+
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
@@ -507,7 +509,13 @@ describe('SessionPublicLinkSection', () => {
     it('says before any form that the Home cannot make public links, and offers them once it can', async () => {
         publication.getPublicLink.mockResolvedValue(null);
         const answer = createDeferred<Response>();
-        setRuntimeFetch(async () => answer.promise);
+        const readFeatures = vi.fn(() => answer.promise);
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (url.pathname === '/v1/features' && url.origin === 'https://internal-home.example.test') return readFeatures();
+            throw new Error(`Unexpected Home request: ${url.origin}${url.pathname}`);
+        });
         primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features: publicLinkFeatures(true, false) } });
         const screen = await renderScreen(<PublicLink />);
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
@@ -517,6 +525,7 @@ describe('SessionPublicLinkSection', () => {
         expect(publication.createPublicLink).not.toHaveBeenCalled();
 
         // Opening the card asked the Home again: its owner has set links up since.
+        await vi.waitFor(() => expect(readFeatures).toHaveBeenCalled());
         await act(async () => { answer.resolve(Response.json(publicLinkFeatures(true, true))); });
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-mutation-error')).toBeNull();

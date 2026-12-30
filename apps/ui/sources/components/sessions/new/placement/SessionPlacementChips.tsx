@@ -15,8 +15,10 @@ import { useSessionAuthoringChipRenderContext } from '@/components/sessions/auth
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import type { NewSessionMachinePickerInventory } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePickerInventory';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
+import type { ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { storage, useSettingMutable } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -37,12 +39,14 @@ import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
 import { isMachineStartedOnSend } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
+import { WorkflowMachinePresetReviewContext } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 
 type MachineIsolationWorkKind = keyof MachineIsolationPolicyV1['workKinds'];
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -94,7 +98,7 @@ export type SessionPlacementChoiceProps = Readonly<{
     /** Exposes the Machine list to an agent's UI commands as `${scope}.machine`. */
     currentUiContextCommandScope?: string;
     /** Absent: the Machine is fixed by the host and its chip only names it. */
-    onSelectMachine?: (machine: Machine, serverId: string | null) => void;
+    onSelectMachine?: SessionMachineChoiceParams['selectMachineTarget'];
     onSelectPath: (path: string) => void;
     /** Offers "No folder" in the folder picker. */
     onSelectNoFolder?: () => void;
@@ -108,11 +112,12 @@ export type SessionPlacementChoiceProps = Readonly<{
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
     onSelectManagedPreset?: SessionMachineChoiceParams['onSelectManagedPreset'];
-    /** The host can keep a Machine Pool as its place: the Machine picker then lists `groups`. */
+    /** A host can keep the Pool itself or choose a computer from it for this action. */
     machinePoolChoice?: Readonly<{
       groups: NonNullable<SessionMachineChoiceParams['machinePoolGroups']>;
       selected: SessionMachineChoiceParams['selectedMachinePool'];
-      onChoose: NonNullable<SessionMachineChoiceParams['onChooseMachinePool']>;
+      onChoose?: SessionMachineChoiceParams['onChooseMachinePool'];
+      purpose?: MachinePoolPressPurposeV1;
     }>;
     /** The Project the work belongs to: its Team's cloud computer stands first. */
     project?: SessionMachineChoiceParams['project'];
@@ -149,6 +154,8 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
   const favoriteDirectories = Array.isArray(favoriteDirectoriesSetting)
     ? favoriteDirectoriesSetting
     : NO_STRINGS;
+  const machinePoolChoice = props.machinePoolChoice;
+  const machinePoolPurpose = machinePoolChoice?.purpose;
   // The open picker resolves this Home's Machines itself, as New Session's simple composer does.
   const machineInventory = React.useMemo(
     () => ({
@@ -158,16 +165,25 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
       targetServerId: props.serverId,
       recentMachinePaths: NO_MACHINE_PATHS,
       favoriteMachineIds: NO_STRINGS,
+      machinePoolPurpose,
     }),
     [
       activeServer.activeServerId,
       activeServer.serverProfilesSignature,
+      machinePoolPurpose,
       props.serverId,
     ],
   );
   const selectMachine = useEventCallback(
     (machine: Machine, serverId: string | null) =>
       props.onSelectMachine?.(machine, serverId),
+  );
+  const selectMachinePoolTarget = useEventCallback(
+    (target: ResolvedMachinePoolTarget) => {
+      const machine = resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId);
+      if (!machine || !props.onSelectMachine) return false as const;
+      return props.onSelectMachine(machine, target.serverId);
+    },
   );
   const selectPath = useEventCallback((path: string) =>
     props.onSelectPath(path),
@@ -178,7 +194,8 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     serverId: props.serverId, serverName: '', loading: false, signedOut: false,
     machines: hostMachines.map((machine) => buildServerScopedMachine(machine, { serverId: props.serverId, serverName: '' })),
   }], [hostMachines, props.serverId]);
-  const machinePopover = useSessionMachineChoicePopover({
+  const workflowReview = React.useContext(WorkflowMachinePresetReviewContext);
+  const machineChoice = useSessionMachineChoicePopover({
     selectedMachine: props.machine,
     selectedServerId: props.serverId,
     targetServerId: props.serverId,
@@ -187,13 +204,21 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     useMachinePickerSearch: true,
     ...(props.onSelectManagedPreset ? { onSelectManagedPreset: props.onSelectManagedPreset,
       managedPlacementPreset: props.managedPlacementPreset ?? null, project: props.project } : {}),
-    ...(props.machinePoolChoice ? { machinePoolGroups: props.machinePoolChoice.groups, selectedMachinePool: props.machinePoolChoice.selected,
-      onChooseMachinePool: props.machinePoolChoice.onChoose } : {}),
+    ...(machinePoolChoice ? { machinePoolGroups: machinePoolChoice.groups, selectedMachinePool: machinePoolChoice.selected,
+      onChooseMachinePool: machinePoolChoice.onChoose, machinePoolPurpose,
+      selectMachinePoolTarget: machinePoolPurpose && !machinePoolChoice.onChoose && props.onSelectMachine ? selectMachinePoolTarget : undefined } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
     resolveMachineAvailability: props.resolveMachineAvailability,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),
   });
+  // On native the picker body mounts in the overlay host outside the composer's context.
+  const machinePopover = React.useMemo<AgentInputContentPopoverConfig>(() => workflowReview === undefined ? machineChoice : {
+    ...machineChoice,
+    renderContent: args => <WorkflowMachinePresetReviewContext.Provider value={workflowReview}>
+      {typeof machineChoice.renderContent === 'function' ? machineChoice.renderContent(args) : machineChoice.renderContent}
+    </WorkflowMachinePresetReviewContext.Provider>,
+  }, [machineChoice, workflowReview]);
   const pathPopover = useSessionPathChoicePopover({
     cloudCode: props.cloudCode,
     selectedMachine: props.machine,
@@ -230,6 +255,7 @@ export function SessionPlacementChips(
      * in its body). What follows from the place, the checkout and the outcome line, stays with the folder.
      */
     part?: 'machine' | 'folder';
+    hideOfflineOutcome?: boolean;
     /** `fields`: the row's label and its consequence. */
     title?: string;
     subtitle?: string;
@@ -268,11 +294,14 @@ export function SessionPlacementChips(
   const managedPresence = useMachineManagedPresence(props.serverId || null, props.isolationWorkKind ? props.machine : null);
   // A held cloud preset runs the work on a new machine from it, so the line names the preset, not the Machine's policy.
   const placementPreset = props.managedPlacementPreset ? { presetId: props.managedPlacementPreset.presetId } : null;
-  const outcomeLine = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset) ? (
+  const outcome = props.part !== 'machine' && props.isolationWorkKind && (props.machine || placementPreset)
+    ? describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
+      snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable' && !isMachineStartedOnSend(props.machine),
+      workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })
+    : null;
+  const outcomeLine = outcome && !(props.hideOfflineOutcome && outcome.speaks && outcome.kind === 'offline') ? (
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
-      outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
-        snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable' && !isMachineStartedOnSend(props.machine),
-        workKind: props.isolationWorkKind, managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
+      outcome={outcome}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />
   ) : null;

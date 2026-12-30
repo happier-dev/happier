@@ -196,6 +196,10 @@ export async function readDiscussionTaskAnchorV1(ref: TriageEntryRefV1, accountI
   return row;
 }
 
+export function defaultDiscussionTaskTitleV1(task: TriageEntryRefV1): string {
+  return isInternalTaskReferenceV1(task) ? 'Task comments' : 'Internal comments';
+}
+
 /** One stable creation identity for the exact authored first comment. */
 export function projectDiscussionTaskFirstPostV1(input: unknown, messageLocalId: string): DiscussionCreateInputV1 {
   const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
@@ -204,7 +208,7 @@ export function projectDiscussionTaskFirstPostV1(input: unknown, messageLocalId:
   return DiscussionCreateInputV1Schema.parse({
     creationLocalId: computeCanonicalDomainSeparatedDigest('task.comment.discussion.v1', [anchorTask.source.pluginId,
       anchorTask.source.localId, anchorTask.kindId, anchorTask.collisionScope, anchorTask.entryId, messageLocalId]),
-    title: isInternalTaskReferenceV1(anchorTask) ? 'Task comments' : 'Internal comments',
+    title: defaultDiscussionTaskTitleV1(anchorTask),
     anchor: { kind: 'task', entry: anchorTask },
     ...(attachmentSources ? { attachmentSources } : {}),
     firstMessage: { ...message, localId: messageLocalId },

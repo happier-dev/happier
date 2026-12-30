@@ -1,10 +1,36 @@
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
+import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
+import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { setWorkflowBlockOnlyWhen, setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import {
+  parseWorkflowDocumentJsonV1, parseWorkflowDocumentYamlIngressV1,
+  serializeWorkflowDocumentJsonV1, serializeWorkflowDocumentYamlV1,
+} from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import type { WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { materializeWorkflowStepInput, WorkflowInputResolutionError } from './input';
+import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { isAcceptedCommandExitCodeV1, parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import { WorkflowRunAcceptedContextV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { createRecoveredWorkflowInvocationProgress } from '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAuthoredInputV1Schema, projectWorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowAddressedReadingV1, WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { materializeWorkflowStepInput, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -20,7 +46,981 @@ const deps = (store: WorkflowCoordinatorStore, executeStep: WorkflowStepExecutor
 const closingOutcome = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) =>
   [...store.records.values()].find((row) => row.blockId === 'rounds' && !row.frame)?.container?.closing;
 
+const latencyCondition = { kind: 'measure', id: 'speed', name: 'Price page latency',
+  measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
+  mustStay: false, proof: 'self' } as const;
+const paymentsCondition = { kind: 'measure', id: 'payments', name: 'Payments still work',
+  measure: 'payment-success', unit: '%', subject: 'price', comparator: 'gte', target: '100',
+  precision: 0, mustStay: true, proof: 'self' } as const;
+const cardCondition = {
+  kind: 'qualitative', id: 'card', name: 'Paying with a card works',
+  words: 'Paying with a card works', mustStay: true, proof: 'independent',
+} as const;
+function readWorkspaceSource(reading: WorkflowAddressedReadingV1 | undefined): WorkflowRevisionAddressedReadingV1['source'] | undefined {
+  const source = reading?.source;
+  return source && !('kind' in source) ? source : undefined;
+}
+
+const originalRevision = 'a'.repeat(40);
+const candidateRevision = 'b'.repeat(40);
+type ExperimentSample = { value: number; revision: string; condition?: typeof latencyCondition | typeof paymentsCondition };
+const readingReport = ({ value, revision, condition = latencyCondition }: ExperimentSample) => ({
+  reading: { kind: 'value' as const, measure: condition.measure, unit: condition.unit, subject: condition.subject, value,
+    coverage: 'complete' as const, period: { from: 100, to: 200 } },
+  revision, environment: 'bench', runner: 'runner',
+});
+
+async function runExperimentCorrection(options: {
+  inputs?: Record<string, WorkflowJsonValue>;
+  answerAfterRound?: 'continue' | 'finish';
+  runId?: string;
+  samples: readonly ExperimentSample[];
+  baselineCommand?: { exitCode: number; stdout: string };
+  resetFailure?: boolean;
+  unsafeChecker?: 'write-capable' | 'shared-conversation';
+  heldRun?: WorkflowRunGetResultV1;
+  checks?: Array<'met' | 'not_met' | 'not_known'>;
+  held?: Awaited<ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['readInvocationBindingRow']>>[];
+}) {
+  const runId = options.runId ?? 'loop-run';
+  const entry = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments');
+  if (!entry) throw new Error('experiment starter missing');
+  const definition: WorkflowDefinitionV1 = { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget },
+    blocks: entry.definition.blocks.map(block => options.unsafeChecker && block.kind === 'loop' && block.id === 'trials'
+      ? { ...block, body: block.body.map(child => child.kind === 'step' && child.id === 'check-candidate'
+        ? { ...child, execution: { ...child.execution, ...(options.unsafeChecker === 'write-capable'
+          ? { permissionMode: 'default' } : { conversation: { kind: 'shared_run' } }) } } : child) }
+      : block),
+  };
+  const inputs = resolveWorkflowRunStartInputsV1(definition, {
+    objective: 'Reduce price page latency', conditions: [latencyCondition], measurement: './latency-suite',
+    mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000, ...options.inputs,
+  });
+  const materialized = await materializeWorkflowAcceptedSnapshotV1({
+    definition, admission: { kind: 'user' },
+    roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+    context: { source: options.unsafeChecker ? { kind: 'inline' }
+      : { kind: 'catalog', ref: 'builtin:improve-through-experiments', version: entry.version },
+      inputs,
+      machineId: workspace.machineId, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+      executionTarget: { kind: options.unsafeChecker === 'shared-conversation' ? 'detached_run' : 'session' }, authorization: run(definition).authorization },
+    effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+  });
+  if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const commands: unknown[] = [];
+  const invocations: Array<{ command: string; directory?: string }> = [];
+  const samples = [...options.samples];
+  const agentTurns: string[] = [];
+  const builderInputs: string[] = [];
+  const workspaces: unknown[] = [];
+  const checked: Array<{ revision?: string; conversation?: unknown; permissionMode: unknown }> = [];
+  const checks = [...options.checks ?? []];
+  const resolveWorkspace = createCoordinatorWorkspaceResolver({
+    projectWorkspace: workspace, originalCommittedRevision: originalRevision, store,
+    scm: {
+      verifyRecordedWorkspace: async () => 'available',
+      realizeWorktree: async intent => {
+        workspaces.push(intent);
+        const directory = '/repo/worktrees/' + intent.displayName;
+        return { directory, checkoutRootPath: directory, branchName: intent.displayName };
+      },
+    },
+  });
+  const accepted = materialized.snapshot;
+  const openedRun: WorkflowRunGetResultV1 = {
+    run: createWorkflowRunSummaryFixture({ id: runId, state: 'running' }), callerAccess: { canEdit: true },
+    definition: accepted.definition, authoredDefinition: accepted.authoredDefinition, checkpoint: null,
+    acceptedContext: WorkflowRunAcceptedContextV1Schema.parse({ startedBy: accepted.startedBy, source: accepted.source, inputs: accepted.inputs,
+      machineId: accepted.machineId, executionTarget: accepted.executionTarget, workspaceTarget: accepted.workspaceTarget,
+      materializedLeaves: accepted.materializedLeaves, frozenChildren: accepted.frozenChildren, origin: accepted.origin }),
+  };
+  const executor = createActionExecutor({
+    workflowAction: async request => {
+      if (request.actionId === 'workflow.run.get') {
+        if (request.input.runId === runId) return openedRun;
+        if (request.input.runId === options.heldRun?.run.id) return options.heldRun;
+        throw new Error('Unknown retained Run');
+      }
+      if (request.actionId === 'workflow.run.invocations.list' && request.input.runId === runId) {
+        const { invocationId, parentRecordId, memberOrdinal } = request.input;
+        const values = await Promise.all((invocationId === undefined ? store.list().map(row => row.recordId)
+          : [invocationId]).map(id => store.readInvocationBindingRow(id)));
+        const details = values.flatMap(row => row?.index.runId === runId
+          && (invocationId === undefined || row.index.id === invocationId)
+          && (parentRecordId === undefined || row.index.parentRecordId === parentRecordId)
+          && (memberOrdinal === undefined || row.index.memberOrdinal === memberOrdinal)
+          ? [{ ...row, parentRevision: 0 }] : []);
+        return { invocations: details.map(row => row.index), parentRevision: 0, invocationDetails: details };
+      }
+      if (request.actionId !== 'workflow.run.invocations.get') throw new Error('Unexpected read');
+      const opened = options.held?.find(row => row?.index.id === request.input.invocationId && row?.index.runId === request.input.runId);
+      if (!opened?.progress) throw new Error('Unknown retained report');
+      return { invocation: { index: opened.index, progress: opened.progress, parentRevision: 0 } };
+    },
+    machineCommandRun: async (command, context) => {
+      invocations.push({ command: command.command, directory: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.directory : undefined });
+      if (command.command === options.inputs?.confirmationReset) {
+        return options.resetFailure
+          ? { exitCode: 23, stdout: '', stderr: 'Reset could not restore the fixture' }
+          : { exitCode: 0, stdout: '', stderr: '' };
+      }
+      commands.push(command.env);
+      if (commands.length === 1 && options.baselineCommand) {
+        const { exitCode, stdout } = options.baselineCommand;
+        const reading = isAcceptedCommandExitCodeV1(exitCode, command.successExitCodes)
+          ? parseWorkflowReadingReportV1(stdout)
+          : { kind: 'unavailable' as const, reason: 'command_failed' as const };
+        return { exitCode, stdout, stderr: '', ...(command.report ? {
+          report: { reading, revision: originalRevision, environment: 'bench', runner: 'runner' },
+        } : {}) };
+      }
+      const measure = command.env?.HAPPIER_EXPERIMENT_MEASURE ?? latencyCondition.measure;
+      const index = samples.findIndex(sample => (sample.condition ?? latencyCondition).measure === measure);
+      if (index < 0) return { exitCode: 38, stdout: '', stderr: 'unexpected measurement request' };
+      const [sample] = samples.splice(index, 1);
+      return { exitCode: 0, stdout: '', stderr: '', ...(command.report ? { report: readingReport(sample!) } : {}) };
+    },
+  });
+  const coordinator = () => createWorkflowCoordinator({
+    ...deps(store, async (params): Promise<WorkflowStepExecutionResult> => {
+      await params.beforeInputAdmission();
+      agentTurns.push(params.step.id);
+      if (params.step.id !== 'build') {
+        const { invocationRecordId } = params;
+        if (invocationRecordId === undefined) throw new Error('Expected an admitted checker invocation');
+        await params.onInputAccepted({ kind: 'detached_run', runId: `check-${invocationRecordId}`,
+          localInputId: `input-${invocationRecordId}`,
+          runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) });
+        const resolved = await store.readInvocationBindingRow(invocationRecordId);
+        const intent = resolved?.progress.workspace?.creationIntent;
+        checked.push({ revision: intent?.kind === 'git_worktree' ? intent.baseRef : undefined,
+          conversation: params.execution.conversation, permissionMode: params.execution.permissionMode });
+        const status = checks.shift() ?? 'not_known';
+        return { kind: 'completed', resultEncoding: 'typed', result: { answers: [{
+          conditionId: cardCondition.id, status, reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment',
+        }] } };
+      }
+      builderInputs.push(params.input.text);
+      return { kind: 'completed', resultEncoding: 'typed', result: {
+        idea: 'Candidate', change: 'Changed the price page', lesson: 'Price page lesson',
+      } };
+    }),
+    resolveWorkspace,
+    action: {
+      executor, buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true,
+        externalActionTarget: { kind: 'machine', machineId: params.workspace.machineId,
+          project: { machineId: params.workspace.machineId, directory: params.workspace.directory } } }),
+      observeRun: async () => { throw new Error('the process boundary returns settled evidence'); },
+    },
+  });
+  const request = { ...materialized.snapshot, runId };
+  const initial = await coordinator().run(request);
+  let result = initial;
+  if (options.answerAfterRound) {
+    expect(initial.state).toBe('waiting_for_review');
+    const waiting = store.list().find(row => row.blockId === 'ask-me');
+    expect(waiting).toMatchObject({ lifecycle: 'waiting_for_review' });
+    if (!waiting) throw new Error('Expected the experiment to pause for the person');
+    expect(agentTurns).toEqual(['build']);
+    await store.commitFact({ key: waiting.key, lifecycle: 'completed', result: options.answerAfterRound,
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+    result = await coordinator().run(request);
+  }
+  const retained = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
+  const projected = projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded' }),
+    retained.flatMap(row => row?.progress ? [{ index: row.index, progress: row.progress }] : []));
+  return { result, projected, agentTurns, builderInputs, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
+}
+
 describe('workflow loop outcomes', () => {
+
+  it('branches and counts the declared Decision through two nested Groups', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const producer = { blockId: 'outer', scope: { kind: 'current' as const } };
+    const path = ['inner', 'judge'];
+    const stopWhen = { kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer, path }, right: { kind: 'literal' as const, value: 'stop' } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', repetition: { kind: 'until', maxIterations: 2, stopWhen },
+      body: [{ kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [
+        { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      ] }] }, { kind: 'if', id: 'choose', when: stopWhen,
+        then: [{ ...step('matched'), input: [{ kind: 'loop_trailing_count', producer, path, equals: 'stop' }] }],
+        otherwise: [step('wrong')] }] }]);
+    const json = serializeWorkflowDocumentJsonV1({ kind: 'happier.workflow', version: 1, definition });
+    const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(parseWorkflowDocumentJsonV1(json)));
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+    const ran: string[] = [];
+    const execute: WorkflowStepExecutor = async ({ step: current, beforeInputAdmission, input }) => {
+      await beforeInputAdmission();
+      ran.push(current.id);
+      if (current.id === 'matched') expect(input.values).toEqual([1]);
+      return current.id === 'judge'
+        ? { kind: 'completed', resultEncoding: 'typed', result: { decision: 'stop', reason: 'ready' } }
+        : { kind: 'completed', result: current.id };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(parsed.document.definition)))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(ran).toEqual(['judge', 'matched']);
+  });
+  it.each(['continue', 'finish'] as const)('reopens an experiment parked after a round and honors %s', async (answerAfterRound) => {
+    const { result, records, agentTurns } = await runExperimentCorrection({
+      inputs: { maxTries: 2, afterRound: 'ask_me', boldness: 'careful' }, answerAfterRound,
+      samples: [{ value: 3.4, revision: originalRevision },
+        { value: 4, revision: candidateRevision }, { value: 4.1, revision: 'c'.repeat(40) }],
+    });
+    expect(result.state).toBe('succeeded');
+    expect(agentTurns).toEqual(answerAfterRound === 'continue' ? ['build', 'build'] : ['build']);
+    expect(records.filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed'))
+      .toHaveLength(answerAfterRound === 'continue' ? 2 : 1);
+    expect(records.filter(row => row.blockId === 'ask-me' && row.lifecycle === 'completed'))
+      .toEqual([expect.objectContaining({ result: answerAfterRound })]);
+  });
+
+  it('keeps 1.8 s with working payments and retains 1.2 s with broken payments and its refusal', async () => {
+    const { projected, commands } = await runExperimentCorrection({
+      inputs: { conditions: [latencyCondition, paymentsCondition] },
+      samples: [
+        [originalRevision, 3.4, 100], [candidateRevision, 1.8, 100], ['c'.repeat(40), 1.2, 0],
+        [candidateRevision, 1.6, 100],
+      ].flatMap(([revision, speed, payments]) => [
+        { revision: String(revision), value: Number(speed) },
+        { revision: String(revision), value: Number(payments), condition: paymentsCondition },
+      ]),
+    });
+    expect(projected.attempts.map(row => row.evaluation?.result)).toMatchObject([
+      { outcome: 'gain', comparison: { candidates: [{ absolute: { conditions: [
+        { conditionId: 'speed' }, { conditionId: 'payments', status: 'met', evidence: [expect.any(Object)] },
+      ] } }] } },
+      { outcome: 'miss', comparison: { candidates: [{ reason: 'guard_failed' }] } },
+    ]);
+    expect(projected.baselineReadings.map(row => row.reading)).toMatchObject([{ value: 3.4 }, { value: 100 }]);
+    expect(projected.attempts.map(row => row.readings.map(report => report.reading))).toMatchObject([
+      [{ value: 1.8 }, { value: 100 }], [{ value: 1.2 }, { value: 0 }],
+    ]);
+    expect(projected.best).toEqual(projected.attempts[0]?.readings[0]?.source.invocation);
+    expect(projected.confirmation?.result).toMatchObject({ status: 'held', reading: { reading: { value: 1.6 } } });
+    expect(commands).toEqual(Array.from({ length: 4 }, () => [latencyCondition, paymentsCondition]).flat()
+      .map(condition => expect.objectContaining({ HAPPIER_EXPERIMENT_MEASURE: condition.measure,
+        HAPPIER_EXPERIMENT_UNIT: condition.unit, HAPPIER_EXPERIMENT_SUBJECT: condition.subject })));
+  });
+
+  it.each([
+    { reason: 'malformed_report', exitCode: 0, stdout: 'Latency was 3.4 seconds' },
+    { reason: 'command_failed', exitCode: 1, stdout: '' },
+    { reason: 'missing_report', exitCode: 0, stdout: '' },
+  ])('ends without agent turns when today’s reading is $reason', async ({ reason, exitCode, stdout }) => {
+    const { result, projected, agentTurns, commands } = await runExperimentCorrection({
+      inputs: { conditions: [latencyCondition, cardCondition] },
+      baselineCommand: { exitCode, stdout },
+      samples: [{ revision: candidateRevision, value: 1.8 }, { revision: candidateRevision, value: 1.7 }],
+    });
+
+    expect(projected.baselineReadings.map(row => row.reading)).toEqual([{ kind: 'unavailable', reason }]);
+    expect(agentTurns).toEqual([]);
+    expect(commands).toHaveLength(1);
+    expect(projected.attempts).toEqual([]);
+    expect(projected.keptVersion).toEqual({ status: 'none' });
+    expect(result).toMatchObject({ state: 'succeeded', finalOutput: { baselineReason: reason, keptVersion: { status: 'none' } } });
+  });
+
+  it('tries a change when a later baseline repeat produces a value after a command failure', async () => {
+    const { projected, agentTurns } = await runExperimentCorrection({
+      inputs: { repeats: 2, maxTries: 1 },
+      baselineCommand: { exitCode: 1, stdout: '' },
+      samples: [
+        { revision: originalRevision, value: 3.4 },
+        { revision: candidateRevision, value: 1.8 },
+        { revision: candidateRevision, value: 1.7 },
+      ],
+    });
+
+    expect(projected.baselineReadings.map(row => row.reading)).toMatchObject([
+      { kind: 'unavailable', reason: 'command_failed' }, { kind: 'value', value: 3.4 },
+    ]);
+    expect(agentTurns).toEqual(['build']);
+  });
+
+  it('ignores a wrong proposed now when measuring the baseline and choosing and confirming a winner', async () => {
+    const samples = [
+      { revision: originalRevision, value: 3.4 },
+      { revision: candidateRevision, value: 1.8 },
+      { revision: candidateRevision, value: 1.7 },
+    ];
+    const summarize = ({ projected, commands }: Awaited<ReturnType<typeof runExperimentCorrection>>) => ({
+      baseline: projected.baselineReadings.map(row => row.reading),
+      verdicts: projected.attempts.map(row => row.verdict?.status),
+      winner: projected.best ? projected.attempts.findIndex(row => row.readings.some(
+        report => report.source.invocation.invocationRecordId === projected.best?.invocationRecordId)) : -1,
+      confirmation: {
+        status: projected.confirmation?.status,
+        reading: projected.confirmation?.reading?.reading,
+      },
+      commands,
+    });
+    const measured = await runExperimentCorrection({ inputs: { maxTries: 1 }, samples });
+    const proposed = await runExperimentCorrection({
+      inputs: { maxTries: 1, now: { value: 0.01, unit: 's' } }, samples,
+    });
+    expect(summarize(proposed)).toEqual(summarize(measured));
+    expect(summarize(proposed)).toMatchObject({
+      baseline: [{ value: 3.4 }], verdicts: ['met'], winner: 0,
+      confirmation: { status: 'held', reading: { value: 1.7 } },
+    });
+  });
+
+  it('passes quoted arguments and the relative independent check unchanged to the machine shell', async () => {
+    const measurement = 'npm run bench -- --json --suite "price page"';
+    const confirmation = './checks/bench --case "price page"';
+    const confirmationReset = './checks/reset --fixture "price page"';
+    const { invocations, projected, records } = await runExperimentCorrection({
+      inputs: { maxTries: 1, measurement, confirmation, confirmationReset },
+      samples: [{ revision: originalRevision, value: 3.4 }, { revision: candidateRevision, value: 1.8 },
+        { revision: candidateRevision, value: 1.7 }],
+    });
+    expect(invocations.map(row => row.command)).toEqual([measurement, measurement, confirmationReset, confirmation]);
+    expect(invocations[3]?.directory).toEqual(expect.any(String));
+    expect(invocations[3]?.directory).toBe(invocations[2]?.directory);
+    expect(invocations[3]?.directory).not.toBe(invocations[1]?.directory);
+    expect(projected.confirmation).toMatchObject({ status: 'held', reading: { reading: { value: 1.7 } } });
+    expect(records.find(row => row.blockId === 'confirm')?.result).toMatchObject({ command: confirmation });
+  });
+
+  it('keeps the reset failure and does not measure unreset data', async () => {
+    const confirmationReset = './checks/reset --fixture "price page"';
+    const { invocations, projected, records } = await runExperimentCorrection({
+      inputs: { maxTries: 1, confirmation: './checks/bench', confirmationReset },
+      samples: [{ revision: originalRevision, value: 3.4 }, { revision: candidateRevision, value: 1.8 }],
+      resetFailure: true,
+    });
+    expect(invocations.map(row => row.command)).toEqual(['./latency-suite', './latency-suite', confirmationReset]);
+    expect(projected.confirmation).toMatchObject({ status: 'not_known', readings: [] });
+    expect(records.find(row => row.blockId === 'confirm')?.result).toMatchObject({ command: null, reason: 'command_failed' });
+  });
+
+  it('executes each repeat of baseline, candidate and independent confirmation', async () => {
+    const { commands } = await runExperimentCorrection({
+      inputs: { maxTries: 1, repeats: 2, confirmation: '/checks/independent-check', confirmationReset: '/checks/reset-data' },
+      samples: [3.4, 3.5, 1.8, 1.9, 1.7, 1.8].map((value, index) =>
+        ({ value, revision: index < 2 ? originalRevision : candidateRevision })),
+    });
+    expect(commands).toEqual([
+      ...Array.from({ length: 4 }, () => expect.objectContaining({ HAPPIER_EXPERIMENT_MEASUREMENT: './latency-suite' })),
+      ...Array.from({ length: 2 }, () => expect.objectContaining({
+        HAPPIER_EXPERIMENT_MEASUREMENT: '/checks/independent-check',
+        HAPPIER_EXPERIMENT_RESET: '/checks/reset-data',
+      })),
+    ]);
+  });
+
+  it('gives the next builder the kept version and lessons while keeping evaluator evidence private', async () => {
+    const { builderInputs, records } = await runExperimentCorrection({
+      inputs: { boldness: 'careful', note: 'Keep card checkout as it is' },
+      samples: [{ value: 3.4, revision: originalRevision },
+        { value: 1.8, revision: candidateRevision }, { value: 2.6, revision: 'c'.repeat(40) },
+        { value: 1.8, revision: candidateRevision }],
+    });
+    expect(builderInputs).toHaveLength(2);
+    expect(builderInputs[1]).toContain(candidateRevision);
+    expect(builderInputs[1]).toContain('Price page lesson');
+    expect(builderInputs[1]).toContain('Keep card checkout as it is');
+    expect(records.filter(row => row.blockId === 'evaluate')[1]?.result).toMatchObject({
+      incumbent: { readings: [expect.objectContaining({ source: expect.objectContaining({ revision: candidateRevision }) })] },
+    });
+    expect(builderInputs[1]).not.toContain('invocationRecordId');
+  });
+
+  it('parks on a required condition the independent checker could not establish', async () => {
+    const { result, agentTurns, records } = await runExperimentCorrection({
+      inputs: { conditions: [latencyCondition, cardCondition], boldness: 'careful' },
+      checks: ['not_known'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision }],
+    });
+    expect(result.state).toBe('waiting_for_review');
+    expect(agentTurns).toEqual(['build', 'check-candidate']);
+    expect(records.find(row => row.blockId === 'ask-me')).toMatchObject({
+      lifecycle: 'waiting_for_review', input: { input: [{ candidates: [{ reason: 'guard_unresolved' }] }] },
+    });
+  });
+
+  it('forks the next candidate from the retained winning commit', async () => {
+    const { workspaces } = await runExperimentCorrection({
+      samples: [3.4, 1.8, 2.6].map((value, index) =>
+        ({ value, revision: index === 0 ? originalRevision : candidateRevision })),
+    });
+    expect(workspaces).toContainEqual(expect.objectContaining({ kind: 'git_worktree', baseRef: candidateRevision }));
+  });
+
+  it('keeps trying after the fourth miss and starts differently again only after three further misses', async () => {
+    const { projected } = await runExperimentCorrection({
+      inputs: { maxTries: 8 },
+      samples: [3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4].map(value => ({ value, revision: originalRevision })),
+    });
+    expect(projected.attempts.map(row => row.rule?.result)).toMatchObject(
+      [false, false, false, true, false, false, false, true].map(differentBeginning => ({ differentBeginning })));
+    expect(projected.endReason).toMatchObject({ outcome: { kind: 'exhausted', rounds: 8 } });
+  });
+
+  it('confirms an independently measured improvement that is faster again', async () => {
+    const { projected } = await runExperimentCorrection({
+      inputs: { maxTries: 1, confirmation: '/checks/independent-check', confirmationReset: '/checks/reset-data' },
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.6, revision: candidateRevision }],
+    });
+    expect(projected.confirmation?.result).toMatchObject({ status: 'held' });
+  });
+
+  it('confirms with the agreed measurement when the independent check and reset are absent', async () => {
+    const { result, projected, commands } = await runExperimentCorrection({
+      inputs: { maxTries: 1 }, samples: [
+        { value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision },
+      ],
+    });
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(projected.confirmation?.result).toMatchObject({ status: 'held', measurementSource: 'agreed',
+      chosen: { reading: { value: 1.8 } }, reading: { reading: { value: 1.7 } } });
+    expect(commands).toHaveLength(3);
+  });
+
+  it.each([{ value: 1.6, status: 'held' }, { value: 2.4, status: 'did_not_hold' },
+    { value: 3.8, status: 'did_not_hold' }])(
+    'reopens held comparisons and independently confirms the named winner as $status', async ({ value, status }) => {
+    const historical = await runExperimentCorrection({
+      runId: 'historical-loop-run', inputs: { maxTries: 1 }, samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    const versions = historical.retained.flatMap(row => {
+      const source = readWorkspaceSource(row?.progress?.reading);
+      const leaf = row?.progress?.invocationPath.blockId;
+      return source?.revision !== undefined && (leaf === 'baseline' || leaf === 'measure') ? [{
+        revision: source.revision, invocations: [source.invocation],
+        ...(leaf === 'measure' ? { name: 'Faster price page' } : {}),
+      }] : [];
+    });
+    const { result, commands, projected, records } = await runExperimentCorrection({
+      inputs: { mode: 'compare', versions, confirmation: '/checks/independent-check' },
+      samples: [{ value, revision: candidateRevision }], held: historical.retained,
+    });
+    expect(result, JSON.stringify(records.filter(row => row.reason).map(({ blockId, reason, failureCause }) =>
+      ({ blockId, reason, failureCause })))).toMatchObject({ state: 'succeeded' });
+    expect(projected.attempts.map(({ revision, name }) => ({ revision, name }))).toEqual([
+      { revision: originalRevision, name: undefined },
+      { revision: candidateRevision, name: 'Faster price page' },
+    ]);
+    expect(records.find(row => row.blockId === 'evaluate-compared')?.result).toMatchObject({
+      candidates: [{ revision: originalRevision }, { revision: candidateRevision, name: 'Faster price page' }],
+    });
+    expect(commands).toHaveLength(1);
+    expect(records.some(row => row.blockId === 'build')).toBe(false);
+    expect(projected.confirmation?.result).toMatchObject({ status, measurementSource: 'independent',
+      chosen: { reading: { value: 1.8 } }, reading: { reading: { value } } });
+  });
+
+  it('fills only the missing measurement of a named version and confirms the selected commit', async () => {
+    const historical = await runExperimentCorrection({
+      runId: 'earlier-guarded-experiment',
+      inputs: { maxTries: 1, conditions: [latencyCondition, paymentsCondition] },
+      samples: [
+        { value: 3.4, revision: originalRevision }, { value: 100, revision: originalRevision, condition: paymentsCondition },
+        { value: 1.8, revision: candidateRevision }, { value: 100, revision: candidateRevision, condition: paymentsCondition },
+        { value: 1.6, revision: candidateRevision }, { value: 100, revision: candidateRevision, condition: paymentsCondition },
+      ],
+    });
+    const revisions = historical.retained.flatMap(row => {
+      const source = readWorkspaceSource(row?.progress?.reading);
+      const leaf = row?.progress?.invocationPath.blockId;
+      const reading = row?.progress?.reading;
+      return source && reading && (leaf === 'baseline' || leaf === 'measure') ? [{ source, reading: reading.reading }] : [];
+    });
+    const versions: WorkflowJsonValue[] = [
+      { revision: originalRevision, invocations: revisions.filter(row => row.source.revision === originalRevision)
+        .map(row => row.source.invocation) },
+      { revision: candidateRevision, name: 'Price page', invocations: revisions
+        .filter(row => row.source.revision === candidateRevision && row.reading.kind === 'value' && row.reading.measure === 'p95')
+        .map(row => row.source.invocation) },
+    ];
+    const { result, projected, commands, workspaces, records } = await runExperimentCorrection({
+      inputs: { mode: 'compare', conditions: [latencyCondition, paymentsCondition], versions },
+      samples: [
+        { value: 100, revision: candidateRevision, condition: paymentsCondition },
+        { value: 1.5, revision: candidateRevision }, { value: 100, revision: candidateRevision, condition: paymentsCondition },
+      ], held: historical.retained,
+    });
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(commands).toEqual(['payment-success', 'p95', 'payment-success']
+      .map(measure => expect.objectContaining({ HAPPIER_EXPERIMENT_MEASURE: measure })));
+    expect(workspaces).toHaveLength(3);
+    expect(workspaces).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ baseRef: candidateRevision })));
+    expect(records.some(row => row.blockId === 'build')).toBe(false);
+    expect(projected.attempts[1]).toMatchObject({ name: 'Price page', revision: candidateRevision });
+    expect(projected.attempts[1]?.readings.map(row => row.reading)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: 1.8 }), expect.objectContaining({ value: 100 }),
+    ]));
+    expect(projected.confirmation?.result).toMatchObject({ status: 'held', measurementSource: 'agreed' });
+  });
+
+  it('keeps and confirms a faster candidate after a fresh checker answers the person’s words', async () => {
+    const { projected, checked } = await runExperimentCorrection({
+      inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] }, checks: ['met', 'met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    expect(checked).toEqual(Array.from({ length: 2 }, () => ({
+      revision: candidateRevision, conversation: { kind: 'fresh' }, permissionMode: 'read-only',
+    })));
+    expect(projected.attempts[0]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'met', detail: 'Card checkout succeeded' }),
+    }));
+    expect(projected.best).toBeDefined();
+    expect(projected.keptVersion).toEqual({ status: 'kept', revision: candidateRevision });
+    expect(projected.confirmation).toMatchObject({ status: 'held' });
+  });
+
+  it('keeps the trial evidence but no winner after independent confirmation fails', async () => {
+    const { projected } = await runExperimentCorrection({
+      inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] }, checks: ['met', 'not_met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.6, revision: candidateRevision }],
+    });
+    expect(projected.best).toBeUndefined();
+    expect(projected.keptVersion).toEqual({ status: 'none' });
+    expect(projected.attempts[0]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'met', detail: 'Card checkout succeeded' }),
+    }));
+    expect(projected.confirmation).toMatchObject({
+      status: 'did_not_hold', chosen: { reading: { value: 1.8 } }, reading: { reading: { value: 1.6 } },
+      result: { comparison: { candidates: [{ absolute: { conditions: expect.arrayContaining([
+        expect.objectContaining({ conditionId: cardCondition.id, status: 'not_met', detail: 'Card checkout rejected payment' }),
+      ]) } }] } },
+    });
+  });
+
+  it('retains the independent reason and does not keep a faster candidate that breaks the person’s condition', async () => {
+    const { projected, checked } = await runExperimentCorrection({
+      inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] }, checks: ['not_met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision }],
+    });
+    expect(checked).toHaveLength(1);
+    expect(projected.attempts[0]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'not_met', detail: 'Card checkout rejected payment' }),
+    }));
+    expect(projected.best).toBeUndefined();
+    expect(projected.keptVersion).toEqual({ status: 'none' });
+    expect(projected.confirmation).toBeUndefined();
+  });
+
+  it('confirms the explicitly chosen compared commit even when it ties today', async () => {
+    const { result, projected, checked, workspaces } = await runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision,
+        versions: [{ revision: originalRevision }, { revision: candidateRevision, name: 'Chosen' }] },
+      samples: [{ value: 1.8, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.8, revision: candidateRevision }],
+    });
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(checked).toEqual([]);
+    expect(workspaces).toHaveLength(3);
+    expect(workspaces.at(-1)).toMatchObject({ baseRef: candidateRevision });
+    expect(projected.confirmation).toMatchObject({ status: 'held', chosen: { reading: { value: 1.8 } },
+      reading: { reading: { value: 1.8 } } });
+  });
+
+  it('measures the explicitly chosen version again and reports that its must-stay failed', async () => {
+    const { projected, checked } = await runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, cardCondition],
+        versions: [{ revision: originalRevision }, { revision: candidateRevision, name: 'Chosen' }] },
+      checks: ['not_met', 'not_met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.6, revision: candidateRevision }],
+    });
+    expect(checked).toHaveLength(2);
+    expect(projected.best).toEqual(projected.attempts[1]?.readings[0]?.source.invocation);
+    expect(projected.keptVersion).toEqual({ status: 'kept', revision: candidateRevision });
+    expect(projected.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { reading: { value: 1.8 } },
+      reading: { reading: { value: 1.6 } }, result: { comparison: { candidates: [{ absolute: {
+        conditions: expect.arrayContaining([expect.objectContaining({ conditionId: cardCondition.id,
+          status: 'not_met', detail: 'Card checkout rejected payment' })]),
+      } }] } } });
+  });
+
+  it('reports a slower confirmation as did not hold without running a checker', async () => {
+    const { projected, checked } = await runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, cardCondition],
+        versions: [{ revision: originalRevision }, { revision: candidateRevision }] },
+      checks: ['met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 2.2, revision: candidateRevision }],
+    });
+    expect(checked).toHaveLength(1);
+    expect(projected.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { reading: { value: 1.8 } },
+      reading: { reading: { value: 2.2 } } });
+  });
+
+  it('reuses the independent answer at the same commit and with the same words, then checks confirmation again', async () => {
+    const historical = await runExperimentCorrection({
+      runId: 'earlier-checked-run', inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] },
+      checks: ['met', 'met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    const versions = [originalRevision, candidateRevision].map(revision => ({
+      revision,
+      invocations: historical.retained.flatMap(row => {
+        if (!row) return [];
+        const { progress, index } = row;
+        const source = readWorkspaceSource(progress.reading);
+        if (source?.revision === revision) return [source.invocation];
+        const intent = progress.workspace?.creationIntent;
+        return progress.invocationPath.blockId === 'check-candidate' && intent?.kind === 'git_worktree'
+          && intent.baseRef === revision ? [{ runId: index.runId, invocationRecordId: index.id, invocationAttempt: index.attempt }] : [];
+      }),
+    }));
+    const current = async (condition: Omit<typeof cardCondition, "words"> & { words: string }, checks: Array<'met' | 'not_met'>) => runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, condition], versions },
+      checks, samples: [{ value: 1.7, revision: candidateRevision }], held: historical.retained, heldRun: historical.opened,
+    });
+    const matching = await current(cardCondition, ['met']);
+    expect(matching.checked).toHaveLength(1);
+    expect(matching.projected.attempts[1]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'met', detail: 'Card checkout succeeded' }),
+    }));
+    const changed = await current({ ...cardCondition, words: 'Paying with a saved card works' }, ['not_met', 'not_met']);
+    expect(changed.checked).toHaveLength(2);
+    expect(changed.projected.attempts[1]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'not_met', detail: 'Card checkout rejected payment' }),
+    }));
+  });
+
+  it.each(['write-capable', 'shared-conversation'] as const)('does not reuse answers from a %s copy of the checker step', async unsafeChecker => {
+    const earlier = await runExperimentCorrection({
+      runId: 'earlier-unsafe-check',
+      unsafeChecker,
+      inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] },
+      checks: ['met', 'met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    expect(earlier.checked[0]).toMatchObject({ revision: candidateRevision,
+      permissionMode: unsafeChecker === 'write-capable' ? 'default' : 'read-only',
+      conversation: { kind: unsafeChecker === 'shared-conversation' ? 'shared_run' : 'fresh' },
+    });
+    const versions = [originalRevision, candidateRevision].map(revision => ({
+      revision,
+      invocations: earlier.retained.flatMap(row => {
+        if (!row) return [];
+        const { progress, index } = row;
+        const source = readWorkspaceSource(progress.reading);
+        if (source?.revision === revision) return [source.invocation];
+        return revision === candidateRevision && progress.invocationPath.blockId === 'check-candidate'
+          ? [{ runId: index.runId, invocationRecordId: index.id, invocationAttempt: index.attempt }] : [];
+      }),
+    }));
+    const current = await runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, cardCondition], versions },
+      checks: ['not_met', 'not_met'], samples: [{ value: 1.7, revision: candidateRevision }], held: earlier.retained, heldRun: earlier.opened,
+    });
+    expect(current.checked).toHaveLength(2);
+    expect(current.projected.attempts[1]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'not_met', detail: 'Card checkout rejected payment' }),
+    }));
+  });
+
+  it.each(['same_conversation', 'fresh_agent'] as const)(
+    'reopens a checker answer from its own %s retry', async conversation => {
+    const earlier = await runExperimentCorrection({
+      runId: 'earlier-retried-check',
+      inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] },
+      checks: ['met', 'met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    const check = earlier.retained.find(row => row?.progress.invocationPath.blockId === 'check-candidate');
+    if (!check?.progress.execution || check.progress.execution.kind !== 'detached_run') throw new Error('checker missing');
+    const exactInput = WorkflowAuthoredInputV1Schema.parse(check.progress.input);
+    const retryId = check.index.id + '-retry';
+    const retry = {
+      index: { ...check.index, id: retryId, attempt: '1' },
+      progress: {
+        ...createRecoveredWorkflowInvocationProgress({
+          prior: { ...check.progress, input: StrictJsonValueSchema.parse({ ...exactInput, input: ['Check a different scenario'] }) },
+          priorRecordId: check.index.id,
+          attempt: '1',
+          input: { kind: 'replacement', value: exactInput },
+          conversation,
+        }),
+        // Native settlement supplies the result and execution identity on the accepted retry.
+        execution: { ...check.progress.execution,
+          runId: conversation === 'same_conversation' ? check.progress.execution.runId : 'fresh-native-check',
+          localInputId: retryId },
+        result: check.progress.result,
+      },
+    };
+    const held = earlier.retained.filter(row => row?.index.id !== check.index.id);
+    const versions = [originalRevision, candidateRevision].map(revision => ({
+      revision,
+      invocations: [
+        ...held.flatMap(row => {
+          const source = readWorkspaceSource(row?.progress.reading);
+          return source?.revision === revision ? [source.invocation] : [];
+        }),
+        ...(revision === candidateRevision ? [{ runId: retry.index.runId, invocationRecordId: retryId, invocationAttempt: '1' }] : []),
+      ],
+    }));
+    const current = await runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, cardCondition], versions },
+      checks: ['not_met', 'not_met'],
+      samples: [{ value: 1.7, revision: candidateRevision }],
+      held: [...held, retry], heldRun: earlier.opened,
+    });
+    expect(current.projected.attempts[1]?.conditions).toContainEqual(expect.objectContaining({
+      id: cardCondition.id, result: expect.objectContaining({ status: 'met', detail: 'Card checkout succeeded' }),
+    }));
+    expect(current.checked).toHaveLength(1);
+  });
+
+  it('refuses a keepVersion outside Compare or outside the admitted versions before a step can run', async () => {
+    await expect(runExperimentCorrection({
+      inputs: { mode: 'compare', keepVersion: 'c'.repeat(40),
+        versions: [{ revision: originalRevision }, { revision: candidateRevision }] }, samples: [],
+    })).rejects.toThrow('invalid_input');
+    await expect(runExperimentCorrection({
+      inputs: { mode: 'keep_trying', keepVersion: candidateRevision }, samples: [],
+    })).rejects.toThrow('invalid_input');
+  });
+
+  it('reopens the catalog experiment from coordinator retention and projects every try and the earlier winner', async () => {
+    const entry = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments');
+    if (!entry) throw new Error('experiment starter missing');
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget } },
+      admission: { kind: 'user' },
+      roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+      context: { source: { kind: 'catalog', ref: 'builtin:improve-through-experiments', version: entry.version },
+        inputs: { objective: 'reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Checkout latency',
+          measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,
+          mustStay: false, proof: 'self' }], measurement: './latency-suite', mode: 'keep_trying',
+          aimFor: 'as fast as possible', goodEnough: null, maxTries: 3, maxElapsedMs: 60_000 },
+        machineId: workspace.machineId, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+        executionTarget: { kind: 'session' }, authorization: run(entry.definition).authorization },
+      effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const scores = [8, 3, 5, 6, 2];
+    const executor = createActionExecutor({
+      machineCommandRun: async () => {
+        const score = scores.shift();
+        if (score === undefined) throw new Error('unexpected measurement');
+        return { exitCode: 0, stdout: '', stderr: '', report: {
+          reading: { kind: 'value', measure: 'p95', unit: 's', subject: 'checkout', value: score,
+            coverage: 'complete', period: { from: 100, to: 200 } },
+          revision: (score === 2 ? '3' : String(score)).repeat(40), environment: 'bench', runner: 'runner',
+        } };
+      },
+    });
+    let interrupted = false;
+    const coordinator = () => createWorkflowCoordinator({
+      ...deps(store, async params => {
+        const round = params.item?.index ?? store.list().filter(row => row.blockId === 'build').length - 1;
+        if (round === 2 && !interrupted) {
+          interrupted = true;
+          throw new WorkflowRuntimeInterruption();
+        }
+        await params.beforeInputAdmission();
+        return { kind: 'completed', resultEncoding: 'typed', result: {
+          idea: 'Idea ' + round, change: 'Change ' + round, lesson: 'Lesson ' + round,
+        } };
+      }),
+      action: {
+        executor,
+        buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('the process boundary returns a settled measurement'); },
+      },
+    });
+    const acceptedRun = { ...materialized.snapshot, runId: 'loop-run' };
+    await expect(coordinator().run(acceptedRun)).rejects.toThrow('runtime_interrupted');
+    const result = await coordinator().run(acceptedRun);
+    expect(result, JSON.stringify(store.list().filter(row => row.reason).map(({ blockId, reason, failureCause }) => ({ blockId, reason, failureCause })))).toMatchObject({ state: 'succeeded' });
+
+    const reopen = async () => {
+      const retained = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
+      return projectExperimentRun(createWorkflowRunSummaryFixture({ id: 'loop-run', state: 'succeeded' }),
+        retained.flatMap(row => row?.progress ? [{ index: row.index, progress: row.progress }] : []));
+    };
+    const projected = await reopen();
+    expect(projected.baseline?.result).toMatchObject({ exitCode: 0 });
+    expect(store.list().find(row => row.blockId === 'baseline')?.reading).toMatchObject({ reading: { value: 8 } });
+    expect(projected.attempts.map(row => row.measurement?.result)).toMatchObject(
+      Array.from({ length: 3 }, () => ({ exitCode: 0 })));
+    expect(projected.attempts.map(row => row.measurement?.reading?.reading)).toMatchObject(
+      [3, 5, 6].map(value => ({ value })));
+    expect(projected.best, JSON.stringify(projected.attempts.map(attempt => attempt.evaluation?.result)))
+      .toEqual(projected.attempts[0]?.measurement?.address);
+    expect(projected.attempts[2]?.rule?.result).toMatchObject({ previous: {
+      incumbent: { round: 0 }, recentLessons: ['Lesson 0', 'Lesson 1'],
+    } });
+    expect(projected.confirmation?.result).toMatchObject({ status: 'held',
+      chosen: { reading: { value: 3 } }, reading: { reading: { value: 2 } } });
+    expect(scores).toHaveLength(0);
+    expect(projected.endReason).toMatchObject({ outcome: { kind: 'exhausted', rounds: 3 } });
+  });
+
+  it('keeps a renamed command input bound and explains a skipped empty optional command', async () => {
+    const actionId = ActionIdSchema.parse('machines.command.run');
+    const authored: WorkflowDefinitionV1 = { ...workflow([{
+      kind: 'action', id: 'shell', actionId, input: { command: { kind: 'input', name: 'measure' } },
+    }]), inputs: [{ name: 'measure', valueType: 'string', required: false }] };
+    const { name: _name, ...definition } = setWorkflowInputs({ ...authored, name: 'Check a command' },
+      [{ ...authored.inputs[0]!, name: 'check' }]);
+    const effects = { resolveTargetAvailability: async () => true,
+      readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) };
+    for (const command of ['./bench --suite "price page"', '']) {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: { check: command },
+          machineId: workspace.machineId, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+          executionTarget: { kind: 'session' }, authorization: run(definition).authorization }, effects });
+      expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const commands: string[] = [];
+      const resolveWorkspace = vi.fn(async () => ({ ok: true as const, workspace }));
+      const coordinator = createWorkflowCoordinator({
+        ...deps(store, async () => { throw new Error('there is no Agent step'); }), resolveWorkspace,
+        action: {
+          executor: createActionExecutor({ machineCommandRun: async input => {
+            commands.push(input.command);
+            return { exitCode: 0, stdout: '', stderr: '' };
+          } }),
+          buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+          observeRun: async () => { throw new Error('the command settles inline'); },
+        },
+      });
+      await expect(coordinator.run({ ...accepted.snapshot, runId: 'loop-run' })).resolves.toMatchObject({ state: 'succeeded' });
+      expect(commands).toEqual(command ? [command] : []);
+      if (!command) {
+        expect(resolveWorkspace).not.toHaveBeenCalled();
+        expect(store.list().find(row => row.blockId === 'shell')).toMatchObject({
+          lifecycle: 'skipped', reason: 'missing_command', reasonMessage: expect.stringContaining('check'),
+        });
+      }
+    }
+  });
+
+  it('lets an admitted round finish after the time limit across restart, then admits nothing more', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(1_000);
+      const first = createInMemoryWorkflowCoordinatorStore();
+      const definition: WorkflowDefinitionV1 = { ...workflow([{
+        kind: 'loop', id: 'rounds', body: [step('what-counts-now'), step('build'), step('evaluate')],
+        repetition: { kind: 'until', maxIterations: 4, maxElapsedMs: { kind: 'input', name: 'timeLimit' },
+          stopWhen: { kind: 'exists', value: { kind: 'input', name: 'targetReached' } } },
+      }]), inputs: [
+        { name: 'timeLimit', valueType: 'number', required: true },
+        { name: 'targetReached', valueType: 'boolean', required: false },
+      ] };
+      const starts: string[] = [];
+      const execute = (restarted: boolean): WorkflowStepExecutor => async params => {
+        if (!restarted && params.step.id === 'evaluate') throw new Error('restart before evaluation');
+        await params.beforeInputAdmission();
+        starts.push(params.step.id);
+        return { kind: 'completed', result: 'recorded' };
+      };
+      const initial = run(definition);
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: { timeLimit: 100 }, machineId: workspace.machineId,
+          workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, executionTarget: initial.executionTarget,
+          authorization: initial.authorization }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const request = { ...accepted.snapshot, runId: initial.runId };
+      await expect(createWorkflowCoordinator(deps(first, execute(false))).run(request)).rejects.toThrow('restart before evaluation');
+
+      clock.mockReturnValue(1_100);
+      const restarted = createInMemoryWorkflowCoordinatorStore();
+      for (const [key, row] of first.records) restarted.records.set(key, row);
+      await expect(createWorkflowCoordinator(deps(restarted, execute(true))).run(request)).resolves.toEqual({ state: 'succeeded' });
+      expect(starts).toEqual(['what-counts-now', 'build', 'evaluate']);
+      expect(closingOutcome(restarted)).toMatchObject({ outcome: { kind: 'time_limit', rounds: 1 } });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('starts differently after three settled misses across restart and stops after the fourth miss', async () => {
+    const first = createInMemoryWorkflowCoordinatorStore();
+    const misses = {
+      kind: 'loop_trailing_count' as const,
+      producer: { blockId: 'verdict', scope: { kind: 'current' as const } },
+      path: ['outcome'], equals: 'miss',
+    };
+    const definition = workflow([{
+      kind: 'loop', id: 'rounds',
+      repetition: { kind: 'until', maxIterations: 6, stopWhen: {
+        kind: 'compare', operator: 'gte', left: misses, right: { kind: 'literal', value: 4 },
+      } },
+      body: [{ kind: 'if', id: 'what-counts-now', when: {
+        kind: 'compare', operator: 'eq', right: { kind: 'literal', value: 3 },
+        left: { ...misses, producer: { blockId: 'verdict', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } },
+      }, then: [step('different-beginning')], otherwise: [step('usual-beginning')] }, {
+        ...step('verdict'), result: { kind: 'json', schema: {
+          type: 'object', properties: { outcome: { type: 'string' } }, required: ['outcome'],
+        } },
+      }],
+    }]);
+    expect(validateWorkflowDefinition(definition).issues).toEqual([]);
+
+    const starts: string[] = [];
+    const execute = (restarted: boolean): WorkflowStepExecutor => async params => {
+      if (!restarted && params.iteration!.index === 3) throw new Error('restart before fourth beginning');
+      await params.beforeInputAdmission();
+      if (params.step.id === 'verdict') return { kind: 'completed', resultEncoding: 'typed', result: { outcome: 'miss' } };
+      starts.push(params.step.id);
+      return { kind: 'completed', result: 'started' };
+    };
+    await expect(createWorkflowCoordinator(deps(first, execute(false))).run(run(definition)))
+      .rejects.toThrow('restart before fourth beginning');
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of first.records) restarted.records.set(key, row);
+    await expect(createWorkflowCoordinator(deps(restarted, execute(true))).run(run(definition)))
+      .resolves.toEqual({ state: 'succeeded' });
+    expect(starts).toEqual(['usual-beginning', 'usual-beginning', 'usual-beginning', 'different-beginning']);
+    expect(closingOutcome(restarted)).toMatchObject({ outcome: { kind: 'stop_condition' } });
+  });
+
+  it('passes the admitted rule to a retried builder and its later evaluator after restart', async () => {
+    const first = createInMemoryWorkflowCoordinatorStore();
+    const rule = { kind: 'result' as const, producer: { blockId: 'what-counts-now', scope: { kind: 'current' as const } }, path: [] };
+    const definition = workflow([
+      step('what-counts-now'), { ...step('build'), input: [rule] }, { ...step('evaluate'), input: [rule] },
+    ]);
+    const observations: unknown[] = [];
+    const execute = (liveRule: string, restarting: boolean): WorkflowStepExecutor => async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'what-counts-now') {
+        observations.push(liveRule);
+        return { kind: 'completed', result: liveRule };
+      }
+      observations.push([params.step.id, params.invocation.attempt, params.input.values]);
+      if (!restarting) return { kind: 'failed', code: 'provider_unavailable' };
+      return { kind: 'completed', result: 'recorded' };
+    };
+    const initial = run(definition);
+    await expect(createWorkflowCoordinator(deps(first, execute('original rule', false))).run(initial))
+      .resolves.toMatchObject({ state: 'interrupted', reason: 'provider_unavailable' });
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of first.records) restarted.records.set(key, row);
+    const failed = restarted.readCurrent({ runId: initial.runId, blockId: 'build', scope: [], memberOrdinal: '1' });
+    expect(failed?.lifecycle).toBe('failed');
+    await restarted.admitReplacement({ kind: 'retry', prior: failed!, recordId: 'build-retry' });
+    await expect(createWorkflowCoordinator(deps(restarted, execute('edited rule', true))).run(initial))
+      .resolves.toEqual({ state: 'succeeded' });
+    expect(observations).toEqual([
+      'original rule', ['build', '0', ['original rule']], ['build', '1', ['original rule']], ['evaluate', '0', ['original rule']],
+    ]);
+  });
+
   it('keeps within-budget siblings when a wider item index exhausts the prompt budget', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const items = Array.from({ length: 11 }, () => null);
@@ -53,26 +1053,214 @@ describe('workflow loop outcomes', () => {
     ]);
   });
 
-  it('resolves an earlier parallel loop member by its original index after an earlier member failed', async () => {
+  it('keeps earlier results local to each repeated piece across a skip and coordinator recovery', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = workflow([
+      { kind: 'code', id: 'prefix', input: [], timeoutMs: 10_000,
+        code: 'return { outcome: "continue", summary: "shared" };' },
+      { kind: 'loop', id: 'rounds', repetition: {
+        kind: 'items', items: { kind: 'literal', value: ['first', 'second'] },
+        execution: 'parallel', failurePolicy: 'collect_outcomes',
+      }, body: [
+        step('prepare'),
+        { ...step('fallback'), runWhen: 'failure' },
+        step('middle'),
+        { kind: 'code', id: 'combine', input: [], timeoutMs: 10_000,
+          code: 'return { outcome: "continue", seen: Object.keys(steps), prefix: steps.prefix.summary, prepare: steps.prepare };' },
+        step('finish-work'),
+      ] },
+    ]);
+    const input = run(definition);
+    const paused = createDeferred<void>();
+    const reclaim = createDeferred<void>();
+    const waiting: string[] = [];
+    const completed: string[] = [];
+    const execute = (restarted: boolean): WorkflowStepExecutor => async params => {
+      const item = params.item?.value;
+      const name = `${item}/${params.step.id}`;
+      if (!restarted && (name === 'first/finish-work' || name === 'second/middle')) {
+        waiting.push(name);
+        if (waiting.length === 2) paused.resolve();
+        await reclaim.promise;
+        throw new WorkflowRuntimeInterruption();
+      }
+      await params.beforeInputAdmission();
+      completed.push(name);
+      return { kind: 'completed', result: name };
+    };
+    const coordinator = (restarted: boolean) => createWorkflowCoordinator({
+      ...deps(store, execute(restarted)),
+      resolveWorkspace: async () => ({
+        ok: true, workspace: { ...workspace, directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+    });
+
+    const first = coordinator(false).run(input);
+    await Promise.race([paused.promise, first.then(() => { throw new Error('Workflow settled before both pieces paused'); })]);
+    expect(waiting.sort()).toEqual(['first/finish-work', 'second/middle']);
+    expect(store.list().filter(row => row.blockId === 'combine' && row.lifecycle === 'completed')).toHaveLength(1);
+    reclaim.resolve();
+    await expect(first).rejects.toThrow('runtime_interrupted');
+
+    await expect(coordinator(true).run(input)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(completed.sort()).toEqual([
+      'first/finish-work', 'first/middle', 'first/prepare', 'second/finish-work', 'second/middle', 'second/prepare',
+    ]);
+    expect(store.list().filter(row => row.blockId === 'fallback').map(row => [row.lifecycle, row.reason]))
+      .toEqual([['skipped', 'run_when_false'], ['skipped', 'run_when_false']]);
+    expect(store.list().filter(row => row.blockId === 'combine').map(row => row.result)).toEqual([
+      { outcome: 'continue', seen: ['prepare', 'middle', 'prefix'], prefix: 'shared', prepare: 'first/prepare' },
+      { outcome: 'continue', seen: ['prepare', 'middle', 'prefix'], prefix: 'shared', prepare: 'second/prepare' },
+    ]);
+  });
+
+  it('starts the first round fresh when a step continues the previous round, then continues it', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const continuing = { ...step('draft'), execution: { conversation: { kind: 'from_step' as const, producer: {
+      blockId: 'revise', scope: { kind: 'previous_iteration' as const, loopBlockId: 'rounds' } } } } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', body: [continuing, step('revise')],
+      repetition: { kind: 'count', count: { kind: 'literal', value: 3 } } }]);
+    expect(validateWorkflowDefinition(definition).issues).toEqual([]);
+    const conversations: string[] = [];
+    const coordinator = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'draft') {
+        const binding = params.conversationBinding;
+        const continued = binding?.kind === 'from_step' ? await params.producerBinding?.resolve(binding.producer) : undefined;
+        conversations.push(continued ? `${binding?.kind} ${JSON.stringify(continued.path)}` : String(binding?.kind));
+      }
+      return { kind: 'completed', result: 'worked' };
+    }));
+
+    await expect(coordinator.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(conversations).toEqual(['fresh', expect.stringContaining('from_step'), expect.stringContaining('from_step')]);
+    expect(conversations[1]).toContain('revise');
+    expect(conversations[2]).not.toBe(conversations[1]);
+  });
+
+  it.each([
+    { order: 'consumer first', producerFirst: false, roleIds: ['background', 'standing', 'standing'] },
+    { order: 'producer first', producerFirst: true, roleIds: ['background', 'standing', 'standing'] },
+    { order: 'matching items', producerFirst: false, roleIds: ['standing', 'standing', 'standing'] },
+  ])('continues the preceding item after restart ($order)', async ({ producerFirst, roleIds }) => {
+    const engine = { kind: 'item', field: 'value' } as const;
+    const produce = { ...step('produce'), execution: { conversation: { kind: 'fresh' as const }, engine } };
+    const consume = { ...step('consume'), execution: { engine, conversation: { kind: 'from_step' as const,
+      producer: { blockId: 'produce', scope: { kind: 'previous_iteration' as const, loopBlockId: 'rounds' } } } } };
+    const definition = { ...workflow([{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', items: { kind: 'input', name: 'items' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: producerFirst ? [produce, consume] : [consume, produce],
+    }]), inputs: [{ name: 'items', valueType: 'json', required: true }], roles: [
+      { roleId: 'background', name: 'Background', runsAs: { kind: 'background_run', intent: 'task' } },
+      { roleId: 'standing', name: 'Standing', runsAs: { kind: 'session' } },
+    ].map(role => ({ ...role, instructions: roleInstructionsFromTextV1('Work'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } })) };
+    const inputs = { items: roleIds.map(role => ({ role })) };
+    const initial = run(workflow([]));
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs, machineId: workspace.machineId, workspaceTarget: { project: workspace },
+        origin: { kind: 'direct' }, executionTarget: initial.executionTarget, authorization: initial.authorization },
+      effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const input = { ...snapshot, runId: initial.runId };
+    const first = createInMemoryWorkflowCoordinatorStore();
+    const seen: unknown[] = [];
+    const execute = (restart: boolean): WorkflowStepExecutor => async params => {
+      const index = params.item!.index;
+      if (!restart && index === 2) throw new Error('restart before third item');
+      const binding = params.conversationBinding;
+      const producer = binding?.kind === 'from_step' ? await params.producerBinding?.resolve(binding.producer) : undefined;
+      const target = params.executionTarget!.kind;
+      const targetId = producer?.execution?.kind === 'detached_run' ? producer.execution.runId
+        : producer?.execution?.kind === 'session' ? producer.execution.sessionId : undefined;
+      seen.push([params.step.id, index, target, targetId]);
+      if (params.step.id === 'produce') expect(params.role?.roleId).toBe(roleIds[index]);
+      await params.beforeInputAdmission();
+      const id = targetId ?? `${params.step.id}-${index}`;
+      const localInputId = `${params.step.id}-input-${index}`;
+      await params.onInputAccepted(target === 'detached_run'
+        ? { kind: 'detached_run', runId: id, localInputId, runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) }
+        : { kind: 'session', sessionId: id, localInputId });
+      return { kind: 'completed', result: 'worked' };
+    };
+    await expect(createWorkflowCoordinator(deps(first, execute(false))).run(input)).rejects.toThrow('restart before third item');
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of first.records) restarted.records.set(key, row);
+    await expect(createWorkflowCoordinator(deps(restarted, execute(true))).run(input)).resolves.toMatchObject({ state: 'succeeded' });
+    const firstTarget = roleIds[0] === 'background' ? 'detached_run' : 'session';
+    expect(seen).toEqual(roleIds.flatMap((_, index) => {
+      const produced = ['produce', index, index === 0 ? firstTarget : 'session', undefined];
+      const consumed = ['consume', index, index <= 1 ? firstTarget : 'session', index === 0 ? undefined : `produce-${index - 1}`];
+      return producerFirst ? [produced, consumed] : [consumed, produced];
+    }));
+  });
+
+  it('includes Code and Session results in the next Agent prompt after a Parallel', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = workflow([{
+      kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+        { id: 'code-branch', blocks: [{ kind: 'code', id: 'inspect-code', input: [], timeoutMs: 10_000,
+          code: 'return { outcome: "continue", report: "Code evidence" };' }] },
+        { id: 'session-branch', blocks: [step('inspect-session')] },
+      ],
+    }, { ...step('summarize'), input: [{ kind: 'result', producer: { blockId: 'checks', scope: { kind: 'current' } }, path: [] }] }]);
+    let prompt = '';
+    const coordinator = createWorkflowCoordinator({
+      ...deps(store, async params => {
+        await params.beforeInputAdmission();
+        if (params.step.id === 'summarize') prompt = params.input.text;
+        return { kind: 'completed', result: 'Session evidence' };
+      }),
+      resolveWorkspace: async () => ({ ok: true, workspace: { ...workspace, directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+    });
+
+    await expect(coordinator.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(prompt).toContain('"displayName":"inspect-session"');
+    expect(prompt).toContain('Session evidence');
+    expect(prompt).toContain('"displayName":"inspect-code"');
+    expect(prompt).toContain('Code evidence');
+  });
+
+  it('keeps reversed build outcomes in candidate order and measures only successful builds in sequence', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const authored = workflow([
       { kind: 'loop', id: 'variants', name: 'Variants', repetition: { kind: 'items', execution: 'parallel',
-        failurePolicy: 'collect_outcomes', items: { kind: 'literal', value: ['failed', 'saved'] } }, body: [{ ...step('save'), name: 'Save' }] },
+        failurePolicy: 'collect_outcomes', items: { kind: 'literal', value: ['failed', 'second', 'third'] } }, body: [{ ...step('save'), name: 'Save' }] },
+      { ...step('capture-builds'), input: [{ kind: 'result', path: [], producer: { blockId: 'variants', scope: { kind: 'current' } } }] },
       { kind: 'loop', id: 'reviews', name: 'Reviews', repetition: { kind: 'items', execution: 'sequential',
-        failurePolicy: 'fail_stop', items: { kind: 'literal', value: [{ variantIndex: 1 }] } },
-        body: [{ ...step('read'), name: 'Read', input: [{ kind: 'result', path: [], producer: { blockId: 'save',
+        failurePolicy: 'fail_stop', items: { kind: 'literal', value: [{ variantIndex: 1 }, { variantIndex: 2 }] } },
+        body: [{ ...step('measure'), name: 'Measure', input: [{ kind: 'result', path: [], producer: { blockId: 'save',
           scope: { kind: 'item', loopBlockId: 'variants', index: { kind: 'item', field: 'value', path: ['variantIndex'] } },
         } }] }] },
     ] as WorkflowDefinitionV1['blocks']);
     expect(validateWorkflowDefinition(authored).issues).toEqual([]);
-    const outputs: unknown[] = [];
+    const finishedThird = Promise.withResolvers<void>();
+    const finishedSecond = Promise.withResolvers<void>();
+    const order: string[] = [];
+    let outcomes: unknown;
     await expect(createWorkflowCoordinator(deps(store, async params => {
       await params.beforeInputAdmission();
-      if (params.step.id === 'save' && params.item?.index === 0) return { kind: 'failed', code: 'provider_unavailable' };
-      if (params.step.id === 'read') outputs.push(...params.input.values);
-      return { kind: 'completed', result: 'saved second variant' };
+      if (params.step.id === 'save') {
+        const index = params.item!.index;
+        if (index === 0) await finishedSecond.promise;
+        if (index === 1) await finishedThird.promise;
+        order.push(`build ${index}`);
+        if (index === 0) return { kind: 'failed', code: 'provider_unavailable' };
+        if (index === 1) finishedSecond.resolve();
+        if (index === 2) finishedThird.resolve();
+        return { kind: 'completed', result: `candidate ${index}` };
+      }
+      if (params.step.id === 'capture-builds') [outcomes] = params.input.values;
+      if (params.step.id === 'measure') order.push(`measure ${params.input.values[0]}`);
+      return { kind: 'completed', result: 'recorded' };
     })).run(run(authored))).resolves.toMatchObject({ state: 'succeeded' });
-    expect(outputs).toEqual(['saved second variant']);
+    expect(outcomes).toEqual([
+      { index: 0, status: 'failed', reason: 'provider_unavailable' },
+      { index: 1, status: 'completed', results: { save: 'candidate 1' } },
+      { index: 2, status: 'completed', results: { save: 'candidate 2' } },
+    ]);
+    expect(order).toEqual(['build 2', 'build 1', 'build 0', 'measure candidate 1', 'measure candidate 2']);
   });
   it('retains a child round bound after live context changes during reclaim', async () => {
     const first = createInMemoryWorkflowCoordinatorStore();
@@ -140,6 +1328,79 @@ describe('workflow loop outcomes', () => {
     await expect(createWorkflowCoordinator(deps(createInMemoryWorkflowCoordinatorStore(), async () => { throw new Error('admitted invalid child'); }))
       .run(invalid)).resolves.toMatchObject({ state: 'failed', reason: 'invalid_input' });
   });
+  it.each([false, true])('skips a guarded evaluator and keeps repeating (later match: %s)', async (laterMatch) => {
+    const { name: _name, ...authored } = setWorkflowBlockOnlyWhen({ name: 'Rounds', ...workflow([{ kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
+      kind: 'evaluate', maxIterations: 2, history: 'all',
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+    } }]) }, 'judge', {
+      kind: 'compare', operator: 'eq',
+      left: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+      right: { kind: 'literal', value: 'ready' },
+    });
+    const json = serializeWorkflowDocumentJsonV1({ kind: 'happier.workflow', version: 1, definition: authored });
+    const imported = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(parseWorkflowDocumentJsonV1(json)));
+    if (!imported.ok) throw new Error(JSON.stringify(imported));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const visited: string[] = [];
+    const execute: WorkflowStepExecutor = async ({ step: current, iteration, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      visited.push(`${current.id}:${iteration?.index}`);
+      return { kind: 'completed', resultEncoding: 'typed', result: current.id === 'judge' ? 'stop'
+        : laterMatch && iteration?.index === 1 ? 'ready' : 'different' };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(imported.document.definition)))
+      .resolves.toEqual({ state: 'succeeded' });
+    expect(visited).toEqual(['work:0', 'work:1', ...(laterMatch ? ['judge:1'] : [])]);
+    expect([...store.records.values()].filter(row => row.blockId === 'judge').map(row => [row.lifecycle, row.reason]))
+      .toEqual([['skipped', 'condition_false'], laterMatch ? ['completed', undefined] : ['skipped', 'condition_false']]);
+    expect(closingOutcome(store)?.outcome).toEqual(laterMatch
+      ? { kind: 'decision', value: 'stop' } : { kind: 'exhausted', rounds: 2 });
+  });
+
+  it('uses the evaluator answer with zero or one optional image across resume', async () => {
+    const picture = { serverId: 'server', artifactId: 'picture', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', body: [
+      { ...step('work'), result: { kind: 'json', schema: { type: 'object', properties: {
+        picture: { type: 'object', properties: {
+          serverId: { type: 'string' }, artifactId: { type: 'string' }, revision: { type: 'object' },
+        }, required: ['serverId', 'artifactId', 'revision'], additionalProperties: false },
+      }, additionalProperties: false } } },
+    ], repetition: {
+      kind: 'evaluate', maxIterations: 4, history: 'all',
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+        imageInputs: [{ kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: ['picture'], optional: true }] },
+    } }]);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const request = { ...run(definition), executionTarget: { kind: 'detached_run' as const } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const execute = (interrupt: boolean): WorkflowStepExecutor => async (params) => {
+      const index = params.iteration!.index;
+      if (params.step.id === 'work' && interrupt && index === 2) throw new Error('restart after two decisions');
+      await params.beforeInputAdmission();
+      const pictured: Record<string, typeof picture> = index === 1 ? { picture } : {};
+      if (params.step.id === 'work') return { kind: 'completed', resultEncoding: 'typed', result: pictured };
+      const count = index === 1 ? 1 : 0;
+      expect(params.input.imageInputs ?? []).toEqual(count ? [picture] : []);
+      if (index === 2) expect(params.input.values).toContainEqual({ kind: 'evaluation_history', evaluations: [
+        { decision: 'continue', reason: 'first round' }, 'continue',
+      ] });
+      return { kind: 'completed', resultEncoding: 'typed', consumedImageCount: params.input.imageInputs?.length ?? 0,
+        result: index === 0 ? { decision: 'continue', reason: 'first round' }
+          : index === 1 ? 'continue' : { decision: 'stop', reason: 'ready' } };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute(true))).run(request))
+      .rejects.toThrow('restart after two decisions');
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of store.records) restarted.records.set(key, row);
+    await expect(createWorkflowCoordinator(deps(restarted, execute(false))).run(request)).resolves.toEqual({ state: 'succeeded' });
+    expect(closingOutcome(restarted)?.outcome).toEqual({ kind: 'decision', value: 'stop', reason: 'ready' });
+    expect([...restarted.records.values()].filter(row => row.blockId === 'judge').map(row => row.result)).toEqual([
+      { value: { decision: 'continue', reason: 'first round' }, consumedImageCount: 0 },
+      { value: 'continue', consumedImageCount: 1 },
+      { value: { decision: 'stop', reason: 'ready' }, consumedImageCount: 0 },
+    ]);
+  });
+
   it.each(['done', 'stuck', 'stop', 'legacy_stop'] as const)('records %s, then consumes the outcome after restart', async (terminal) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const legacy = terminal === 'legacy_stop';
@@ -196,6 +1457,42 @@ describe('workflow loop outcomes', () => {
     expect(values[1]).toHaveLength(2);
   });
 
+  it.each([2, 24])('reads no descendant lists for a selected outcome from %i rounds', async rounds => {
+    const base = createInMemoryWorkflowCoordinatorStore();
+    let descendantLists = 0;
+    const store: WorkflowCoordinatorStore = {
+      ...base,
+      listCurrentMembers: async key => {
+        const row = await base.read(key);
+        if (row?.blockId === 'rounds' && row.container?.kind === 'loop' && row.lifecycle === 'completed') descendantLists++;
+        return await base.listCurrentMembers(key);
+      },
+    };
+    const definition = { ...workflow([
+      { kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
+        kind: 'until', maxIterations: rounds, stopWhen: { kind: 'exists', value: { kind: 'input', name: 'missing' } },
+      } },
+      { ...step('selected'), input: [outcome] },
+      { ...step('whole'), input: [{ ...outcome, path: [] }] },
+    ]), inputs: [{ name: 'missing', valueType: 'boolean' as const, required: false }] };
+    const observed: { lists: number; values: unknown; prompt: string }[] = [];
+    const execute: WorkflowStepExecutor = async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'selected' || params.step.id === 'whole') {
+        observed.push({ lists: descendantLists, values: params.input.values, prompt: params.input.text });
+        descendantLists = 0;
+      }
+      return { kind: 'completed', result: 'work evidence' };
+    };
+
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(observed[0]?.values).toEqual([{ kind: 'exhausted', rounds }]);
+    expect(observed[1]?.prompt).toContain('"displayName":"work"');
+    expect(observed[1]?.prompt).toContain('work evidence');
+    expect(observed[1]?.lists).toBeGreaterThan(0);
+    expect(observed[0]?.lists).toBe(0);
+  });
+
   it.each([
     { verdicts: ['no_progress', 'no_progress', 'no_progress'], usage: undefined, arm: 2, rounds: 3 },
     { verdicts: ['no_progress'], usage: 100, arm: 1, rounds: 1 },
@@ -247,6 +1544,31 @@ describe('workflow loop outcomes', () => {
       expect(closingOutcome(first)).toMatchObject({ outcome: { kind: 'stop_condition', arm } });
     }
     expect(checked).toBe(rounds);
+  });
+
+  it.each(['until', 'count'] as const)('checks the exact closing outcome of a completed %s loop', async kind => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const repetition = kind === 'until'
+      ? { kind, maxIterations: 2, stopWhen: { kind: 'exists' as const, value: { kind: 'input' as const, name: 'missing' } } }
+      : { kind, count: { kind: 'literal' as const, value: 2 } };
+    const definition = { ...workflow([
+      { kind: 'loop', id: 'rounds', body: [step('work')], repetition },
+      { kind: 'if', id: 'check-outcome', when: { kind: 'exists', value: outcome },
+        then: [step('present')], otherwise: [step('absent')] },
+      { ...step('consume'), input: [{ ...outcome, path: [] }] },
+    ]), inputs: [{ name: 'missing', valueType: 'boolean' as const, required: false }] };
+    const executed: string[] = [];
+    let wholeResult: unknown;
+    const execute: WorkflowStepExecutor = async params => {
+      await params.beforeInputAdmission();
+      executed.push(params.step.id);
+      if (params.step.id === 'consume') [wholeResult] = params.input.values;
+      return { kind: 'completed', result: 'worked' };
+    };
+
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(definition))).resolves.toEqual({ state: 'succeeded' });
+    expect(wholeResult).toHaveLength(2);
+    expect(executed).toEqual(['work', 'work', kind === 'until' ? 'present' : 'absent', 'consume']);
   });
 
   it('records no arm for a non-any condition and never reevaluates a committed stop', async () => {

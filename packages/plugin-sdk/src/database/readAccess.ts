@@ -33,6 +33,7 @@ export const DatabaseReadAccessSetupResultV1Schema = defineProtocolUnion([
     }, { policy: 'closed' }),
     defineProtocolObject({
         ok: defineProtocolLiteral(true), status: defineProtocolLiteral('configured'), endpointTrust,
+        omittedSchemas: defineProtocolArray(defineProtocolString({ minLength: 1 }), { minItems: 1 }).optional(),
     }, { policy: 'closed' }),
 ]);
 export type DatabaseReadAccessSetupResultV1 = ProtocolSchemaOutput<typeof DatabaseReadAccessSetupResultV1Schema>;

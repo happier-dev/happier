@@ -16,6 +16,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -59,7 +60,7 @@ describe('credential-free shared service inventory Resource', () => {
         randomBytes: tweetnacl.randomBytes });
       // Home signature verification and the receiving Resource RPC are genuine
       // transport boundaries. Crypto, operand binding and dispatch stay real.
-      const result = await executeExternalAction({ actionId: binding.actionId, envelope, principal,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope, principal,
         executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: 'owner',
         currentInstallationId: 'installation', currentServerId: input.serverId, surface: 'ui',
         externalActionMachineRequestPrivateKey: installation.secretKey,

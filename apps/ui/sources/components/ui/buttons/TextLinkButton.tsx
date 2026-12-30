@@ -38,13 +38,15 @@ export const TextLinkButton = React.memo(function TextLinkButton(
     label: string;
     /** A regular, permanently underlined link in the surrounding sentence's ink. */
     presentation?: 'standalone' | 'inline';
+    /** An inline link that is the sentence's subject (a title): semibold, over a faint underline. */
+    emphasis?: 'semiBold';
     onPress: () => unknown;
     /**
      * `quiet` reads as part of the sentence; `strong` is the sentence's one recovery; `accent` is the
      * active-state link that closes a band the user's own search opened (Find's note link colour).
-     * `link` uses the destination link color.
+     * `link` uses the destination link color. `danger` takes something away (Turn off a link).
      */
-    tone?: 'quiet' | 'strong' | 'accent' | 'link';
+    tone?: 'quiet' | 'strong' | 'accent' | 'link' | 'danger';
     /**
      * `meta` ends a compact meta or status line (the composer's status row) at the row-meta step. `body`: a quiet link
      * on its own line among a sheet's lines, in regular body words (f-c1 "Compare plans · More platforms"). `label`: a
@@ -70,9 +72,10 @@ export const TextLinkButton = React.memo(function TextLinkButton(
   const { theme } = useUnistyles();
   const strong = props.tone === 'strong';
   const accent = props.tone === 'link' ? theme.colors.text.link
+    : props.tone === 'danger' ? theme.colors.state.danger.textForeground
     : props.tone === 'accent' ? theme.colors.text.primary : undefined;
   const ink = accent ?? (strong ? theme.colors.text.primary : theme.colors.text.secondary);
-  const { icon, trailingIcon, ...rest } = props;
+  const { icon, trailingIcon, emphasis, ...rest } = props;
   return (
     <HappierTextLinkButton
       {...rest}
@@ -82,7 +85,8 @@ export const TextLinkButton = React.memo(function TextLinkButton(
       minimumTargetSize={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
       Text={TextLinkButtonText}
       labelStyle={{
-        ...Typography.default(props.presentation === 'inline' || props.size === 'body' ? 'regular' : 'semiBold'),
+        ...Typography.default(emphasis ?? (props.presentation === 'inline' || props.size === 'body' ? 'regular' : 'semiBold')),
+        ...(emphasis ? { textDecorationColor: theme.colors.border.strong } : null),
         ...(props.size === 'meta' || props.size === 'label' ? resolveStepMetrics(props.size) : happierPageTextMetrics('rowDescription')),
         color: ink,
       }}

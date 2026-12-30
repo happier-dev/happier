@@ -2,43 +2,34 @@ import * as React from 'react';
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import {
-    normalizeStoredServerSelectionGroups,
-    toggleServerSelectionGroupServerIdEnsuringNonEmpty,
-} from '@/sync/domains/server/selection/serverSelectionMutations';
+import { toggleServerSelectionGroupServerIdEnsuringNonEmpty } from '@/sync/domains/server/selection/serverSelectionMutations';
 import type { ServerSelectionGroup, ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
 
 export function useServerSettingsConcurrentActions(params: Readonly<{
     activeGroupId: string | null;
-    serverSelectionGroupsRaw: unknown;
-    setServerSelectionGroups: (value: ServerSelectionGroup[]) => void;
+    /** Changes the groups saved at that moment, so a press never undoes one the page has not shown yet. */
+    updateServerSelectionGroups: (
+        update: (current: readonly ServerSelectionGroup[]) => readonly ServerSelectionGroup[],
+    ) => Promise<void>;
 }>) {
-    const onToggleConcurrentServer = React.useCallback((serverId: string) => {
+    const onToggleConcurrentServer = React.useCallback(async (serverId: string) => {
         if (!params.activeGroupId) return;
-        const currentProfiles = normalizeStoredServerSelectionGroups(params.serverSelectionGroupsRaw);
-        const nextProfiles = currentProfiles.map((profile) => {
+        let preventedEmpty = false;
+        await params.updateServerSelectionGroups((current) => current.map((profile) => {
             if (profile.id !== params.activeGroupId) return profile;
             const toggle = toggleServerSelectionGroupServerIdEnsuringNonEmpty(profile.serverIds, serverId);
-            if (toggle.preventedEmpty) {
-                Modal.alert(t('common.error'), t('server.serverGroupMustHaveServer'));
-                return profile;
-            }
-            return { ...profile, serverIds: toggle.nextServerIds };
-        });
-        params.setServerSelectionGroups(nextProfiles.slice());
+            preventedEmpty = toggle.preventedEmpty;
+            return preventedEmpty ? profile : { ...profile, serverIds: toggle.nextServerIds };
+        }));
+        if (preventedEmpty) Modal.alert(t('common.error'), t('server.serverGroupMustHaveServer'));
     }, [params]);
 
-    const onTogglePresentation = React.useCallback(() => {
+    const onSelectPresentation = React.useCallback(async (presentation: ServerSelectionPresentation) => {
         if (!params.activeGroupId) return;
-        const currentProfiles = normalizeStoredServerSelectionGroups(params.serverSelectionGroupsRaw);
-        const nextProfiles = currentProfiles.map((profile) => {
-            if (profile.id !== params.activeGroupId) return profile;
-            const nextPresentation: ServerSelectionPresentation =
-                profile.presentation === 'grouped' ? 'flat-with-badge' : 'grouped';
-            return { ...profile, presentation: nextPresentation };
-        });
-        params.setServerSelectionGroups(nextProfiles.slice());
+        await params.updateServerSelectionGroups((current) => current.map((profile) => (
+            profile.id === params.activeGroupId ? { ...profile, presentation } : profile
+        )));
     }, [params]);
 
-    return { onToggleConcurrentServer, onTogglePresentation } as const;
+    return { onToggleConcurrentServer, onSelectPresentation } as const;
 }

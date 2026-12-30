@@ -1,6 +1,9 @@
 import * as React from 'react';
 
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
@@ -15,7 +18,7 @@ import { getPreferredLanguage } from '@/text';
 
 import {
     mergeVoiceSurfaceTranscriptEntries,
-    resolveVoiceSurfaceLatestTranscriptText,
+    prepareVoiceSurfaceLatestTranscriptText,
     type VoiceSurfaceTranscriptEntry,
 } from './mergeVoiceSurfaceTranscriptEntries';
 
@@ -31,6 +34,7 @@ type VoiceSurfaceConversationParams = Readonly<{
     surfaceSessionId: string | null;
     transcriptEnabled: boolean;
     voiceSettings: unknown;
+    directTranscriptAddress?: SessionAddress | null;
     /** Direct Session capture has live transcript items without a Voice conversation binding. */
     unboundTranscriptSessionId?: string | null;
 }>;
@@ -113,19 +117,27 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
         };
     }, [openConversationSessionId, params.transcriptEnabled]);
     const read = React.useMemo(() => {
-        let cached: Readonly<{ slice: unknown; canonical: readonly CanonicalVoiceTranscriptItem[]; text: string | null }> | null = null;
+        let cached: Readonly<{
+            slice: unknown;
+            canonical: readonly CanonicalVoiceTranscriptItem[];
+            project: ReturnType<typeof prepareVoiceSurfaceLatestTranscriptText> | null;
+            text: string | null;
+        }> | null = null;
         return (): string | null => {
             if (!params.transcriptEnabled || !openConversationSessionId) return null;
             const state = storage.getState();
             const slice = state.sessionMessages[openConversationSessionId];
             const canonical = readCanonicalVoiceTranscriptSnapshot(openConversationSessionId);
             if (cached && cached.slice === slice && cached.canonical === canonical) return cached.text;
-            // Canonical overlays need every matching persisted timestamp to keep
-            // old live items from being re-dated after the latest stored row.
-            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId,
-                canonical.length === 0 ? { limit: 1 } : undefined);
-            const text = resolveVoiceSurfaceLatestTranscriptText(persisted, canonical);
-            cached = { slice, canonical, text };
+            let project = cached?.slice === slice ? cached?.project ?? null : null;
+            if (!project && canonical.length > 0) {
+                project = prepareVoiceSurfaceLatestTranscriptText(
+                    selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId),
+                );
+            }
+            const text = project ? project(canonical)
+                : selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId, { limit: 1 })[0]?.text ?? null;
+            cached = { slice, canonical, project, text };
             return text;
         };
     }, [openConversationSessionId, params.transcriptEnabled, language]);
@@ -135,29 +147,35 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
 export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversationParams) {
     const { openConversationSessionId, fallbackOpenConversationControlSessionId } = useVoiceSurfaceConversationBinding(params);
     const transcriptEnabled = params.transcriptEnabled;
-    const canonicalSessionId = openConversationSessionId ?? params.unboundTranscriptSessionId ?? null;
+    const directAddress = transcriptEnabled ? params.directTranscriptAddress : null;
+    const directSessionId = directAddress?.sessionId;
+    const directServerId = directAddress?.serverId;
+    const storedSessionId = transcriptEnabled ? directSessionId ?? openConversationSessionId : null;
+    const canonicalSessionId = directAddress ? null : openConversationSessionId ?? params.unboundTranscriptSessionId ?? null;
     const language = getPreferredLanguage();
+    React.useEffect(() => {
+        if (directSessionId && directServerId) return registerSessionRealtimeTranscriptConsumer(directSessionId, directServerId);
+    }, [directServerId, directSessionId]);
     // Exact message demand avoids delivery and projection for other Sessions;
     // a closed feed or missing conversation has no storage demand.
     const selectConversationMessagesSlice = React.useCallback(
-        (state: ReturnType<typeof storage.getState>): unknown => (
-            transcriptEnabled && openConversationSessionId
-                ? state?.sessionMessages?.[openConversationSessionId] ?? NO_SESSION_MESSAGES_SLICE
-                : NO_SESSION_MESSAGES_SLICE
-        ),
-        [openConversationSessionId, transcriptEnabled],
+        (state: ReturnType<typeof storage.getState>): unknown => {
+            if (directAddress) return readStoredSessionTranscriptForAddress(state, directAddress) ?? NO_SESSION_MESSAGES_SLICE;
+            return (storedSessionId ? state?.sessionMessages?.[storedSessionId] : undefined) ?? NO_SESSION_MESSAGES_SLICE;
+        },
+        [directAddress, storedSessionId],
     );
     const conversationMessagesSlice = useStorage(
         selectConversationMessagesSlice,
-        { sessionMessages: transcriptEnabled && openConversationSessionId ? [openConversationSessionId] : [] },
+        { sessionMessages: storedSessionId ? [storedSessionId] : [], ...(directSessionId ? { sessions: [directSessionId] } : {}) },
     );
     const transcriptEntries = React.useMemo(() => {
-        if (!transcriptEnabled || !openConversationSessionId) return EMPTY_ENTRIES;
+        if (!storedSessionId) return EMPTY_ENTRIES;
         return selectVoiceTranscriptEntriesForConversationSession(
-            { sessionMessages: { [openConversationSessionId]: conversationMessagesSlice } },
-            openConversationSessionId,
+            { sessionMessages: { [storedSessionId]: conversationMessagesSlice } },
+            storedSessionId,
         );
-    }, [transcriptEnabled, openConversationSessionId, conversationMessagesSlice, language]);
+    }, [storedSessionId, conversationMessagesSlice, language]);
     const subscribeCanonical = React.useCallback(
         (listener: () => void) => transcriptEnabled && canonicalSessionId
             ? subscribeCanonicalVoiceTranscript(canonicalSessionId, listener)

@@ -16,6 +16,8 @@ import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plu
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { sync } from '@/sync/sync';
+import { readAccountProfileForAdmission } from '@/sync/engine/account/syncAccount';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { admitWidgetViewerSelectionMetadataV1 } from '@/sync/domains/widgets/widgetViewerSelectionAdmission';
 import { readWidgetDescriptor, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -48,14 +50,17 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
 }> {
     if (!account) return {};
     const viewer = { serverId: account.serverId, accountId: account.accountId };
-    const isActive = () => areServerAccountScopesEqual(getActiveServerAccountScope(), viewer)
-        && (account.accountLifetime?.isCurrent() ?? true);
-    const isCurrent = (request: Request) => request.ref.surface.owner.kind === 'project'
-        ? account.accountLifetime?.isCurrent() === true : isActive();
+    const readViewerProfile = async (signal?: AbortSignal) => {
+        const { profile, profileScope } = storage.getState();
+        if (profile?.id === viewer.accountId && areServerAccountScopesEqual(profileScope, viewer)) return profile;
+        const addressed = await readAccountProfileForAdmission(account.credentials, account.request, signal).catch(() => null);
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        return addressed?.id === viewer.accountId ? addressed : null;
+    };
     const widgetConnectedAccountOptions: NonNullable<ActionExecutorDeps['widgetConnectedAccountOptions']> = async ({ consumer, fieldPath, context }) => {
         const unavailable = { ok: false as const, errorCode: 'widget_connected_account_options_unavailable', error: 'widget_connected_account_options_unavailable' };
         account.assertCurrent();
-        if (!isActive()) return unavailable;
         const refusal = await admitWidgetActionSurfaceV1(deps, consumer.surface, context);
         if (refusal) return refusal;
         if (consumer.surface.owner.kind === 'sessionBoard') return { ok: false, errorCode: 'widgets_viewer_selection_unavailable', error: 'widgets_viewer_selection_unavailable' };
@@ -70,7 +75,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         const candidate = runtime.candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition));
         const descriptor = authored && (reference.kind === 'inline' || reference.kind === 'artifact')
             ? describeAuthoredWidgetDefinitionV1(authored, reference, candidate) : candidate;
-        const profile = storage.getState().profile;
+        const profile = await readViewerProfile(context.signal);
         account.assertCurrent();
         context.signal?.throwIfAborted();
         if (!runtime.isCurrent() || !descriptor || profile?.id !== account.accountId) return unavailable;
@@ -98,7 +103,6 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
     const readGroupBindings = async (request: Request): Promise<WidgetInputBindingsV1 | undefined> => {
         if (request.groupBindings !== undefined) return request.groupBindings;
         account.assertCurrent();
-        if (!isCurrent(request)) return undefined;
         const admitted = await readSurfaceAdmission(request);
         if (!admitted.ok) return undefined;
         const port = readWidgetActionSurfacePortV1(deps, request.ref.surface);
@@ -106,7 +110,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         const read = WidgetSurfaceReadV1Schema.safeParse(admitted.read ?? await port.read(request.ref.surface, request.context, request.signal));
         account.assertCurrent();
         request.signal?.throwIfAborted();
-        return isCurrent(request) && read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
+        return read.success && sameStrictJsonValue(read.data.surface, request.ref.surface)
             ? (request.ref.surface.owner.kind === 'workBoard' ? read.data.context
                 : findWidgetLayoutParentV1(read.data.items ?? [], request.ref.instanceId)?.context) : undefined;
     };
@@ -116,7 +120,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         if (request.context.widgetAreaContext && sameStrictJsonValue(request.context.widgetAreaContext.surface, request.ref.surface)) return request.context.widgetAreaContext.values;
         return owner.kind === 'sessionBoard' || owner.kind === 'companion'
             ? readSessionWidgetProvidedContext({ serverId: request.ref.surface.serverId, sessionId: owner.sessionId,
-                session: storage.getState().sessions[owner.sessionId] }) : {};
+                session: selectHomeQualifiedSession(storage.getState(), owner.sessionId, request.ref.surface.serverId, getActiveServerAccountScope()?.serverId) }) : {};
     };
     const readProvidedContext = async (request: Request) => composeWidgetGroupContextV1({ providedContext: readContext(request), groupBindings: await readGroupBindings(request) });
     const purposeCatalogs = new WeakMap<Request, ReturnType<typeof readConnectedAccountCatalogForMutationInContext>>();
@@ -134,26 +138,27 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         const catalog = await pending;
         account.assertCurrent();
         request.signal?.throwIfAborted();
-        return isCurrent(request) && catalog.status === 'ready' && catalog.record.key === 'purposes' ? catalog.record.value : null;
+        return catalog.status === 'ready' && catalog.record.key === 'purposes' ? catalog.record.value : null;
     };
     const readViewerValues = async (request: Request, descriptor = descriptors.get(request)) => {
         if (!descriptor) return { values: {} };
+        const paths = purposePaths(request, descriptor);
+        if (paths.length === 0) return { values: {} };
         const purposeBindings = await readPurposeBindings(request, descriptor);
-        const state = storage.getState();
-        if (!isActive() || state.profile?.id !== account.accountId) return { values: {} };
-        if (!purposeBindings) return { values: {}, fields: purposePaths(request, descriptor).map(path => ({ path,
+        const profile = await readViewerProfile(request.signal);
+        if (!profile) return { values: {} };
+        if (!purposeBindings) return { values: {}, fields: paths.map(path => ({ path,
             status: 'unavailable' as const, reasonCode: 'connected_account_purpose_catalog_unavailable' })) };
-        return resolveWidgetViewerPurposeValuesV1({ instance: request.instance, descriptor, profile: state.profile,
+        return resolveWidgetViewerPurposeValuesV1({ instance: request.instance, descriptor, profile,
             purposeBindings,
             resources: descriptor.resourceDeclarations ?? [], now: Date.now(), readAuthentication: service => descriptor.connectedAccountDescriptors?.find(candidate =>
                 matchesQualifiedConnectedAccountDescriptorV1(candidate, service) && candidate.availability.state === 'available')?.authentication ?? null });
     };
     const readDescriptor = async (request: Request) => {
             account.assertCurrent();
-            if (!isCurrent(request) || !(await readSurfaceAdmission(request)).ok) return null;
+            if (!(await readSurfaceAdmission(request)).ok) return null;
             account.assertCurrent();
             request.signal?.throwIfAborted();
-            if (!isCurrent(request)) return null;
             if (request.instance.definition.kind === 'builtin') {
                 const candidate = readWidgetDescriptor(null, request.instance.definition);
                 if (candidate) descriptors.set(request, candidate);
@@ -208,30 +213,37 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 return hydrated;
             }
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
-            const runtime = await readWidgetActionRuntimeV1(request.ref.surface, account, request.signal, undefined, deps,
-                definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
-            if ('ok' in runtime) return null;
-            const { candidates } = runtime;
-            const matches = (candidate: typeof candidates[number]) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
-            let candidate = candidates.find(matches);
+            const matches = (candidate: WidgetCandidate) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
+            /** The widget as the Session its inputs name has it; `undefined` when they name none on this Home. */
+            const readAtNamedSession = async (described: WidgetCandidate): Promise<WidgetCandidate | null | undefined> => {
+                const declaration = readWidgetInputTargetV1(described);
+                if (declaration.kind !== 'session') return undefined;
+                const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor: described,
+                    providedContext: await readProvidedContext(request), viewerValues: (await readViewerValues(request, described)).values });
+                const target = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, declaration.path)) : null;
+                if (!target?.success || !areServerProfileIdentifiersEquivalent(target.data.serverId, account.serverId)) return undefined;
+                const current = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, target.data, deps);
+                const found = 'ok' in current ? undefined : current.find(matches);
+                return found && sameStrictJsonValue(readWidgetInputTargetV1(found), declaration) ? found : null;
+            };
+            // A saved definition declares its inputs itself, so the Session it names is read without the surface's own host.
+            const atSavedSession = authored && (reference.kind === 'artifact' || reference.kind === 'inline')
+                ? await readAtNamedSession(describeAuthoredWidgetDefinitionV1(authored, reference)) : undefined;
+            if (atSavedSession === null) return null;
+            let candidate = atSavedSession;
             if (!candidate) {
+                const runtime = await readWidgetActionRuntimeV1(request.ref.surface, account, request.signal, undefined, deps,
+                    definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
+                if ('ok' in runtime) return null;
+                candidate = runtime.candidates.find(matches);
                 // Account inventory supplies declaration metadata only. A widget
                 // absent from physical A must still be admitted by bound B below.
-                const metadata = readWidgetDescriptor(runtime.declarations, definition)
-                    ?? (isActive() ? readWidgetDescriptor(readCurrentAppShellPluginUiProjection({ scope: viewer, declarationsOnly: true }), definition) : null);
+                const metadata = candidate ? null : readWidgetDescriptor(runtime.declarations, definition)
+                    ?? readWidgetDescriptor(readCurrentAppShellPluginUiProjection({ scope: viewer, declarationsOnly: true }), definition);
                 if (metadata && readWidgetInputTargetV1(metadata).kind === 'session') candidate = metadata;
-            }
-            const targetDeclaration = candidate ? readWidgetInputTargetV1(candidate) : null;
-            if (targetDeclaration?.kind === 'invalid') return null;
-            if (candidate && targetDeclaration?.kind === 'session') {
-                const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor: candidate,
-                    providedContext: await readProvidedContext(request), viewerValues: (await readViewerValues(request, candidate)).values });
-                const target = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, targetDeclaration.path)) : null;
-                if (target?.success && areServerProfileIdentifiersEquivalent(target.data.serverId, account.serverId)) {
-                    const current = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, target.data, deps);
-                    const currentCandidate = 'ok' in current ? undefined : current.find(matches);
-                    candidate = currentCandidate && sameStrictJsonValue(readWidgetInputTargetV1(currentCandidate), targetDeclaration) ? currentCandidate : undefined;
-                }
+                if (candidate && readWidgetInputTargetV1(candidate).kind === 'invalid') return null;
+                const atNamedSession = candidate ? await readAtNamedSession(candidate) : undefined;
+                if (atNamedSession !== undefined) candidate = atNamedSession ?? undefined;
             }
             if (candidate && authored && (reference.kind === 'artifact' || reference.kind === 'inline')) {
                 if (!sameStrictJsonValue(readWidgetInputTargetV1(candidate), readWidgetInputTargetV1(authored))) return null;
@@ -278,10 +290,11 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 const purposeBindings = descriptor && request.instance.bindings[field.path]?.kind === 'viewer'
                     ? await readPurposeBindings(request, descriptor) : NO_PURPOSE_BINDINGS;
                 if (!purposeBindings) return { status: 'unavailable', reasonCode: 'connected_account_purpose_catalog_unavailable' };
-                const refusal = !descriptor || !isActive()
+                const profile = descriptor ? await readViewerProfile(request.signal) : null;
+                const refusal = !descriptor || !profile
                     ? { ok: false as const, errorCode: 'widgets_surface_unavailable', error: 'widgets_surface_unavailable' }
                     : admitWidgetViewerSelectionMetadataV1({ viewer, admittedViewer: viewer, ref: request.ref, instance: request.instance, descriptor,
-                        profile: storage.getState().profile, values: { [field.path]: selection.data }, now: Date.now(),
+                        profile, values: { [field.path]: selection.data }, now: Date.now(),
                         purposeBindings, resources: descriptor.resourceDeclarations ?? [] });
                 return refusal ? { status: refusal.errorCode === 'widget_viewer_purpose_authority_unavailable' ? 'unavailable' : 'denied',
                     reasonCode: refusal.errorCode ?? 'widgets_viewer_selection_unavailable' } : { status: 'valid' };
@@ -290,13 +303,12 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
             const targetDeclaration = descriptor ? readWidgetInputTargetV1(descriptor) : null;
             if (targetDeclaration?.kind === 'invalid') return { status: 'unavailable', reasonCode: targetDeclaration.reasonCode };
             if (targetDeclaration?.kind === 'workspace' && targetDeclaration.path === field.path) {
-                if (!isCurrent(request) || !canUsePrivateProjectAccountAction(account, request.context))
+                if (!canUsePrivateProjectAccountAction(account, request.context))
                     return { status: 'denied', reasonCode: 'widget_target_scope_mismatch' };
                 const rows = await createUiProjectAccountRowsClient(account).read(request.signal);
                 account.assertCurrent();
                 request.signal?.throwIfAborted();
-                if (!isCurrent(request) || !canUsePrivateProjectAccountAction(account, request.context)
-                    || !areServerAccountScopesEqual(rows.scope, viewer))
+                if (!areServerAccountScopesEqual(rows.scope, viewer))
                     return { status: 'denied', reasonCode: 'widget_target_scope_mismatch' };
                 if (rows.status !== 'ready' || rows.coverage !== 'complete')
                     return { status: 'unavailable', reasonCode: 'widget_workspace_authority_unavailable' };
@@ -309,7 +321,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
             const read = await sync.withSessionSystemRecordRuntime(address.data, async runtime => {
                 account.assertCurrent();
                 request.signal?.throwIfAborted();
-                return runtime.isCurrent() && runtime.session.access?.capabilities.readTranscript === true;
+                return runtime.scope.accountId === viewer.accountId && runtime.isCurrent() && runtime.session.access?.capabilities.readTranscript === true;
             });
             return read.status === 'ok' && read.value ? { status: 'valid' } : { status: 'denied', reasonCode: 'widget_session_access_denied' };
         },

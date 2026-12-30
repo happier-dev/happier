@@ -39,7 +39,7 @@ export function useMachineThisMachineSummaries(props: Readonly<{
     const { computerUse } = useSettingsSelector(settings => ({
         computerUse: readComputerUseSettingsForMachine(settings, machineId),
     }), ['computerUseByMachineId']);
-    const connection = useMachineDirectConnectionSummary(machineId);
+    const connection = useMachineDirectConnectionSummary(machineId, props.serverId);
     const doctor = React.useMemo(() => readCachedMachineDoctorSnapshot({ serverId: props.serverId, machineId }), [machineId, props.serverId]);
     const agentsReady = React.useMemo(
         () => describeMachineAgentsReady(agents.agents.filter((agent) => agent.state === 'ready' || agent.state === 'updateAvailable').map((agent) => agent.title)),
@@ -50,7 +50,7 @@ export function useMachineThisMachineSummaries(props: Readonly<{
 
     // Plan 10 MPG-10: a summary is a fact already held (cached or in settings), never a description. A row with no
     // fact yet is its title alone, and the line appears when the cache has state; nothing here fetches.
-    const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal'>, string | undefined>> = {
+    const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal' | 'browser'>, string | undefined>> = {
         agents: agentsReady ?? undefined,
         computer: describeMachineComputerUse(computerUse) ?? undefined,
         connection,

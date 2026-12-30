@@ -194,6 +194,7 @@ export function resolveMachineAdministrationTargetState(params: Readonly<{
     storedTarget: MachineAdministrationTargetV1 | null;
     candidates: readonly MachineAdministrationCandidateV1[];
     allowSoleCandidate?: boolean;
+    canAutomaticallySelect?: (target: MachineAdministrationTargetV1) => boolean;
     /** Choose the preferred eligible live candidate instead of requiring a sole live candidate. */
     automaticSelection?: MachineAdministrationAutomaticSelectionPolicy;
     /** Whether a Home's machine list has been read and is current; without it no Home counts as read. */
@@ -204,6 +205,7 @@ export function resolveMachineAdministrationTargetState(params: Readonly<{
     if (params.storedTarget === null) {
         const automaticSelection = params.automaticSelection;
         const live = candidates.filter((candidate) => isMachineAdministrationCandidateSelectable(candidate)
+            && (params.canAutomaticallySelect?.(candidate.target) ?? true)
             && (!automaticSelection || automaticSelection.isEligible(candidate)));
         if (automaticSelection) live.sort((left, right) => automaticSelection.compare(left, right) || compareCandidates(left, right));
         const only = live[0];

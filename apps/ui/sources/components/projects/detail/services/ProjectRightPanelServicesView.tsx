@@ -7,6 +7,7 @@ import { createProjectServicePlacementRenderer } from './ProjectServicePlacement
 import { isProjectServiceTargetFromSource } from './projectServiceSource';
 import { ProjectServicePlacementObservationProvider } from './projectServicePlacementObservation';
 import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
+import { useOptionalProjectPageCatalog } from '@/components/projects/navigation/useProjectPageCatalog';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
 import { describeProjectCommandSource, findProjectInvocation } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { DescribeServiceDeclaration } from '@/sync/domains/local/services/serviceRow';
@@ -26,7 +27,7 @@ export type ProjectRightPanelServicesViewProps = Readonly<{
     outputScopeId?: string | null;
     machineId?: string | null;
     serverId?: string | null;
-    /** The SOURCE checkout's accepted ref: service placement is saved there, never on a worker copy. */
+    /** The Project anchor. Standalone mounts also use it as their accepted checkout. */
     workspaceRefId?: string | null;
     workspaceRoot?: string | null;
     inventoryState?: LocalServiceInventoryState;
@@ -44,10 +45,14 @@ export type ProjectRightPanelServicesViewProps = Readonly<{
 }>;
 
 export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesViewProps = {}): React.ReactElement {
+    const catalog = useOptionalProjectPageCatalog();
+    const checkout = catalog?.context.target?.checkout;
+    const workspaceRefId = catalog ? checkout?.id ?? null : props.workspaceRefId ?? null;
+    const checkoutRoot = catalog ? checkout?.rootPath : props.workspaceRoot;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId ?? '');
-    const workspace = React.useMemo<WorkspaceAddressV1 | null>(() => props.serverId && props.machineId && props.workspaceRefId && props.workspaceRoot
-        ? { serverId: props.serverId, machineId: props.machineId, workspaceId: props.workspaceRefId, rootPath: props.workspaceRoot } : null,
-    [props.machineId, props.serverId, props.workspaceRefId, props.workspaceRoot]);
+    const workspace = React.useMemo<WorkspaceAddressV1 | null>(() => props.serverId && props.machineId && workspaceRefId && checkoutRoot
+        ? { serverId: props.serverId, machineId: props.machineId, workspaceId: workspaceRefId, rootPath: checkoutRoot } : null,
+    [props.machineId, props.serverId, workspaceRefId, checkoutRoot]);
     const inspection = useProjectDefinitionInspection(workspace, binding, { kind: 'services' });
     const declarations = React.useMemo(() => {
         const document = inspection.read && 'value' in inspection.read ? inspection.read.value.definition.document : null;
@@ -55,10 +60,10 @@ export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesVi
         return document?.status === 'valid' ? Object.fromEntries(Object.entries(document.manifest.services ?? {}).map(([name, service]) =>
             [name, { portable: service.execution === 'portable', currentnessKey }])) : {};
     }, [inspection.read]);
-    const placementSource = React.useMemo(() => props.serverId && props.machineId && props.workspaceRefId
-        ? { serverId: props.serverId, machineId: props.machineId, refId: props.workspaceRefId,
-            ...(props.workspaceRoot ? { rootPath: props.workspaceRoot } : {}) } : null,
-    [props.machineId, props.serverId, props.workspaceRefId, props.workspaceRoot]);
+    const placementSource = React.useMemo(() => props.serverId && props.machineId && workspaceRefId
+        ? { serverId: props.serverId, machineId: props.machineId, refId: workspaceRefId,
+            ...(checkoutRoot ? { rootPath: checkoutRoot } : {}) } : null,
+    [props.machineId, props.serverId, workspaceRefId, checkoutRoot]);
     // What a declared service runs, in the Scripts page's own words ("yarn storybook", the file it comes from).
     const describeDeclaration = React.useMemo<DescribeServiceDeclaration | undefined>(() => {
         if (!inspection.read || !('value' in inspection.read)) return undefined;
@@ -84,7 +89,8 @@ export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesVi
                 machineId={props.machineId}
                 serverId={props.serverId}
                 workspaceRoot={props.workspaceRoot}
-                workspaceRefId={props.workspaceRefId}
+                workspaceRefId={catalog ? undefined : workspaceRefId}
+                projectContext={catalog?.context}
                 scope="workspace"
                 inventoryState={props.inventoryState}
                 launcherState={props.launcherState}

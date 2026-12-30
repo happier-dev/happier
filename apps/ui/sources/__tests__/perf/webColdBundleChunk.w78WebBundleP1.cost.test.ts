@@ -21,6 +21,13 @@ function hasDynamicImportOrRequire(source: string, specifier: string): boolean {
 }
 
 describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
+    it('keeps the full Design entry out of the common plugin surface host', async () => {
+        const host = readSource('components/plugins/surfaces/PluginSurfaceHost.tsx');
+        expect(hasValueImportFrom(host, '@happier-dev/plugins-design')).toBe(false);
+        const { DESIGN_HOME_ID } = await import('@happier-dev/plugins-design/action-ids');
+        expect(DESIGN_HOME_ID).toBe('design-home');
+    });
+
     it('W78-1a: eliminates native-only AppShell deferred runtimes (33 iOS widget/LA modules, expo-widgets, push priming) via .web.tsx siblings without perturbing AuthenticatedAppRuntimeMounts', async () => {
         for (const rel of [
             'activity/adapters/ios/runtime/ActivitySurfacesRuntime.web.tsx',

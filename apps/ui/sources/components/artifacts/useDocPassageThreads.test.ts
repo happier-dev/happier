@@ -11,6 +11,8 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -60,7 +62,7 @@ describe('Doc passage thread demand', () => {
         expect(resolveDocPassageThreadsAdmission({ artifactId: 'doc', credential: 'bound', collaboration: 'unavailable' })).toBe('unavailable');
         expect(resolveDocPassageThreadsAdmission({ artifactId: 'doc', credential: 'bound', collaboration: 'available' })).toBe('ready');
     });
-    async function mountedDoc(initialThreads: number, options: { unreadableTitle?: boolean } = {}) {
+    async function mountedDoc(initialThreads: number, options: { unreadableTitle?: boolean; proposalReply?: boolean } = {}) {
         const serverId = await homes.addHome({ name: 'Subscribed Doc', serverUrl: 'https://subscribed-doc.test', accountId: 'alice', currentAccount: true });
         const features = createRootLayoutFeaturesResponse();
         for (const feature of ['sharing.session', 'sessions.conversations'] as const) tryWriteServerEnabledBitInPlace(features, feature, true);
@@ -76,11 +78,28 @@ describe('Doc passage thread demand', () => {
             publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         const network = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
-        expect((await client.create({ title: 'Review', creationLocalId: 'remote-review', messageLocalId: 'remote-proposal',
-            anchor: { kind: 'doc', doc }, replyTarget: { kind: 'doc_passage', doc }, content: { kind: 'doc_edit_proposal', proposal: {
-                target: { ...doc, range: { start: 0, end: 6 }, quote: 'Before' }, baseRevision: doc.revision,
-                before: 'Before', after: 'After', reason: 'Review' } } })).kind).toBe('succeeded');
+        const passage = { ...doc, range: { start: 0, end: 6 }, quote: 'Before' };
+        const proposal = (after: string) => ({ kind: 'doc_edit_proposal' as const, proposal: {
+            target: passage, baseRevision: doc.revision, before: 'Before', after, reason: 'Review',
+        } });
+        const messageLocalId = 'remote-proposal';
+        const creationLocalId = options.proposalReply
+            ? deriveDocCommentDiscussionCreationLocalIdV1({ ref: doc.ref, localId: messageLocalId })
+            : 'remote-review';
+        const created = await client.create({ title: 'Review', creationLocalId, messageLocalId,
+            anchor: { kind: 'doc', doc }, replyTarget: { kind: 'doc_passage', doc },
+            content: options.proposalReply ? { kind: 'doc_passage_comment', passage, content: {
+                v: 1, parts: [{ t: 'text', text: 'Can we clarify this?' }],
+            } } : proposal('After'),
+        });
+        expect(created).toMatchObject({ kind: 'succeeded' });
         const stored = network.stored()!;
+        const postProposal = async (after: string) => {
+            const posted = await client.post({ discussionId: stored.discussion.id, localId: after,
+                replyTarget: { kind: 'message', messageId: stored.firstMessage.id }, content: proposal(after) });
+            expect(posted).toMatchObject({ kind: 'succeeded' });
+        };
+        if (options.proposalReply) await postProposal('After');
         const second = { ...stored, discussion: { ...stored.discussion, id: 'remote-thread', creationLocalId: 'remote-second',
             latestMessage: { ...stored.discussion.latestMessage, id: 'remote-root' } },
             firstMessage: { ...stored.firstMessage, id: 'remote-root', discussionId: 'remote-thread', localId: 'remote-second-root' } };
@@ -94,7 +113,9 @@ describe('Doc passage thread demand', () => {
                 .filter(entry => !url.searchParams.has('publicReviewArtifactId')
                     || entry.discussion.publicReviewLinkV1?.artifactId === url.searchParams.get('publicReviewArtifactId'))
                 .map(entry => ({ ...entry.discussion, ...(options.unreadableTitle ? { titleContent: { t: 'plain', v: { invalidTitle: true } } } : {}), ...(url.searchParams.has('anchorDocArtifactId')
-                    ? { firstMessage: refused ? null : entry.firstMessage } : {}) })), nextCursor: null } };
+                    ? { firstMessage: refused ? null : entry.firstMessage,
+                        ...(options.proposalReply && new Headers(request.init?.headers).get('accept') === DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1
+                            ? { currentDocProposal: network.messages.at(-1) } : {}) } : {}) })), nextCursor: null } };
         } });
         for (const entry of [stored, second]) {
             homes.answer(serverId, `/v1/discussions/${entry.discussion.id}`, { select: () => refused
@@ -111,7 +132,7 @@ describe('Doc passage thread demand', () => {
         const hook = await renderHook(() => useDocCollaboration(artifact, true));
         await waitForHomeGovernance(() => expect(hook.getCurrent()?.openCommentCount).toBe(initialThreads));
         await waitForHomeGovernance(() => expect(hook.getCurrent()?.threads).toHaveLength(initialThreads));
-        return { scope, hook, artifact, entries, second, network, client, refuse: (docToo = true) => {
+        return { scope, hook, artifact, entries, second, network, client, postProposal, refuse: (docToo = true) => {
             refused = true;
             if (docToo) homes.answer(serverId, 'GET /v1/artifacts/doc-a', { status: 409, body: { error: 'artifact_content_unavailable' } });
         } };
@@ -211,6 +232,8 @@ describe('Doc passage thread demand', () => {
 
     it('updates membership and the admitted count after remote create/archive and admitted root withdrawal', async () => {
         const { scope, hook, entries, second, refuse } = await mountedDoc(1);
+        // One conversation can hold several comments on the Doc: a suggested edit in a reply is one more.
+        second.discussion.openCommentCount = 2;
         entries.push(second);
         await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 1, kind: 'discussion', entityId: 'remote-thread', changedAt: 2 }] }));
         await waitForTestEvent(hook.subscribe, () => {
@@ -229,6 +252,35 @@ describe('Doc passage thread demand', () => {
             expect(hook.getCurrent()?.openCommentCount).toBe(0);
             expect(hook.getCurrent()?.threads).toHaveLength(0);
         });
+    });
+
+    it('opens a reply suggestion on a cold narrow Doc without reading closed thread history', async () => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const { hook, scope, network, postProposal } = await mountedDoc(1, { proposalReply: true });
+        const repository = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId })!;
+        const openList = vi.fn();
+        const open = () => act(async () => hook.getCurrent()!.openSuggestions(openList));
+        const refresh = () => act(async () => { await repository.refreshDocList('doc-a'); });
+        const discussionId = network.stored()!.discussion.id;
+        try {
+            expect(hook.getCurrent()?.suggestionCount).toBe(1);
+            await open();
+            expect(hook.getCurrent()?.sheetThreadId).toBe(discussionId);
+            await act(async () => hook.getCurrent()!.closeThreadSheet());
+            network.messages[1] = { ...network.messages[1]!,
+                docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: scope.accountId, atMs: 20 } } };
+            await refresh();
+            expect(hook.getCurrent()?.suggestionCount).toBe(0);
+            await postProposal('Revised');
+            await refresh();
+            expect(hook.getCurrent()?.suggestionCount).toBe(1);
+            await open();
+            expect(hook.getCurrent()?.sheetThreadId).toBe(discussionId);
+            expect(openList).not.toHaveBeenCalled();
+            expect(homes.requestsFor(`/v1/discussions/${discussionId}/messages`).filter(request => request.method === 'GET')).toHaveLength(0);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('does not hydrate closed-margin threads or repeat the Doc count enumeration for each mounted proposal card', async () => {
@@ -291,9 +343,12 @@ describe('Doc passage thread demand', () => {
             const query = new URL(request.url).searchParams;
             const before = Number(query.get('beforeSeq') ?? 99);
             const localId = query.get('localId');
+            const messageId = query.get('messageId');
+            const exact = localId !== null || messageId !== null;
             // The Home hands out its history in pages, newest first.
-            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0) && (!localId || row.localId === localId));
-            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
+            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0)
+                && (!localId || row.localId === localId) && (!messageId || row.id === messageId));
+            return { body: { messages: exact ? rows : rows.slice(-2), hasMoreOlder: !exact && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
         } });
         homes.answer(scope.serverId, 'POST /v1/discussions/messages/read', { select: input => {
             const asked = (input as { messages: readonly { messageId: string }[] }).messages.map(row => row.messageId);
@@ -816,7 +871,8 @@ describe('Doc passage thread demand', () => {
                 { t: 'text', text: ' whether\nTuesday still holds' }] } } })).kind).toBe('succeeded');
         entries[0]!.discussion.messageSeq = 2;
         entries[1]!.firstMessage = { ...entries[1]!.firstMessage, content: network.messages.at(-1)!.content };
-        Object.assign(entries[1]!.discussion, { messageSeq: 3, participantAccounts: [{ v: 1, accountId: 'bo',
+        const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000 - 1000;
+        Object.assign(entries[1]!.discussion, { messageSeq: 3, latestMessage: { ...entries[1]!.discussion.latestMessage, seq: 3, createdAt: threeHoursAgo }, participantAccounts: [{ v: 1, accountId: 'bo',
             profile: { firstName: null, lastName: null, username: null, name: 'Bo', avatarUrl: null } }] });
         clearDiscussionRepositoryRegistryForTests();
 
@@ -828,7 +884,7 @@ describe('Doc passage thread demand', () => {
         const you = t('artifacts.browser.passage.you');
         const comment = `${you}: Ask @Bo whether Tuesday still holds`;
         expect(row('remote-thread')).toMatchObject({ title: 'Before', subtitle: comment,
-            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}` });
+            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}, ${t('time.hoursAgo', { count: 3 })}` });
         // The row stays the thread's first comment (here a suggested edit) although a later one followed it.
         expect(row('committed-thread').title).toBe('Before');
         expect(row('committed-thread').subtitle).toContain(`${you}: ${t('artifacts.browser.proposal.title')}`);
@@ -908,6 +964,16 @@ describe('Doc passage thread demand', () => {
             const messages = after !== null ? network.messages.filter(row => row.seq > Number(after)).slice(0, 2)
                 : network.messages.filter(row => before === null || row.seq < Number(before)).slice(rootOutsideTail ? -2 : 0);
             return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: network.messages.length } };
+        } });
+        homes.answer(serverId, `POST ${DISCUSSION_HTTP_PATHS_V1.exactMessages}`, { select: input => {
+            if (refused) return { status: 409, body: { error: 'discussion_content_unavailable' } };
+            const { messages: requested } = DiscussionExactMessagesRequestV1Schema.parse(input);
+            const { encryptionMode, keyReadiness, dataEncryptionKey, titleContent } = summary();
+            const messages = network.messages.filter(row => requested.some(ref =>
+                ref.discussionId === row.discussionId && ref.messageId === row.id));
+            return { body: DiscussionExactMessagesResponseV1Schema.parse({ discussions: messages.length > 0
+                ? [{ discussionId: 'committed-thread', titleContent, keyContext: { encryptionMode, keyReadiness, dataEncryptionKey }, messages }]
+                : [] }) };
         } });
         const hook = await renderHook(() => useDocPassageThreads({ serverId, artifactId: 'doc-a' }));
         if (delayInitial) {

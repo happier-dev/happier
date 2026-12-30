@@ -26,6 +26,7 @@ const SESSION_BROWSER_CONTEXT_CAPABILITIES = {
         'externalUrl',
         'chromiumSidecar',
         'streamedBrowserSurface',
+        'userBrowserExtension',
     ],
     screenshot: {
         supported: false,
@@ -38,7 +39,7 @@ const SESSION_BROWSER_CONTEXT_CAPABILITIES = {
 
 const SESSION_BROWSER_ANNOTATION_CONTEXT_CAPABILITIES = {
     ...SESSION_BROWSER_CONTEXT_CAPABILITIES,
-    supportedContextKinds: ['browserPageReference', 'browserAnnotation'],
+    supportedContextKinds: ['browserPageReference', 'browserAnnotation', 'browserSelectedElement'],
     screenshot: {
         supported: true,
         requiresAttachmentUploads: true,
@@ -113,8 +114,9 @@ export function useSessionBrowserContextRuntime(params: Readonly<{
         onStateChange(removeBrowserContextComposerAttachment(readState(), { attachmentId }));
     }, [onStateChange, readState]);
 
-    const onAttachPageReferenceChange = React.useCallback((handler: (() => void) | null) => {
+    const onAttachPageReferenceChange = React.useCallback((handler: () => void) => {
         setAttachPageReference(() => handler);
+        return () => setAttachPageReference(current => current === handler ? null : current);
     }, []);
 
     return React.useMemo(() => {

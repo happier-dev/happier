@@ -8,8 +8,8 @@ function asRecord(value: unknown): UnknownRecord | null {
 }
 
 function parseTaggedFileWrapper(text: string): { content: string; startLine?: number; numLines?: number; totalLines?: number } | null {
-    const fileMatch = text.match(/<file>([\s\S]*?)<\/file>/i);
-    const contentMatch = fileMatch ? null : text.match(/<content>([\s\S]*?)<\/content>/i);
+    const fileMatch = text.match(/^[ \t]*<file>([\s\S]*?)^[ \t]*<\/file>[ \t]*\r?$/im);
+    const contentMatch = fileMatch ? null : text.match(/^[ \t]*<content>([\s\S]*?)^[ \t]*<\/content>[ \t]*\r?$/im);
     const body = fileMatch?.[1] ?? contentMatch?.[1] ?? null;
     if (!body) return null;
 

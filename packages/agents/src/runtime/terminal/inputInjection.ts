@@ -29,8 +29,8 @@ export type TerminalPromptInput = Readonly<{
     images?: readonly Readonly<{ mimeType: string; base64: string }>[];
     /** Session-owned cancellation; terminal commands retain their own bounded timeout. */
     signal?: AbortSignal;
-    /** Reads canonical delivery custody without adding a second acceptance owner. */
-    resolveDeliveryState?: () => 'accepted' | 'retired' | null;
+    /** An archived delivery forbids a new submission while keeping any earlier submission's evidence. */
+    resolveDeliveryState?: () => 'accepted' | 'retired' | 'archived' | null;
     origin: Readonly<{
         kind: 'ui_pending' | 'ui_immediate' | 'rpc';
         clientId?: string;

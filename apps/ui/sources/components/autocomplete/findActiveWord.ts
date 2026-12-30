@@ -56,16 +56,16 @@ export function findActiveWord(
 
     const cursor = selection.start;
     let minIndex = Math.max(0, cursor - ACTIVE_WORD_SCAN_LIMIT);
-    // A reference is an opaque boundary. Find the nearest one once, rather than
-    // visiting every chip for each character in the backwards scan.
+    let maxEnd = Math.min(content.length, cursor + ACTIVE_WORD_SCAN_LIMIT);
+    // A reference is opaque in both scanning directions.
     for (let i = 0; i < references.length; i += 1) {
         const reference = references[i]!;
         const start = reference.start;
         const end = reference.end;
         if (cursor > start && cursor <= end) return undefined;
         if (end <= cursor && end > minIndex) minIndex = end;
+        if (start >= cursor && start < maxEnd) maxEnd = start;
     }
-    const maxEnd = Math.min(content.length, cursor + ACTIVE_WORD_SCAN_LIMIT);
 
     let candidates = 0;
     for (let index = cursor - 1; index >= minIndex; index -= 1) {
@@ -78,7 +78,7 @@ export function findActiveWord(
         // or a delimiter. This is what keeps `email@domain.com` inert.
         if (index > 0 && !isComposerTokenBoundaryChar(content.charAt(index - 1))) continue;
 
-        const endOffset = parseComposerTokenEnd(content, index, maxEnd);
+        const endOffset = Math.min(maxEnd, parseComposerTokenEnd(content, index, maxEnd));
         if (endOffset >= cursor) {
             const word = content.slice(index, endOffset);
             const activeWord = content.slice(index, cursor);

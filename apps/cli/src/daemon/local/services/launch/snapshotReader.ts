@@ -10,7 +10,7 @@ export async function createLocalServiceLauncherSnapshotReader(input: Readonly<{
     accountId?: string;
     serverId?: string | null;
     ingress?: RpcHandlerContext;
-    readScope?: 'requester_managed_services';
+    readScope?: 'requester_managed_services' | 'restricted_runner_workspace';
     /** The folder of the requester's own Project, where they may read this Machine's folders themselves. */
     ownProjectRoot?: string;
 }>): Promise<Pick<LocalServiceLauncherFeed, 'getSnapshot'> & Readonly<{ requesterOnly: boolean; ownScope?: LocalServiceLauncherScopeV1 }>> {

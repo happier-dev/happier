@@ -3,7 +3,8 @@ import { expect, it } from 'vitest';
 import { configuration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { readDeploymentSourceIdentityForHost, readOwnServerDeploymentEnvironmentIdForHost,
+import { readDeploymentEnvironmentIdFromSourcePathForHost, readDeploymentSourceForComposeWorkingDirectoryForHost,
+    readDeploymentSourceIdentityForHost, readOwnServerDeploymentEnvironmentIdForHost,
     resolveDeploymentSourcePathForHost, resolveOwnServerDeploymentIdentityForHost,
     resolveOwnServerDeploymentRootForHost, readOwnServerDeploymentStorageRootForPathForHost } from './paths';
 
@@ -69,6 +70,15 @@ it('separates deployment roots for two Homes sharing the same local Machine and 
             const restored = resolveDeploymentSourcePathForHost({ ...a, deploymentId: 'original-release', restorationForDeploymentId: 'failed-release' });
             expect(readDeploymentSourceIdentityForHost({ deploymentRoot: a.deploymentRoot, sourcePath: restored }))
                 .toEqual({ environmentInstanceId: a.environmentInstanceId, deploymentId: 'original-release', restorationForDeploymentId: 'failed-release' });
+            const workingDirectory = join(restored, 'ops', 'compose');
+            expect(readDeploymentSourceForComposeWorkingDirectoryForHost({ deploymentRoot: a.deploymentRoot, workingDirectory }))
+                .toEqual({ environmentInstanceId: a.environmentInstanceId, deploymentId: 'original-release',
+                    restorationForDeploymentId: 'failed-release', rootPath: restored });
+            expect(readDeploymentEnvironmentIdFromSourcePathForHost(workingDirectory)).toBe(environmentId);
+            expect(readDeploymentSourceIdentityForHost({ deploymentRoot: a.deploymentRoot, sourcePath: workingDirectory })).toBeNull();
+            expect(readDeploymentSourceForComposeWorkingDirectoryForHost({ deploymentRoot: b.deploymentRoot, workingDirectory })).toBeNull();
+            const build = resolveDeploymentSourcePathForHost({ ...a, deploymentId: 'original-release', materializationRole: 'build' });
+            expect(readDeploymentEnvironmentIdFromSourcePathForHost(join(build, 'ops'))).toBeNull();
         } finally { Object.assign(configuration, previous); }
     });
 });

@@ -29,13 +29,16 @@ export function ReviewApplyApprovalFields(props: Readonly<{
     const router = useRouter();
     const { reviewId, commentIds } = readRecord(props.request.actionArgs);
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-    const { comments, status } = useReviewComments({ scope: binding?.scope ?? null,
-        reviewId: typeof reviewId === 'string' ? reviewId : null, enabled: binding !== null });
+    const { comments, status, cursor, loadMoreFailed } = useReviewComments({ scope: binding?.scope ?? null,
+        reviewId: typeof reviewId === 'string' ? reviewId : null, enabled: binding !== null, loadAll: true });
     const facts = React.useMemo((): readonly ApprovalFieldRow[] => {
         if (typeof reviewId !== 'string') return [];
         const row = (path: string, title: string, value: string, note?: string): ApprovalFieldRow =>
             ({ kind: 'value', path, title, value, lead: true, ...(note ? { note } : {}) });
-        if (status === 'idle' || status === 'loading' && comments.length === 0) {
+        if (status === 'failed' || loadMoreFailed) {
+            return [row('acceptedFindings', t('runPage.review.findings'), t('common.requestFailed'))];
+        }
+        if (status !== 'loaded' || cursor != null) {
             return [row('acceptedFindings', t('runPage.review.findings'), t('common.loading'))];
         }
         const { rows } = projectReviewFindingRoots(reviewId, comments);
@@ -53,7 +56,7 @@ export function ReviewApplyApprovalFields(props: Readonly<{
                 undecided.map(({ finding }) => name(finding)).join('\n'),
                 t('reviewWalkthrough.detail.applyChooseFirst', { choice: t('session.reviewFindings.status.accept') }))] : []),
         ];
-    }, [commentIds, comments, reviewId, status]);
+    }, [commentIds, comments, cursor, loadMoreFailed, reviewId, status]);
     const presentation = React.useMemo(() => facts.length === 0 ? props.presentation
         : { ...props.presentation, rows: [...facts, ...props.presentation.rows] }, [facts, props.presentation]);
     const openReview = typeof reviewId === 'string' && facts.some(fact => fact.path === 'undecidedFindings')

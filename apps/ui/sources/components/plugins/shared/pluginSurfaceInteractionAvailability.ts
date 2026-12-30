@@ -22,7 +22,8 @@ export function usePluginSurfaceInteractionAvailable(): boolean {
 /**
  * A companion surface (a plugin page's own shell column) shown beside the page it belongs to. The page
  * states an offline machine once; its companion stays quiet rather than repeating the same card. A
- * column peeked over another page is not a companion: it says so itself.
+ * column peeked over another page is not a companion: it says so itself. A piece of a file above a sent message is
+ * quiet too: what was sent does not change.
  */
 export const PluginSurfaceCompanionContext = React.createContext(false);
 
@@ -38,13 +39,15 @@ export type PluginSurfacePageIdentity = Readonly<{
     header: React.ReactNode;
     loadingHeader?: React.ReactNode;
     loadingFrame: 'column' | 'collection' | 'collection-detail';
+    entryDismissHref?: string | null;
 }>;
 
 export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfacePageIdentity | null>(null);
 
 /** Machine-owner recovery presented outside the surface's inert snapshot. */
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
-    retry?: SurfaceStateAction;
+    /** Retry, or the Machines page while every Machine is off. */
+    primary?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
     /** The presence owner's words naming the one Machine that cannot answer ("MacBook Pro is offline"). */
     machineSentence?: string;

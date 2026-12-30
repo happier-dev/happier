@@ -402,6 +402,7 @@ function previewView(preview: KeepOrLetGoPreview): LeavingSessionsView {
         sessions,
         leavesAtById: new Map(sessions.map((session) => [session.id, session.leavesAt])),
         count: sessions.length,
+        truncated: false,
         soonestLeavesAt: sessions[0]?.leavesAt ?? 0,
         newestLeavesAt: sessions[sessions.length - 1]?.leavesAt ?? 0,
     };

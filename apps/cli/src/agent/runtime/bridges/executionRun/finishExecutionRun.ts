@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunIntentProfile, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
@@ -21,6 +22,9 @@ import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
+import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { keepReportFiles } from '@/session/services/keepReportFiles';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
   createExecutionRunTranscriptCustodyError,
@@ -39,6 +43,11 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import { logger } from '@/ui/logger';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
+export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn'>;
+
+export const explicitExecutionRunReportStop = createActionExecuteFailureError({
+  ok: false, errorCode: 'cancelled', error: 'cancelled',
+});
 
 function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
   let serialized: string | undefined;
@@ -110,6 +119,8 @@ export async function finishExecutionRun(args: Readonly<{
   onWorkerUpdateRetained?: (input: RetainedExecutionRunWorkerUpdate) => void | Promise<void>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   reviewComments?: ReviewRunCommentService;
+  reportArtifacts?: ExecutionRunReportArtifacts;
+  reportPublicationSignal?: AbortSignal;
 }>): Promise<boolean> {
   const existing = args.runs.get(args.runId);
   if (!existing || existing.status !== 'running' || args.terminalMarkerWritePromises.has(args.runId)) return false;
@@ -124,12 +135,13 @@ export async function finishExecutionRun(args: Readonly<{
   // host composes the summary, the only prose this writer masks; error messages come masked from the projector.
   const next = redactTerminalProse(args.next);
   const inputStructuredMeta = args.structuredMeta;
-  const terminalEventId = randomUUID();
+  let terminalEventId: string = randomUUID();
 
   // A retained result already published by the host was masked when it was stored.
   let toolResult = isRecordOutput(args.toolResult.output) && args.toolResult.output !== existing.latestToolResult
     ? { ...args.toolResult, output: redactTerminalProse(args.toolResult.output) } : args.toolResult;
   let structuredMeta = inputStructuredMeta;
+  let terminalStatus = next.status;
   let terminalizationError: unknown = null;
   let reviewRecordError: unknown;
   let profile: ExecutionRunIntentProfile | undefined;
@@ -145,13 +157,18 @@ export async function finishExecutionRun(args: Readonly<{
         ...(next.error ? { diagnostic: next.error } : {}) });
       if (settled) {
         structuredMeta = settled.structuredMeta;
-        // Recovered findings accompany the terminal envelope, which owns the status and cause.
-        const output = structuredMeta?.kind === 'review_findings.v2' && isRecordOutput(settled.toolResultOutput)
-          && isRecordOutput(toolResult.output)
-          ? { ...settled.toolResultOutput, ...toolResult.output }
-          : settled.toolResultOutput;
-        toolResult = { ...toolResult, output,
-          meta: { ...toolResult.meta, ...(structuredMeta ? { happier: structuredMeta } : {}) } };
+        const meta = { ...toolResult.meta, ...(structuredMeta ? { happier: structuredMeta } : {}) };
+        if (settled.status === 'succeeded') {
+          terminalStatus = settled.status;
+          toolResult = { output: settled.toolResultOutput, meta };
+        } else {
+          // Recovered findings accompany the failed or cancelled envelope and its cause.
+          const output = structuredMeta?.kind === 'review_findings.v2' && isRecordOutput(settled.toolResultOutput)
+            && isRecordOutput(toolResult.output)
+            ? { ...settled.toolResultOutput, ...toolResult.output }
+            : settled.toolResultOutput;
+          toolResult = { ...toolResult, output, meta };
+        }
       }
     }
   } catch (error) { terminalizationError = error; }
@@ -170,13 +187,41 @@ export async function finishExecutionRun(args: Readonly<{
   const projected: Awaited<ReturnType<typeof materializeReviewFindings>> = reusesPublishedResult
     ? { toolResult, structuredMeta }
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,
-    expectFindings: next.status === 'succeeded' || (next.status === 'failed'
+    expectFindings: terminalStatus === 'succeeded' || (terminalStatus === 'failed'
       && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1'))
       || (structuredMeta !== inputStructuredMeta && structuredMeta?.kind === 'review_findings.v2'),
     reviewComments: args.reviewComments, ...reviewContext });
   const materializationError = next.status === 'cancelled' ? undefined : readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
+
+  if (args.reportArtifacts && !reusesPublishedResult) {
+    const delegate = structuredMeta?.kind === 'delegate_output.v1' ? parseDelegateOutputV1(structuredMeta.payload) : null;
+    const report = delegate?.workerReport ?? SessionUpdatePostInputV1Schema.safeParse(toolResult.output).data;
+    if (report && workerDeliverablesBelongToSessionV1(report.deliverables, existing.sessionId)) {
+      const turnId = inputTurns?.current?.turnId ?? inputTurns?.last?.turnId ?? existing.callId;
+      const origin = existing.launch?.launchOrigin;
+      const { report: kept, eventId } = await keepReportFiles({
+        report, eventId: `run-return:${existing.runId}:${turnId}`,
+        by: { kind: 'execution_run', id: existing.runId, ...(existing.sessionId ? { sessionId: existing.sessionId } : {}) },
+        forSessionId: origin?.kind === 'session' ? origin.sessionId : undefined,
+        publicationSignal: args.reportPublicationSignal,
+        ...args.reportArtifacts(existing),
+      });
+      if (kept !== report) {
+        // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
+        if (args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
+        terminalEventId = eventId ?? terminalEventId;
+        const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
+        if (delegate?.workerReport) {
+          structuredMeta = { kind: 'delegate_output.v1', payload: { ...delegate, workerReport: keptReport } };
+          toolResult = { ...toolResult, meta: { ...toolResult.meta, happier: structuredMeta } };
+        } else {
+          toolResult = { ...toolResult, output: keptReport };
+        }
+      }
+    }
+  }
 
   const resumeHandle: ExecutionRunResumeHandle | null = (() => {
     if (existing.retentionPolicy !== 'resumable') return null;
@@ -193,10 +238,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materializationError && next.status === 'succeeded' ? 'failed' : next.status,
+    status: materializationError && terminalStatus === 'succeeded' ? 'failed' : terminalStatus,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
-    error: next.error ?? materializationError,
+    error: terminalStatus === 'succeeded' && materializationError ? materializationError : next.error ?? materializationError,
     ...(structuredMeta ? { structuredMeta } : {}),
     latestToolResult: toolResult.output,
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),
@@ -320,7 +365,7 @@ export async function finishExecutionRun(args: Readonly<{
   const cleanupReceipt = buildExecutionRunConnectedServicesCleanupReceipt(
     updated.launch?.connectedServicesRegistration,
   );
-  const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(updated);
+  const { requestedConfiguration, resolvedSelection, launchOrigin } = projectExecutionRunPublicState(updated);
   const parentWorkerUpdate = composeExecutionRunWorkerUpdate(updated, terminalEventId);
   const markerPayload = {
     pid: process.pid,
@@ -331,7 +376,7 @@ export async function finishExecutionRun(args: Readonly<{
     sidechainId: updated.sidechainId,
     intent: updated.intent,
     backendTarget: readBackendTargetRefV2(updated.backendTarget),
-    ...(updated.launch?.launchOrigin ? { launchOrigin: updated.launch.launchOrigin } : {}),
+    ...(launchOrigin ? { launchOrigin } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     permissionMode: updated.permissionMode,

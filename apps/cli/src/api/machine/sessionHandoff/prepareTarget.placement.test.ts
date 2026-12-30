@@ -14,6 +14,11 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
 import { seedManagedSessionDirectory } from '@/session/creation/seedManagedSessionDirectory';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { configuration } from '@/configuration';
+import * as installationStore from '@/daemon/identity/store';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionHandoffPrepareTargetResultGetSuccessResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 
 const acl = vi.hoisted(() => new Map<number, Map<string, string>>());
 // Native passwd and ACL utilities are OS boundaries; admission and jobs stay real.
@@ -43,7 +48,145 @@ vi.mock('node:child_process', async original => ({ ...await original<typeof impo
     done(null, '');
   },
 }));
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); acl.clear(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); acl.clear(); });
+
+it('creates the chosen conversation-only destination before native import', async () => {
+  const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-new-destination-'));
+  const activePrepareJobs = new Map<string, Promise<void>>();
+  try {
+    const handoffId = 'conversation-only';
+    const targetPath = join(activeServerDir, 'new-folder');
+    const identity = { sessionId: 'moved-session', sourceMachineId: 'own-machine', targetMachineId: 'own-machine' };
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const bundle = await sourceExportStore.writeAgentBundleFile({ handoffId,
+      agentBundle: { agentId: 'claude', remoteSessionId: 'native', transcriptBase64: 'e30K' } });
+    await sourceExportStore.save({ handoffId, ...identity, exportedAtMs: 1, agentBundle: bundle });
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    let destinationAtImport: boolean | undefined;
+    const handler = createSessionHandoffPrepareTargetActionHandler({
+      prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'placement-test',
+      runtimeConfig: { activeServerDir },
+      // The provider requires its cwd before importing the native conversation.
+      importSessionBundle: async (_bundle, directory) => {
+        destinationAtImport = statSync(directory, { throwIfNoEntry: false })?.isDirectory() ?? false;
+        if (!destinationAtImport) throw new Error('The native import cwd is missing');
+        return {
+          remoteSessionId: 'native',
+          directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+          resume: { directory, agent: 'claude', resume: 'native', transcriptStorage: 'persisted',
+            approvedNewDirectoryCreation: true },
+        };
+      },
+    });
+    const prepare = await handler.handle({
+      handoffId, ...identity,
+      sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer',
+      targetPath, workspaceAction: { kind: 'none' },
+    });
+    expect(prepare).toMatchObject({ handoffId, status: { status: 'pending' } });
+    await Promise.all(activePrepareJobs.values());
+    expect(destinationAtImport).toBe(true);
+    expect(await prepareJobStore.findByHandoffId(handoffId)).toMatchObject({
+      status: { status: 'ready_for_cutover' },
+      prepareTargetResult: { resume: { directory: targetPath, approvedNewDirectoryCreation: true } },
+    });
+  } finally {
+    await Promise.all(activePrepareJobs.values());
+    await rm(activeServerDir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'linux').each(['owner', 'guest', 'isolation-off'] as const)(
+  'prepares a managed move through the installed Machine route (%s)', async mode => {
+    const root = await mkdtemp(join(tmpdir(), 'handoff-machine-placement-'));
+    const activeServerDir = join(root, 'server');
+    const workspace = join(root, 'accepted');
+    const sourcePath = join(root, 'source');
+    await Promise.all([mkdir(activeServerDir), mkdir(workspace), mkdir(sourcePath)]);
+    const previousServerDir = configuration.activeServerDir;
+    Object.assign(configuration, { activeServerDir });
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(root, 'claude'));
+    const installationId = 'installed-target';
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      installationId, version: 1, createdAt: 1, publicKey: 'fixture', privateKey: 'fixture',
+    });
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    await runtime.registry.activateContributionsOnDemand([
+      { pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' },
+    ]);
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+    const machine = new ApiMachineClient(token, { id: 'target', encryptionMode: 'plain', metadata: null,
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
+      resolveCurrentServerIdentityId: () => 'srv_handoff_placement',
+      agentIsolation: { read: () => ({ enabled: mode !== 'isolation-off', status: { kind: 'effective', platform: 'linux' },
+        workspaceRoots: [workspace] }) },
+    });
+    try {
+      const handoffId = 'managed-move';
+      const transferId = `session-handoff:${handoffId}:workspace-seed`;
+      const nativeId = '8b21f1a9-79ea-48a2-bfac-4a0496857bcc';
+      await writeFile(join(sourcePath, 'notes.txt'), 'source workspace');
+      const seed = await createWorkspaceSyncSeedExport({ operationId: transferId, activeServerDir, sourcePath,
+        workspaceTransfer: { includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: [], includeAllIgnored: true } });
+      const transcript = `${JSON.stringify({ type: 'user', sessionId: nativeId })}\n`;
+      const agentBundle = await createSessionHandoffSourceExportStore({ activeServerDir }).writeAgentBundleFile({ handoffId,
+        agentBundle: { agentId: 'claude', remoteSessionId: nativeId, transcriptBase64: Buffer.from(transcript).toString('base64') } });
+      const acquireTransport = vi.fn(async () => ({ strategy: 'direct_peer' as const, release: async () => {},
+        requestPayload: async ({ transferId: requested, destinationPath }: { transferId: string; destinationPath: string }) => {
+          if (requested === `session-handoff:${handoffId}:provider-bundle-file`) return copyFile(agentBundle.filePath, destinationPath);
+          const payload = requested === transferId ? seed.payloadSource
+            : await seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId: requested, requestBody: undefined });
+          if (payload.kind === 'buffer') await writeFile(destinationPath, payload.payload);
+          else if (payload.kind === 'file') await copyFile(payload.filePath, destinationPath);
+          else throw new Error('Unexpected peer payload');
+        } }));
+      machine.setRPCHandlers({ spawnSession: async () => { throw new Error('Prepare must not spawn'); },
+        stopSession: async () => false, requestShutdown: () => {} }, { acquireSessionHandoffPayloadTransport: acquireTransport });
+
+      const machineAdmission = { actorAccountId: mode === 'guest' ? 'guest' : 'owner', custodianAccountId: 'owner',
+        machineId: 'target', installationId, role: 'manage' as const, encryptionMode: 'plain' as const };
+      const admitted = { rpcContext: { machineAdmission }, admissionResult: { ok: true as const, machineAdmission } };
+      const prepare = await machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, {
+        handoffId, operationId: 'move-operation', sessionId: 'moved-session', targetDirectory: { kind: 'managed' },
+        sourceMachineId: 'source', targetMachineId: 'target', sourceSessionStorageMode: 'persisted',
+        negotiatedTransportStrategy: 'direct_peer', targetPath: '/private/source-placeholder', handoffMetadataV2: {
+          workspaceSeedTransferPublication: { transferId, sizeBytes: seed.payloadSource.sizeBytes!,
+            manifestHash: seed.payloadSource.manifestHash!, endpointCandidates: [] },
+        },
+      }, admitted);
+      if (mode === 'guest') {
+        expect(prepare).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect(acquireTransport).not.toHaveBeenCalled();
+        return;
+      }
+      expect(prepare).toMatchObject({ handoffId, status: { status: 'pending' } });
+      const method = RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3;
+      const read = () => machine.invokeLocalMachineAction(method, { handoffId }, admitted);
+      const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      await vi.waitFor(async () => {
+        const job = await store.findByHandoffId(handoffId);
+        expect(await read(), JSON.stringify(job)).not.toMatchObject({ errorCode: 'not_found' });
+      }, { timeout: 30_000 });
+      const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.parse(await read());
+      expect(result).toMatchObject({ handoffId, remoteSessionId: nativeId, status: { status: 'ready_for_cutover' },
+        resume: { resume: nativeId } });
+      const { resume, directSource } = result;
+      if (directSource.kind !== 'claudeConfig' || typeof directSource.configDir !== 'string'
+        || typeof directSource.projectId !== 'string') throw new Error('Expected the imported Claude transcript');
+      expect(resume.directory.startsWith(`${workspace}/`)).toBe(mode === 'owner');
+      const notes = join(resume.directory, 'notes.txt');
+      expect(await readFile(notes, 'utf8')).toBe('source workspace');
+      expect(acl.get(statSync(notes).ino)?.get('user:2403')).toBe(mode === 'owner' ? 'rw-' : undefined);
+      expect(await readFile(join(directSource.configDir, 'projects', directSource.projectId, `${nativeId}.jsonl`), 'utf8')).toBe(transcript);
+    } finally {
+      await machine.shutdown();
+      await runtime.dispose();
+      Object.assign(configuration, { activeServerDir: previousServerDir });
+      await rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
 
 it.skipIf(process.platform !== 'linux')('holds admitted placement before ingress bootstrap disposal while the target job continues', async () => {
   const session = await createProjectSessionRuntimeFixture({ homeServerIdentityId: 'srv_handoff_placement',

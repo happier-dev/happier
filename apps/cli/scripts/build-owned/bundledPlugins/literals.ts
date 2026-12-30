@@ -1,4 +1,5 @@
 /** Pure projection rendering; filesystem, preparation and publication stay in the generator. */
+import { canonicalizeJsonValue } from '../../../src/plugins/manifest/serialize.ts';
 import type {
   JsonObject,
   JsonPrimitive,
@@ -16,22 +17,8 @@ export function isJsonObject(value: unknown): value is JsonObject {
 
 type JsonLiteralInput = JsonPrimitive | undefined | readonly JsonLiteralInput[] | Readonly<Record<string, JsonLiteralInput>>;
 
-function deepSortJson(value: JsonLiteralInput): JsonLiteralInput {
-  if (Array.isArray(value)) {
-    return value.map(deepSortJson);
-  }
-  if (value === null || typeof value !== 'object') return value;
-
-  const entries = Object.entries<JsonLiteralInput>(value).sort(([a], [b]) => a.localeCompare(b));
-  const out: Record<string, JsonLiteralInput> = {};
-  for (const [key, member] of entries) {
-    out[key] = deepSortJson(member);
-  }
-  return out;
-}
-
 export function renderJsonLiteral(value: JsonValue, indent = 2): string {
-  return JSON.stringify(deepSortJson(value), null, indent) ?? 'null';
+  return JSON.stringify(canonicalizeJsonValue(value), null, indent) ?? 'null';
 }
 
 /**
@@ -41,7 +28,7 @@ export function renderJsonLiteral(value: JsonValue, indent = 2): string {
  * without changing the serialized data or its ingestion owner.
  */
 export function renderCompactJsonLiteral(value: JsonLiteralInput): string {
-  return JSON.stringify(deepSortJson(value)) ?? 'null';
+  return JSON.stringify(canonicalizeJsonValue(value)) ?? 'null';
 }
 
 export function readManifestContributionArray(manifest: PluginManifestJson, family: string): readonly JsonValue[] {

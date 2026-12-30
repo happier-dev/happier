@@ -3,10 +3,10 @@ import '../../../../ui/sources/dev/vitestSetup';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, RPC_METHODS,
-  SessionCurrentProjectionRecordV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
+  SessionCurrentProjectionRecordV1Schema, SessionTeamCredentialBindingMetadataPatchV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
   SessionOwnerMetadataEnvelopeV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID } from '@happier-dev/protocol/sessions/control/sessionConfigOptionV1';
 import { parseSocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { createSessionActiveModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -14,9 +14,10 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
+import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createSessionConfigOptionEnvironmentOwner, registerMachineSessionConfigOptionRpcHandlers } from '@/api/machine/rpcHandlers.sessionConfigOptions';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -59,6 +60,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await (await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
+const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId: string;
 const accountId = 'session-parity-account';
@@ -109,16 +111,17 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
         { id: 'enabled', name: 'Enabled', type: 'boolean' as const, currentValue: false },
       ] }] },
     sessionConfigOptionsV1: { v: 1 as const, agentId: 'opencode', updatedAt: 1, configOptions: [{ id: 'effort',
-      name: 'Thinking', type: 'select' as const, currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } }) {
+      name: 'Thinking', type: 'select' as const, currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } }, modern = false) {
   const session = createSessionFixture({ id: sessionId, serverId, active: true, metadata });
   storage.setState({ sessions: { [sessionId]: session } });
-  let row = SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0, metadata: JSON.stringify(metadata),
+  let row = modern ? createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }) : SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0, metadata: JSON.stringify(metadata),
     effectiveAccess: { v: 1, level: session.access!.level, sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
     responsibleAccountId: null, responsibleAccount: null, share: null, archivedAt: null, agentState: null, dataEncryptionKey: null,
     pendingCount: 0, pendingVersion: 0 });
   const answer = { select: (input: unknown) => {
     if (input == null) return { body: { session: row } };
-    const patch = SessionMetadataTuplePatchV1Schema.parse(input);
+    const teamPatch = SessionTeamCredentialBindingMetadataPatchV1Schema.safeParse(input);
+    const patch = teamPatch.success ? teamPatch.data : SessionMetadataTuplePatchV1Schema.parse(input);
     if (patch.mode === 'shared_editor') throw new Error('Expected owner config write');
     const target = patch.mode === 'owner_migration' ? patch.target : patch;
     row = SessionCurrentProjectionRecordV1Schema.parse({ ...row, metadataLayoutVersion: 1,
@@ -136,7 +139,8 @@ describe('CLI current-Session control owners', () => {
   it.each([false, true])('uses the requester’s Qwen effort options on a shared Machine (limited Team model: %s)', async limited => {
     const agentId = 'qwen';
     const agentTargetKey = 'agent:happier.agent.qwen/qwen';
-    const modelId = 'standin-1';
+    const modelId = 'standin-2';
+    const oldModelId = 'standin-1';
     const model = { id: modelId, name: 'Shared model' };
     const teamRef = { source: 'team_resource' as const, deliveryMode: 'brokered' as const,
       agentTargetKey, teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 3, modelId };
@@ -144,8 +148,8 @@ describe('CLI current-Session control owners', () => {
       currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] };
     const activeSelection = createSessionActiveModelSelection({
       source: 'runtime_readback', runner: { pid: 42, processStartTimeMs: 1 },
-      selection: { agentTargetKey, providerConnectionId: null, modelId },
-      teamCredentialModel: projectSessionModelRefToExecutionModelSelection({ ...teamRef, expectedResourceRevision: 4 }).teamCredentialModel,
+      selection: { agentTargetKey, providerConnectionId: null, modelId: oldModelId },
+      teamCredentialModel: projectSessionModelRefToExecutionModelSelection({ ...teamRef, modelId: oldModelId }).teamCredentialModel,
     });
     if (!activeSelection) throw new Error('Expected the Agent’s admitted Team model');
     const nativeEffort = { ...effort, id: 'thought_level', category: 'thought_level',
@@ -154,13 +158,14 @@ describe('CLI current-Session control owners', () => {
       path: '/checkout', host: 'test', flavor: agentId, machineId,
       sessionConfigOptionsV1: { v: 1, agentId, updatedAt: 2, configOptions: [nativeEffort] },
       ...(limited ? {
-        modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: teamRef },
-        sessionModelsV1: { v: 1, agentId, updatedAt: 2, currentModelId: modelId,
-          availableModels: [model], currentModel: { ...model, modelOptions: [effort] },
+        modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: { ...teamRef, modelId: oldModelId } },
+        sessionModelsV1: { v: 1, agentId, updatedAt: 2, currentModelId: oldModelId,
+          availableModels: [{ id: oldModelId, name: 'Previous model' }],
+          currentModel: { id: oldModelId, name: 'Previous model' },
           activeSelectionV1: activeSelection,
         },
       } : {}),
-    });
+    }, limited);
     const custodian = { token: createAccountTokenForTests('machine-custodian'), encryption: null };
     const installationId = 'test-installation';
     const attribution = { serverId, accountId, machineId, installationId };
@@ -179,7 +184,13 @@ describe('CLI current-Session control owners', () => {
     });
     const handlers = new Map<string, RpcHandler>();
     registerMachineSessionConfigOptionRpcHandlers({
-      withEnvironment: createSessionConfigOptionEnvironmentOwner({ machineId, serverId, credentials: custodian, ...custody }),
+      withEnvironment: createSessionConfigOptionEnvironmentOwner({
+        machineId, serverId, credentials: custodian, ...custody,
+        readTeamModel: async ({ ref, credentials: reader }) => {
+          expect(reader.token).toBe(credentials.token);
+          return ref.modelId === modelId && ref.resourceId === teamRef.resourceId ? { ...model, modelOptions: [effort] } : undefined;
+        },
+      }),
       rpcHandlerManager: { registerHandler: (method, handler) => handlers.set(method, handler as RpcHandler) },
     });
     const context: RpcHandlerContext = { signal: new AbortController().signal,
@@ -196,18 +207,25 @@ describe('CLI current-Session control owners', () => {
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
       const actionContext = { surface: 'cli' as const, authority: 'account_automation' as const, defaultSessionId: sessionId };
+      const app = createDefaultActionExecutor({ readSelectedTeamModelOptions: () => [effort] });
+      const appContext = { serverId, expectedAccountId: accountId, surface: 'ui' as const };
+      const selection = projectSessionModelRefToExecutionModelSelection(teamRef).teamCredentialModel;
+      expect(await app.execute(SESSION_MODEL_SET_ACTION_ID_V1, { sessionId, teamCredentialModel: selection }, appContext))
+        .toMatchObject({ ok: false, errorCode: 'restart_required', details: { requestedTeamSelection: selection } });
       const request = { sessionId, configId: effort.id, valueId: 'low' };
+      expect(await app.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, request, appContext))
+        .toMatchObject({ ok: true, result: request });
       expect(await executor.execute(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, {
         actionId: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, fieldPath: 'valueId',
         optionsSourceId: SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, sessionId, draftInput: { sessionId, configId: effort.id },
       }, actionContext)).toMatchObject({
         ok: true, result: { options: [{ value: 'low' }, { value: 'medium' }, { value: null }] },
       });
-      expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, request, actionContext))
-        .toMatchObject({ ok: true, result: request });
       const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
       if (owner.t !== 'plain') throw new Error('Expected plain Account metadata');
       const visible = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: owner.v });
+      expect(visible.modelSelectionIntentV2).toMatchObject({ ref: teamRef });
+      expect(visible.sessionModelsV1).toMatchObject({ currentModelId: oldModelId });
       expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [effort.id]: { value: 'low' } } });
       for (const configId of [effort.id, nativeEffort.id]) {
         await expect(executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...request, configId, valueId: 'high' }, actionContext))
@@ -249,10 +267,11 @@ describe('CLI current-Session control owners', () => {
     ['muse', 'meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor', 'agent'],
     ['muse', 'meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor', 'cli'],
     ['opencode', 'vendor/previous', 'vendor/next', 'agent'],
-  ] as const)('admits the next %s model option (%s → %s) on %s while the previous model is reported', async (agentId, before, after, surface) => {
+    ['codex', 'standin/old', 'standin/new', 'cli'],
+  ] as const)('admits the next %s model option (%s → %s) on %s', async (agentId, before, after, surface) => {
     const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
     const configId = 'reasoning_effort';
-    const readRow = installConfigSession({
+    const prior = {
       path: '/checkout', host: 'test', flavor: agentId, machineId,
       modelSelectionIntentV1: { v: 1, updatedAt: 12, selection: { agentTargetKey, providerConnectionId: null, modelId: after } },
       sessionModelsV1: { v: 1, agentId, updatedAt: 11, currentModelId: before, availableModels: [
@@ -263,7 +282,28 @@ describe('CLI current-Session control owners', () => {
           { id: configId, name: 'Thinking', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
         ] },
       ] },
-    });
+    } satisfies Parameters<typeof installConfigSession>[0];
+    const gatewayRef = { source: 'connected_account' as const, agentTargetKey, modelId: after,
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'api' };
+    const acceptedValue = agentId === 'codex' ? 'medium' : 'high';
+    const selection = { agentTargetKey, providerConnectionId: null, modelId: after };
+    const readRow = installConfigSession(agentId === 'codex' ? applyActiveModelFacts({
+      ...prior,
+      modelSelectionIntentV1: undefined,
+      modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: gatewayRef },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'other-account' },
+      } },
+    }, {
+      selection,
+      sessionBindingMetadata: null,
+      providerBinding: { model: { id: after, name: 'Restarted model', modelOptions: [
+        { id: configId, name: 'Thinking', type: 'select', currentValue: 'low',
+          options: [{ value: 'medium', name: 'Medium' }] },
+      ] } },
+    }, agentId, createSessionActiveModelSelection({ selection, source: 'runtime_readback',
+      runner: { pid: 123, processStartTimeMs: 2000 }, teamCredentialModel: null, connectedAccountSelection: gatewayRef })) : prior);
     const handlers = new Map<string, RpcHandler>();
     registerMachineSessionConfigOptionRpcHandlers({
       withEnvironment: async (_sessionId, context, operation) => operation({ credentials, machineId, signal: context?.signal }),
@@ -277,16 +317,16 @@ describe('CLI current-Session control owners', () => {
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
     const context = { surface, authority: 'account_automation' as const, defaultSessionId: sessionId };
-    const config = { sessionId, configId, valueId: 'high' };
+    const config = { sessionId, configId, valueId: acceptedValue };
     expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, config, context))
       .toMatchObject({ ok: true, result: config });
     const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
     if (owner.t !== 'plain') throw new Error('Expected plain Account metadata');
     const visible = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: owner.v });
-    expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [configId]: { value: 'high' } } });
+    expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [configId]: { value: acceptedValue } } });
     const acceptedVersion = readRow().metadataVersion;
     expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...config, valueId: 'low' }, context))
-      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      .toMatchObject({ ok: false, errorCode: 'session_config_option_choice_not_offered' });
     expect(readRow().metadataVersion).toBe(acceptedVersion);
   });
 

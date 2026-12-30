@@ -159,10 +159,16 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
       const controller = new AbortController();
       try {
         const context = guest && await createContext(guest);
+        let settingsSnapshotsRead = 0;
         const recover = runtime.createRecoveryForMachine({ machineId, serverIdentityId: serverId, ...transport,
-          ...(context ? { savedSecretOperationContext: context } : {}) });
+          ...(context ? { savedSecretOperationContext: { ...context, readSnapshot: () => {
+            settingsSnapshotsRead++;
+            return context.readSnapshot();
+          } } } : {}) });
+        const settingsSnapshotsReadAtCreation = settingsSnapshotsRead;
         if (guest?.released) context?.withdrawCatalog();
         await recover('startup', controller.signal);
+        return settingsSnapshotsReadAtCreation;
       }
       finally { controller.abort(); }
     }),
@@ -176,6 +182,12 @@ it.each(['by this Account', "by a guest's plain Account"] as const)('continues a
     review: 'completed', result: { fix: 'this finding' }, nextStep: true });
   const recovered = await startedRunFixture(started);
   await recovered.recover();
+  expect(recovered.outcome()).toMatchObject({ review: 'completed', result: { fix: 'this finding' } });
+});
+
+it('recovers the Machine Account’s started Run without taking an unused requester settings snapshot', async () => {
+  const recovered = await startedRunFixture('by this Account');
+  expect(await recovered.recover({ channels: [] })).toBe(0);
   expect(recovered.outcome()).toMatchObject({ review: 'completed', result: { fix: 'this finding' } });
 });
 
@@ -223,6 +235,11 @@ it.each([
   const sent = await run({ channels: [channel('guest')] });
   expect(sent.map(({ to }) => to)).toEqual(['/guest']);
   expect(sent[0]!.body).toContain(updateKind);
+  if (updateKind === 'review_required') {
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({
+      workflowRun: { runId: parentId, review: { invocationId: reviewId, attempt: '0' } },
+    });
+  }
   // This computer can't read an encrypted guest's Settings: nobody else gets the notice instead.
   expect(await run({ channels: [channel('guest')], settingsWithheld: true })).toEqual([]);
   if (read === 'recover') expect(await run()).toEqual([]);

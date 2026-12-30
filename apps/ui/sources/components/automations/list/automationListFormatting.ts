@@ -68,6 +68,7 @@ export function formatAutomationTriggerStatusLabel(
     if (!automationEnabled) return t('automations.detail.status.paused');
     if (!trigger.enabled) return t('automations.detail.status.paused');
     if (trigger.kind === 'pluginEvent') {
+        if (trigger.sourceSetupRequired) return t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention');
         return trigger.sourceStatus === null
             ? t('automations.detail.event.sourceStatusUnreported')
             : t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${trigger.sourceStatus.state}`);
@@ -81,7 +82,10 @@ export function formatAutomationTriggerObservationWarning(
     automationEnabled = true,
     renewalMachineName?: string,
 ): string | null {
-    if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
+    if (trigger?.kind !== 'pluginEvent') return null;
+    const setupWarning = formatAutomationSourceSetupWarning(trigger.sourceSetupRequired);
+    if (setupWarning) return setupWarning;
+    if (!automationEnabled || !trigger.enabled) return null;
     const deliveryWarning = trigger.webhookDeliveryAttention === 'terminated'
         ? formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason) ?? t('automations.detail.event.webhookTerminated')
         : trigger.webhookDeliveryAttention === 'historyGap'
@@ -114,6 +118,12 @@ const SOURCE_STATUS_CODE_PREFIX = 'settingsPlugins.eventAutomationComposer.sourc
 export function formatAutomationSourceStatusCode(code: string): string | null {
     const key = `${SOURCE_STATUS_CODE_PREFIX}${code}`;
     return hasTranslation(key) ? tLoose(key) : null;
+}
+
+export function formatAutomationSourceSetupWarning(
+    reason: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceSetupRequired'],
+): string | null {
+    return reason === undefined ? null : t(`${SOURCE_STATUS_CODE_PREFIX}${reason}`);
 }
 
 export function formatAutomationWebhookTerminationReason(reason: AutomationWebhookTerminationReasonV1 | undefined): string | null {
@@ -205,7 +215,7 @@ const AUTOMATION_RUN_STATE_TRANSLATION_KEYS = {
 } as const satisfies Record<AutomationRunStateV3, TranslationKey>;
 
 export function formatAutomationRunStateLabel(run: Pick<AutomationV3RunListItem, 'state' | 'workflowRunState'> & Partial<Pick<AutomationV3RunListItem, 'errorCode'>>): string {
-    if (run.workflowRunState !== undefined) return describeWorkflowRunState(run.workflowRunState).label;
+    if (run.workflowRunState !== undefined) return describeWorkflowRunState({ state: run.workflowRunState, errorCode: run.errorCode }).label;
     const state = t(AUTOMATION_RUN_STATE_TRANSLATION_KEYS[run.state]);
     if (run.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) return state;
     const cause = t('workflows.run.stoppedByMachineOwner');

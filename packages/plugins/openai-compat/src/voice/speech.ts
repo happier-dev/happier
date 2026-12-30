@@ -143,11 +143,24 @@ async function materializeBearerToken(
     keys: [environmentKey],
   }, { signal });
   if (materialized.kind !== 'environment') throw providerError('credential_unavailable');
-  const token = materialized.env[environmentKey]?.trim();
+  return materialized.env[environmentKey] ?? '';
+}
+
+type DirectSpeechContext = Pick<VoiceSpeechOperationContext, 'settings' | 'signal' | 'http'> & {
+  readApiKey(): Promise<string | null>;
+};
+
+function checkBearerToken(value: string | null): string | null {
+  if (value === null) return null;
+  const token = value.trim();
   if (!token || token.length > 16_384 || /[\r\n]/u.test(token)) {
     throw providerError('credential_unavailable');
   }
   return token;
+}
+
+function bindBearerToken(context: VoiceSpeechOperationContext, environmentKey: string): DirectSpeechContext {
+  return { ...context, readApiKey: () => materializeBearerToken(context.credentials, environmentKey, context.signal) };
 }
 
 function readHeader(headers: Readonly<Record<string, string>>, name: string): string | null {
@@ -212,7 +225,7 @@ function encodeMultipart(params: Readonly<{
 }
 
 function assertValidText(value: unknown, maximum: number): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > maximum) {
+  if (typeof value !== 'string' || value.length > maximum) {
     throw providerError('provider_response_invalid');
   }
   return value;
@@ -224,7 +237,7 @@ function isSafeMultipartField(value: string): boolean {
 
 async function transcribe(
   request: VoiceSpeechTranscribeRequest,
-  context: VoiceSpeechOperationContext,
+  context: DirectSpeechContext,
 ) {
   if (!request.bytes.byteLength || request.bytes.byteLength > MAX_AUDIO_INPUT_BYTES) {
     throw providerError('invalid_parameters');
@@ -241,11 +254,7 @@ async function transcribe(
     throw providerError('invalid_parameters');
   }
   const url = buildOperationUrl(context.settings, 'audio/transcriptions');
-  const bearerToken = await materializeBearerToken(
-    context.credentials,
-    OPENAI_COMPAT_STT_CREDENTIAL_ENVIRONMENT_KEY,
-    context.signal,
-  );
+  const bearerToken = checkBearerToken(await context.readApiKey());
   const multipart = encodeMultipart({
     requestId: request.requestId,
     model,
@@ -297,7 +306,7 @@ async function transcribe(
 
 async function synthesize(
   request: VoiceSpeechSynthesizeRequest,
-  context: VoiceSpeechOperationContext,
+  context: DirectSpeechContext,
 ) {
   const model = request.model?.trim() ?? '';
   const voiceName = request.voiceName.trim();
@@ -312,11 +321,7 @@ async function synthesize(
     throw providerError('invalid_parameters');
   }
   const url = buildOperationUrl(context.settings, 'audio/speech');
-  const bearerToken = await materializeBearerToken(
-    context.credentials,
-    OPENAI_COMPAT_TTS_CREDENTIAL_ENVIRONMENT_KEY,
-    context.signal,
-  );
+  const bearerToken = checkBearerToken(await context.readApiKey());
   const response = await context.http.request({
     url,
     method: 'POST',
@@ -351,11 +356,14 @@ async function synthesize(
   };
 }
 
+export const OPENAI_COMPAT_STT_DIRECT_SPEECH = Object.freeze({ transcribe });
+export const OPENAI_COMPAT_TTS_DIRECT_SPEECH = Object.freeze({ synthesize });
+
 export function createOpenAiCompatSttRuntime(): SpeechProviderRuntime {
   return Object.freeze({
     kind: 'speech' as const,
     async transcribe(request, context) {
-      return await transcribe(request, context);
+      return await transcribe(request, bindBearerToken(context, OPENAI_COMPAT_STT_CREDENTIAL_ENVIRONMENT_KEY));
     },
   });
 }
@@ -364,7 +372,7 @@ export function createOpenAiCompatTtsRuntime(): SpeechProviderRuntime {
   return Object.freeze({
     kind: 'speech' as const,
     async synthesize(request, context) {
-      return await synthesize(request, context);
+      return await synthesize(request, bindBearerToken(context, OPENAI_COMPAT_TTS_CREDENTIAL_ENVIRONMENT_KEY));
     },
   });
 }

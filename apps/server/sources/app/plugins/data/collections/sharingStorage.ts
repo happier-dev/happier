@@ -7,14 +7,14 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { projectResourceGrantRows, resourceGrantCallerTeams, resolveResourceGrantAccessFromFacts, withoutRefusedTeamGrants, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
     projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
-    type ResourceRecipientEnvelopeStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
-import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { buildPluginDomainAccountChangeEntityId, type PluginDomainDataCollectionChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
+import { markAccountChangesBatch } from '@/app/changes/markAccountChanged';
+import type { PluginDomainDataCollectionChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 
 export function collectionAccessFactsSelect(actorAccountId?: string) {
@@ -36,8 +36,12 @@ type CollectionGrantRow = Parameters<typeof collectionGrantFacts>[0];
  * refuses it opens nothing to them; server work without a request credential keeps what a Team shares.
  */
 export async function admitCollectionRowsInTx(tx: Tx, rows: readonly CollectionGrantRow[], actorAccountId: string, authentication?: SessionAccessAuthentication) {
-    const refused = authentication && await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId, authentication,
-        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => resourceGrantCallerTeams(row.grants, actorAccountId)) });
+    return admitCollectionRows(actorAccountId, authentication && await readRefusedTeamCredentialsInTx(tx, { accountId: actorAccountId, authentication,
+        teams: rows.filter(row => row.accountId !== actorAccountId).flatMap(row => resourceGrantCallerTeams(row.grants, actorAccountId)) }));
+}
+
+/** The same decision for a list that already knows which Teams refuse the caller. */
+export function admitCollectionRows(actorAccountId: string, refused: ReadonlyMap<string, TeamCredentialRefusal> | undefined) {
     const accessWithout = (row: CollectionGrantRow, withheld: typeof refused) => resolveResourceGrantAccessFromFacts(collectionGrantFacts(
         withheld?.size ? { ...row, grants: withoutRefusedTeamGrants(row.grants, withheld) } : row), actorAccountId);
     return {
@@ -95,6 +99,29 @@ function collectionSharingPublishSelect() {
 
 type CollectionSharingPublishRow = Awaited<ReturnType<typeof readCollectionSharingPublishRowInTx>>;
 
+export async function readCollectionWithdrawalRowsInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
+}>, grant: Prisma.PluginCollectionGrantWhereInput) {
+    const rows = [];
+    for (const rowIds of portableQueryChunks({ values: input.rowIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        rows.push(...await tx.pluginCollectionRow.findMany({
+            where: { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId,
+                rowId: { in: [...rowIds] }, deletedAt: null },
+            select: { ...collectionSharingPublishSelect(), contentEnvelope: true, _count: { select: { grants: { where: grant } } } },
+        }));
+    }
+    return rows;
+}
+
+export async function deleteCollectionGrantsInTx(tx: Tx, rowDbIds: readonly string[], grant: Prisma.PluginCollectionGrantWhereInput) {
+    let count = 0;
+    for (const ids of portableQueryChunks({ values: rowDbIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const removed = await tx.pluginCollectionGrant.deleteMany({ where: { rowDbId: { in: [...ids] }, ...grant } });
+        count += removed.count;
+    }
+    return count > 0;
+}
+
 async function readCollectionSharingPublishRowInTx(tx: Tx, rowDbId: string) {
     return tx.pluginCollectionRow.findUnique({
         where: { id: rowDbId },
@@ -102,40 +129,19 @@ async function readCollectionSharingPublishRowInTx(tx: Tx, rowDbId: string) {
     });
 }
 
-async function publishLoadedCollectionSharingRowChangedInTx(
-    tx: Tx,
-    row: NonNullable<CollectionSharingPublishRow>,
-    additionalAccountIds: readonly string[] = [],
-    options?: Readonly<{ ownerAlreadyPublished: boolean }>,
-) {
-    const audience = resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row));
-    const hint = { pluginDomain: 'dataCollection' as const, pluginId: row.pluginId, collectionId: row.collectionId,
-        contractDigest: row.contractDigest, revision: row.revision, rowIds: [row.rowId] };
-    const recipients = [...new Set([...audience, ...additionalAccountIds])]
-        .filter(accountId => !options?.ownerAlreadyPublished || accountId !== row.accountId);
-    await markAccountsChanged(tx, { kind: 'pluginDomain', accountIds: recipients,
-        entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
-}
-
 /** Grant, body and recipient changes publish the same content-free row identity. */
 export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: string, additionalAccountIds: readonly string[] = [],
     options?: Readonly<{ ownerAlreadyPublished: boolean }>) {
     const row = await readCollectionSharingPublishRowInTx(tx, rowDbId);
     if (!row) return;
-    await publishLoadedCollectionSharingRowChangedInTx(tx, row, additionalAccountIds, options);
+    await publishLoadedCollectionSharingRowsChangedInTx(tx, [row], { ...options, additionalAccountIds });
 }
 
-async function publishLoadedCollectionSharingRowsChangedInTx(
+export async function publishLoadedCollectionSharingRowsChangedInTx(
     tx: Tx,
     rows: readonly NonNullable<CollectionSharingPublishRow>[],
-    options?: Readonly<{ ownerAlreadyPublished: boolean }>,
+    options?: Readonly<{ ownerAlreadyPublished?: boolean; additionalAccountIds?: readonly string[] }>,
 ): Promise<void> {
-    if (rows.length === 0) return;
-    if (rows.length === 1) {
-        await publishLoadedCollectionSharingRowChangedInTx(tx, rows[0]!, [], options);
-        return;
-    }
-
     type RecipientCollectionAccumulator = {
         pluginId: string;
         collectionId: string;
@@ -148,11 +154,10 @@ async function publishLoadedCollectionSharingRowsChangedInTx(
     const byRecipientAndCollection = new Map<string, Map<string, RecipientCollectionAccumulator>>();
     for (const row of rows) {
         const audience = resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row));
-        const recipients = options?.ownerAlreadyPublished
-            ? audience.filter((accountId) => accountId !== row.accountId)
-            : audience;
-        if (recipients.length === 0) continue;
-        const collectionKey = `${row.pluginId}\u0001${row.collectionId}\u0001${row.contractDigest}`;
+        const recipients = new Set([...audience, ...options?.additionalAccountIds ?? []]);
+        if (options?.ownerAlreadyPublished) recipients.delete(row.accountId);
+        if (!recipients.size) continue;
+        const collectionKey = JSON.stringify([row.pluginId, row.collectionId]);
         for (const accountId of recipients) {
             let perAccount = byRecipientAndCollection.get(accountId);
             if (!perAccount) {
@@ -170,12 +175,12 @@ async function publishLoadedCollectionSharingRowsChangedInTx(
                     full: false,
                 };
                 perAccount.set(collectionKey, entry);
-            } else if (row.revision > entry.revision) {
-                entry.revision = row.revision;
+            } else {
+                entry.revision = Math.max(entry.revision, row.revision);
             }
             if (!entry.full) {
                 entry.rowIds.add(row.rowId);
-                if (entry.rowIds.size > PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1) {
+                if (entry.contractDigest !== row.contractDigest || entry.rowIds.size > PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1) {
                     entry.full = true;
                     entry.rowIds.clear();
                 }
@@ -183,53 +188,15 @@ async function publishLoadedCollectionSharingRowsChangedInTx(
         }
     }
 
-    if (byRecipientAndCollection.size === 0) return;
-
-    // Group recipients who share the exact same coalesced hint so markAccountsChanged runs once per unique publication.
-    const groupedPublications = new Map<string, {
-        entityId: string;
-        hint: PluginDomainDataCollectionChangeHint;
-        accountIds: string[];
-    }>();
+    const publications: { kind: 'pluginDomain'; accountIds: string[]; hint: PluginDomainDataCollectionChangeHint }[] = [];
     for (const [accountId, collections] of byRecipientAndCollection) {
-        for (const entry of collections.values()) {
-            const sortedRowIds = entry.full ? null : [...entry.rowIds].sort();
-            const hint: PluginDomainDataCollectionChangeHint = entry.full
-                ? {
-                    pluginDomain: 'dataCollection',
-                    pluginId: entry.pluginId,
-                    collectionId: entry.collectionId,
-                    contractDigest: entry.contractDigest,
-                    revision: entry.revision,
-                    full: true,
-                }
-                : {
-                    pluginDomain: 'dataCollection',
-                    pluginId: entry.pluginId,
-                    collectionId: entry.collectionId,
-                    contractDigest: entry.contractDigest,
-                    revision: entry.revision,
-                    rowIds: sortedRowIds!,
-                };
-            const entityId = buildPluginDomainAccountChangeEntityId(hint);
-            const groupKey = `${entityId}\u0001${entry.contractDigest}\u0001${entry.revision}\u0001${entry.full ? 'full' : sortedRowIds!.join('\u0002')}`;
-            const existing = groupedPublications.get(groupKey);
-            if (existing) {
-                existing.accountIds.push(accountId);
-            } else {
-                groupedPublications.set(groupKey, { entityId, hint, accountIds: [accountId] });
-            }
+        for (const { pluginId, collectionId, contractDigest, revision, full, rowIds } of collections.values()) {
+            const scope = { pluginDomain: 'dataCollection' as const, pluginId, collectionId, contractDigest, revision };
+            publications.push({ kind: 'pluginDomain', accountIds: [accountId],
+                hint: full ? { ...scope, full: true } : { ...scope, rowIds: [...rowIds].sort() } });
         }
     }
-
-    for (const publication of groupedPublications.values()) {
-        await markAccountsChanged(tx, {
-            kind: 'pluginDomain',
-            accountIds: publication.accountIds,
-            entityId: publication.entityId,
-            hint: publication.hint,
-        });
-    }
+    await markAccountChangesBatch(tx, publications);
 }
 
 /** Batch-loads sharing publication metadata across many row DB ids in one chunked SELECT. */
@@ -240,10 +207,6 @@ export async function publishCollectionSharingRowIdsChangedInTx(
 ): Promise<void> {
     const uniqueIds = [...new Set(rowDbIds)];
     if (uniqueIds.length === 0) return;
-    if (uniqueIds.length === 1) {
-        await publishCollectionSharingChangedInTx(tx, uniqueIds[0]!, [], options);
-        return;
-    }
     const select = collectionSharingPublishSelect();
     const loadedById = new Map<string, NonNullable<CollectionSharingPublishRow>>();
     for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -353,7 +316,6 @@ export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelop
 export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
     recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
-    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>) {
     if (!input.rowIds.length) return new Map<string, string>();
     const uniqueRowIds = [...new Set(input.rowIds)];
@@ -389,7 +351,8 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     const currentRecipient = envelopes.some(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
         ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     return new Map(envelopes.flatMap(envelope => {
-        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, input.recipientEnvelopeUse);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient,
+            input.actorAccountId === input.ownerAccountId ? 'owner' : undefined);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

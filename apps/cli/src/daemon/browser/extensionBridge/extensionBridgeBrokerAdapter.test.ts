@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
+import { createBrowserDiagnosticsRoutes } from '../diagnostics/routes';
+import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
+import { createSidecarCdpDiagnosticsRuntime } from '../sidecar/diagnostics/runtime';
 import { createBrowserRawRequestAdmission } from '@/rpc/handlers/daemonBrowserRequestAdmission';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 import {
@@ -61,7 +64,14 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     if (openResult.status === 'dispatched') {
       expect(openResult.adapterKind).toBe('userBrowserExtension');
     }
-    expect(broker.listViews('sess-1', aliceScope)).toHaveLength(1);
+    expect(broker.listViews('sess-1', aliceScope)).toMatchObject([{
+      events: expect.arrayContaining([expect.objectContaining({
+        kind: 'viewOpened',
+        adapterCapabilities: expect.objectContaining({
+          contextKinds: expect.arrayContaining(['browserPageReference', 'browserSelectedElement']),
+        }),
+      })]),
+    }]);
     expect(broker.ownsView({ browserSessionId: 'sess-1', viewId: 'view-1' })).toBe(true);
 
     // Cross-person guest Bob is refused at broker custody check AND daemonBrowserRequestAdmission
@@ -141,6 +151,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const handler = createExtensionBridgeActionHandler({
       bridge,
       custodianAccountId: 'acct-alice',
+      featureGate: { isEnabled: () => true },
       adapter,
     });
 
@@ -191,6 +202,76 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     adapter.dispose();
     detach();
     bridge.dispose();
+  });
+
+  it.each([
+    ['navigate', 'event first'],
+    ['navigate', 'reply first'],
+    ['reload', 'event first'],
+    ['reload', 'reply first'],
+  ] as const)('publishes the new %s document once when the %s', async (kind, order) => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'owner' });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'owner' });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine' });
+    const routes = createBrowserDiagnosticsRoutes({ store });
+    const capture = adapter.contextCapture;
+    const runtime = createSidecarCdpDiagnosticsRuntime({ ownerAccountId: 'owner', store, isEnabled: () => true,
+      contextCapture: { ...capture, getNavigationState: capture.getNavigationState!,
+        subscribeCdpEvents: capture.subscribeCdpEvents!, subscribeViewLifecycle: capture.subscribeViewLifecycle! } });
+    const scope = { requester: { actorAccountId: 'owner', custodianAccountId: 'owner' } };
+    const view = { browserSessionId: 'session', viewId: 'view' };
+    const url = 'https://docs.example.com/page';
+    const targetId = 'tab-42';
+    const sessionId = 'ext-tab-42';
+    const commandSent = Promise.withResolvers<string>();
+    const frameEvent = () => bridge.handleIncomingBridgeMessage({ kind: 'cdp_event', sessionId, method: 'Page.frameNavigated',
+      params: { frame: { id: 'main', url } } });
+    const detach = bridge.attachBridgeWriter(frame => {
+      if (frame.kind === 'open_tab') {
+        bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true,
+          result: { targetId, sessionId, mine: true } });
+      } else if (frame.kind === 'cdp_command') {
+        if (frame.method === 'Page.navigate' || frame.method === 'Page.reload') commandSent.resolve(String(frame.requestId));
+        else bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} });
+      }
+    });
+    try {
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } });
+      expect(await broker.dispatchCommand({ ...view, kind: 'openView', commandId: 'open', platform: 'desktop',
+        engineOverride: 'userBrowser', target: { kind: 'externalUrl', targetId, url }, focus: true }, scope))
+        .toMatchObject({ status: 'dispatched' });
+      const before = capture.getNavigationState?.(view)?.navigationGeneration ?? 0;
+      const published: number[] = [];
+      const unsubscribe = capture.subscribeBrowserEvents?.(event => {
+        if (event.kind === 'navigationStateChanged' && event.navigationGeneration !== undefined) published.push(event.navigationGeneration);
+      });
+      try {
+        const dispatched = broker.dispatchCommand(kind === 'navigate'
+          ? { ...view, kind, commandId: 'next', url }
+          : { ...view, kind, commandId: 'next' }, scope);
+        const requestId = await commandSent.promise;
+        if (order === 'event first') frameEvent();
+        bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId, ok: true, result: {} });
+        expect(await dispatched).toMatchObject({ status: 'dispatched' });
+        if (order === 'reply first') frameEvent();
+        bridge.handleIncomingBridgeMessage({ kind: 'cdp_event', sessionId, method: 'Runtime.consoleAPICalled',
+          params: { type: 'log', args: [{ type: 'string', value: 'New document' }] } });
+        const generation = published.at(-1)!;
+        const { snapshot } = await routes.readViewSnapshot({ ...view, navigationGeneration: generation });
+        expect(published).toEqual([before + 1]);
+        expect(snapshot.events.filter(event => event.kind === 'console.entry')).toEqual([
+          expect.objectContaining({ navigationGeneration: before + 1 }),
+        ]);
+      } finally { unsubscribe?.(); }
+    } finally {
+      runtime.dispose();
+      unregister();
+      await adapter.dispose();
+      detach();
+      bridge.dispose();
+    }
   });
 
   it('names the page an attached tab shows and follows it, except while a person types something private', async () => {
@@ -323,6 +404,7 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     const adapter = createExtensionBridgeControlAdapter({
       bridge,
       custodianAccountId: 'acct-alice',
+      featureGate: { isEnabled: () => true },
       readSessionBrowserPolicy: async (sessionId) => ({ sessionId, userBrowserExtension: 'capture_only' }),
     });
 

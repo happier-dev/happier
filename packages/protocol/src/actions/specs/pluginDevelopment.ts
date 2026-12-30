@@ -1,6 +1,7 @@
 import { PLUGIN_DEVELOPMENT_INPUT_FIELDS } from './pluginDevelopmentInputHints.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { phrase } from './approvalPhrase.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../../marketplace/pluginUpdatePolicyV1.js';
 import { PluginGitCommitV1Schema, PluginGitInstallSourceSchema, PluginGitSourceV1Schema } from '../../plugins/sourceSpecV1.js';
@@ -441,6 +442,8 @@ export function isInstalledPluginUpdate(input: unknown): boolean {
   return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'installed';
 }
 
+export const PLUGIN_CHANGE_DECLINE_SURFACE = { id: 'plugins.change.decline', surfaces: { api: false } } as const;
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
@@ -448,7 +451,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
   const isPublication = actionId === 'plugins.dev.publish' || actionId.startsWith('plugins.dev.publication.');
   const isPreparation = actionId === 'plugins.dev.publication.prepare';
   // Only the App that showed a review answers it: no Agent, MCP, CLI or API caller decides for the person.
-  const isDecline = actionId === 'plugins.change.decline';
+  const isDecline = actionId === PLUGIN_CHANGE_DECLINE_SURFACE.id;
   const isLifecycle = actionId === 'plugins.enable' || actionId === 'plugins.disable' || actionId === 'plugins.rollback'
     || actionId === 'plugins.trust.forget' || actionId === 'plugins.update_policy.set';
   const isInspectorUiAction = actionId === 'plugins.list'
@@ -501,7 +504,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       mcp: !isDecline,
       cli: !isDecline,
       rpc: false,
-      ...(isDecline ? { api: false as const } : {}),
+      ...(isDecline ? PLUGIN_CHANGE_DECLINE_SURFACE.surfaces : {}),
     },
     returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
@@ -536,12 +539,13 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
         bindInput: (value: unknown, context: ActionCliBindContext) => {
           const input = PluginInstallCliInputSchema.parse(value);
           if (context.commandPath?.[1] === 'update') {
-            if (!input.pluginId || input.path !== undefined || input.sourceId !== undefined || input.version !== undefined
+            if (input.path !== undefined || input.sourceId !== undefined || input.version !== undefined
               || input.packageName !== undefined || input.kind !== undefined || input.dev !== undefined || input.dryRun !== undefined
               || input.force !== undefined || input.selector !== undefined || input.integrity !== undefined || input.sdkRegistryOrigin !== undefined) {
               throw new Error('Plugin updates accept an installed plugin id and optional Machine selection.');
             }
-            return { source: { kind: 'installed', pluginId: input.pluginId }, ...(input.machineId ? { machineId: input.machineId } : {}) };
+            return { machineId: input.machineId,
+              source: input.pluginId === undefined ? undefined : { kind: 'installed', pluginId: input.pluginId } };
           }
           if (context.commandPath?.includes('marketplace')) {
             if (input.path !== undefined || input.kind !== undefined || input.dev !== undefined
@@ -549,10 +553,11 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
               || input.integrity !== undefined || input.sdkRegistryOrigin !== undefined) {
               throw new Error('Marketplace installs accept an exact source, plugin, version and Machine selection.');
             }
-            return { machineId: input.machineId, source: {
-              kind: 'marketplace', sourceId: input.sourceId, pluginId: input.pluginId, version: input.version,
-              ...(input.packageName ? { packageName: input.packageName } : {}),
-            } };
+            const { sourceId, pluginId, version, packageName } = input;
+            return { machineId: input.machineId,
+              source: [sourceId, pluginId, version, packageName].some(field => field !== undefined)
+                ? { kind: 'marketplace', sourceId, pluginId, version, ...(packageName === undefined ? {} : { packageName }) }
+                : undefined };
           }
           if (input.sourceId !== undefined || input.pluginId !== undefined || input.version !== undefined || input.packageName !== undefined) {
             throw new Error('Marketplace listing fields require plugins marketplace install.');
@@ -573,7 +578,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
         inputSchema: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginUninstallActionInputSchema, { yes: z.optional(z.boolean()) }))),
         flagAliases: [{ path: 'yes', aliases: ['-y'] }],
         bindInput: (value: unknown) => {
-          const input = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginUninstallActionInputSchema, { yes: z.optional(z.boolean()) }))).parse(value);
+          const input = readRecord(value);
           if (input.deleteData && !input.yes) throw new Error('Destructive plugin data removal requires --yes confirmation.');
           const { yes: _yes, ...canonical } = input;
           return canonical;

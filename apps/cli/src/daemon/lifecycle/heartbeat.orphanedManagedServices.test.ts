@@ -139,14 +139,14 @@ it.each(['identity unavailable', 'termination failed', 'replacement during retry
           'root exited with unknown group member', 'all owners live or unknown'].includes(failure) ? [] : [5100];
       expect(terminated).toEqual(expectedTerminated);
       if (failure === 'root exited with reowned group member') expect(rows.has(5201)).toBe(true);
-      expect(readManagedServiceEndpointProjectionCandidates(join(home, 'managed-services')).map(item => item.instanceId).sort()).toEqual([
+      expect((await readManagedServiceEndpointProjectionCandidates(join(home, 'managed-services'))).map(item => item.instanceId).sort()).toEqual([
         ...(expectedTerminated.length === 0 || failure === 'root exited with reowned group member' ? ['instance-5100'] : []),
         'instance-5101', 'instance-5102', 'instance-5103',
       ]);
       await tick();
       expect(terminated).toEqual(expectedTerminated);
       if (failure === 'all owners live or unknown') {
-        for (const current of readManagedServiceEndpointProjectionCandidates(join(home, 'managed-services'))) {
+        for (const current of await readManagedServiceEndpointProjectionCandidates(join(home, 'managed-services'))) {
           await owner.releaseEndpointProjection(current);
         }
         const readsBeforeEmptyTick = censusReads;
@@ -202,7 +202,7 @@ it('retires Darwin descendants before their parents while fresh ownership still 
     });
     const retired = await owner.retireEndedSessionRunnerOwnedProjections({ processOwnership });
     expect(terminated).toEqual([6102, 6101, 6100]);
-    expect(retired).toEqual([]);
-    expect(readManagedServiceEndpointProjectionCandidates(home)).toHaveLength(1);
+    expect(retired).toEqual([6100]);
+    expect(await readManagedServiceEndpointProjectionCandidates(home)).toEqual([]);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

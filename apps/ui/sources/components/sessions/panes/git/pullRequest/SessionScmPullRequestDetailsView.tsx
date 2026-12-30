@@ -19,6 +19,7 @@ import {
     closeGitPullRequestForm,
     moveGitPullRequestForm,
     readGitPullRequestFormState,
+    useGitPullRequestFormState,
 } from './gitPullRequestFormState';
 
 /**
@@ -36,8 +37,9 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
     const snapshotError = useSessionProjectScmSnapshotError(props.sessionId, props.serverId);
     const sessionAddress = useSessionAddressForSessionId(props.sessionId, props.serverId);
     const { machineReachable } = useSessionMachineReachability(props.sessionId, props.serverId);
-    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId });
+    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId, snapshot });
     const chrome = useDetailsTabChrome();
+    const form = useGitPullRequestFormState(props.sessionId, props.serverId);
     const pullRequestDraft = scmDraft.draft.pullRequest;
     const unsaved = Boolean(pullRequestDraft && (pullRequestDraft.title.trim() || pullRequestDraft.body.trim()));
     React.useEffect(() => {
@@ -56,7 +58,8 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
         };
     }, [props.serverId, props.sessionId]);
 
-    const [created, setCreated] = React.useState<GitPullRequestCreated | null>(null);
+    const [createdHint, setCreated] = React.useState<GitPullRequestCreated | null>(null);
+    const created = createdHint?.headBranch === snapshot?.branch.head ? createdHint : null;
     const onCreated = React.useCallback((next: GitPullRequestCreated) => {
         setCreated(next);
         closeGitPullRequestForm(props.sessionId, props.serverId);
@@ -88,10 +91,7 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
     const fallback = card ? <GitPullRequestCard model={card} sessionId={props.sessionId} serverId={props.serverId} /> : null;
     return (
         <ScrollView testID="git-pull-request-details" keyboardShouldPersistTaps="handled">
-            {created ? (
-                sessionAddress ? <SessionScmPullRequestSurface session={sessionAddress}
-                    pullRequest={created} origin="createdHere" fallback={fallback} /> : fallback
-            ) : (
+            {form.open && form.placement === 'details' ? (
                 <GitPullRequestForm
                     sessionId={props.sessionId}
                     serverId={props.serverId}
@@ -102,7 +102,11 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
                     onClose={onClose}
                     onCreated={onCreated}
                 />
-            )}
+            ) : sessionAddress ? (
+                <SessionScmPullRequestSurface session={sessionAddress}
+                    pullRequest={created ?? snapshot.pullRequestStatus?.openPullRequest ?? undefined}
+                    origin={created ? 'createdHere' : undefined} fallback={fallback} />
+            ) : fallback}
         </ScrollView>
     );
 }

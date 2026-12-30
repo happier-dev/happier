@@ -1,4 +1,5 @@
 import { describeBackgroundServiceTargetMode, type HappierService } from '@happier-dev/cli-common/happierRuntime';
+import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitize';
 
 import type { SupportMaintenanceContext } from './collectSupportMaintenanceContext.js';
 
@@ -13,7 +14,7 @@ function formatServiceLine(service: HappierService): string {
         service.targetMode ? describeBackgroundServiceTargetMode(service.targetMode) : null,
         service.running ? 'running' : service.installed ? 'installed' : 'missing',
         service.ring ?? null,
-        service.publicServerUrl ?? service.serverUrl ?? null,
+        sanitizeBugReportUrl(service.publicServerUrl ?? service.serverUrl) ?? null,
     ].filter((part): part is string => Boolean(String(part ?? '').trim()));
     return parts.join(' • ');
 }

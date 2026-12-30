@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import {
   AlphaType,
   Canvas,
@@ -48,14 +49,23 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
   props: Readonly<{ image: BotFaceRasterImage; size: number; testID?: string }>,
 ) {
   const { image, size } = props;
-  const skImage = React.useMemo(() => makeBotFaceSkImage(image), [image]);
+  const [loaded, setLoaded] = React.useState<{
+    source: BotFaceRasterImage;
+    handle: ReturnType<typeof makeBotFaceSkImage>;
+  } | null>(null);
   const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
-  React.useEffect(
-    () => () => {
-      skImage?.dispose();
-    },
-    [skImage],
-  );
+  React.useLayoutEffect(() => {
+    const handle = makeBotFaceSkImage(image);
+    setLoaded({ source: image, handle });
+    return () => {
+      setLoaded(null);
+      handle?.dispose();
+    };
+  }, [image]);
+  const skImage = loaded?.source === image ? loaded.handle : null;
+  // Once a picture has loaded, the canvas stays mounted while the next one replaces it.
+  if (!loaded) return <View style={canvasStyle} pointerEvents="none" />;
+
   return (
     <Canvas
       pointerEvents="none"

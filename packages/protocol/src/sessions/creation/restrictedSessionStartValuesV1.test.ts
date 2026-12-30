@@ -14,7 +14,18 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+
+it('accepts private creation setup only in the sealed start', () => {
+  const creationSetup = {
+    preset: { id: 'my-computer-preset', revision: 3, setupRevision: 2 },
+    setup: { scripts: [{ body: 'printf private-setup' }] },
+  };
+  expect(RestrictedSessionStartValuesV1Schema.parse({ creationSetup })).toEqual({ creationSetup });
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ creationSetup }).success).toBe(false);
+  expect(RestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+  expect(ReadableRestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+});
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
@@ -63,7 +74,7 @@ function prepare(input: Readonly<{
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? []
       : refs.map(ref => [ref, { value: `value-of-${ref}`, sendable: ref !== input.sharedWithMe }]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
-    readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
+    readPoolMember: vi.fn(async () => input.poolAccount ? { kind: 'personal' as const, accountId: input.poolAccount } : null),
     readSkillRules: vi.fn(async () => input.skillRules === undefined ? noSkills : input.skillRules),
     readGitIdentity: vi.fn(async () => {
       if (input.gitIdentity === null) throw new Error('offline');
@@ -119,6 +130,29 @@ describe('the tool servers of a start on another person\'s Machine', () => {
     expect(await start()).toEqual(names('everywhere', 'their-computer'));
     expect(await start({ capabilitySelection: { mcp: { managedServersEnabled: true, forceIncludeServerIds: ['off'], forceExcludeServerIds: ['everywhere'] } } }))
       .toEqual(names('their-computer', 'off'));
+  });
+
+  it('shares Account reads across workflow leaves and still excludes tools by leaf', async () => {
+    const readCatalog = vi.fn(async () => McpServersSettingsV1Schema.parse({
+      servers: [{ id: 'tool', name: 'tool', transport: 'stdio', stdio: { command: 'tool', args: [] },
+        env: { TOKEN: { t: 'savedSecret', secretId: shared } }, createdAt: 1, updatedAt: 1 }],
+      bindings: [rule('tool', { t: 'allMachines' })],
+    }));
+    const { reads, result } = prepare({});
+    await result;
+    for (const read of Object.values(reads)) read.mockClear();
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const steps = Array.from({ length: 10 }, (_, index) => ({ agentTarget: target, cwd: folder.path, leafPath: [`step-${index}`],
+      ...(index === 9 ? { capabilitySelection: { mcp: { forceIncludeServerIds: [], forceExcludeServerIds: ['tool'] } } } : {}) }));
+    const prepared = await prepareRestrictedWorkflowStartContentV1(steps, 'machine-1', {
+      ...reads, readProjectKey: async () => null,
+      toolServers: () => ({ machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, canStart: true, readCatalog }),
+    });
+    expect(prepared.startContent).toMatchObject({ kind: 'workflow', steps: steps.slice(0, 9).map(({ leafPath }) => ({
+      leafPath, content: { mcp: { servers: [{ id: 'tool' }] }, toolKeys: { HAPPIER_SESSION_TOOL_KEY_1: `value-of-${shared}` } },
+    })) });
+    for (const read of [readCatalog, reads.readSkillRules, reads.readAccountPrompts, reads.readProjectPrompts,
+      reads.readSavedSecretRevisions, reads.readSavedSecretValues]) expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('distinguishes unreadable tool servers from empty or disabled selection', async () => {
@@ -282,7 +316,7 @@ describe('start values for another person\'s Machine', () => {
     });
     const prepared = await result;
     expect(prepared).toEqual({ ok: true,
-      startValues: { agent: agentEntry({ MODE: { t: 'literal', v: 'fast' } }),
+      startValues: { agent: agentEntry({ MODE: { t: 'literal', v: 'fast' } }), agentSecretEnvironmentNames: ['AGENT_TOKEN'],
         launchProfile: profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }, { name: 'PROFILE_TOKEN', value: '${PROFILE_TOKEN}' }],
           envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) },
       secretReferenceOverlay: { v: 1, bindings: { AGENT_TOKEN: { ref: shared, revision: 4 }, PROFILE_TOKEN: { ref: shared, revision: 4 } } } });
@@ -330,7 +364,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(), readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolMember: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -347,7 +381,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions, readStartProject: async () => noProject,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolMember: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -415,9 +449,44 @@ describe('start values for another person\'s Machine', () => {
     const { reads, result } = prepare({ poolAccount: 'account-2', spawnInput: { connectedServices } });
     await expect(result).resolves.toEqual({ ok: true, connectedServices: { v: 2,
       bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-2' } } } });
-    expect(reads.readPoolAccount).toHaveBeenCalledExactlyOnceWith({ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'work-pool' });
+    expect(reads.readPoolMember).toHaveBeenCalledExactlyOnceWith({ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'work-pool' });
     await expect(prepare({ spawnInput: { connectedServices } }).result).resolves.toMatchObject({ ok: false,
       errorCode: 'connected_account_not_lendable', effectAttempted: false });
+  });
+
+  it.each([
+    { road: 'picked', active: 'personal' }, { road: 'default', active: 'personal' },
+    { road: 'picked', active: 'shared' }, { road: 'default', active: 'shared' },
+    { road: 'picked', active: 'empty' }, { road: 'default', active: 'empty' },
+  ] as const)('uses the active $active account behind a $road Session Pool', async ({ road, active }) => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const target = { kind: 'agent' as const, identity: { pluginId: service.pluginId, localId: 'codex' } };
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'pool' } } };
+    const teamCredential = { teamId: 'team-sharing-with-requester', resourceId: 'colleague-account' };
+    const ref = { source: 'team_resource' as const, ...teamCredential, expectedResourceRevision: 7,
+      deliveryMode: 'brokered' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'colleague-model' };
+    const spawnInput = { agentTarget: target, ...(road === 'picked' ? { connectedServices } : {}) };
+    const { reads } = prepare({ spawnInput, signInDefault: connectedServices });
+    const readPoolMember = async () => active === 'personal' ? { kind: 'personal' as const, accountId: 'own-account' }
+      : active === 'shared' ? { kind: 'shared' as const, teamCredential } : null;
+    const resolvePoolTeamModel = async (choice: typeof teamCredential) => {
+      expect(choice).toEqual(teamCredential);
+      return { v: 2 as const, updatedAt: 0, ref };
+    };
+    const poolReads = { readPoolMember, resolvePoolTeamModel };
+    const result = await prepareRestrictedSessionStartV1({ ...reads, ...poolReads, spawnInput });
+    if (active === 'shared') {
+      expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref },
+        connectedServices: { v: 2, bindingsByServiceId: {} } });
+      expect(result.ok && result.connectedServices?.bindingsByServiceId).toEqual({});
+    } else if (active === 'personal') {
+      expect(result).toMatchObject({ ok: true, connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'profile', profileId: 'own-account' } } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
+    }
   });
 
   it('sends a value the person marked as not secret', async () => {
@@ -512,7 +581,7 @@ describe('start values for another person\'s Machine', () => {
       connectedServices: { v: 2 as const, bindingsByServiceId: { [service]: { source: 'connected' as const, ...binding } } } }) as
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
-      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
+      readSavedSecretValues: async () => new Map(), readPoolMember: async () => null,
       readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readStartProject: async () => noProject,
       readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }), renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
@@ -538,7 +607,7 @@ describe('start values for another person\'s Machine', () => {
 
     it('sends a pool as the one account it uses now', async () => {
       await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('second'), spawnInput: start({ selection: 'group', groupId: 'team-pool' }),
-        readPoolAccount: async pool => pool.groupId === 'team-pool' ? 'second' : null }))
+        readPoolMember: async pool => pool.groupId === 'team-pool' ? { kind: 'personal', accountId: 'second' } : null }))
         .resolves.toEqual({ ok: true, startValues: { connectedAccountModel: row },
           connectedServices: { v: 2, bindingsByServiceId: { [service]: { source: 'connected', selection: 'profile', profileId: 'second' } } } });
     });
@@ -568,6 +637,24 @@ describe('start values for another person\'s Machine', () => {
     expect(accepts({ secretEnvironmentNames: ['AGENT_TOKEN'] })).toBe(true);
     expect(accepts({ launchProfile: profile({}, { secretBindings: { PROFILE_TOKEN: shared } }) })).toBe(false);
   });
+});
+
+it('reads the Project once for Skill and tool server rules across Workflow starts in the same folder', async () => {
+  const readProjectKey = vi.fn(async () => 'app');
+  const target = { t: 'project' as const, projectKey: 'app' };
+  const catalog = McpServersSettingsV1Schema.parse({
+    servers: [{ id: 'tool', name: 'tool', transport: 'stdio', stdio: { command: 'run', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    bindings: [{ id: 'tool-rule', serverId: 'tool', enabled: true, target, createdAt: 1, updatedAt: 1 }],
+  });
+  const result = await prepareRestrictedStartContentOmissionsV1([{ cwd: folder.path }, { cwd: folder.path }], 'other-machine', {
+    readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }),
+    readSkillRules: async () => ({ ...noSkills, readProjectKey,
+      rules: [{ id: 'skill-rule', skillId: 'saved-skill', enabled: true, target, createdAt: 1, updatedAt: 1 }] }),
+    readProjectKey, readGitIdentity: async () => null,
+    toolServers: () => ({ machineId: 'other-machine', agentId: 'claude', canStart: true, agentAcceptsUserMcp: true, readCatalog: async () => catalog }),
+  });
+  expect(result).toEqual(['skill', 'mcp_server']);
+  expect(readProjectKey.mock.calls).toEqual([[folder.path]]);
 });
 
 it('names the Project of a Workflow Session whose saved setup could not be read', async () => {

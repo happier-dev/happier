@@ -11,6 +11,8 @@ import type {
   StorageInventoryV1,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
+import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1 } from '@happier-dev/protocol/discussions';
+import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
 import { readDiscussionAttachmentPayloadsV1 } from '@happier-dev/protocol/discussions/content';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -39,7 +41,7 @@ import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 
 // Navigation is the platform boundary: the route's params are the router's, and a press is a push.
 const routerMock = vi.hoisted(() => ({
-  spies: null as unknown as { push: ReturnType<typeof vi.fn> },
+  spies: null as unknown as { push: ReturnType<typeof vi.fn>; replace: ReturnType<typeof vi.fn> },
   state: {
     pathname: '/discussions/discussion-1',
     params: {} as Record<string, string>,
@@ -245,6 +247,7 @@ async function serve(options: Readonly<{
   refuseRefreshOnce?: 'discussion' | 'account';
   /** The Discussion holds no files. */
   empty?: boolean;
+  removedElsewhere?: () => boolean;
 }> = {}) {
   let refuseNext = options.refuseNextOnce === true;
   let failExact = options.failFirstExactRead === true;
@@ -279,7 +282,7 @@ async function serve(options: Readonly<{
         return Response.json(features);
       }
       if (request.path === '/v1/artifacts/storage/usage') {
-        const afterRemoval = options.refuseRefreshOnce !== undefined && removals.length > 0;
+        const afterRemoval = options.removedElsewhere?.() || options.refuseRefreshOnce !== undefined && removals.length > 0;
         if (request.url.searchParams.get('discussionId') !== DISCUSSION) {
           accountReads.push(request.url);
           if (afterRemoval && refuseRefresh === 'account') {
@@ -588,6 +591,68 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     }
   });
 
+  it.each(['pane', 'page'] as const)('updates open Discussion Storage after remote attachment removal (%s)', async (surface) => {
+    let removed = false;
+    const disconnect = await serve({ removedElsewhere: () => removed });
+    const { scope } = source();
+    const url = new URL(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION }), 'https://app.test');
+    routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+    const screen = await renderScreen(
+      <AppPaneProvider>
+        {surface === 'pane' ? (
+          <SurfaceStateSizeProvider size="pane">
+            <PaneHeaderSlotProvider>
+              <PaneHeaderSlotScope slotKey="discussionDetails">
+                <DiscussionDetailsPanel actions={[]} storage={source()} />
+              </PaneHeaderSlotScope>
+            </PaneHeaderSlotProvider>
+          </SurfaceStateSizeProvider>
+        ) : <DiscussionStorageRoute />}
+      </AppPaneProvider>,
+    );
+    const signal = (discussionId: string, cursor: number, hint: typeof DISCUSSION_CHANGE_HINT_V1) => act(async () => {
+      publishMountedDiscussionChanges({ ...scope, changes: [{ kind: 'discussion', entityId: discussionId, cursor, changedAt: cursor, hint }] });
+    });
+    try {
+      if (surface === 'pane') {
+        await vi.waitFor(() => expect(textOf(screen.findHostByTestId('discussion-details-storage'))).toContain(storage(77.6 * MB)));
+        await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('discussion-details-storage'), 'onPress'));
+      }
+      await layOut(screen);
+      const file = () => screen.findHostByTestId(`storage:discussion:file:${TRACE}`);
+      const total = () => textOf(screen.findHostByTestId('storage:discussion'));
+      const accountTotal = () => textOf(screen.findHostByTestId('storage:discussion:share-figure'));
+      await vi.waitFor(() => expect(file()).not.toBeNull());
+      expect(total()).toContain(storage(77.6 * MB));
+      if (surface === 'pane') await vi.waitFor(() => expect(accountTotal()).toContain(storage(1_840 * MB)));
+      const before = scopedReads.length;
+      const beforeAccount = accountReads.length;
+      await signal(DISCUSSION, 1, DISCUSSION_READ_STATE_CHANGE_HINT_V1);
+      expect(scopedReads).toHaveLength(before);
+      expect(accountReads).toHaveLength(beforeAccount);
+      await signal(DISCUSSION, 1, {
+        ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 3, append: true, previousResourceCursor: 0, previous: [] },
+      });
+      expect(scopedReads).toHaveLength(before);
+      expect(accountReads).toHaveLength(beforeAccount);
+      await signal('another-thread', 2, DISCUSSION_CHANGE_HINT_V1);
+      expect(scopedReads).toHaveLength(before);
+      removed = true;
+      await signal(DISCUSSION, 3, {
+        ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 2, previousResourceCursor: 0, previous: [] },
+      });
+      await vi.waitFor(() => {
+        expect(file()).toBeNull();
+        expect(total()).toContain(storage(67.8 * MB));
+        if (surface === 'pane') expect(accountTotal()).toContain(storage(1_830.2 * MB));
+      });
+      expect(removals).toEqual([]);
+    } finally {
+      await screen.unmount();
+      await disconnect();
+    }
+  });
+
   it.each(['discussion', 'account'] as const)('retries only the failed %s inventory after a successful file removal', async (failedRead) => {
     const disconnect = await serve({ refuseRefreshOnce: failedRead });
     const inventoryFetch = vi.spyOn(await import('@/sync/api/artifacts/apiArtifacts'), 'fetchStorageInventory');
@@ -837,6 +902,23 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
       } finally {
         await screen.unmount();
       }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('settles an old Storage link to a forgotten Home without requesting inventory', async () => {
+    const disconnect = await serve();
+    try {
+      const url = new URL(buildDiscussionStorageRouteHref({ serverId: 'forgotten-home', discussionId: DISCUSSION }), 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const page = await renderDiscussionStorageWithCommands(<DiscussionStorageRoute />);
+      await vi.waitFor(() => expect(page.findHostByTestId('discussion-storage-unavailable')).not.toBeNull());
+      expect(scopedReads).toEqual([]);
+      expect(accountReads).toEqual([]);
+      await page.pressByTestIdAsync('unavailable-destination.back');
+      expect(routerMock.spies.replace).toHaveBeenLastCalledWith('/discussions');
+      await page.unmount();
     } finally {
       await disconnect();
     }
@@ -1097,6 +1179,33 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
       } finally {
         await screen.unmount();
       }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('retries names only for files still in the Discussion inventory', async () => {
+    let removed = false;
+    const disconnect = await serve({ failFirstExactRead: true, removedElsewhere: () => removed });
+    try {
+      const scope = getActiveServerAccountScope()!;
+      const url = new URL(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION }), 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const page = await renderDiscussionStorageWithCommands(<DiscussionStorageRoute />);
+      await layOut(page);
+      await vi.waitFor(() => expect(page.findHostByTestId('storage:discussion:names-failed')).not.toBeNull());
+      expect(page.findHostByTestId(`storage:discussion:file:${TRACE}`)).not.toBeNull();
+      removed = true;
+      await act(async () => {
+        publishMountedDiscussionChanges({ ...scope, changes: [{ kind: 'discussion', entityId: DISCUSSION, cursor: 3, changedAt: 3,
+          hint: { ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 2, previousResourceCursor: 0, previous: [] } },
+        }] });
+      });
+      await vi.waitFor(() => expect(page.findHostByTestId(`storage:discussion:file:${TRACE}`)).toBeNull());
+      await page.pressByTestIdAsync('storage:discussion:names-failed:retry');
+      await vi.waitFor(() => expect(textOf(page.findHostByTestId(`storage:discussion:file:${VIDEO}`))).toContain('checkout-bug-repro.mov'));
+      expect(exactReads.at(-1)).toEqual([{ discussionId: DISCUSSION, messageId: 'message-1' }]);
+      await page.unmount();
     } finally {
       await disconnect();
     }

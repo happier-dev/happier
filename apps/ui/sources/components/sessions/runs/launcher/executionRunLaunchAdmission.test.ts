@@ -4,7 +4,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AIBackendProfileSchema, SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
+import { SessionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialProviderModelSelectionV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS, SESSION_RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
@@ -17,7 +20,8 @@ import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -82,6 +86,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema,
     ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
+import { useSessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { admitExecutionRunLaunchTarget } from './executionRunLaunchAdmission';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 
@@ -177,13 +182,13 @@ const supportedCapabilities = capabilityResponse({ secretReferenceOverlay: true,
 const supportedDescribeCapabilities = describeCapabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true });
 
 /** Home HTTP remains below the real requester admission and resume owners. */
-function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
+function installLaunchHomeHttpBoundary(request?: RuntimeFetch, recipient = false) {
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
         boundary.httpPaths.push(new URL(String(url)).pathname);
         const handled = await request?.(url, init);
         if (handled && handled.status !== 404) return handled;
-        const inventoryResponse = await reviewInventoryBoundary?.handle(new URL(String(url)), init);
+        const inventoryResponse = recipient ? undefined : await reviewInventoryBoundary?.handle(new URL(String(url)), init);
         if (inventoryResponse) return inventoryResponse;
         const path = new URL(String(url)).pathname;
         if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -192,18 +197,24 @@ function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
         }
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             return Response.json(createRootLayoutFeaturesResponse({
-                capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' } },
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' },
+                    ...(recipient ? { session: SessionCapabilitiesSchema.parse({
+                        pendingInput: { protocolVersion: 3 },
+                    }) } : {}) },
             }));
         }
         const machine = reviewInventoryBoundary?.machine ?? createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId });
-        if (path === '/v1/machines') return Response.json([machine]);
+        if (path === '/v1/machines') return Response.json(recipient ? [] : [machine]);
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-            id => id === machine.id ? machine : null);
-        if (path === '/v1/machines/launch-machine') return Response.json({ machine });
+            id => !recipient && id === machine.id ? machine : null);
+        if (path === '/v1/machines/launch-machine' && !recipient) return Response.json({ machine });
         if (path === '/v2/sessions/rejoined-session') {
             const session = storage.getState().sessions['rejoined-session'];
-            return session ? Response.json(createPlainSessionByIdResponseFixture(session))
-                : Response.json({ error: 'Session not found' }, { status: 404 });
+            if (!session) return Response.json({ error: 'Session not found' }, { status: 404 });
+            const response = createPlainSessionByIdResponseFixture(session);
+            return Response.json(recipient ? {
+                ...response, session: { ...response.session, metadata: JSON.stringify(session.metadata) },
+            } : response);
         }
         const sessionResponse = sessionHttp.handle(url, init);
         if (sessionResponse) return sessionResponse;
@@ -224,7 +235,7 @@ function activeProfileCatalog(profile: ReturnType<typeof AIBackendProfileSchema.
             migratedLogicalRevision: 1, inventory: [{ kind: 'account_row', id: profile.id, revision: 1 }] } } };
 }
 
-async function launchFixture(credentials?: AuthCredentials) {
+async function launchFixture(credentials?: AuthCredentials, recipient = false) {
     homeHarness = createHomeGovernanceHarness();
     const serverId = await homeHarness.addHome({ serverUrl: 'https://launch-admission.example.test', name: 'Launch test Home',
         serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId, currentAccount: true, active: false,
@@ -232,7 +243,7 @@ async function launchFixture(credentials?: AuthCredentials) {
     const profile = getServerProfileById(serverId);
     if (!profile) throw new Error('Launch fixture Home identity was not admitted');
     const home = { id: resolveServerProfileScopeIdForIdentifier(serverId), profileId: serverId, serverUrl: profile.serverUrl };
-    reviewInventoryBoundary = await createExternalActionAccountHttpBoundary({
+    reviewInventoryBoundary = recipient ? undefined : await createExternalActionAccountHttpBoundary({
         serverUrl: home.serverUrl, serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId,
         machineId: 'launch-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
         execute: () => ({ sessionId: null, items: [ReviewEngineListItemSchema.parse({
@@ -246,11 +257,17 @@ async function launchFixture(credentials?: AuthCredentials) {
     if (!accountLifetime) throw new Error('Credential boundary did not bind the test Account');
     applyAcpCatalogSnapshot(accountLifetime.scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
     const session = createSessionFixture({
-        id: 'rejoined-session', serverId: home.id, active: false,
-        metadata: {
+        id: 'rejoined-session', serverId: home.id, active: recipient,
+        ...(recipient ? { accessLevel: 'edit', metadataLayoutVersion: 1, metadata: MetadataSchema.parse(
+            projectSessionSharedMetadataV1({ metadata: {
+                agentPresentation: { agentId: 'opencode', label: 'OpenCode' },
+                sessionModelsV1: { currentModelId: 'selected-model' },
+                permissionMode: 'plan',
+            } })),
+        } : { metadata: {
             path: '/work/rejoined', host: 'test-host', homeDir: '/work', machineId: 'launch-machine',
             flavor: 'claude', claudeSessionId: 'retained-vendor-session',
-        },
+        } }),
     });
     const machine = createHydratedPlainMachineFixture({ id: 'launch-machine', accountId: boundary.accountId, machine: { activeAt: Date.now(), metadata: {
         host: 'test-host', platform: 'linux', happyCliVersion: '0.0.0-test', homeDir: '/work', happyHomeDir: '/work/.happier',
@@ -260,8 +277,8 @@ async function launchFixture(credentials?: AuthCredentials) {
         // retain the chooser's credential scope instead of borrowing this one.
         profileScope: { serverId: home.id, accountId: 'focused-other-account' },
         settingsScope: { serverId: home.id, accountId: 'focused-other-account' },
-        sessions: { [session.id]: session }, machines: { [machine.id]: machine },
-        machineListByServerId: { [home.id]: [machine] },
+        sessions: { [session.id]: session }, machines: recipient ? {} : { [machine.id]: machine },
+        machineListByServerId: { [home.id]: recipient ? [] : [machine] },
     });
     const input = {
         sessionId: session.id, serverId: home.id, session,
@@ -272,8 +289,8 @@ async function launchFixture(credentials?: AuthCredentials) {
         requirements: { secretReferenceOverlay: true, teamCredentialModel: true },
         readinessOperationId: 'review-selection',
     } satisfies Parameters<typeof admitExecutionRunLaunchTarget>[0];
-    installLaunchHomeHttpBoundary();
-    await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+    installLaunchHomeHttpBoundary(undefined, recipient);
+    await publishMachineInventoryForTest(accountLifetime.scope, recipient ? [] : [machine]);
     return { home, bindingHook, input, session, machine };
 }
 
@@ -302,6 +319,52 @@ async function retainInteractiveLaunchHome(home: Awaited<ReturnType<typeof launc
     await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(home.id)).toBe(true));
 }
 
+it('opens and sends the recipient’s conversation using only its Session projection', async () => {
+    const { home, input, session } = await launchFixture(undefined, true);
+    await retainInteractiveLaunchHome(home);
+    storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
+        sessions: { [session.id]: session } });
+    await ensureSessionDraftRepositoryHydrated(input.accountLifetime.scope);
+    boundary.sessionRpc.mockResolvedValue({ runId: 'run-shared', callId: 'call-shared', sidechainId: 'call-shared' });
+    const onRunStarted = vi.fn();
+    const pendingInputs: unknown[] = [];
+    installLaunchHomeHttpBoundary(async (url, init) => {
+        if (new URL(String(url)).pathname !== `/v2/sessions/${session.id}/execution-runs/run-shared/pending`
+            || init?.method !== 'POST') return Response.json({}, { status: 404 });
+        const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(JSON.parse(String(init.body)));
+        pendingInputs.push(input);
+        const recipient = { kind: 'execution_run', runId: 'run-shared' };
+        return Response.json({ didWrite: true, recipient, pendingVersion: 1, requestedAction: input.requestedAction,
+            pending: { localId: input.localId, recipient, messageRole: input.messageRole, content: input.content,
+                requestedAction: input.requestedAction, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 },
+        });
+    }, true);
+    const screen = await renderScreen(React.createElement(SessionInteractiveExecutionRunDraftView, {
+        sessionId: session.id, serverId: home.id, initialText: 'Ask the Session’s Agent', onRunStarted,
+    }));
+    expect(screen.findByTestId('execution-run-session-selection'), screen.getTextContent()).not.toBeNull();
+    expect(screen.getTextContent()).toContain('OpenCode · selected-model · Plan');
+    expect(screen.getTextContent()).not.toContain('Checking which agents can run here');
+    expect(screen.findByTestId('execution-run-start-blocked')).toBeNull();
+    await screen.pressByTestIdAsync('session-composer-send');
+    await vi.waitFor(() => expect(boundary.sessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: session.id, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+    })));
+    await vi.waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('run-shared', undefined, expect.anything()));
+    expect(pendingInputs).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+        content: expect.objectContaining({ text: 'Ask the Session’s Agent' }),
+    }) } })]);
+    expect(pendingInputs[0]).not.toHaveProperty('targetMachineId');
+});
+
+it('offers a recipient no Agent work that only the owner can start', async () => {
+    const { home, session } = await launchFixture(undefined, true);
+    const launcher = await renderHook(() => useSessionAgentLauncher({
+        sessionId: session.id, serverId: home.id, scopeId: 'recipient-launcher', session, subagents: [],
+    }));
+    expect(launcher.getCurrent()).toMatchObject({ unavailableReason: null, intents: [] });
+});
+
 it('admits an exact detached workspace without resuming or acquiring a Session', async () => {
     const { input, bindingHook } = await launchFixture();
     boundary.rpc.mockResolvedValue(supportedDescribeCapabilities);
@@ -310,6 +373,44 @@ it('admits an exact detached workspace without resuming or acquiring a Session',
     expect(boundary.rpc.mock.calls.some(([call]) => call.machineId === 'launch-machine')).toBe(true);
     expect(boundary.sessionRpc).not.toHaveBeenCalled();
     await bindingHook.unmount();
+});
+
+it('probes the exact detached host only after its explicit Start wakes it', async () => {
+    const { input, bindingHook } = await launchFixture();
+    const wake = createDeferred<void>();
+    let awake = false;
+    let wakeRequested = false;
+    boundary.rpc.mockImplementation(async request => {
+        if (!awake || request.machineId !== input.machineId) throw new Error('probed before the exact Machine woke');
+        return supportedDescribeCapabilities;
+    });
+    try {
+        const admitted = admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null, machineReachable: false,
+            wakeDetachedMachine: () => { wakeRequested = true; return wake.promise; } });
+        void admitted.catch(() => {});
+        expect(wakeRequested).toBe(true);
+        expect(boundary.rpc).not.toHaveBeenCalled();
+        awake = true;
+        wake.resolve();
+        await expect(admitted).resolves.toBeUndefined();
+        expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: input.machineId, method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+        }));
+        expect(boundary.sessionRpc).not.toHaveBeenCalled();
+    } finally { await bindingHook.unmount(); }
+});
+
+it('keeps the typed wake refusal without probing a sleeping detached host', async () => {
+    const { input, bindingHook } = await launchFixture();
+    const failure = { ok: false as const, error: 'managed_power_required', errorCode: 'managed_power_required' };
+    try {
+        const admitted = admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null, machineReachable: false,
+            wakeDetachedMachine: async () => { throw createActionExecuteFailureError(failure); } });
+        await expect(admitted.catch(readActionFailureEnvelope)).resolves.toMatchObject(failure);
+        expect(boundary.rpc).not.toHaveBeenCalled();
+    } finally { await bindingHook.unmount(); }
 });
 
 it('reuses mounted detached protocol support without another Describe RPC', async () => {
@@ -371,6 +472,29 @@ afterEach(async () => {
 });
 
 describe('real execution Run launch admission', () => {
+    it.each([true, false])('uses the reported Run inventory (populated: %s)', async (populated) => {
+        const { input, session, machine, home } = await launchFixture();
+        const activeMachine = { ...machine, active: true, activeAt: Date.now() };
+        storage.setState({ settingsScope: input.accountLifetime.scope, profileScope: input.accountLifetime.scope,
+            settings: { ...settingsDefaults, experiments: true, featureToggles: { 'execution.runs': true } },
+            machines: { [machine.id]: activeMachine }, machineListByServerId: { [home.id]: [activeMachine] },
+        });
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [activeMachine]);
+        const tool = supportedCapabilities.results['tool.executionRuns'];
+        const backends = populated ? tool.data.backends : {};
+        boundary.rpc.mockResolvedValue({ ...supportedCapabilities, results: { ...supportedCapabilities.results,
+            'tool.executionRuns': { ...tool, data: { ...tool.data, backends } },
+        } });
+        const hook = await renderHook(() => ({
+            backends: useSessionExecutionRunLaunchability(session.id, session, input.serverId).executionRunsBackends,
+            launcher: useSessionAgentLauncher({ sessionId: session.id, serverId: input.serverId,
+                scopeId: 'owner-launcher', session, subagents: [] }),
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().backends).toMatchObject(backends));
+        expect(hook.getCurrent().launcher.intents).toEqual(populated ? ['review'] : []);
+        await hook.unmount();
+    });
+
     it('does not rerender inactive launchability for unrelated settings while backend enablement still reaches admission', async () => {
         const { input, session, machine, home } = await launchFixture();
         storage.setState({ settingsScope: input.accountLifetime.scope, profileScope: input.accountLifetime.scope,
@@ -405,7 +529,7 @@ describe('real execution Run launch admission', () => {
 
     it('keeps the shared launcher quiet for unrelated settings and delivers each consumed live preference', async () => {
         const { input, session } = await launchFixture();
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const counter = createRenderCommitCounter();
@@ -467,7 +591,7 @@ describe('real execution Run launch admission', () => {
 
     it('rechecks exact Account settings when a retained launch callback runs', async () => {
         const { input, session } = await launchFixture();
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
@@ -547,7 +671,7 @@ describe('real execution Run launch admission', () => {
             }));
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: launchSettings, sessions: {},
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: launchSettings, sessions: {},
             machines: { [machine.id]: { ...machine, activeAt: Date.now() } },
             machineListByServerId: { [home.id]: [{ ...machine, activeAt: Date.now() }] },
         });
@@ -574,10 +698,21 @@ describe('real execution Run launch admission', () => {
         const inventory = await listReviewEngines({ sessionId: null, machineId: machine.id, serverId: home.id });
         expect(inventory, JSON.stringify({ inventory, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
             .toMatchObject({ ok: true, inventory: { items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true })]) } });
+        const plan = resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
+            reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null });
+        if (!renewWhilePending) {
+            // A retained comparison from somebody else's launcher Account must never capture from the signed-in one.
+            const startUnexpectedReview = vi.fn(async () => ({ ok: false as const, error: 'unexpected', errorCode: 'unexpected' }));
+            const refused = await startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
+                cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, instructions: 'Review.', plan, start: startUnexpectedReview,
+                authority: { scope: { ...input.accountLifetime.scope, accountId: 'retired-other-requester' }, signal: new AbortController().signal },
+            });
+            expect(refused.ok).toBe(false);
+            expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toBe(false);
+            expect(startUnexpectedReview).not.toHaveBeenCalled();
+        }
         const start = startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
-            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.',
-            plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
-                reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null }),
+            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.', plan,
             start: actionInput => hook.getCurrent().startAction('review.start', actionInput, 'detached-review'),
         });
         void start.catch(() => {});
@@ -645,7 +780,7 @@ describe('real execution Run launch admission', () => {
         const session = createSessionFixture({ ...hostSession, active: true, metadataLayoutVersion: 1,
             metadata: MetadataSchema.parse(sharedMetadata),
             ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults, sessions: { [session.id]: session } });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
         expect(hook.getCurrent().backendTarget).toEqual({ kind: 'agent', identity });
     });
@@ -680,7 +815,7 @@ describe('real execution Run launch admission', () => {
             ? Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }))
             : new Response(null, { status: 404 }));
         applyProviderCatalogSnapshot(input.accountLifetime.scope, { status: 'ready', revision: 1, catalog }, true);
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults, sessions: { [session.id]: session } });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
         expect(hook.getCurrent().inheritedModelSelection).toEqual(chosen);
         expect(hook.getCurrent().inheritedRoutePresentation?.applied).toMatchObject({
@@ -691,7 +826,7 @@ describe('real execution Run launch admission', () => {
     it('projects the owner-applied draft selection instead of visible pending intent', async () => {
         const { input, session } = await launchFixture();
         const applied = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'applied-model' };
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true, modelMode: 'pending-model',
                 metadataLayoutVersion: 1, ownerMetadataView: { ...session.metadata!, connectedServices: {
                     v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
@@ -744,7 +879,7 @@ describe('real execution Run launch admission', () => {
                 adapterVersion: 1 }),
             displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } };
         const show = async (active: boolean, owner: Record<string, unknown>) => {
-            storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
                 sessions: { [session.id]: { ...session, active, metadataLayoutVersion: 1,
                     ownerMetadataView: MetadataSchema.parse({ ...session.metadata!, ...owner }) } } });
         };
@@ -778,7 +913,7 @@ describe('real execution Run launch admission', () => {
             kind: 'team_credential_provider_model', teamId: 'team-applied', resourceId: 'resource-applied',
             expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId: 'applied-model',
         });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true, metadataLayoutVersion: 1, ownerMetadataView: {
                 ...session.metadata!, connectedServices: undefined,
                 modelSelectionIntentV2: { v: 2, updatedAt: 3, ref: {
@@ -814,7 +949,7 @@ describe('real execution Run launch admission', () => {
     it('refuses an authored configured ACP Run from a bundled host after the Account catalog starts loading', async () => {
         const { input, session } = await launchFixture();
         storage.setState({
-            settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
@@ -895,8 +1030,9 @@ describe('real execution Run launch admission', () => {
                 encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] });
+        const teamId = 'review-team';
         const teamModel = TeamCredentialProviderModelSelectionV1Schema.parse({
-            kind: 'team_credential_provider_model', teamId: 'review-team', resourceId: 'review-resource',
+            kind: 'team_credential_provider_model', teamId, resourceId: 'review-resource',
             expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), modelId: 'shared-review-model',
         });
         const teamResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
@@ -958,7 +1094,7 @@ describe('real execution Run launch admission', () => {
                 ? FeaturesResponseSchema.parse(createRootLayoutFeaturesResponse({ features: { teams: FeatureGatesSchema.shape.teams.parse({
                     enabled: true, credentialResources: { enabled: true } }) } }))
                 : path === '/v1/teams/list'
-                    ? { items: [teamSummaryFixture({ id: teamModel.teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null }
+                    ? { items: [teamSummaryFixture({ id: teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null }
                     : path === '/v1/teams/credential-resources/entitled/list'
                         ? { resources: [teamResource], nextCursor: null } : null;
             return Response.json(body, { status: body ? 200 : 404 });

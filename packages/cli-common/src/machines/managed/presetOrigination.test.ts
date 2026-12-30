@@ -24,7 +24,7 @@ describe('fixed-controller preset origination', () => {
 
     it('retains the exact fixed structural controller without opening or generating private review facts', async () => {
         await expect(bindManagedPresetAcquireOriginV1({ input, preset, requestKey: 'request', resolvePool, resolveExact }))
-            .resolves.toEqual({ kind: 'bound', input, controllerAccess });
+            .resolves.toEqual({ kind: 'bound', input, controllerAccess, requestAtTeamPreset: true });
     });
 
     it('captures the saved Workflow folder before routing to a different controller', async () => {
@@ -98,7 +98,7 @@ describe('fixed-controller preset origination', () => {
     it('binds an unaddressed exact acquire to its saved controller before encrypting', async () => {
         const unbound = ManagedAcquireInputV1Schema.parse({ ...input, controller: undefined });
         await expect(bindManagedPresetAcquireOriginV1({ input: unbound, preset, requestKey: 'unbound', resolvePool, resolveExact }))
-            .resolves.toEqual({ kind: 'bound', input, controllerAccess });
+            .resolves.toEqual({ kind: 'bound', input, controllerAccess, requestAtTeamPreset: true });
     });
 
     it('carries an omitted opaque preset policy unchanged to native qualification', async () => {
@@ -107,13 +107,13 @@ describe('fixed-controller preset origination', () => {
         const unspecified = ManagedMachinePresetV1Schema.parse({ ...preset, retention: undefined, wakeOnAcceptedMessage: undefined });
         await expect(bindManagedPresetAcquireOriginV1({ input: withoutPolicy, preset: unspecified,
             requestKey: 'native-policy', resolvePool, resolveExact }))
-            .resolves.toEqual({ kind: 'bound', input: withoutPolicy, controllerAccess });
+            .resolves.toEqual({ kind: 'bound', input: withoutPolicy, controllerAccess, requestAtTeamPreset: true });
     });
 
     it('retains native-reviewed policy when the preset leaves its public policy unspecified', async () => {
         const unspecified = ManagedMachinePresetV1Schema.parse({ ...preset, retention: undefined, wakeOnAcceptedMessage: undefined });
         await expect(bindManagedPresetAcquireOriginV1({ input, preset: unspecified, requestKey: 'unspecified', resolvePool, resolveExact }))
-            .resolves.toEqual({ kind: 'bound', input, controllerAccess });
+            .resolves.toEqual({ kind: 'bound', input, controllerAccess, requestAtTeamPreset: true });
     });
 
     it('refuses a retention change instead of widening the saved public acquisition policy', async () => {

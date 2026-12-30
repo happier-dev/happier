@@ -339,10 +339,8 @@ export function createStorageModuleStub<TOverrides extends object>(
         updateWorkspaceScmStatus,
         pruneWorkspaceScmCommitSelectionPaths,
         pruneWorkspaceScmCommitSelectionPatches,
-        clearSessionReviewCommentDrafts: () => undefined,
         upsertWorkspaceReviewCommentDraft: () => undefined,
         deleteWorkspaceReviewCommentDraft: () => undefined,
-        clearWorkspaceReviewCommentDrafts: () => undefined,
     } satisfies Partial<StorageState>);
 
     const defaults = {
@@ -461,7 +459,6 @@ export function createStorageModuleStub<TOverrides extends object>(
         useOpenApprovalSessionReferences: () => [],
         useOpenApprovalArtifactsForSession: () => [],
         useTranscriptApprovalArtifactsForSession: () => [],
-        useEnabledAutomationsCountForSession: () => 0,
         useWorkspaceReviewCommentsDrafts: () => [],
         useMachineListByServerId: () => ({}),
         useMachineListStatusByServerId: () => ({}),

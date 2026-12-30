@@ -1,17 +1,11 @@
-import { parser, GFM } from '@lezer/markdown';
+import { parseMarkdownSyntax } from '../markdownSyntax';
+import { readMarkdownReferenceDefinitions } from '../markdownReferenceSyntax';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
 import { applyEnrichedMarkdownImagePolicy } from '../enriched/enrichedMarkdownLinkHandling';
 import { isStreamingIncompleteLinkHref } from './streamingMarkdownRepairConfig';
-
-const markdownBlockParser = parser.configure(GFM);
-
-/** The same grammar owns rendering boundaries and display-to-source projections. */
-export function parseMarkdownSyntax(markdown: string) {
-    return markdownBlockParser.parse(markdown);
-}
 
 export type MarkdownBlockSource = Readonly<{
     index: number;
@@ -42,22 +36,14 @@ function readImageParagraph(markdown: string, node: ReturnType<typeof parseMarkd
     };
 }
 
+export function markdownReferenceDefinitionPrefix(definitions: string): string {
+    return definitions ? `${definitions}\n\n` : '';
+}
+
 /** One grammar owns boundaries for both grouped rendering and source-range measurement. */
 export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
     const tree = parseMarkdownSyntax(markdown);
-    const definitions: string[] = [];
-    tree.iterate({ enter(node) {
-        if (node.name !== 'LinkReference') return;
-        // Container markers are grammar tokens, not part of a global definition.
-        let cursor = node.from;
-        let definition = '';
-        for (const marker of node.node.getChildren('QuoteMark')) {
-            definition += markdown.slice(cursor, marker.from);
-            cursor = marker.to;
-        }
-        definitions.push(definition + markdown.slice(cursor, node.to));
-    } });
-    const referenceDefinitions = definitions.join('\n');
+    const referenceDefinitions = readMarkdownReferenceDefinitions(markdown, tree);
     const sources: MarkdownBlockSource[] = [];
     for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
         if (node.name === 'LinkReference') continue;

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { createTestNpmTarball } from '@/plugins/distribution/testkit/npmTarball';
 import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
 import { successfulManagedPluginPnpmBoundary } from '@/plugins/testkit/managedPnpmBoundary';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -142,6 +143,54 @@ describe('scaffold → install authoring journey', () => {
       expect(daemonBoundary.development).not.toHaveBeenCalled();
 
     } finally {
+      await rm(workspaceRoot, { recursive: true, force: true });
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['folder', 'archive'] as const)('previews the supplied %s over an older installed plugin', async (kind) => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'happier-preview-source-'));
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-preview-home-'));
+    const pluginId = 'acme.preview-upgrade';
+    const folder = join(workspaceRoot, 'plugin');
+    const manifestPath = '.happier-plugin/plugin.json';
+    const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+    }) });
+    daemonBoundary.requestChange.mockClear();
+    try {
+      await mkdir(join(folder, '.happier-plugin'), { recursive: true });
+      const installed = createPluginManifestV2Fixture({ id: pluginId, version: '1.0.0', entrypoints: {} });
+      await writeFile(join(folder, manifestPath), JSON.stringify(installed));
+      const review = await service.requestPluginChange({ kind: 'installPath', locator: folder });
+      if (review.kind !== 'reviewRequired') throw new Error(JSON.stringify(review));
+      await expect(service.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: 'installAndTrust' }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId });
+      const store = createPluginRegistryStateStore({ happyHomeDir });
+      const before = await store.readSnapshot();
+      const candidate = { ...installed, version: '2.0.0' };
+      const path = kind === 'folder' ? folder : join(workspaceRoot, 'plugin.tgz');
+      if (kind === 'folder') {
+        await writeFile(join(folder, manifestPath), JSON.stringify(candidate));
+      } else {
+        const archive = await createTestNpmTarball([
+          { name: 'package/package.json', body: JSON.stringify({ name: 'preview-upgrade', version: candidate.version,
+            keywords: ['happier-plugin'], files: ['.happier-plugin'],
+            happier: { manifest: manifestPath } }) },
+          { name: `package/${manifestPath}`, body: JSON.stringify(candidate) },
+        ]);
+        await writeFile(path, archive);
+      }
+      const result = await executePluginDevLoopAction({
+        actionId: 'plugins.install', input: { path, dryRun: true, ...(kind === 'archive' ? { kind } : {}) },
+        workspaceRoot, happyHomeDir,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, dryRun: true, plugin: { pluginId, version: '2.0.0' } });
+      expect(await store.readSnapshot()).toEqual(before);
+      expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
+    } finally {
+      await service.shutdown();
       await rm(workspaceRoot, { recursive: true, force: true });
       await rm(happyHomeDir, { recursive: true, force: true });
     }

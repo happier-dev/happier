@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup, teamGroupFixture } from '@/dev/testkit';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
   createSecretSettingsTestHarness,
   type SecretSettingsTestHarness,
 } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -190,7 +191,9 @@ describe('Environment → Permissions: approvals', () => {
     try {
       const deploy = `${prefix}.approvals.deployments.deploy`;
       expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
-      expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
+      const allowed = screen.findByTestId(`${deploy}:mode:allowed`);
+      if (parent === 'required') expect(allowed).toBeNull();
+      else expect(allowed?.props.accessibilityState.checked).toBe(false);
       expect(screen.findByTestId(`${deploy}.loosening`)).toBeNull();
     } finally { await screen.unmount(); }
   });
@@ -321,16 +324,21 @@ describe('Environment → Permissions: the owner\'s own record of who may deploy
 describe('Environment → Permissions: chosen people', () => {
   it.each([
     { what: 'an app built from code', definition: { kind: 'repository', ref: 'main' }, mode: 'chosen', placedBy: 'viewer', shown: true },
+    { what: 'a repository on a separate-user builder', definition: { kind: 'repository', ref: 'main' }, mode: 'chosen', placedBy: 'viewer', separateUsers: true, shown: false },
     { what: 'a ready image', definition: { kind: 'stored' }, mode: 'chosen', placedBy: 'viewer', shown: false },
     { what: 'an app a colleague put on this computer', definition: { kind: 'repository', ref: 'main' }, mode: 'chosen', placedBy: 'colleague', shown: false },
     { what: 'an app only its owner deploys', definition: { kind: 'repository', ref: 'main' }, mode: 'managers', placedBy: 'viewer', shown: false },
-  ])('says whose computer the deploys build on: $what', async ({ definition, mode, placedBy, shown }) => {
+  ])('says whose computer the deploys build on: $what', async ({ definition, mode, placedBy, separateUsers, shown }) => {
     const { t } = await import('@/text');
     const { storage } = await import('@/sync/domains/state/storage');
-    const base = manager({ serverId: account.scope.serverId, deployerMode: mode, deployerPrincipals: [],
+    const base = manager({ serverId: account.scope.serverId, buildMachineId: 'builder', deployerMode: mode, deployerPrincipals: [],
       owner: { kind: 'account', accountId: account.scope.accountId } });
-    storage.getState().applyMachines([createMachineFixture({ id: base.environment.buildMachineId ?? base.environment.controllerMachineId!,
-      installationId: 'installation-a' })], true, { sourceServerId: account.scope.serverId });
+    storage.getState().applyMachines([
+      createMachineFixture({ id: base.environment.controllerMachineId! }),
+      createMachineFixture({ id: 'builder', installationId: 'installation-a', metadata: createMachineMetadataFixture({
+        platform: 'linux', ...(separateUsers ? { agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } : {}),
+      }) }),
+    ], true, { sourceServerId: account.scope.serverId });
     const detail = { ...base, content: { ...base.content, definition },
       runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ targetKind: 'ownServer',
         createdByAccountId: placedBy === 'viewer' ? account.scope.accountId : 'colleague-account' }) };
@@ -339,6 +347,28 @@ describe('Environment → Permissions: chosen people', () => {
     try {
       const sentence = t('projects.deployments.deployersBuildHere', { machine: 'vps-1' });
       expect(screen.getTextContent().includes(sentence)).toBe(shown);
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { what: 'chosen people on an own server', mode: 'chosen', targetKind: 'ownServer', shown: true },
+    { what: 'only managers', mode: 'managers', targetKind: 'ownServer', shown: false },
+    { what: 'a platform', mode: 'chosen', targetKind: 'cloudflare-workers', shown: false },
+  ])('says that deployers need the computer too, and leads to sharing it: $what', async ({ mode, targetKind, shown }) => {
+    const { t } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const base = manager({ serverId: account.scope.serverId, deployerMode: mode, deployerPrincipals: [],
+      owner: { kind: 'account', accountId: account.scope.accountId } });
+    storage.getState().applyMachines([createMachineFixture({ id: base.environment.controllerMachineId!,
+      access: { role: 'manage', custodian: { accountId: account.scope.accountId } } } as never)], true, { sourceServerId: account.scope.serverId });
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={{ ...base,
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1(targetKind === 'ownServer' ? { targetKind }
+        : { targetKind, machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.deploy', localId: 'hosting' } } }) } as never} machineName={() => 'vps-1'} editing={editing().value as never} />);
+    try {
+      expect(screen.getTextContent().includes(t('projects.deployments.overviewStatus.deployersNeedComputer'))).toBe(shown);
+      const row = screen.findByTestId(`${prefix}.computer`);
+      expect(Boolean(row)).toBe(shown);
+      expect(typeof row?.props.onPress).toBe(shown ? 'function' : 'undefined');
     } finally { await screen.unmount(); }
   });
 
@@ -368,6 +398,28 @@ describe('Environment → Permissions: chosen people', () => {
     );
     expect(options(team)).toEqual(['managers', 'members', 'chosen']);
     await team.unmount();
+  });
+
+  it('shows distinct names for two saved groups selected from the same Team', async () => {
+    await account.dispose();
+    const teamId = 'team-a';
+    const groups = [
+      teamGroupFixture({ id: 'group-ops', teamId, name: 'Operations' }),
+      teamGroupFixture({ id: 'group-release', teamId, name: 'Release' }),
+    ];
+    const request = bindHomeDomainActionHttpRequestV1('teams.groups.list', { v: 1, teamId, archived: 'active' });
+    account = await createSecretSettingsTestHarness({ handleRequest: async (path, init) =>
+      path === request.path && init?.method === request.method ? Response.json({ items: groups, nextCursor: null }) : null });
+    const detail = manager({ owner: { kind: 'team', teamId }, deployerMode: 'chosen',
+      deployerPrincipals: groups.map(group => ({ kind: 'group', teamId, groupId: group.id })) });
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never} machineName={() => 'vps-1'}
+      editing={editing().value as never} />);
+    try {
+      await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('Operations');
+        expect(screen.getTextContent()).toContain('Release');
+      });
+    } finally { await screen.unmount(); }
   });
 
   it('removes one chosen person through deployments.environments.update with the remaining principals', async () => {

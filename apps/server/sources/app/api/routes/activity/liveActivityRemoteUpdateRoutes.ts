@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview, type LiveActivityRemoteUpdateResponseV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { AttentionPreviewBehaviorSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
@@ -14,7 +14,6 @@ import { parseIntEnv } from "@/config/env";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import type { AccountLiveActivityTarget } from "@prisma/client";
 import type { Fastify } from "../../types";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 const DEFAULT_REMOTE_UPDATE_DEDUPE_WINDOW_MS = 30_000;
 const MAX_REMOTE_UPDATE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -207,32 +206,31 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
             return reply.code(400).send({ code: "live_activity_remote_update_invalid" });
         }
 
-        const sourceRequest = parsed.data;
-        const needsRawToken = sourceRequest.transportMode !== "background_wake_best_effort";
-        const [requestHomeEnv, targets]: [
-            Awaited<ReturnType<typeof readRequestHomeEnv>>,
-            LiveActivityRemoteUpdateTarget[],
-        ] = await Promise.all([
-            readRequestHomeEnv(request),
-            db.accountLiveActivityTarget.findMany({
-                where: {
-                    accountId: request.userId,
-                    serverId: sourceRequest.activityKey.serverId,
-                    sessionId: sourceRequest.activityKey.sessionId,
-                    activityName: sourceRequest.activityKey.activityName,
-                    transportMode: sourceRequest.transportMode,
-                    endedAt: null,
-                },
-                select: {
-                    ...LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT,
-                    ...(needsRawToken ? { rawTokenEncrypted: true } : {}),
-                },
-            }),
-        ]);
-        const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
-        const deliveriesByIndex: Array<unknown> = new Array(targets.length);
-        const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);
-        const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(requestHomeEnv);
+        const config = resolveLiveActivityRemoteTransportConfig(process.env);
+        const { mode } = config.modeResolution;
+        if (mode === "disabled" || mode === "local_only"
+            || (parsed.data.transportMode === "background_wake_best_effort" && mode !== "background_wake_best_effort")) {
+            return reply.send({ success: true, deliveries: [] });
+        }
+
+        const sourceRequest = parsed.data.transportMode === mode ? parsed.data : { ...parsed.data, transportMode: mode };
+        const targets: LiveActivityRemoteUpdateTarget[] = await db.accountLiveActivityTarget.findMany({
+            where: {
+                accountId: request.userId,
+                serverId: sourceRequest.activityKey.serverId,
+                sessionId: sourceRequest.activityKey.sessionId,
+                activityName: sourceRequest.activityKey.activityName,
+                transportMode: mode,
+                endedAt: null,
+            },
+            select: {
+                ...LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT,
+                ...(mode !== "background_wake_best_effort" ? { rawTokenEncrypted: true } : {}),
+            },
+        });
+        const deliveriesByIndex: Array<LiveActivityRemoteUpdateResponseV1["deliveries"][number] | undefined> = new Array(targets.length);
+        const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(process.env);
+        const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(process.env);
         const updatesByCeiling = new Map<string, typeof sourceRequest>();
         const pendingBackgroundWakes: Array<Readonly<{
             index: number;
@@ -260,27 +258,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 }
                 updatesByCeiling.set(ceiling, updateRequest);
             }
-            if (updateRequest.transportMode === "direct_apns") {
-                if (config.modeResolution.mode !== "direct_apns") {
-                    deliveriesByIndex[index] = {
-                        targetId: target.id,
-                        status: "failed",
-                        code: "live_activity_transport_unavailable",
-                        reasons: config.capabilityDiagnostics.modes.direct_apns.reasons,
-                        mode: config.modeResolution.mode,
-                        modeReason: config.modeResolution.reason,
-                    };
-                    continue;
-                }
-                if (!config.directApns.configured) {
-                    deliveriesByIndex[index] = {
-                        targetId: target.id,
-                        status: "failed",
-                        code: "live_activity_transport_unavailable",
-                        reasons: config.capabilityDiagnostics.modes.direct_apns.reasons,
-                    };
-                    continue;
-                }
+            if (mode === "direct_apns") {
                 const now = new Date();
                 if (shouldCoalesceRemoteUpdate({
                     target,
@@ -303,18 +281,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 continue;
             }
 
-            if (updateRequest.transportMode === "background_wake_best_effort") {
-                if (config.modeResolution.mode !== "background_wake_best_effort") {
-                    deliveriesByIndex[index] = {
-                        targetId: target.id,
-                        status: "failed",
-                        code: "live_activity_transport_unavailable",
-                        reasons: config.capabilityDiagnostics.modes.background_wake_best_effort.reasons,
-                        mode: config.modeResolution.mode,
-                        modeReason: config.modeResolution.reason,
-                    };
-                    continue;
-                }
+            if (mode === "background_wake_best_effort") {
                 if (!target.expoPushToken) {
                     deliveriesByIndex[index] = {
                         targetId: target.id,
@@ -333,7 +300,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     deliveriesByIndex[index] = buildCoalescedDelivery(target);
                     continue;
                 }
-                if (shouldThrottleBackgroundWake({
+                if (!(updateRequest.event === "update" && updateRequest.requestCleared) && shouldThrottleBackgroundWake({
                     target,
                     now,
                     minIntervalMs: backgroundWakeMinIntervalMs,
@@ -351,18 +318,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 continue;
             }
 
-            if (updateRequest.transportMode === "hosted_happier_relay") {
-                if (config.modeResolution.mode !== "hosted_happier_relay") {
-                    deliveriesByIndex[index] = {
-                        targetId: target.id,
-                        status: "failed",
-                        code: "live_activity_transport_unavailable",
-                        reasons: config.capabilityDiagnostics.modes.hosted_happier_relay.reasons,
-                        mode: config.modeResolution.mode,
-                        modeReason: config.modeResolution.reason,
-                    };
-                    continue;
-                }
+            if (mode === "hosted_happier_relay") {
                 const now = new Date();
                 if (shouldCoalesceRemoteUpdate({
                     target,
@@ -418,6 +374,6 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
         }
 
         const deliveries = deliveriesByIndex.filter((delivery) => delivery !== undefined);
-        return reply.send({ success: true, deliveries });
+        return reply.send({ success: true, deliveries } satisfies LiveActivityRemoteUpdateResponseV1);
     });
 }

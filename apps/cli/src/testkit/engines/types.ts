@@ -13,6 +13,10 @@ export type VendorPrompt = Readonly<{
   effort: string | null;
   /** The vendor's own conversation it ran in. */
   conversation: string;
+  /** The active ACP mode when the vendor received the prompt, when offered. */
+  mode?: string;
+  /** Whether the vendor's turn or process policy admitted native writes, when observed. */
+  readOnlyWorkspace?: boolean;
   /** The vendor conversation this process was told to continue; null when it started a new one. */
   resumed: string | null;
 }>;
@@ -56,13 +60,13 @@ export interface SimulatedVendor {
   /** Play what the real CLI wrote, optionally in reply to the person's Stop. */
   replay?(frames: readonly unknown[], onStop?: true): Promise<void>;
   reportUnreadEvents?(): void;
-  requestAcpExtension?(method: string, params: object): Promise<unknown>;
+  requestAcpExtension?(method: string, params: object, signal?: AbortSignal): Promise<unknown>;
   /** End the running turn because the account has reached its usage limit. */
   hitUsageLimit(): Promise<void>;
   /** End the running turn because the plan lacks the model; only for an engine whose vendor reports that as a sign-in error. */
   refusePlan?(message: string): Promise<void>;
   /** From now on the vendor starts nothing and says why. */
-  refuseStart(reason: string, acpCode?: number): void;
+  refuseStart(reason: string, acpCode?: number, acpData?: object): void;
   /** Take the next message, but break the connection instead of confirming it. */
   loseNextAnswer(activityBeforeRefusal?: 'before-refusal'): void;
   /** Refuses the next message before any work, where the vendor's protocol can do so after taking it. */
@@ -74,6 +78,8 @@ export type SimulatedEngine = Readonly<{
   /** The Agent's id in the catalog; its declaration there says which scenarios apply. */
   agentId: string;
   runtime: AgentRuntime;
+  acpSessionModeId?: string;
+  workspaceWrites?: 'deny';
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
   services: { readonly [Service in keyof PluginServices]?: object };
   /** Outstanding relay clients when the fixture already owns a process transport. */
@@ -81,7 +87,7 @@ export type SimulatedEngine = Readonly<{
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
   sessionPlan?: Pick<Parameters<typeof import('@/agent/runtime/registry/engineRegistry/nativeAgentSession').createNativeAgentRuntimeSessionPlan>[0],
-    'externalSessionHostOperations' | 'reportSessionMetadataToDaemon'>;
+    'externalSessionHostOperations' | 'reportSessionMetadataToDaemon' | 'prepareTeamCredentialProviderBinding'>;
   /** What the plugin declares about its connected accounts; needed for a Run on one. */
   connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
   cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
@@ -89,6 +95,7 @@ export type SimulatedEngine = Readonly<{
   configuredAcp?: AcpCatalogDefinitionV1;
   cwd: string;
   env?: Readonly<Record<string, string>>;
+  nativeArgs?: readonly string[];
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
   configOptions?: Readonly<Record<string, string>>;
@@ -140,4 +147,5 @@ export type CloudEngine = Readonly<{
   emptyOutcome?: { failure: string } | { statusMessageId: RegExp };
   quietFailure?: string;
   lateStopRace?: true;
+  stopFailure?: string;
 }>;

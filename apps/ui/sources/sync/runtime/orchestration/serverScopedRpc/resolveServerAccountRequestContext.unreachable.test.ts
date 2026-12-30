@@ -113,4 +113,37 @@ describe('resolveServerAccountRequestContext for an unreachable Home', () => {
         const context = await resolveServerAccountRequestContext({ serverId: active.serverId, preferScoped: true });
         expect(context.scope).toBe('scoped');
     });
+
+    it('cancels a peer grant before the carrier arrives and releases the late carrier', async () => {
+        const { requestPeerMediationServerJsonForCredential } = await import('@/sync/domains/machines/peer/mediation/peerMediationServerRequest');
+        const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const request = vi.fn(async () => Response.json({}));
+        setRuntimeFetch(request);
+        setEndpointStatus('connecting');
+        let arrive!: (value: unknown) => void;
+        carrier.acquire.mockImplementation(() => new Promise(resolve => { arrive = resolve; }));
+        const abort = new AbortController();
+        let failure: unknown;
+        const pending = requestPeerMediationServerJsonForCredential({
+            serverId: active.serverId, token: tokenForSub('account-a'),
+            path: '/v1/peer-mediation/tunnel/open-token', init: { method: 'POST', signal: abort.signal },
+        }).catch(error => { failure = error; });
+        const arriveLate = () => arrive?.({
+            kind: 'native_iroh',
+            lease: { runtimeOrigin: 'http://127.0.0.1:1', leaseId: 'lease-1' },
+            release: carrier.release,
+        });
+        try {
+            await vi.waitFor(() => expect(carrier.acquire).toHaveBeenCalled());
+            abort.abort();
+            await vi.waitFor(() => expect(failure).toMatchObject({ name: 'AbortError' }));
+        } finally {
+            abort.abort();
+            arriveLate();
+            await pending;
+            resetRuntimeFetch();
+        }
+        await vi.waitFor(() => expect(carrier.release).toHaveBeenCalledOnce());
+        expect(request).not.toHaveBeenCalled();
+    });
 });

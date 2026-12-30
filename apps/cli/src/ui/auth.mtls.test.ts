@@ -14,13 +14,13 @@ import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentConti
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readCliHomeCertificateMethods } from '@/auth/cliHomeCertificateSignIn';
-import { readStoredCredentials } from '@/persistence';
+import { clearCredentials, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
-import { doAuth } from './auth';
+import { retainManagedHomeHttpsRoute } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
+import { authAndSetupMachineIfNeeded, doAuth } from './auth';
 
 const terminal = vi.hoisted(() => ({
   choice: 'certificate-enroll',
@@ -71,9 +71,10 @@ afterEach(() => {
 });
 
 it.each([
-  { name: 'waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', automatic: false },
-  { name: 'does not move this Machine to a sign-in that automatic certificate entry made without a person', automatic: true },
-])('$name', async ({ automatic }) => {
+  { name: 'waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', automatic: false, force: true },
+  { name: 'does not move this Machine to a sign-in that automatic certificate entry made without a person', automatic: true, force: false },
+  { name: 'keeps a deliberate sign-out when the sign-in chooser is cancelled', automatic: false, force: false },
+])('$name', async ({ automatic, force }) => {
   const root = await createTempDir('happier-cli-mtls-force-');
   const gateway = 'https://forced-certificate-entry.example.test';
   const previousPolicy = configuration.organizationPolicy;
@@ -118,7 +119,7 @@ it.each([
       }));
     } else if (request.url === '/v1/auth/entry') {
       response.setHeader('content-type', 'application/json').end(JSON.stringify({
-        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: instruction,
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: automatic || force ? instruction : null,
         actions: [{ ...instruction, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
       }));
     } else {
@@ -144,6 +145,9 @@ it.each([
       }) },
     }) });
     const { handleAuthLogin } = await import('@/cli/commands/auth/login');
+    const serverId = configuration.activeServerId;
+    await clearCredentials({ serverId, deliberateSignOut: true });
+    await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(true);
     if (automatic) {
       const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
       await updateMachineRegistration(() => ({ accountId: 'certificate-account', machineId: 'existing-machine', confirmedByServer: true }));
@@ -153,13 +157,17 @@ it.each([
       expect(registrations, `Reached Home paths: ${seen.join(', ')}`).toHaveLength(1);
       expect(registrations[0]).toMatchObject({ id: 'existing-machine' });
       expect(registrations[0]).not.toHaveProperty('rePairSignIn');
+      await expect(readStoredCredentials()).resolves.not.toBeNull();
+      await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(false);
       return;
     }
-    await expect(handleAuthLogin(['--force', '--no-daemon-start'])).rejects.toThrow('test-command-exit');
+    await expect(handleAuthLogin(force ? ['--force', '--no-daemon-start'] : ['--no-daemon-start'])).rejects.toThrow('test-command-exit');
     expect(seen).toContain('/v1/auth/entry');
     expect(seen).not.toContain('/v1/auth/mtls');
     expect(terminal.offered).toContain('certificate');
     await expect(readStoredCredentials()).resolves.toBeNull();
+    await expect(hasDeliberateHomeSignOut(serverId)).resolves.toBe(true);
+    await expect(authAndSetupMachineIfNeeded()).rejects.toThrow('You are signed out of this Home.');
   } finally {
     if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
     else delete (process.stdin as { setRawMode?: unknown }).setRawMode;
@@ -167,7 +175,7 @@ it.each([
     Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
     env.restore();
     reloadConfiguration();
-    prepareConfiguredManagedCertificateForUrl('https://unrelated.example.test', 'home');
+    retainManagedHomeHttpsRoute('home', () => false);
     await new Promise<void>(resolve => listener.close(() => resolve()));
     await removeTempDir(root);
   }
@@ -193,23 +201,24 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
       actions: [{ ...action, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
     });
   }));
-  const previous = configuration.homeClientCertificate;
+  const binding = vi.spyOn(configuration, 'readHomeClientCertificateForUrl')
+    .mockImplementation(url => url === gateway ? { origin: gateway } : undefined);
   try {
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: { origin: gateway } });
     await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({
       methods: ['certificate-enroll'], automatic: 'certificate-enroll',
     });
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: undefined });
+    binding.mockReturnValue(undefined);
     await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({ methods: ['certificate-enroll'], automatic: null });
   } finally {
-    Object.defineProperty(configuration, 'homeClientCertificate', { value: previous });
+    binding.mockRestore();
   }
 });
 
 it.each([
-  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'certificate retries after refusal',
+  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'keyless newcomer accepts', 'keyless newcomer declines', 'certificate retries after refusal',
   'keyed, Home without an address', 'challenge hides the address',
-  'untrusted gateway', 'redirected gateway', 'without a TTY',
+  'HTTP-only Home offers certificate sign-in', 'first challenge disconnected', 'first challenge response malformed',
+  'untrusted gateway', 'redirected gateway', 'unreachable gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
   'uses the exact offered certificate action for %s',
@@ -222,7 +231,13 @@ it.each([
     const interactive = scenario !== 'without a TTY';
     const restoreOnly = scenario === 'returning after enrollment closes';
     const retry = scenario === 'certificate retries after refusal';
-    const keyless = scenario === 'keyless' || retry;
+    const newcomer = scenario === 'keyless newcomer accepts' || scenario === 'keyless newcomer declines';
+    const accepts = scenario === 'keyless newcomer accepts';
+    const keyless = scenario === 'keyless' || retry || newcomer;
+    if (newcomer) {
+      terminal.answers = [accepts ? 'y' : 'n'];
+      terminal.beforeAnswer = () => { if (!accepts) terminal.choice = 'cancel'; };
+    }
     const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
     terminal.choice = keyless || restoreOnly ? 'certificate' : 'certificate-enroll';
     const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
@@ -256,6 +271,7 @@ it.each([
       if (pathname === '/v1/auth/challenge') return answer(200, { ...challenge, challengeId: 'key_sign_in_challenge' });
       if (pathname !== '/v1/auth') return answer(200, { status: 'signed_out' });
       const request = body as Record<string, unknown>;
+      expect(request.credentialKind).toBeUndefined();
       keySignIns.push(request);
       if (request.expectedAccountId) return answer(200, { success: true, token: certificateToken('account') });
       if (request.proofSuite !== 'ed25519') return answer(401, { error: 'Invalid signature' });
@@ -288,14 +304,17 @@ it.each([
       enrolled = AccountPqEnrollmentV1Schema.parse(enrollment);
       return answer(200, { status: 'enrolled', enrollment });
     });
-    const fakeOrigin = 'https://certificate-entry.example.test';
+    const noCertificateAddress = scenario === 'HTTP-only Home offers certificate sign-in';
+    const challengeLost = scenario === 'first challenge disconnected';
+    const challengeMalformed = scenario === 'first challenge response malformed';
+    const fakeOrigin = noCertificateAddress ? 'http://127.0.0.1:38384' : 'https://certificate-entry.example.test';
     const identity = 'srv_certificate_entry';
     const certificateToken = (credentialKind: 'account' | 'terminal') => `e30.${Buffer.from(JSON.stringify({
       sub: 'certificate-account',
       provenance: { v: 1, kind: credentialKind, authority: credentialKind === 'terminal' ? 'account_automation' : 'present_user' },
       extras: { sid: `certificate-${credentialKind}-sign-in` },
     })).toString('base64url')}.fixture`;
-    const token = certificateToken('terminal');
+    const token = certificateToken('account');
     const code = 'pending-certificate-enrollment-code';
     const operation = createMtlsAccountEnrollmentContinuationV1(code);
     const challenge = {
@@ -314,7 +333,7 @@ it.each([
       if (url.pathname === '/v1/features') return Response.json({
         features: {},
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
-          server: withoutAddress ? {} : { canonicalServerUrl: fakeOrigin } },
+          server: withoutAddress || noCertificateAddress ? {} : { canonicalServerUrl: fakeOrigin } },
       });
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
@@ -328,18 +347,29 @@ it.each([
           terminal.choice = 'web';
           throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) });
         }
+        if (scenario === 'unreachable gateway') {
+          terminal.choice = 'web';
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED' }) });
+        }
         if (scenario === 'redirected gateway') {
           terminal.choice = 'web';
           expect(init?.redirect).toBe('manual');
           return new Response(null, { status: 307, headers: { Location: 'https://unrelated.example.test/certificate' } });
         }
         const body = JSON.parse(String(init?.body));
+        expect(body.credentialKind).toBeUndefined();
         if (restoreOnly) {
           terminal.choice = 'web';
           return Response.json({ error: 'restore-required' }, { status: 409 });
         }
         if (retry && requests.filter(path => path === '/v1/auth/mtls').length === 1) {
           return Response.json({ error: 'certificate-refused' }, { status: 401 });
+        }
+        if (newcomer && body.provisionPlain !== true) {
+          expect(body).toEqual({});
+          // If the chooser comes back without asking, cancel the fixture rather than loop.
+          terminal.choice = 'cancel';
+          return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
         }
         if (keyless) {
           return Response.json({ success: true, token: certificateToken(body.credentialKind ?? 'account') });
@@ -355,6 +385,10 @@ it.each([
       if (url.pathname === '/v1/auth/challenge') {
         terminal.choice = 'web';
         expect(JSON.parse(String(init?.body))).toEqual({ continuation: operation });
+        if (challengeLost) {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) });
+        }
+        if (challengeMalformed) return new Response('Home restarting');
         return Response.json(challenge);
       }
       if (url.pathname === '/v1/auth/mtls/claim') {
@@ -362,7 +396,8 @@ it.each([
         expect(body).toMatchObject({ purpose: operation.kind, code, challengeId: challenge.challengeId, proofSuite: 'ed25519' });
         expect(createHash('sha256').update(body.proof, 'utf8').digest('hex')).toBe(proofHash);
         const locator = decodeBase64(body.publicKey, 'base64');
-        const credentialKind = body.credentialKind ?? 'account';
+        expect(body.credentialKind).toBeUndefined();
+        const credentialKind = 'account';
         expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
           proofSuite: 'ed25519', purpose: operation.kind, credentialKind, locator, challenge, continuation: operation.digest,
         }), decodeBase64(body.signature, 'base64'), locator)).toBe(true);
@@ -396,6 +431,13 @@ it.each([
         expect(keySignIns.every(request => request.requireExistingAccount === true)).toBe(true);
         return;
       }
+      if (newcomer && !accepts) {
+        await expect(doAuth({ callerIntent: 'setup-managed' })).rejects.toThrow('Authentication cancelled');
+        expect(terminal.answers).toEqual([]);
+        await expect(readStoredCredentials()).resolves.toBeNull();
+        expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(1);
+        return;
+      }
       const outcome = await doAuth({
         callerIntent: 'setup-managed',
         ...(creates ? { onAuthenticated: async () => {
@@ -419,6 +461,10 @@ it.each([
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });
         expect(keysShown()).toHaveLength(1);
       } else if (keyless) {
+        if (accepts) {
+          expect(terminal.answers).toEqual([]);
+          expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(2);
+        }
         expect(outcome).toMatchObject({ token, encryption: null });
         await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: null });
         expect(requests).not.toContain('/v1/auth/challenge');
@@ -428,11 +474,24 @@ it.each([
         await expect(readStoredCredentials()).resolves.toBeNull();
         expect(requests).not.toContain('/v1/auth/mtls/claim');
         if (scenario === 'without a TTY') expect(requests).not.toContain('/v1/auth/mtls');
+        else if (noCertificateAddress || challengeLost || challengeMalformed) {
+          if (noCertificateAddress) {
+            expect(terminal.offered).toEqual([]);
+            expect(requests).toContain('/v1/auth/entry');
+            expect(requests).not.toContain('/v1/auth/mtls');
+            expect(log).toHaveBeenCalledWith(expect.stringMatching(/verified HTTPS address/u));
+          } else {
+            expect(requests).toContain('/v1/auth/challenge');
+          }
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/choose another way/iu));
+          expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
+          expect(keysShown()).toHaveLength(0);
+        }
         else if (scenario === 'returning encrypted account' || restoreOnly) {
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/happier auth recovery-key login/u));
           expect(requests).not.toContain('/v1/auth/challenge');
         }
-        else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
+        else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway' || scenario === 'unreachable gateway') {
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/choose another way/iu));
           expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
         }

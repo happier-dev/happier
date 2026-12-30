@@ -165,6 +165,39 @@ describe("directory source scanner", () => {
         ]);
     });
 
+    it("observes a sibling database rejection before consuming the earlier roster page", async () => {
+        const firstPage = Promise.withResolvers<{ data: unknown[]; headers: Record<string, string> }>();
+        const laterRead = Promise.withResolvers<void>();
+        const failure = new Error("directory database connection lost");
+        mocks.request
+            .mockResolvedValueOnce({ data: [], headers: {} })
+            .mockResolvedValueOnce({ data: [{ id: 77, name: "Engineering" }, { id: 88, name: "Product" }], headers: {} })
+            .mockImplementationOnce(() => firstPage.promise);
+        const writeGroupMembersPage = vi.fn(async () => true);
+        const scan = scanDirectorySource({
+            source: claimedSource(),
+            writePeoplePage: async () => true,
+            writeGroupsPage: async () => {
+                mocks.findUnique.mockResolvedValueOnce(sourceRow()).mockImplementationOnce(async () => {
+                    laterRead.resolve();
+                    throw failure;
+                });
+                return true;
+            },
+            writeGroupMembersPage,
+        });
+        const observed = expect(scan).rejects.toBe(failure);
+        await laterRead.promise;
+        // Let Node report an unobserved rejection while the earlier page is still held.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(writeGroupMembersPage).not.toHaveBeenCalled();
+        firstPage.resolve({ data: [{ id: 1, login: "alice" }], headers: {} });
+        await observed;
+        expect(writeGroupMembersPage).toHaveBeenCalledExactlyOnceWith([
+            { externalGroupId: "77", externalUserId: "1" },
+        ]);
+    });
+
     it("preserves a nested member-page failure instead of misclassifying it as a stale run", async () => {
         mocks.request
             .mockResolvedValueOnce({ data: [], headers: {} })

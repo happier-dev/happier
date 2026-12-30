@@ -8,14 +8,14 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
+import { SelectionList, type SelectionListOption, type SelectionListPagination, type SelectionListStep } from '@/components/ui/selectionList';
 
 /** The window's height on wide and on a phone (lab f-b2 `win5`); fewer rows take only their own height. */
 const WINDOW_HEIGHT_PX = { wide: 316, phone: 300 } as const;
 
 export type NewAppCodeWindowSection = Readonly<{
   id: string;
-  title: string;
+  title?: string;
   count?: number;
   options: readonly HappierRadioChoiceOption<string>[];
 }>;
@@ -31,6 +31,8 @@ export function NewAppCodeWindow(props: Readonly<{
   onChange: (id: string) => void;
   phone: boolean;
   accessibilityLabel: string;
+  /** Repositories GitHub still holds; the end of the list asks for them. */
+  pagination?: SelectionListPagination;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -42,7 +44,7 @@ export function NewAppCodeWindow(props: Readonly<{
     sections: sections.map((section) => ({
       kind: 'static',
       id: section.id,
-      title: section.title,
+      ...(section.title === undefined ? {} : { title: section.title }),
       ...(section.count === undefined ? {} : { count: section.count }),
       options: section.options.map((option, index): SelectionListOption => ({
         id: option.id,
@@ -71,6 +73,7 @@ export function NewAppCodeWindow(props: Readonly<{
         listAccessibilityLabel={props.accessibilityLabel}
         selectedOptionId={value}
         onSelect={(id) => props.onChange(id)}
+        pagination={props.pagination}
         keyboardHintsEnabled={false}
         showsVerticalScrollIndicator
         maxHeight={props.phone ? WINDOW_HEIGHT_PX.phone : WINDOW_HEIGHT_PX.wide}

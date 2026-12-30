@@ -142,6 +142,44 @@ async function verifyNativeCommitMessageRun({ permissionMode, include, literalPa
 it.each(['no_tools', 'yolo'])('prepares repository evidence and completes a detached no-tools native Run from %s input',
   permissionMode => verifyNativeCommitMessageRun({ permissionMode }));
 
+it('uses the rendered patch budget across commit message excerpts', async () => {
+  const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-commit-excerpts-' });
+  try {
+    const paths = ['large-0.txt', 'small.txt', ...Array.from({ length: 5 }, (_, index) => `large-${index + 1}.txt`)];
+    for (const path of paths) await writeFile(join(fixture.rootPath, path), 'base\n');
+    runScmExecutable(fixture.rootPath, 'git', ['add', '--', ...paths]);
+    runScmExecutable(fixture.rootPath, 'git', ['commit', '-m', 'add sample files']);
+    for (const path of paths) {
+      const content = path === 'small.txt' ? 'distinctive small edit\n' : 'long sample line\n'.repeat(4_000);
+      await writeFile(join(fixture.rootPath, path), content);
+    }
+
+    const prepared = await ScmCommitMessageProfile.prepareStartParams!({
+      sessionId: null,
+      cwd: fixture.rootPath,
+      request: {
+        kind: 'scm_commit_message.v1',
+        intent: 'scm_commit_message',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        instructions: '',
+        intentInput: { scope: { kind: 'paths', include: paths } },
+        permissionMode: 'no_tools',
+        retentionPolicy: 'ephemeral',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+      },
+    });
+
+    const excerpts = String(prepared?.instructions).split('Diff excerpts (bounded):\n')[1]?.slice(0, -1) ?? '';
+    expect(excerpts).toContain('+distinctive small edit');
+    const patchLengths = excerpts.split(/(?:^|\n\n)### .+\n/).slice(1).map(patch => patch.length);
+    expect(patchLengths[0]).toBe(12_000);
+    expect(patchLengths.reduce((total, length) => total + length, 0)).toBe(60_000);
+  } finally {
+    await rm(fixture.rootPath, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform === 'win32').each([
   { permissionMode: 'no_tools', include: undefined },
   { permissionMode: 'yolo', include: ['file '] },

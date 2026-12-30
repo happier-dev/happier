@@ -27,8 +27,8 @@ export function useScmFileViewed(params: ScmFileViewedRequest, executeAction?: P
     actionsRef.current = actions;
     const binding = execution.binding;
     const scopeKey = binding ? JSON.stringify([binding.scope, binding.credentialKey ?? binding.revision]) : null;
-    const latest = React.useRef({ execution, executeAction, host: params.host, scopeKey, comparison });
-    latest.current = { execution, executeAction, host: params.host, scopeKey, comparison };
+    const latest = React.useRef({ execution, executeAction, host: params.host, scopeKey, comparison, fileLimit: params.fileLimit });
+    latest.current = { execution, executeAction, host: params.host, scopeKey, comparison, fileLimit: params.fileLimit };
     const selection = React.useMemo(() => ({ actions: actionsRef.current, scopeKey }), [actionKey, scopeKey]);
     const [mounted, setMounted] = React.useState<Readonly<{
         selection: typeof selection;
@@ -39,6 +39,7 @@ export function useScmFileViewed(params: ScmFileViewedRequest, executeAction?: P
         const capture = latest.current.comparison;
         const lease = acquireScmFileViewedSource({ actions: selection.actions, scopeKey: selection.scopeKey,
             ...(capture ? { comparison: { freshness: capture.freshness, endpoints: capture.endpoints } } : {}),
+            getReadLimit: () => latest.current.fileLimit,
             isCurrent: () => latest.current.scopeKey === selection.scopeKey && latest.current.execution.binding?.isCurrent() === true,
             execute: (invocation, signal) => {
                 // Native plugin reviews retain their mount's admitted origin and
@@ -66,9 +67,13 @@ export function useScmFileViewed(params: ScmFileViewedRequest, executeAction?: P
     const previousRefresh = React.useRef({ token: params.refreshToken, headOid });
     React.useEffect(() => {
         if (previousRefresh.current.token === params.refreshToken && previousRefresh.current.headOid === headOid) return;
+        const headChanged = previousRefresh.current.headOid !== headOid;
         previousRefresh.current = { token: params.refreshToken, headOid };
-        if (params.active !== false) void lease?.source.refresh();
+        if (params.active !== false) void lease?.refresh(headChanged ? headOid : undefined);
     }, [lease, params.active, params.refreshToken, headOid]);
+    React.useEffect(() => {
+        if (params.active !== false) void lease?.extend();
+    }, [lease, params.active, params.fileLimit]);
     const status = useScmFileViewedStatus(source, params.active !== false);
     // GitHub's Viewed records describe its current PR head, not a historical capture.
     return comparison && isScmFileViewedCurrentHead(comparison, status) ? source : null;

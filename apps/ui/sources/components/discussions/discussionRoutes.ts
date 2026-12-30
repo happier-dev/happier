@@ -66,10 +66,13 @@ export function buildDiscussionRouteHref(input: Readonly<{
     sourceSurface?: DiscussionSourceSurface;
     /** Opened from a passage in this Doc: Back names it and returns to it. */
     returnArtifactId?: string;
+    /** Inbox link to a comment on a canvas; its actual artifact kind chooses the destination. */
+    canvasArtifactId?: string;
 }>): string {
     const query = new URLSearchParams({ serverId: input.target.address.serverId });
     if (input.sourceSurface) query.set('sourceSurface', input.sourceSurface);
     if (input.returnArtifactId) query.set('returnArtifactId', input.returnArtifactId);
+    if (input.canvasArtifactId) query.set('canvasArtifactId', input.canvasArtifactId);
     if (input.target.kind === 'discussion' && input.target.messageId) query.set('messageId', input.target.messageId);
     if (input.target.kind === 'new' && input.target.draftId !== undefined) {
         const address = SessionDraftAddressV2Schema.parse({ kind: 'newDiscussion', draftId: input.target.draftId });

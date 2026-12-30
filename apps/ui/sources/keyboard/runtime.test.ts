@@ -254,9 +254,9 @@ describe('createKeyboardShortcutDispatcher', () => {
             getContext: () => context,
         };
         expect(resolveNativeHardwareKeyboardConsumableEventSignatures(options)).toEqual(expect.arrayContaining([
-            'a|shift=false|ctrl=false|meta=false|alt=false',
-            'z|shift=false|ctrl=false|meta=true|alt=false',
-            'c|shift=false|ctrl=false|meta=true|alt=false',
+            'outsideEditable:a|shift=false|ctrl=false|meta=false|alt=false',
+            'outsideEditable:z|shift=false|ctrl=false|meta=true|alt=false',
+            'outsideEditable:c|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
         ]));
         expect(createKeyboardShortcutDispatcher(options)(keyEvent({ key: 'c', code: 'KeyC', metaKey: true }))).toBe(true);

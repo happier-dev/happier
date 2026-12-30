@@ -29,9 +29,8 @@ import {
   assertPluginCollectionContentEnvelopeForModeV1,
   createPluginCollectionPrivatePayloadReaderV1,
   measurePluginCollectionMutationRequestDecompositionV1,
-  measurePluginCollectionMutationRequestEncodedBytesV1,
   openPluginCollectionPrivatePayloadV1,
-  openPluginCollectionResourcePayloadV1,
+  openPluginCollectionResourcePayloadForRowV1,
   sealPluginCollectionPrivatePayloadV1,
   type NormalizedPluginAccountCollectionContractV1,
   type PluginCollectionBatchAssertV1,
@@ -354,12 +353,12 @@ export function preparePluginCollectionLogicalMutationRequestV1<
     operations,
   });
   if (!request.success) return { status: 'failed', reason: 'mutation-request-invalid' };
-  return Object.freeze({
-    status: 'prepared',
-    request: request.data,
-    encodedBytes: measurePluginCollectionMutationRequestEncodedBytesV1(request.data),
-    measurement: measurePluginCollectionMutationRequestDecompositionV1(request.data),
-  });
+  const measurement = measurePluginCollectionMutationRequestDecompositionV1(request.data);
+  const encodedBytes = measurement.operationEncodedBytes.reduce(
+    (bytes, operationBytes) => bytes + operationBytes,
+    measurement.overheadEncodedBytes - 1, // The schema admits at least one operation, which has no leading comma.
+  );
+  return Object.freeze({ status: 'prepared', request: request.data, encodedBytes, measurement });
 }
 
 type DecodePluginCollectionLogicalRowInputV1<TValue extends PluginCollectionLogicalValueV1> = Readonly<{
@@ -387,12 +386,12 @@ function readCollectionLogicalEnvelope(input: DecodePluginCollectionLogicalRowIn
 function openCollectionRowContent(input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>, ciphertext: string,
 ): OpenedCollectionContent | 'content-identity-mismatch' | null {
   if (input.resourceDataKey?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
-  const opened = openPluginCollectionResourcePayloadV1({ resourceDataKey: input.resourceDataKey, ciphertext });
-  if (!opened?.sealedFor) return opened && { payload: opened.payload };
-  const { sealedFor, payload } = opened;
-  return sealedFor.ownerAccountId === input.ownerAccountId && sealedFor.rowId === input.row.rowId
-    && sealedFor.pluginId === input.contract.pluginId && sealedFor.collectionId === input.contract.collectionId
-    ? { payload, namesRow: true } : 'content-identity-mismatch';
+  return openPluginCollectionResourcePayloadForRowV1({
+    resourceDataKey: input.resourceDataKey,
+    ciphertext,
+    expected: { ownerAccountId: input.ownerAccountId, rowId: input.row.rowId,
+      pluginId: input.contract.pluginId, collectionId: input.contract.collectionId },
+  });
 }
 
 function readCurrentCollectionContent(

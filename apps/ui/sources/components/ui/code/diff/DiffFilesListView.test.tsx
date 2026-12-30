@@ -544,6 +544,27 @@ describe('DiffFilesListView', () => {
         expect(screen.findByTestId('custom-row:k1')).toBeTruthy();
     });
 
+    it.each([
+        { key: 'new', filePath: 'new.ts', added: 1, removed: 0, oldText: '', newText: 'after', unifiedDiff: '@@ -0,0 +1 @@\n+after', kind: 'new', expected: 'unified' },
+        { key: 'deleted', filePath: 'deleted.ts', added: 0, removed: 1, oldText: 'before', newText: '', unifiedDiff: '@@ -1 +0,0 @@\n-before', kind: 'deleted', expected: 'unified' },
+        { key: 'modified', filePath: 'modified.ts', added: 1, removed: 1, oldText: 'before', newText: 'after', unifiedDiff: '@@ -1 +1 @@\n-before\n+after', expected: 'default' },
+    ] as const)('uses the same presentation with a custom renderer for $key files', async ({ expected, ...file }) => {
+        const { DiffFilesListView } = await import('./DiffFilesListView');
+        const screen = await renderScreen(<DiffFilesListView
+            files={[file]}
+            expandedKeys={new Set([file.key])}
+            onToggleExpanded={() => {}}
+            canRenderInlineDiffs
+            wrapLines
+            showLineNumbers
+            showPrefix
+            renderInlineUnifiedDiff={(input) => <React.Fragment>{React.createElement('InlineDiff', {
+                testID: `inline-${'presentationStyleOverride' in input ? input.presentationStyleOverride ?? 'default' : 'default'}`,
+            })}</React.Fragment>}
+        />);
+        expect(screen.findByTestId(`inline-${expected}`)).toBeTruthy();
+    });
+
     it('forces unified presentation for new files to avoid empty split columns', async () => {
         const { DiffFilesListView } = await import('./DiffFilesListView');
 

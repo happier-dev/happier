@@ -16,7 +16,7 @@ type PeerCapabilityCacheEntry = Readonly<{
 }>;
 
 const peerCapabilityCache = new Map<string, PeerCapabilityCacheEntry>();
-const peerCapabilityInFlight = new Map<string, Promise<boolean>>();
+const peerCapabilityInFlight = new Map<string, Promise<boolean | null>>();
 let unsubscribeCredentialChange: (() => void) | null = null;
 
 function teardownCredentialChangeSubscriptionIfEmpty(): void {
@@ -58,7 +58,7 @@ function probeExistingStatePeerCapability(
     machineId: string,
     peerKey: string,
     daemonStateVersion: number | null,
-): Promise<boolean> {
+): Promise<boolean | null> {
     const cached = readCachedPeerCapability(peerKey, daemonStateVersion);
     if (cached !== undefined) return Promise.resolve(cached);
 
@@ -66,7 +66,7 @@ function probeExistingStatePeerCapability(
     const existing = peerCapabilityInFlight.get(inFlightKey);
     if (existing) return existing;
 
-    const request = (async (): Promise<boolean> => {
+    const request = (async (): Promise<boolean | null> => {
         try {
             const raw = await machineRpcWithServerScope<unknown, Record<string, never>>({
                 serverId,
@@ -76,11 +76,12 @@ function probeExistingStatePeerCapability(
                 timeoutMs: resolveSessionHandoffRuntimeConfig().machineRpcPollTimeoutMs,
             });
             const parsed = SessionHandoffCapabilityV3Schema.safeParse(raw);
-            return parsed.success && parsed.data.existingState === true;
+            return parsed.success ? parsed.data.existingState : null;
         } catch {
-            return false;
+            return null;
         }
     })().then((available) => {
+        if (available === null) return null;
         const current = peerCapabilityCache.get(peerKey);
         const supersededByNewerVersion = current !== undefined
             && typeof current.daemonStateVersion === 'number'
@@ -108,7 +109,7 @@ export function resetSessionHandoffExistingStateAvailabilityCacheForTests(): voi
     unsubscribeCredentialChange = null;
 }
 
-function useExistingStatePeerCapability(serverId: string | null, machineId: string | null): boolean | null {
+function useExistingStatePeerCapability(serverId: string | null, machineId: string | null, otherMachineId: string | null): boolean | null {
     const accountId = storage((state) => state.profile?.id ?? '');
     const daemonStateVersion = useServerScopedMachine(serverId, machineId, selectMachineDaemonStateVersion);
     const peerKey = machineId ? buildPeerKey(accountId, serverId, machineId) : null;
@@ -132,10 +133,10 @@ function useExistingStatePeerCapability(serverId: string | null, machineId: stri
         }
         let cancelled = false;
         void probeExistingStatePeerCapability(serverId, machineId, peerKey, daemonStateVersion).then((available) => {
-            if (!cancelled) setResult({ capabilityKey, available });
+            if (!cancelled) setResult({ capabilityKey, available: available ?? false });
         });
         return () => { cancelled = true; };
-    }, [serverId, machineId, peerKey, capabilityKey, daemonStateVersion]);
+    }, [serverId, machineId, peerKey, capabilityKey, daemonStateVersion, otherMachineId]);
     if (!capabilityKey) return null;
     if (cached !== undefined) return cached;
     return result?.capabilityKey === capabilityKey ? result.available : null;
@@ -149,8 +150,8 @@ export function useSessionHandoffExistingStateAvailability(input: Readonly<{
 }>): 'checking' | 'available' | 'unavailable' {
     const { serverId, sourceMachineId, targetMachineId } = input;
     const selectedPeer = sourceMachineId && targetMachineId && sourceMachineId !== targetMachineId;
-    const source = useExistingStatePeerCapability(serverId, selectedPeer ? sourceMachineId : null);
-    const target = useExistingStatePeerCapability(serverId, selectedPeer ? targetMachineId : null);
+    const source = useExistingStatePeerCapability(serverId, selectedPeer ? sourceMachineId : null, targetMachineId);
+    const target = useExistingStatePeerCapability(serverId, selectedPeer ? targetMachineId : null, sourceMachineId);
     if (source === null || target === null) return 'checking';
     return source && target ? 'available' : 'unavailable';
 }

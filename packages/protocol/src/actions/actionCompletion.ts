@@ -1,29 +1,35 @@
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from './actionIds.js';
+import { isWorkflowReadingReportActionV1 } from '../workflows/workflowReportDeclarationV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { WorkflowRunnerReadingV1Schema } from '../workflows/commandOutputV1.js';
+import { WorkflowReadingV1Schema, type WorkflowAddressedReadingV1 } from '../workflows/workflowReadingV1.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '../execution/runs/startRequest.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
-import { sameStrictJsonValue, projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
+import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { normalizePluginJsonSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import type { ExecutionRunGetResponse } from '../execution/runs/responseSchemas.js';
-import type { ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
+import { ExecutionRunUsageV1Schema, type ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
 import { ExecutionRunStartRunCreationSchema, type ExecutionRunStartRunCreation } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunOutputObservationSchema, type ExecutionRunOutputObservation } from '../reviews/reviewNarration.js';
 import { ScmDiffSummaryGenerateOutputSchema, type ScmDiffSummaryReviewRun } from '../scm/diffSummary.js';
 import { ScmDiffSummaryResultErrorCodeSchema } from '../scm/diffSummaryResult.js';
-import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
+import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, ReviewReviewerOutcomeV1Schema, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from './operations/v1.js';
 import type { DeploymentReceiptResultV1 } from '../deployments/deploymentActionsV1.js';
 import type { WorkflowRunWaitResultV1 } from '../workflows/actionsV1.js';
 import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStateV3.js';
 
 import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
-import type { SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
 
 export type ActionCompletionRun = Readonly<{ key: string; runId: string; observation?: ExecutionRunOutputObservation }>;
 export type ActionCompletionLaunchFailure = Readonly<{ key: string; errorCode: string; runCreation: ExecutionRunStartRunCreation }>;
@@ -40,13 +46,17 @@ export type ExecutionRunTerminalObservation = (
     quality?: ReviewReviewerOutcomeV1['quality'];
     reviewReason?: NonNullable<ReturnType<typeof projectReviewRunReasonV1>>;
   }>
-  | Readonly<{ kind: 'failed'; code: string; inputDispatch?: 'not_attempted'; runtimeIssueV1?: SessionRuntimeIssueV1; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
+  | Readonly<{ kind: 'failed'; code: string; error?: string; failureCause?: ActionFailureCauseV1; inputDispatch?: 'not_attempted'; runtimeIssueV1?: SessionRuntimeIssueV1; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
   | Readonly<{ kind: 'cancelled'; code?: string; reviewedRuns?: readonly ScmDiffSummaryReviewRun[] }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string }>) & Readonly<{ questionSummary?: ReviewReviewerOutcomeV1['questionSummary'] }>;
 /** A settled run carries its own start and finish from the run record, in epoch ms. */
 export type ExecutionRunTerminalObservationWithTiming = ExecutionRunTerminalObservation & Readonly<{ startedAt?: number; finishedAt?: number;
   /** What the Run reported using; absent when it reported nothing. */
   usage?: ExecutionRunUsageV1 }>;
+/** Transport loss leaves exact accepted Run correspondence available for a later observation. */
+export type ActionCompletionRunObservation = ExecutionRunTerminalObservationWithTiming
+  | Readonly<{ kind: 'observation_pending'; code: string }>;
+
 type NativeRunSnapshot = Readonly<{
   run: Pick<ExecutionRunGetResponse['run'], 'status' | 'error'> & Partial<Pick<ExecutionRunGetResponse['run'], 'startedAtMs' | 'finishedAtMs'>>;
   reviewFindings?: ExecutionRunGetResponse['reviewFindings'];
@@ -102,11 +112,17 @@ function readNativeRunTerminalObservation(native: NativeRunSnapshot, observation
     return { kind: 'outcome_uncertain', code: 'execution_run_output_not_settled' };
   }
   if (native.run.status === 'failed' || native.run.status === 'timeout') {
-    const inputDispatch = native.run.error?.inputDispatch;
-    return { kind: 'failed', code: native.run.error?.code ?? 'execution_run_failed',
-      ...(inputDispatch ? { inputDispatch } : {}), ...runtimeEvidence };
+    const error = native.run.error;
+    if (error && isActionOutcomeUnknownErrorCodeV1(error.code)) return { kind: 'outcome_uncertain', code: error.code };
+    return { kind: 'failed', code: error?.code ?? 'execution_run_failed',
+      ...(error?.message === undefined ? {} : { error: error.message }),
+      ...(error?.failureCause === undefined ? {} : { failureCause: error.failureCause }),
+      ...(error?.inputDispatch ? { inputDispatch: error.inputDispatch } : {}), ...runtimeEvidence };
   }
-  if (native.run.status === 'cancelled') return { kind: 'cancelled' };
+  if (native.run.status === 'cancelled') {
+    const code = native.run.error?.code;
+    return { kind: 'cancelled', ...(code === undefined ? {} : { code }) };
+  }
   if (native.run.status !== 'succeeded') return { kind: 'outcome_uncertain', code: 'execution_run_not_terminal' };
   let result: JsonValue;
   try { result = projectNativeJsonValueForTransport(native.latestToolResult); }
@@ -133,6 +149,8 @@ export type ActionCompletionContextV1 = Readonly<{
 
 export type ExecutionRunCompletionDeclaration = Readonly<{
   awaits: 'execution_runs';
+  /** The Action's outcome follows the Runs, with partial success returned as data. */
+  settleFromRuns?: true;
   launched: (output: unknown, purpose?: 'input' | 'stored') => Readonly<{
     runs: readonly ActionCompletionRun[];
     failed: readonly ActionCompletionLaunchFailure[];
@@ -211,7 +229,44 @@ export type ActionCompletionResult =
   | Readonly<{ kind: 'skipped'; errorCode: string; value?: JsonValue }>
   | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1 }>
   | Readonly<{ kind: 'cancelled'; errorCode: 'cancelled'; value?: JsonValue }>
-  | Readonly<{ kind: 'outcome_uncertain'; errorCode: 'outcome_uncertain' }>;
+  | Readonly<{ kind: 'outcome_uncertain'; errorCode: 'outcome_uncertain'; value?: JsonValue }>;
+
+type ActionCompletionObservationResult = (ActionCompletionResult
+  | Readonly<{ kind: 'observation_pending'; errorCode: string; value?: never }>)
+  & Readonly<{ observationOutput?: JsonValue }>;
+
+// The independently validated launch receipt stays readable to older readers.
+// Terminal sibling evidence stays here while the attempt waits for another Run.
+const RetainedFanoutObservationSchema = lazyZodSchema(() => {
+  const common = {
+    startedAt: ReviewReviewerOutcomeV1Schema.shape.startedAt,
+    finishedAt: ReviewReviewerOutcomeV1Schema.shape.finishedAt,
+    questionSummary: ReviewReviewerOutcomeV1Schema.shape.questionSummary,
+    usage: z.optional(ExecutionRunUsageV1Schema),
+  };
+  return z.array(z.strictObject({
+    key: ActionCompletionRunSchema.shape.key,
+    runId: ActionCompletionRunSchema.shape.runId,
+    outcome: z.discriminatedUnion('kind', [
+      z.strictObject({ ...common, kind: z.literal('completed'), result: StrictJsonValueSchema }),
+      z.strictObject({ ...common, kind: z.literal('failed'), code: z.string(),
+        error: ReviewReviewerOutcomeV1Schema.shape.error, failureCause: ReviewReviewerOutcomeV1Schema.shape.failureCause,
+        runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
+      z.strictObject({ ...common, kind: z.literal('cancelled'), code: z.optional(z.string()) }),
+    ]),
+  }));
+});
+
+export function readActionCompletionPendingObservationCodeV1(output: JsonValue | undefined): string | undefined {
+  return isJsonObject(output) && typeof output.pendingRunObservationCode === 'string'
+    ? output.pendingRunObservationCode : undefined;
+}
+
+function readActionCompletionLaunchOutput(output: JsonValue): JsonValue {
+  if (!isJsonObject(output) || !Object.hasOwn(output, 'pendingRunObservationCode') && !Object.hasOwn(output, 'retainedRunObservations')) return output;
+  const { pendingRunObservationCode: _code, retainedRunObservations: _observations, ...launch } = output;
+  return launch;
+}
 
 const frozenActionCompletionCache = new WeakMap<ActionCompletionDeclaration, ActionCompletionContractV1>();
 
@@ -235,6 +290,62 @@ export function freezeActionCompletionContractV1(declaration: ActionCompletionDe
   return frozen;
 }
 
+/** Separate runner evidence from the ordinary result before a Workflow validates or settles it. */
+export function projectSettledActionReadingV1(
+  actionId: string,
+  value: JsonValue | undefined,
+  context: Readonly<{
+    declared: boolean;
+    succeeded: boolean;
+    invocation: WorkflowAddressedReadingV1['source']['invocation'];
+    input: JsonValue | undefined;
+  }>,
+): Readonly<{ result: JsonValue | undefined; reading?: WorkflowAddressedReadingV1 }> {
+  if (!context.declared) return { result: value };
+  if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+    if (!context.succeeded || !isJsonObject(context.input)
+      || context.input.requiredReadOnly !== true) return { result: value };
+    const selected = PluginContributionIdentityV1Schema.safeParse(context.input.action);
+    if (!selected.success) return { result: value };
+    const parsed = WorkflowReadingV1Schema.safeParse(value);
+    return {
+      result: value,
+      reading: {
+        reading: parsed.success ? parsed.data : {
+          kind: 'unavailable', reason: value === undefined ? 'missing_report' : 'malformed_report',
+        },
+        source: { kind: 'catalog', invocation: context.invocation, action: selected.data },
+      },
+    };
+  }
+  if (!isWorkflowReadingReportActionV1(actionId)) return { result: value };
+  let result = value;
+  let report: JsonValue | undefined;
+  if (actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && isJsonObject(value)) {
+    const { report: candidate, ...output } = value;
+    report = candidate;
+    result = output;
+  } else if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && isJsonObject(value) && isJsonObject(value.operation)) {
+    const operation = value.operation;
+    if (operation.state === 'succeeded' && isJsonObject(operation.result)) {
+      const { report: candidate, ...output } = operation.result;
+      report = candidate;
+      result = { ...value, operation: { ...operation, result: output } };
+    } else if (operation.state === 'failed' && isJsonObject(operation.error) && isJsonObject(operation.error.details)) {
+      const { report: candidate, ...details } = operation.error.details;
+      report = candidate;
+      result = { ...value, operation: { ...operation, error: { ...operation.error, details } } };
+    }
+  }
+
+  const parsed = WorkflowRunnerReadingV1Schema.safeParse(report);
+  const { reading, ...execution } = parsed.success ? parsed.data : {
+    reading: { kind: 'unavailable', reason: report === undefined ? 'missing_report' : 'malformed_report' } as const,
+    revision: 'unavailable', environment: 'unavailable', runner: 'unavailable',
+  };
+  return { result, reading: { reading, source: { ...execution, invocation: context.invocation } } };
+}
+
 export function prepareActionCompletionV1(
   declaration: ActionCompletionDeclaration | undefined,
   executed: ActionExecuteResult,
@@ -244,7 +355,7 @@ export function prepareActionCompletionV1(
   | Readonly<{ kind: 'awaiting'; state: ActionCompletionStateV1 }> {
   if (!executed.ok) {
     const details = StrictJsonValueSchema.safeParse(executed.details);
-    const noEffectAttempted = (declaration?.awaits === 'workflow_runs' || declaration?.awaits === 'action_operations')
+    const noEffectAttempted = declaration !== undefined
       && executed.effectAttempted === false
       && executed.errorCode !== 'action_failed'
       && !isActionOutcomeUnknownErrorCodeV1(executed.errorCode);
@@ -273,9 +384,15 @@ export function prepareActionCompletionV1(
       const launched = ActionCompletionOperationLaunchesSchema.parse(declaration.launched(output, context));
       return { kind: 'awaiting', state: { output: output, awaitedOperations: launched.operations } };
     }
+    output = readActionCompletionLaunchOutput(output);
     const launched = ActionCompletionLaunchesSchema.parse(declaration.launched(output));
     if (launched.runs.length === 0) {
       const firstFailed = launched.failed[0];
+      const uncertainLaunches = declaration.settleFromRuns ? readUncertainLaunches(launched.failed) : [];
+      const retained = declaration.settleFromRuns && launched.failed.length > 0
+        ? readTerminalRunValue(declaration, output, [], freezeActionCompletionContractV1(declaration).terminalOutputSchema) : undefined;
+      if (uncertainLaunches.length) return { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain',
+        value: withUncertainRunOutcomes(retained, uncertainLaunches) };
       const rawFailedItem = firstFailed && output && typeof output === 'object' && !Array.isArray(output)
         && Array.isArray((output as Readonly<Record<string, unknown>>).results)
         ? (output as Readonly<{ results: readonly unknown[] }>).results.find(
@@ -295,7 +412,7 @@ export function prepareActionCompletionV1(
         kind: 'failed',
         errorCode: failedEnvelope?.errorCode ?? firstFailed?.errorCode ?? 'action_failed',
         ...(failedEnvelope && hasExplicitError ? { error: failedEnvelope.error } : {}),
-        ...(failedDetails?.success ? { value: failedDetails.data } : {}),
+        ...(retained !== undefined ? { value: retained } : failedDetails?.success ? { value: failedDetails.data } : {}),
         ...(failedEnvelope?.failureCause === undefined ? {} : { failureCause: failedEnvelope.failureCause }),
         ...(launched.failed.length > 0 && launched.failed.every((failure) => failure.runCreation === 'noRunCreated')
           ? { noRunsLaunched: true as const } : {}),
@@ -315,7 +432,7 @@ type ResumeActionCompletionParams = Readonly<{
   state: unknown;
   context?: ActionCompletionContextV1;
   resolveDeclaration: (actionId: string) => ActionCompletionDeclaration | undefined;
-  observeRun?: (run: ActionCompletionRun) => Promise<ExecutionRunTerminalObservationWithTiming>;
+  observeRun?: (run: ActionCompletionRun) => Promise<ActionCompletionRunObservation>;
   observeOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow) => Promise<unknown>;
 }>;
@@ -323,10 +440,11 @@ type ResumeActionCompletionParams = Readonly<{
 /** A settled Action, with what the Runs it waited for reported using together. */
 export async function resumeActionCompletionV1(
   params: ResumeActionCompletionParams,
-): Promise<ActionCompletionResult & Readonly<{ usage?: ExecutionRunUsageV1 }>> {
+): Promise<ActionCompletionObservationResult & Readonly<{ usage?: ExecutionRunUsageV1 }>> {
   const reports: Array<ExecutionRunUsageV1 | undefined> = [];
   const completion = await settleActionCompletion(params, usage => { reports.push(usage); });
-  if (completion.kind === 'outcome_uncertain' || !reports.some(report => report)) return completion;
+  if (completion.kind === 'outcome_uncertain' || completion.kind === 'observation_pending'
+    || !reports.some(report => report)) return completion;
   const { createWorkflowRunUsageAccumulatorV1 } = await import('../workflows/workflowProgressV1.js');
   const total = createWorkflowRunUsageAccumulatorV1();
   for (const report of reports) total.addReport(report);
@@ -337,7 +455,7 @@ export async function resumeActionCompletionV1(
 async function settleActionCompletion(
   params: ResumeActionCompletionParams,
   reportUsage: (usage: ExecutionRunUsageV1 | undefined) => void,
-): Promise<ActionCompletionResult> {
+): Promise<ActionCompletionObservationResult> {
   const uncertain = { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain' } as const;
   const contract = createStoredReadSchema(ActionCompletionContractV1Schema).safeParse(params.completion);
   const state = createStoredReadSchema(ActionCompletionStateV1Schema).safeParse(params.state);
@@ -411,44 +529,105 @@ async function settleActionCompletion(
   }
   if (!state.data.awaitedRuns || !params.observeRun) return uncertain;
   const observeRun = params.observeRun;
+  const output = readActionCompletionLaunchOutput(state.data.output);
+  const clearedObservation = output === state.data.output ? {} : { observationOutput: output };
   let declaration: ExecutionRunCompletionDeclaration | undefined;
-  let hasUnknownLaunch = false;
+  let launchFailures: readonly ActionCompletionLaunchFailure[];
   try {
     const current = params.resolveDeclaration(params.actionId);
     declaration = current?.awaits === 'workflow_runs' ? current.executionRuns : current?.awaits === 'execution_runs' ? current : undefined;
     if (!declaration || declaration.awaits !== 'execution_runs') return uncertain;
-    const launches = ActionCompletionLaunchesSchema.parse(declaration.launched(state.data.output, 'stored'));
+    const launches = ActionCompletionLaunchesSchema.parse(declaration.launched(output, 'stored'));
     if (!sameStrictJsonValue(launches.runs, state.data.awaitedRuns)) return uncertain;
-    hasUnknownLaunch = launches.failed.some((failure) => failure.runCreation === 'outcomeUnknown');
+    launchFailures = launches.failed;
   } catch {
     return uncertain;
   }
-  // Await every launched run. A transport failure is unknown, not a failed/cancelled run fact.
-  const observed = await Promise.allSettled(state.data.awaitedRuns.map(async (run) => ({
-    ...run, outcome: await observeRun(run),
-  })));
+  const saved = declaration.settleFromRuns && isJsonObject(state.data.output)
+    ? createStoredReadSchema(RetainedFanoutObservationSchema).safeParse(state.data.output.retainedRunObservations) : undefined;
+  const priorByKey = new Map((saved?.success ? saved.data : []).map(entry => [entry.key, entry]));
+  // The exact terminal observation stays authoritative if the native Run later becomes unavailable.
+  const observed = await Promise.all(state.data.awaitedRuns.map(async (run) => {
+    const prior = priorByKey.get(run.key);
+    if (prior?.runId === run.runId) return { ...run, outcome: prior.outcome };
+    try {
+      return { ...run, outcome: await observeRun(run) };
+    } catch (error) {
+      return { ...run, outcome: { kind: 'observation_pending' as const,
+        code: readActionErrorCodeV1(error) ?? 'execution_run_observation_unavailable' } };
+    }
+  }));
   const runs: Array<ActionCompletionRun & { outcome: ExecutionRunTerminalObservationWithTiming }> = [];
-  for (const result of observed) {
-    if (result.status === 'rejected' || result.value.outcome.kind === 'outcome_uncertain') return uncertain;
-    reportUsage(result.value.outcome.usage);
-    runs.push(result.value);
+  const uncertainOutcomes = readUncertainLaunches(launchFailures);
+  let resultLost = uncertainOutcomes.length > 0;
+  let pendingObservationCode: string | undefined;
+  for (const { outcome, ...run } of observed) {
+    if (outcome.kind === 'observation_pending' || outcome.kind === 'outcome_uncertain') {
+      const { key, runId } = run;
+      uncertainOutcomes.push({ key, runId, errorCode: outcome.code });
+      if (outcome.kind === 'observation_pending') {
+        pendingObservationCode ??= outcome.code;
+      } else {
+        resultLost = true;
+      }
+    } else {
+      reportUsage(outcome.usage);
+      runs.push({ ...run, outcome });
+    }
   }
-  let terminal: unknown;
+  if (pendingObservationCode && !resultLost) {
+    const observations = declaration.settleFromRuns && runs.length
+      ? createStoredReadSchema(RetainedFanoutObservationSchema).safeParse(runs.map(({ key, runId, outcome }) => ({ key, runId, outcome })))
+      : undefined;
+    return { kind: 'observation_pending', errorCode: pendingObservationCode,
+      ...(isJsonObject(output) ? { observationOutput: projectNativeJsonValueForTransport({
+        ...output, pendingRunObservationCode: pendingObservationCode,
+        ...(observations?.success ? { retainedRunObservations: observations.data } : {}),
+      }) } : {}) };
+  }
+  if (uncertainOutcomes.length && !declaration.settleFromRuns) return { ...uncertain, ...clearedObservation };
+  let value: JsonValue | undefined;
   try {
-    terminal = declaration.terminal(state.data.output, runs, 'stored');
+    value = readTerminalRunValue(declaration, output, runs, contract.data.terminalOutputSchema);
   } catch {
     // The current retained-state parser no longer understands this persisted invocation.
     return uncertain;
   }
-  const value = StrictJsonValueSchema.safeParse(terminal);
-  if (!value.success) return { kind: 'failed', errorCode: 'invalid_action_output' };
+  if (resultLost) return { ...uncertain, ...clearedObservation, value: withUncertainRunOutcomes(value, uncertainOutcomes) };
+  if (value === undefined) return { kind: 'failed', errorCode: 'invalid_action_output', ...clearedObservation };
+  if (declaration.settleFromRuns && !runs.some(({ outcome }) => outcome.kind === 'completed')) {
+    const failed = runs.find(({ outcome }) => outcome.kind === 'failed')?.outcome;
+    if (failed?.kind === 'failed') return { kind: 'failed', errorCode: failed.code, value, ...clearedObservation,
+      ...(failed.error === undefined ? {} : { error: failed.error }),
+      ...(failed.failureCause === undefined ? {} : { failureCause: failed.failureCause }) };
+    return launchFailures[0] ? { kind: 'failed', errorCode: launchFailures[0].errorCode, value, ...clearedObservation }
+      : { kind: 'cancelled', errorCode: 'cancelled', value, ...clearedObservation };
+  }
+  return { kind: 'completed', value, ...clearedObservation };
+}
+
+type UncertainRunOutcome = Readonly<{ key: string; runId?: string; errorCode: string }>;
+
+function readUncertainLaunches(launches: readonly ActionCompletionLaunchFailure[]): UncertainRunOutcome[] {
+  return launches.flatMap(({ key, errorCode, runCreation }) => runCreation === 'outcomeUnknown' ? [{ key, errorCode }] : []);
+}
+
+function withUncertainRunOutcomes(value: JsonValue | undefined, uncertainOutcomes: UncertainRunOutcome[]): JsonValue {
+  // Incomplete evidence is invocation data. Completed outputs keep their frozen terminal schema.
+  return { ...(value !== undefined && isJsonObject(value) ? value : {}), uncertainOutcomes };
+}
+
+function readTerminalRunValue(
+  declaration: ExecutionRunCompletionDeclaration,
+  output: JsonValue,
+  runs: Parameters<ExecutionRunCompletionDeclaration['terminal']>[1],
+  schema: ActionCompletionContractV1['terminalOutputSchema'],
+): JsonValue | undefined {
+  const value = StrictJsonValueSchema.safeParse(declaration.terminal(output, runs, 'stored'));
+  if (!value.success) return undefined;
   // Typed producer output is already decoded: do not JSON.parse strings a second time.
-  const validated = validateExecutionRunProfileResult(value.data, {
-    kind: 'json', schema: contract.data.terminalOutputSchema,
-  });
-  if (!validated.ok) return { kind: 'failed', errorCode: 'invalid_action_output' };
-  // Completing known runs cannot establish what happened to an unacknowledged sibling.
-  return hasUnknownLaunch ? uncertain : { kind: 'completed', value: validated.value };
+  const validated = validateExecutionRunProfileResult(value.data, { kind: 'json', schema });
+  return validated.ok ? validated.value : undefined;
 }
 
 export const ActionOperationCompletionOutputV1Schema = lazyZodSchema(() => z.strictObject({ operation: ActionOperationSnapshotV1Schema }));

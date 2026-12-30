@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, DatabaseReadStatementInputV1Schema, type DatabaseRowsContinuationV1 } from '@happier-dev/plugin-sdk/database';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createWorkbenchInstance, workbenchTargetKey } from './ui/workbench.js';
 import type { WorkbenchLocation } from './ui/models.js';
 import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { openPostgresqlConnection } from './postgresql.js';
+import { createDatabaseConnectionResourceRuntime } from './resources.js';
+import { mintOneTimeConnectionId } from './targetIdentity.js';
 
 const run = promisify(execFile);
 const binaries = process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
@@ -161,51 +164,93 @@ $guard$`;
         } finally { await reader.close(); }
     });
 
-    it('loads statistics facts on demand and refreshes them on the first read after reopen', async () => {
-        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
-            sql: "SELECT count(*)::text FROM pg_catalog.pg_extension WHERE extname='pg_stat_statements'", parameters: [],
-        } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '0' }] }] }] });
-        const logPath = join(directory, 'postgres.log');
-        const statementCount = (log: string) => (log.match(/LOG:  (?:execute [^\n]*?:|statement:)/gu) ?? []).length;
-        const beforeOpen = (await readFile(logPath, 'utf8')).length;
-        const demand = await openPostgresqlConnection(databaseUrl);
-        expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeOpen))).toBe(0);
-        const input = { operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements',
-            selection: { page: { rows: 10 }, order: 'calls' } } } as const;
-        try {
-            expect(await demand.execute({ operation: 'statement.run', target, mode: 'read', statement: {
-                sql: 'SELECT 1 AS control', parameters: [],
-            } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '1' }] }] }] });
-            for (let read = 0; read < 2; read++) {
-                const beforeRead = (await readFile(logPath, 'utf8')).length;
-                expect(await demand.execute(input)).toMatchObject({ ok: true, operation: 'stats.read', observation: {
-                    status: 'unavailable', reason: 'extension_missing', group: 'statements', scope: { database: 'postgres' },
-                } });
-                const statements = (await readFile(logPath, 'utf8')).slice(beforeRead);
-                // BEGIN and COMMIT surround both reads. Only the first discovers the extension.
-                expect(statementCount(statements)).toBe(read === 0 ? 3 : 2);
-                expect(statements.includes('pg_extension')).toBe(read === 0);
-            }
-            expect((await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
-                { sql: 'CREATE SCHEMA "fixture stats"', parameters: [] },
-                { sql: 'CREATE EXTENSION pg_stat_statements SCHEMA "fixture stats"', parameters: [] },
-            ] })).ok).toBe(true);
-            expect(await demand.execute(input)).toMatchObject({ ok: true, observation: { status: 'unavailable', reason: 'extension_missing' } });
-        } finally { await demand.close(); }
-        const beforeReopen = (await readFile(logPath, 'utf8')).length;
-        const refreshed = await openPostgresqlConnection(databaseUrl);
-        try {
-            expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeReopen))).toBe(0);
-            const beforeRead = (await readFile(logPath, 'utf8')).length;
-            expect(await refreshed.execute(input)).toMatchObject({ ok: true, operation: 'stats.read', observation: {
-                status: 'available', group: 'statements', scope: { database: 'postgres' },
-                intervalBasis: { extensionVersion: expect.stringMatching(/^1\.\d+$/u) },
+    it('reuses Connect once sessions for unchanged statistics, Refresh after external installation, and Workbench Enable', async () => {
+        const openDemand = async () => {
+            const target = { kind: 'connection', ownerAccountId: 'account', connectionId: mintOneTimeConnectionId() } as const;
+            const descriptor = { ...createDatabaseDescriptorV1Fixture(), engine: 'postgresql' as const, target };
+            const opens = { read: 0, write: 0 };
+            const runtime = createDatabaseConnectionResourceRuntime({ async resolve({ access, input, signal }) {
+                if (!input.oneTimeConnection || (access !== 'read' && access !== 'write')) throw new Error('Expected Connect once database access');
+                const session = await openPostgresqlConnection(input.oneTimeConnection.connectionString, signal, { access });
+                opens[access]++;
+                return { descriptor, connection: session };
             } });
-            const statements = (await readFile(logPath, 'utf8')).slice(beforeRead);
-            // BEGIN, extension discovery, the demanded stats statement, and COMMIT.
-            expect(statementCount(statements)).toBe(4);
-            expect(statements).toContain('pg_extension');
-        } finally { await refreshed.close(); }
+            const context = createTestResourceInvocationContext({
+                requesterAccount: { accountId: target.ownerAccountId },
+                secrets: { async readSavedSecret() { throw new Error('Connect once does not use Saved Secrets'); } },
+                context: { kind: 'surface', mountInstanceKey: target.connectionId, launchInput: { operation: 'describe', target } },
+            });
+            const producer = await runtime.createProducer!(context);
+            const invoke = async (input: Parameters<NonNullable<typeof producer.invoke>>[0]) =>
+                producer.invoke!(input, { signal: context.signal });
+            try {
+                expect(await invoke({ operation: 'describe', target,
+                    oneTimeConnection: { connectionString: databaseUrl, placement: descriptor.placement },
+                })).toMatchObject({ result: { ok: true, operation: 'describe' } });
+            } catch (error) {
+                await producer.dispose();
+                throw error;
+            }
+            return { producer, opens, enable: () => invoke({ write: { operation: 'stats.enable', target } }),
+                statements: () => invoke({ operation: 'stats.read', target, request: {
+                    kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' },
+                } }),
+                indexAdvice: () => invoke({ operation: 'stats.read', target, request: {
+                    kind: 'stats.read', group: 'indexAdvice', selection: { statementKey: '1' },
+                } }),
+            };
+        };
+        const runDdl = async (...sql: string[]) => {
+            expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                statements: sql.map(statement => ({ sql: statement, parameters: [] })),
+            })).toMatchObject({ ok: true });
+        };
+        const counts: Record<string, { read: number; write: number }> = {};
+        const measure = async <T>(name: string, demand: Awaited<ReturnType<typeof openDemand>>, action: () => Promise<T>) => {
+            const before = { ...demand.opens };
+            const result = await action();
+            counts[name] = { read: demand.opens.read - before.read, write: demand.opens.write - before.write };
+            return result;
+        };
+        const available = { result: { ok: true, observation: { status: 'available', group: 'statements' } } };
+        const missing = { result: { ok: true, observation: { status: 'unavailable', reason: 'extension_missing' } } };
+        const log = join(directory, 'postgres.log');
+        const beforeConnect = (await readFile(log, 'utf8')).length;
+        const demand = await openDemand();
+        try {
+            expect((await readFile(log, 'utf8')).slice(beforeConnect)).not.toContain('pg_extension');
+            expect(await demand.statements()).toMatchObject(missing);
+            await runDdl('CREATE SCHEMA "fixture stats"', 'CREATE EXTENSION pg_stat_statements SCHEMA "fixture stats"');
+            expect(await measure('Refresh after external install', demand, demand.statements)).toMatchObject(available);
+            for (const reads of [2, 20]) {
+                await measure(`${reads} statements`, demand, async () => {
+                    for (let i = 0; i < reads; i++) expect(await demand.statements()).toMatchObject(available);
+                });
+                await measure(`${reads} indexAdvice`, demand, async () => {
+                    for (let i = 0; i < reads; i++) {
+                        expect(await demand.indexAdvice()).toMatchObject({ result: { ok: true, observation: { group: 'indexAdvice' } } });
+                    }
+                });
+            }
+        } finally { await demand.producer.dispose(); }
+        await runDdl('DROP EXTENSION pg_stat_statements');
+        const toEnable = await openDemand();
+        try {
+            expect(await toEnable.statements()).toMatchObject(missing);
+            expect(await measure('Enable', toEnable, toEnable.enable)).toMatchObject({
+                result: { ok: true, operation: 'stats.enable', status: 'enabled' },
+            });
+            expect(await measure('Read after Enable', toEnable, toEnable.statements)).toMatchObject(available);
+        } finally { await toEnable.producer.dispose(); }
+        expect(counts).toEqual({
+            'Refresh after external install': { read: 0, write: 0 },
+            '2 statements': { read: 0, write: 0 },
+            '2 indexAdvice': { read: 1, write: 0 },
+            '20 statements': { read: 0, write: 0 },
+            '20 indexAdvice': { read: 0, write: 0 },
+            'Enable': { read: 0, write: 1 },
+            'Read after Enable': { read: 0, write: 0 },
+        });
     });
 
     it('preserves PostgreSQL operators from statement statistics in the displayed shape', async () => {

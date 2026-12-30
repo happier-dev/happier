@@ -92,6 +92,8 @@ async function createInstalledMoveHost(
   const detail = createDeploymentEnvironmentDetailV1();
   const environment = {
     ...detail.environment,
+    owner: { kind: 'account' as const, accountId: 'account' },
+    createdByAccountId: 'account',
     projectSourceId: 'source',
     runtimeTargetLinkId: detail.targetLinks[0]!.targetLink.id,
   };

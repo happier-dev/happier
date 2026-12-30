@@ -92,6 +92,37 @@ function selectTrigger(root: ReactTestInstance, testID: string): ReactTestInstan
 }
 
 describe('WorkflowStepDataEditor field selects', () => {
+    it('preserves fractional literal text between keystrokes and restores the authored value on reopen', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'fraction' });
+        let value: Extract<WorkflowValueReference, { kind: 'literal' }>['value'] = '';
+        const renderField = (key: string) => <WorkflowValueReferenceEditor
+            key={key} reference={{ kind: 'literal', value }} index={0} draft={draft} stepId={draft.blocks[0]!.id}
+            onChange={next => { if (next.kind === 'literal') value = next.value; }}
+            literalOnly testIDPrefix="fraction" />;
+        const screen = await renderScreen(renderField('first'));
+        const id = 'fraction-input-0-literal';
+        const field = () => screen.findByTestId(id)!;
+        await act(async () => field().props.onFocus());
+        for (const char of '0.05') {
+            await act(async () => screen.changeTextByTestId(id, field().props.value + char));
+            await screen.update(renderField('first'));
+        }
+        expect(value).toBe(0.05);
+        await act(async () => field().props.onBlur());
+        await screen.update(renderField('reopened'));
+        expect(field().props.value).toBe('0.05');
+        await act(async () => field().props.onFocus());
+        await act(async () => screen.changeTextByTestId(id, '0.05'));
+        await screen.update(renderField('reopened'));
+        expect(value).toBe(0.05);
+        await act(async () => screen.changeTextByTestId(id, 'ready'));
+        await screen.update(renderField('reopened'));
+        expect(value).toBe('ready');
+        value = 2;
+        await screen.update(renderField('reopened'));
+        expect(field().props.value).toBe('2');
+    });
+
     it('names the originating Session in Action value references', () => {
         expect(formatWorkflowValueReference(createWorkflowEditorDraft({ draftId: 'origin-reference' }), { kind: 'origin_session_id' }))
             .toBe('workflows.page.inspector.originSession');
@@ -114,7 +145,7 @@ describe('WorkflowStepDataEditor field selects', () => {
         expect(screen.findByTestId('input-path-input-0-path')?.props.value).toBe('sessionId');
         await act(async () => { screen.changeTextByTestId('input-path-input-0-path', 'targets.0.sessionId'); });
         expect(current).toEqual({ kind: 'input', name: 'reviewSession', path: ['targets', 0, 'sessionId'] });
-        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other Session'); });
+        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other session'); });
         expect(current).toEqual({ kind: 'input', name: 'otherSession', path: ['targets', 0, 'sessionId'] });
     });
     it('preserves a named result operand when changing between existence, comparison and negation', async () => {
@@ -191,16 +222,15 @@ describe('WorkflowStepDataEditor field selects', () => {
         // External/future values may be unavailable to this reader; never expose their native bag.
         expect(formatWorkflowValueReference(draft, { kind: 'future', data: { secret: 'hidden' } } as unknown as WorkflowValueReference)).toBe('workflows.input.unavailableValue');
     });
-    it('reads builtin loop conditions as human reference labels, including typed stop reasons', () => {
+    it('reads builtin loop conditions as human reference labels', () => {
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:keep-going')!.definition;
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'keep-going', name: 'Keep going', definition });
         const loop = draft.blocks[0]!;
-        const condition = draft.blocks[1]!;
-        if (loop.kind !== 'loop' || condition.kind !== 'if') throw new Error('Invalid builtin fixture');
+        const condition = loop.kind === 'loop' ? loop.body.find(block => block.kind === 'if') : undefined;
+        if (loop.kind !== 'loop' || condition?.kind !== 'if') throw new Error('Invalid builtin fixture');
         const label = formatWorkflowConditionSentence(draft, condition.when);
         expect(label).not.toContain('"kind"');
-        // "Keep going until done stopped because …" — the stop condition read as itself (DESIGN-5 M4).
-        expect(label).toContain('workflows.condition.loopStoppedBecause');
+        expect(label).toContain('Check progress');
         expect(formatWorkflowLoopSentence(draft, loop)).toContain('workflows.input.tokensUsed');
         expect(formatWorkflowValueReference(draft, { kind: 'iteration', field: 'position' })).toBe('workflows.input.iterationField.position');
         expect(formatWorkflowValueReference(draft, { kind: 'session_context', recentTurns: 1 })).toContain('workflows.input.sessionContext');

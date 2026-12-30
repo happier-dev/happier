@@ -177,7 +177,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
         }
     });
 
-    it('skips unrelated Windows ps1 scripts and discarded candidate schtasks probes while preserving scheduled-task parity', async () => {
+    it('skips unrelated Windows ps1 scripts and discarded candidate task probes while preserving scheduled-task parity', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-services-perf-win32-'));
         try {
             const userRoot = join(root, 'user-services');
@@ -247,6 +247,11 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 commands: {
                     run: ({ cmd, args }) => {
                         if (cmd === 'powershell.exe') {
+                            if (!args.some((arg) => arg.includes('.GetFolder('))) {
+                                statusQueries.push([...args]);
+                                return JSON.stringify(['happier-daemon.default', 'happier-daemon.missing-wrapper', 'happier-server-stable']
+                                    .map((taskName) => ({ taskName, status: { exists: true, enabled: true, stateValue: 4 } })));
+                            }
                             return JSON.stringify([
                                 '\\Happier\\happier-daemon.default',
                                 '\\Happier\\happier-daemon.missing-wrapper',
@@ -259,11 +264,6 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                                 ? verifiedUserWrapper
                                 : missingTaskWrapper;
                             return `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File "${wrapperPath}"</Arguments></Exec></Actions></Task>`;
-                        }
-                        if (args.includes('/FO') && args.includes('LIST')) {
-                            statusQueries.push([...args]);
-                            const taskName = String(args[args.indexOf('/TN') + 1] ?? '');
-                            return `TaskName: ${taskName}\r\nStatus: Running\r\nScheduled Task State: Enabled\r\n`;
                         }
                         return null;
                     },
@@ -303,7 +303,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 missingTaskWrapper,
                 verifiedSystemWrapper,
             ].sort());
-            expect(statusQueries).toHaveLength(3);
+            expect(statusQueries).toHaveLength(1);
             expect(statusQueries.some((args) => args.some((arg) => arg.includes('candidate-unregistered')))).toBe(false);
         } finally {
             await rm(root, { recursive: true, force: true });
@@ -406,7 +406,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
 
             const runDiscovery = async () => {
                 const printDisabledCalls: string[][] = [];
-                const listCalls: string[][] = [];
+                const stateCalls: string[][] = [];
                 const inventory = await discoverHappierServices({
                     platform: 'darwin',
                     uid: 501,
@@ -426,15 +426,15 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                                     '}',
                                 ].join('\n');
                             }
-                            if (args[0] === 'list') {
-                                listCalls.push([...args]);
-                                return `PID\tStatus\tLabel\n1234\t0\t${args[1]}\n`;
+                            if (args[0] === 'print') {
+                                stateCalls.push([...args]);
+                                return `${args[1]} = {\n\tstate = running\n\tpid = 1234\n}\n`;
                             }
                             return null;
                         },
                     },
                 });
-                return { inventory, printDisabledCalls, listCalls };
+                return { inventory, printDisabledCalls, stateCalls };
             };
 
             const first = await runDiscovery();
@@ -447,7 +447,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 ['system', 'com.happier.cli.daemon.sys2', false, true],
                 ['user', 'happier-server-custom', true, true],
             ]);
-            expect(first.listCalls).toHaveLength(7);
+            expect(first.stateCalls).toHaveLength(7);
             expect(first.printDisabledCalls).toEqual([
                 ['print-disabled', 'gui/501'],
                 ['print-disabled', 'system'],
@@ -540,8 +540,8 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                             }
                             return 'disabled services = {}\n';
                         }
-                        if (args[0] === 'list') {
-                            return `PID\tStatus\tLabel\n99\t0\t${args[1]}\n`;
+                        if (args[0] === 'print') {
+                            return `${args[1]} = {\n\tstate = running\n\tpid = 99\n}\n`;
                         }
                         return null;
                     },

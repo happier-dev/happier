@@ -4,6 +4,9 @@ import { join, resolve } from 'node:path';
 import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { observeSessionSocketEvents } from '../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
@@ -274,11 +277,48 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>>,
     { sessionId, auth, serverBaseUrl, fakeLogPath }: Awaited<ReturnType<typeof startSignedVoiceParent>>,
   ) {
-    const parentInput = 'Establish the ordinary native Session before starting Voice.';
-    expect(await ui.submitSessionMessage(sessionId, parentInput)).toMatchObject({ type: 'success' });
-    await waitForFakeClaudeUserText(fakeLogPath, text => text.includes(parentInput));
-    await waitFor(async () => (await fetchSessionV2(serverBaseUrl, auth.token, sessionId)).latestTurnStatus === 'completed',
-      { context: 'the ordinary native Session completes its turn' });
+    const connected = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<string>();
+    const actionContext = { surface: 'ui', authority: 'present_user', serverId: ui.serverId, defaultSessionId: sessionId,
+      actionCaller: { kind: 'host' } } as const;
+
+    async function readReadyTurn(messageId: string) {
+      const result = await ui.execute('session.transcript.get', {
+        sessionId, messageId, includeEvents: true, includeRaw: true,
+      }, actionContext);
+      if (!result.ok) throw new Error(`Parent transcript read refused: ${result.errorCode}`);
+      for (const item of SessionTranscriptGetSemanticSuccessSchema.parse(result.result).items) {
+        const raw = TranscriptRawRecordV1Schema.safeParse(item.raw);
+        if (!raw.success || raw.data.role !== 'agent' || raw.data.content.type !== 'event') continue;
+        const event = raw.data.content.data;
+        if (event.type === 'ready' && event.completedTurnId) ready.resolve(event.completedTurnId);
+      }
+    }
+
+    // The turn status can become completed before the transcript writer commits its ready event.
+    const socket = observeSessionSocketEvents({ token: auth.token, serverUrl: serverBaseUrl, sessionId }, {
+      onConnected: () => connected.resolve(),
+      onError: error => { connected.reject(error); ready.reject(error); },
+      onUpdate: update => {
+        const parsed = UpdateContainerSchema.safeParse(update);
+        const body = parsed.data?.body;
+        if (body?.t !== 'new-message' || body.sid !== sessionId || body.message.messageRole !== 'event') return;
+        void readReadyTurn(body.message.id).catch(ready.reject);
+      },
+    });
+    try {
+      const submitted = connected.promise.then(async () => {
+        const parentInput = 'Establish the ordinary native Session before starting Voice.';
+        expect(await ui.submitSessionMessage(sessionId, parentInput)).toMatchObject({ type: 'success' });
+        await waitForFakeClaudeUserText(fakeLogPath, text => text.includes(parentInput));
+      });
+      const [completedTurnId] = await Promise.all([ready.promise, submitted]);
+      expect(await fetchSessionV2(serverBaseUrl, auth.token, sessionId)).toMatchObject({
+        latestTurnId: completedTurnId, latestTurnStatus: 'completed',
+      });
+    } finally {
+      await socket.dispose();
+    }
   }
 
   it('opens the enrolled signed-in Voice parent and completes an ordinary native turn', async () => {
@@ -304,7 +344,8 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
       const voiceStart = { sessionId, agentId: 'claude', permissionIntent: 'read-only', retentionPolicy: 'resumable',
         chatModelId: 'voice-chat-model', commitModelId: 'voice-commit-model', idleTtlSeconds: 300,
         initialContext: 'voice agent e2e initial context', verbosity: 'short' } as const;
-      const { voiceAgentId } = await voice.start(voiceStart);
+      const { voiceAgentId, voiceReady } = await voice.start(voiceStart);
+      expect(voiceReady).toBeDefined();
       const address = { sessionId, voiceAgentId };
       expect((await voice.sendTurn({ ...address, userText: 'turn-1' })).assistantText).toContain('FAKE_CLAUDE_OK_1');
       expect((await voice.sendTurn({ ...address, userText: 'turn-2' })).assistantText).toContain('FAKE_CLAUDE_OK_2');

@@ -5,7 +5,7 @@ import type {
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { artifactOrdinaryWhere } from "./artifactClassification";
+import { artifactVisibleWhere } from "./artifactClassification";
 
 const AVAILABLE = Object.freeze({ status: "available" as const });
 const TOMBSTONE = Object.freeze({ status: "tombstone" as const });
@@ -31,7 +31,7 @@ export async function resolveArtifactHostReferencesInTx(input: Readonly<{
             where: {
                 id: { in: [...chunk] },
                 accountId: input.accountId,
-                ...artifactOrdinaryWhere,
+                ...artifactVisibleWhere,
             },
             select: { id: true },
         });
@@ -85,7 +85,7 @@ export const artifactPluginCollectionHostReferenceAdapter = {
             where: {
                 id: targetId,
                 accountId,
-                ...artifactOrdinaryWhere,
+                ...artifactVisibleWhere,
             },
             select: { id: true },
         });

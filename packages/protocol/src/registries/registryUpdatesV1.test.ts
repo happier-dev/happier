@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { checkRegistryUpstreamV1, compareRegistryContentRefV1, registryUpstreamEqualV1, RegistryUpdateCheckResultV1Schema } from './registryUpdatesV1.js';
@@ -13,13 +14,14 @@ import { computeGitBlobShaV1 } from './registryGitTreeV1.js';
 import type { RegistrySourceStatusV1 } from './registryListV1.js';
 import { happierCatalogRegistryAdapterV1 } from './formats/happierCatalog.js';
 import { normalizeComposeTemplateV1 } from './formats/composeTemplateNormalizationV1.js';
-import { createRegistryHostV1 } from './registryHostV1.js';
+import { createRegistryHostV1, type RegistryHostDepsV1 } from './registryHostV1.js';
 import { RegistryPackagedSourceDescriptorV1Schema } from './registrySourcesV1.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from './registryActionsV1.js';
 import { deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
 import { checkRegistryAppUpdatesV1 } from './registryUpdatesV1.js';
+import { createRegistryUpdateCheck, type RegistryUpdateTrackerV1 } from './updates/registryUpdateCheckV1.js';
 
-it('checks both installed faces of a custom catalog listing through its daemon when browser HTTP rejects', async () => {
+it.each([false, true])('checks both installed faces of a custom catalog listing through its daemon when browser HTTP rejects (admitted=%s)', async admitted => {
   const url = 'https://127.0.0.1:43985/catalog.json';
   const id = deriveMarketplaceSourceId(url);
   const source = { id, title: 'QA Themes local fixture', url, format: 'happier-catalog', kinds: ['theme'],
@@ -47,11 +49,12 @@ it('checks both installed faces of a custom catalog listing through its daemon w
   const provenance = { sourceId: id, sourceUrl: url, format: source.format, itemId,
     ref: { kind: 'version' as const, version: '1.0.0' }, importedAt: 1 };
   const keys = ['11111111-1111-4111-8111-000000000000', '11111111-1111-4111-8111-000000000001'];
-  const deps = {
+  const deps: RegistryHostDepsV1 = {
     host: 'web' as const, readSources: async () => [source],
     readThemeUpdateItems: async () => keys.map(key => ({ key, provenance })),
     http: { getText: unexpectedRead, getBytes: unexpectedRead,
       async getJson() { throw new TypeError('Failed to fetch'); } },
+    ...(admitted ? { admitSource: async () => ({ http: deps.http }) } : {}),
   };
   const host = createRegistryHostV1({ ...deps, daemonFetch: request => daemon.fetchRequest(request) });
   const control = await host.execute('registries.items.read', { kind: 'theme', sourceId: id, itemId });
@@ -566,12 +569,12 @@ describe('registry upstream content observations', () => {
     }
   });
 
-  it('resolves a marketplace plugin branch while retaining the catalog token receiver', async () => {
+  it('resolves a marketplace plugin branch without forwarding the catalog token', async () => {
     const market: RegistrySourceDescriptorV1 = { ...source, url: 'https://github.com/a/catalog', format: 'claude-marketplace', path: undefined, ref: 'catalog-main' };
-    const calls: { url: string; credentialUrl?: string }[] = [];
+    const calls: { url: string; credentialUrl?: string; hasToken: boolean }[] = [];
     const unused = async (): Promise<never> => { throw new Error('Unexpected HTTP request'); };
     const http: RegistryHttpV1 = { getJson: async (url, opts) => {
-      calls.push({ url, credentialUrl: opts?.source?.url });
+      calls.push({ url, credentialUrl: opts?.source?.url, hasToken: !!opts?.source?.token });
       return { ok: true, fetchedAt: 1, value: url.endsWith('/marketplace.json')
         ? { plugins: [{ name: 'remote', source: { source: 'github', repo: 'a/skills', ref: 'stable' } }] }
         : url.endsWith('/plugin.json') ? {} : url.includes('/commits/') ? { sha: commit }
@@ -585,7 +588,10 @@ describe('registry upstream content observations', () => {
     expect((await checkRegistryUpstreamV1({ http }, { sources: [market], items: [{ key: 'skill', provenance }] })).get('skill')).toMatchObject({ state: 'current' });
     expect(calls.map(call => call.url)).toEqual(['https://raw.githubusercontent.com/a/catalog/catalog-main/.claude-plugin/marketplace.json',
       'https://api.github.com/repos/a/skills/commits/stable']);
-    expect(calls.every(call => call.credentialUrl === market.url)).toBe(true);
+    expect(calls.map(({ credentialUrl, hasToken }) => ({ credentialUrl, hasToken }))).toEqual([
+      { credentialUrl: market.url, hasToken: true },
+      { credentialUrl: 'https://github.com/a/skills', hasToken: false },
+    ]);
   });
 
   it.each([{ plugins: 'invalid envelope' }, { plugins: [{ name: 'remote' }] }])('keeps malformed marketplace declarations unchecked rather than removed', async body => {
@@ -598,6 +604,132 @@ describe('registry upstream content observations', () => {
   });
 });
 
+describe('one broken entry beside a healthy one from the same source', () => {
+  const invalid = { state: 'unchecked', reason: { state: 'invalid_source' } };
+  const unused = async (): Promise<never> => { throw new Error('Unexpected HTTP request'); };
+  const oldRef = (path = ''): RegistryContentRefV1 => ({ kind: 'gitTree', repo: 'https://github.com/a/b', path, commit, treeSha: 'old' });
+  const check = async (http: RegistryHttpV1, descriptor: RegistrySourceDescriptorV1, itemIds: readonly string[], ref: (itemId: string) => RegistryContentRefV1) => {
+    if (!('url' in descriptor)) throw new Error('Expected a remote source');
+    return Object.fromEntries(await checkRegistryUpstreamV1({ http }, { sources: [descriptor], items: itemIds.map(itemId => ({ key: itemId,
+      provenance: RegistryProvenanceV1Schema.parse({ sourceId: descriptor.id, sourceUrl: descriptor.url, format: descriptor.format,
+        itemId, ref: ref(itemId), importedAt: 1 }) })) }));
+  };
+
+  it('keeps an Agent update when another Agent entry is malformed, and still fails both when the index is unreadable', async () => {
+    const acp: RegistrySourceDescriptorV1 = { ...source, format: 'acp-registry', kinds: ['agent'], url: 'https://acp.example/registry.json' };
+    let failed = false;
+    const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async () => failed ? { ok: false, status: { state: 'unreachable' } }
+      : { ok: true, fetchedAt: 1, value: { version: '1.0.0', agents: [{ id: 'claude-acp', version: null }, ...ACP_REGISTRY_V1_FIXTURE.agents.slice(1)] } } };
+    const run = () => check(http, acp, ['claude-acp', 'goose'], () => ({ kind: 'version', version: '0.1.0' }));
+    expect(await run()).toEqual({ 'claude-acp': invalid, goose: { state: 'update_available', latest: { kind: 'version', version: expect.any(String) } } });
+    failed = true;
+    const unreachable = { state: 'unchecked', reason: { state: 'unreachable' } };
+    expect(await run()).toEqual({ 'claude-acp': unreachable, goose: unreachable });
+  });
+
+  it('keeps a marketplace Skill update when a sibling plugin is malformed or its repository is gone', async () => {
+    const market: RegistrySourceDescriptorV1 = { ...source, format: 'claude-marketplace', url: 'https://github.com/a/catalog', path: undefined, ref: undefined };
+    const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async url => {
+      if (url.includes('/a/gone')) return { ok: false, status: { state: 'not_found' } };
+      return { ok: true, fetchedAt: 1, value: url.endsWith('/marketplace.json') ? { plugins: [{ name: 'broken' },
+        { name: 'gone', source: { source: 'github', repo: 'a/gone' } }, { name: 'healthy', source: { source: 'github', repo: 'a/skills' } }] }
+        : url.includes('/commits/') ? { sha: next } : { sha: 'root', tree: [{ path: 'review', type: 'tree', mode: '040000', sha: 'new' },
+          { path: 'review/SKILL.md', type: 'blob', mode: '100644', sha: 'blob', size: 1 }] } };
+    } };
+    expect(await check(http, market, ['broken/review', 'gone/review', 'healthy/review'], () => oldRef('review'))).toMatchObject({
+      'broken/review': invalid, 'gone/review': { state: 'unchecked', reason: { state: 'not_found' } },
+      'healthy/review': { state: 'update_available', latest: { treeSha: 'new' } },
+    });
+  });
+
+  it.each(['repository', 'http'] as const)('keeps an App update from a %s catalog when a sibling template is broken', async carrier => {
+    const apps: RegistrySourceDescriptorV1 = { ...source, format: 'coolify-templates', kinds: ['app'], path: undefined, ref: undefined,
+      url: carrier === 'http' ? 'https://apps.example/service-templates.json' : 'https://github.com/example/apps' };
+    const http: RegistryHttpV1 = { getBytes: unused,
+      getJson: async url => ({ ok: true, fetchedAt: 1, value: url.includes('/commits/') ? { sha: next }
+        : url.includes('/git/trees/') ? { truncated: false, tree: [{ path: 'templates/compose/web.yaml', mode: '100644', type: 'blob', sha: '3'.repeat(40) }] }
+        : { malformed: 'not a record', escaping: { filename: '../outside.yaml' }, ...(carrier === 'http' ? { missing: {} } : {}), web: { slogan: 'Web' } } }),
+      getText: async url => url.includes('/missing.') ? { ok: false, status: { state: 'not_found' } }
+        : { ok: true, fetchedAt: 1, value: 'services:\n  web:\n    image: nginx:2\n' },
+    };
+    const itemIds = ['malformed', 'escaping', ...(carrier === 'http' ? ['missing'] : []), 'web'];
+    expect(await check(http, apps, itemIds, () => carrier === 'http' ? { kind: 'content', digest: `sha256:${'1'.repeat(64)}` } : oldRef()))
+      .toMatchObject({ malformed: invalid, escaping: invalid, web: { state: 'update_available' },
+        ...(carrier === 'http' ? { missing: { state: 'unchecked', reason: { state: 'not_found' } } } : {}) });
+  });
+});
+
+describe.each([false, true])('two kinds published under one id (reversed=%s)', reversed => {
+  const catalogSource: RegistrySourceDescriptorV1 = { ...source, id: 'mixed', format: 'happier-catalog', kinds: ['app', 'theme', 'skill', 'agent'],
+    url: 'https://catalog.example/catalog.json', path: undefined, ref: undefined, token: undefined };
+  const provenance = (version: string) => RegistryProvenanceV1Schema.parse({ sourceId: 'mixed', sourceUrl: 'https://catalog.example/catalog.json',
+    format: 'happier-catalog', itemId: 'same', ref: { kind: 'version', version }, importedAt: 1 });
+  const http: RegistryHttpV1 = {
+    getJson: async () => {
+      const items = [['app', '1'], ['theme', '2'], ['skill', '3'], ['agent', '4']].map(([kind, version]) =>
+        ({ summary: { sourceId: 'mixed', kind, itemId: 'same', title: 'Same', version } }));
+      return { ok: true, fetchedAt: 1, value: { v: 1, kind: 'happier-catalog', items: reversed ? items.reverse() : items } };
+    },
+    getText: async () => { throw new Error('Unexpected body read'); }, getBytes: async () => { throw new Error('Unexpected body read'); },
+  };
+  it('compares an installed App with the App', async () => {
+    const result = await checkRegistryAppUpdatesV1({ http }, { environments: [{ environmentId: 'environment', expectedRevision: 1 }],
+      readSources: async () => [catalogSource],
+      readEnvironment: async id => ({ environment: { id, revision: 1 }, content: { template: { templateRef: {
+        sourceId: 'mixed', itemId: 'same', version: '1', ref: { kind: 'version', version: '1' } } } } }) });
+    expect(result.results).toEqual([{ kind: 'app', key: 'environment', upstream: { state: 'current', latest: { kind: 'version', version: '1' } } }]);
+  });
+  it('compares an installed theme with the theme', async () => {
+    const host = createRegistryHostV1({ host: 'web', http, readSources: async () => [catalogSource],
+      readThemeUpdateItems: async () => [{ key: 'theme', provenance: provenance('2') }] });
+    expect(await host.execute('registries.updates.check', { kind: 'theme' })).toMatchObject({ results: [
+      { kind: 'theme', key: 'theme', upstream: { state: 'current', latest: { version: '2' } } }] });
+  });
+  it.each([false, true])('returns completed observations with the original computer refusal (native partial=%s)', async nativePartial => {
+    const native = { kind: 'plugin', key: 'plugin', machineId: 'working', upstream: { state: 'current' } };
+    const refusal = { machineId: 'refusing', kind: 'browserExtension', errorCode: 'machine_unavailable' };
+    const details = nativePartial ? { machineFailures: [refusal], partialUpdateCheck: { checkedAt: 1, results: [native] } } : undefined;
+    const host = createRegistryHostV1({ host: 'web', http, readSources: async () => [catalogSource],
+      updates: async () => { throw createActionExecuteFailureError({
+        ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check', details,
+      }); },
+      readThemeUpdateItems: async () => [{ key: 'theme', provenance: provenance('1') }] });
+    await expect(host.execute('registries.updates.check', {})).rejects.toMatchObject({
+      errorCode: 'machine_unavailable',
+      details: { ...(details ? { machineFailures: [refusal] } : {}), partialUpdateCheck: {
+        ...(nativePartial ? { checkedAt: 1 } : {}),
+        results: [
+          ...(nativePartial ? [native] : []),
+          { kind: 'theme', key: 'theme', upstream: { state: 'update_available', latest: { version: '2' } } },
+        ],
+      } },
+    });
+  });
+  it('compares a Skill and an Agent of one check each with its own kind', async () => {
+    const tracker = (kind: 'skill' | 'agent', version: string): RegistryUpdateTrackerV1 => ({ kind,
+      list: async () => [{ key: kind, provenance: provenance(version) }], record: async () => {} });
+    const checker = createRegistryUpdateCheck({ ctx: { http }, readSources: async () => [catalogSource], trackers: [tracker('skill', '3'), tracker('agent', '4')] });
+    expect((await checker.checkNow()).results).toMatchObject([
+      { kind: 'skill', upstream: { state: 'current', latest: { version: '3' } } }, { kind: 'agent', upstream: { state: 'current', latest: { version: '4' } } }]);
+  });
+});
+
+it('does not offer a theme version to an Agent of the same id in a curated catalog', async () => {
+  const url = 'https://curated.example/catalog.json';
+  const id = deriveMarketplaceSourceId(url);
+  const curated: RegistrySourceDescriptorV1 = { id, title: 'Curated', format: 'happier-catalog', kinds: ['theme', 'agent'], url,
+    enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+  const unused = async (): Promise<never> => { throw new Error('Unexpected body read'); };
+  const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async () => ({ ok: true, fetchedAt: 1, value: {
+    source: { id, title: 'Curated', kind: 'user', sourceUrl: url }, freshness: { state: 'fresh', fetchedAtMs: null },
+    entries: [], picks: [], diagnostics: [], themes: [{ itemId: 'same', title: 'Same', version: '2', contentUrl: 'https://curated.example/faces.json',
+      listing: { includes: [{ key: 'dark', label: 'Dark', mode: 'dark' }], license: 'CC0-1.0' } }] } }) };
+  const provenance = RegistryProvenanceV1Schema.parse({ sourceId: id, sourceUrl: url, format: 'happier-catalog', itemId: 'same',
+    ref: { kind: 'version', version: '2' }, importedAt: 1 });
+  expect(Object.fromEntries(await checkRegistryUpstreamV1({ http }, { sources: [curated], items: [
+    { key: 'theme', kind: 'theme', provenance }, { key: 'agent', kind: 'agent', provenance }] }))).toEqual({
+    theme: { state: 'current', latest: { kind: 'version', version: '2' } }, agent: { state: 'removed_from_source' } });
+});
 
 it('checks exact copied publications through the same Action carrier without reading version bodies', async () => {
   const source = { id: 'community', title: 'Community', format: 'happier-catalog',

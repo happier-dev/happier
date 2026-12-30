@@ -28,6 +28,7 @@ import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from
 export type TriageSessionActionIdV1 =
     | 'session.spawn_new'
     | 'session.open'
+    | 'session.archive'
     | 'session.message.send';
 
 export type TriageSessionActionInvokerV1 = <TActionId extends TriageSessionActionIdV1>(

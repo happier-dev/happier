@@ -78,13 +78,13 @@ export function useSessionRouteSourceSections(
     });
     // The whole list can miss the source in use, for example while its key cannot be read; what is already known of it stays.
     const { shownSources, hiddenSources } = React.useMemo(() => {
-        const shown: SessionRouteSources['shownSources'] = picker.data?.groups ?? [];
-        const hidden: SessionRouteSources['hiddenSources'] = picker.data?.hiddenSources ?? [];
+        const shown: SessionRouteSources['shownSources'] = picker.shownData?.groups ?? [];
+        const hidden: SessionRouteSources['hiddenSources'] = picker.shownData?.hiddenSources ?? [];
         const listed = new Set([...shown, ...hidden].map(source => source.connectionId));
         const missed = (source: Readonly<{ connectionId: string }>) => !listed.has(source.connectionId);
         return { shownSources: [...shown, ...(sources?.shownSources ?? []).filter(missed)],
             hiddenSources: [...hidden, ...(sources?.hiddenSources ?? []).filter(missed)] };
-    }, [picker.data, sources?.hiddenSources, sources?.shownSources]);
+    }, [picker.shownData, sources?.hiddenSources, sources?.shownSources]);
     const accountGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(
         shownSources.flatMap(source => source.connectedAccountTarget ? [source] : []),
         { keptKeys: NO_KEPT_KEYS }), [shownSources]);

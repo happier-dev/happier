@@ -73,6 +73,7 @@ describe('session-bound attachment carrier', () => {
     });
 
     it.each(['retry_finalize', 'discard_staged'] as const)('cancels a nonreplying recovery %s and keeps the staged upload retryable', async (action) => {
+        const expiresAt = Date.now() + 60_000;
         let finalizeCalls = 0;
         let stallRecovery = true;
         let staged = true;
@@ -81,10 +82,10 @@ describe('session-bound attachment carrier', () => {
         // Genuine Session RPC boundary; the upload and continuation lifecycle remain real.
         const call = async <T>(method: string, _request: unknown, signal?: AbortSignal | null): Promise<T> => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return {
-                success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt: 1234,
+                success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt,
             } as T;
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE && finalizeCalls++ === 0) return {
-                success: false, error: 'Destination unavailable', errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED', expiresAt: 1234,
+                success: false, error: 'Destination unavailable', errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED', expiresAt,
             } as T;
             if (stallRecovery) {
                 recoverySignal = signal;
@@ -156,17 +157,18 @@ describe('session-bound attachment carrier', () => {
 
     it('retains staged upload custody for explicit finalize recovery', async () => {
         let staged = false;
+        const expiresAt = Date.now() + 60_000;
         let recoveryRequired = true;
         let readerClosed = false;
         const call = async <T>(method: string): Promise<T> => {
             expect(createSessionAttachmentTransferRouting('session-a', method).t).toBe('session_attachment_upload_v1');
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                 staged = true;
-                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt: 1234 } as T;
+                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt } as T;
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE && recoveryRequired) {
                 recoveryRequired = false;
-                return { success: false, error: 'Destination unavailable', errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED', expiresAt: 1234 } as T;
+                return { success: false, error: 'Destination unavailable', errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED', expiresAt } as T;
             }
             staged = false;
             return { success: true, path: 'notes.txt', sizeBytes: 0, sha256: 'hash',

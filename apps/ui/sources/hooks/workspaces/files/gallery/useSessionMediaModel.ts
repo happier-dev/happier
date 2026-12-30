@@ -3,12 +3,19 @@ import {
     buildSessionMediaCategoryDirectory,
     buildSessionMediaSessionDirectory,
     normalizeSessionMediaPathId,
+    SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT,
     readSessionMediaMessageDirectoryId, readSessionMediaDisplayName } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { normalizeAttachmentRelativePathV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPathV1';
+import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
+import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { workspaceGetDirectoryTree, workspaceListDirectory, type WorkspaceTreeNode } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
-import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
 import { subscribeSessionMessageChanges } from '@/sync/store/sessionMessageChanges';
@@ -27,6 +34,7 @@ type Recovery = Readonly<{
 type View = Readonly<{
     cache: Map<string, StoreSnapshot>;
     key: string;
+    signal: AbortSignal;
     snapshot?: StoreSnapshot;
     failure?: Failure;
     recovery?: Recovery;
@@ -80,12 +88,13 @@ function useStore(
     lifetime: ServerAccountScopeLifetime | null,
     enabled: boolean,
     revision: number,
+    uploadRoot?: string | null,
 ) {
     const cache = lifetime?.isCurrent() && scope && areServerProfileIdentifiersEquivalent(scope.serverId, lifetime.scope.serverId)
         ? readListingCache(lifetime) : null;
     const scopeKey = scope && tryBuildWorkspaceCacheKey(scope);
-    const path = sessionId
-        ? buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory(store === 'captures' ? 'artifacts' : store), sessionId)
+    const path = sessionId && uploadRoot !== null
+        ? buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory(store === 'captures' ? 'artifacts' : store, uploadRoot), sessionId)
         : null;
     const key = scopeKey && path ? JSON.stringify([scopeKey, path, store]) : null;
     const target = React.useMemo(() => scope ? workspaceFileSystemTargetFromScope(scope) : null,
@@ -93,24 +102,23 @@ function useStore(
     const [view, setView] = React.useState<View | null>(null);
     const active = cache && view?.cache === cache && view.key === key ? view : null;
     const snapshot = active?.snapshot ?? (cache && key ? cache.get(key) : undefined);
-    const operation = React.useRef<AbortController | null>(null);
     const busyRecovery = React.useRef<AbortSignal | null>(null);
     React.useEffect(() => {
         if (!enabled || !cache || !key || !path || !target || !scope || !lifetime) return;
         const controller = new AbortController();
-        operation.current = controller;
+        const signal = controller.signal;
         const retirement = lifetime.onRetire(() => controller.abort());
         const last = cache.get(key);
-        setView({ cache, key, snapshot: last, loading: true });
+        setView({ cache, key, signal, snapshot: last, loading: true });
         void workspaceGetDirectoryTree(target, path, 2, { signal: controller.signal, accountId: lifetime.scope.accountId }).then(result => {
             if (controller.signal.aborted) return;
             if (result.success || result.errorCode === 'ENOENT') {
                 const next = result.success ? projectTree(scope, store, path, result.tree, result.truncated === true)
                     : { items: [], truncated: false };
                 cache.set(key, next);
-                setView({ cache, key, snapshot: next, loading: false });
+                setView({ cache, key, signal, snapshot: next, loading: false });
             } else {
-                setView({ cache, key, snapshot: last, failure: result, loading: false });
+                setView({ cache, key, signal, snapshot: last, failure: result, loading: false });
             }
         });
         return () => { controller.abort(); retirement.dispose(); };
@@ -118,24 +126,25 @@ function useStore(
 
     const recovery = active?.recovery;
     const runRecovery = async (folder?: PendingFolder) => {
-        const signal = operation.current?.signal;
+        const signal = active?.signal;
         if (!enabled || !active || !snapshot || !signal || signal.aborted || !target || !scope || !path || busyRecovery.current === signal) return;
         busyRecovery.current = signal;
-        const base: Recovery = recovery ?? { pending: [], loaded: new Map(), truncated: false };
         const result = await workspaceListDirectory(target, folder ? folder.path : path, { signal, accountId: lifetime?.scope.accountId });
         if (busyRecovery.current === signal) busyRecovery.current = null;
         if (signal.aborted) return;
-        const update = (next: Recovery) => setView(current => current === active ? { ...active, recovery: next, failure: undefined } : current);
+        const update = (apply: (current: View) => View) =>
+            setView(current => current?.signal === signal && !signal.aborted ? apply(current) : current);
         if (!result.success && result.errorCode !== 'ENOENT') {
             // Discovery failures leave Load more available. Child failures leave that child pending.
-            if (!recovery) setView(current => current === active ? { ...active, failure: result } : current);
-            else update({ ...base, failure: result });
+            update(current => current.recovery
+                ? { ...current, recovery: { ...current.recovery, failure: result } }
+                : { ...current, failure: result });
             return;
         }
         if (!folder && !result.success) {
             const empty = { items: EMPTY_ITEMS, truncated: false };
             cache?.set(active.key, empty);
-            setView(current => current === active ? { ...active, snapshot: empty, failure: undefined } : current);
+            update(current => ({ ...current, snapshot: empty, failure: undefined }));
             return;
         }
         const entries = result.success ? result.entries : [];
@@ -144,18 +153,25 @@ function useStore(
             const pending = entries.filter(entry => entry.type === 'directory' && isPathSegment(entry.name)).map(entry => ({
                 id: JSON.stringify([store, path, entry.name]), path: `${path}/${entry.name}`, name: entry.name, modifiedMs: entry.modified, store,
             }));
-            update({ ...base, pending, truncated });
+            update(current => ({ ...current, recovery: { pending, loaded: new Map(), truncated }, failure: undefined }));
             return;
         }
-        const loaded = new Map(base.loaded);
         const items = filesInFolder(scope, store, path, folder.name, entries);
-        if (truncated) {
-            // A one-level result can itself hit its cap. Keep every known file from that folder.
-            const known = new Map(snapshot.items.filter(item => item.path.startsWith(`${folder.path}/`)).map(item => [item.id, item]));
-            for (const item of items) known.set(item.id, item);
-            loaded.set(folder.path, [...known.values()]);
-        } else loaded.set(folder.path, items);
-        update({ pending: base.pending.filter(candidate => candidate.id !== folder.id), loaded, truncated: base.truncated || truncated });
+        update(current => {
+            const recovery = current.recovery;
+            if (!recovery) return current;
+            const loaded = new Map(recovery.loaded);
+            if (truncated) {
+                // A one-level result can itself hit its cap. Keep every known file from that folder.
+                const known = new Map(snapshot.items.filter(item => item.path.startsWith(`${folder.path}/`)).map(item => [item.id, item]));
+                for (const item of items) known.set(item.id, item);
+                loaded.set(folder.path, [...known.values()]);
+            } else loaded.set(folder.path, items);
+            return { ...current, failure: undefined, recovery: {
+                pending: recovery.pending.filter(candidate => candidate.id !== folder.id), loaded,
+                truncated: recovery.truncated || truncated,
+            } };
+        });
     };
 
     const items = React.useMemo(() => {
@@ -204,12 +220,41 @@ export function useSessionMediaModel(input: Readonly<{
                     || readTranscriptSessionMediaMeta(next.meta)?.inlineMedia.length))) refresh();
         });
     }, [active, owner, sessionId, scope?.serverId]);
-    const messages = useStore(scope, 'messages', sessionId, lifetime, active, revision);
+    const uploadConfig = useAttachmentsUploadConfig(lifetime?.scope ?? null);
+    const uploadRoot = uploadConfig.uploadLocation === 'workspace'
+        ? normalizeAttachmentRelativePathV1(uploadConfig.workspaceRelativeDir)
+        : SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT;
+    const messages = useStore(scope, 'messages', sessionId, lifetime, active, revision, uploadRoot);
     const generated = useStore(scope, 'generated', sessionId, lifetime, active, revision);
     const artifacts = useStore(scope, 'artifacts', sessionId, lifetime, active, revision);
     const captures = useStore(captureScope, 'captures', sessionId, lifetime, active, revision);
-    const gallery = React.useMemo(() => groupGalleryMedia([...messages.items, ...generated.items, ...artifacts.items, ...captures.items]),
-        [messages.items, generated.items, artifacts.items, captures.items]);
+    const issued = React.useMemo(() => {
+        if (!enabled || !scope || !sessionId || !lifetime?.isCurrent()
+            || !areServerProfileIdentifiersEquivalent(scope.serverId, lifetime.scope.serverId)
+            || !areServerAccountScopesEqual(getActiveServerAccountScope(), lifetime.scope)) return EMPTY_ITEMS;
+        const attachments = new Map<string, GalleryMediaItem>();
+        const address = { serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId), sessionId };
+        for (const message of readStoredSessionMessagesForAddress(storage.getState(), address)) {
+            for (const attachment of readTranscriptAttachmentsMeta(message.meta)?.attachments ?? []) {
+                const handle = attachment.attachmentHandle;
+                if (!handle || handle.sessionId !== sessionId) continue;
+                const workspacePath = resolvePathRelativeToRoot({ path: attachment.path, root: scope.rootPath, preservePathSpelling: true })
+                    ?? normalizeAttachmentRelativePathV1(attachment.path);
+                const item = classifyGalleryFile({ name: attachment.name, path: workspacePath ?? handle.id,
+                    modifiedMs: message.createdAt, sizeBytes: attachment.sizeBytes }, scope, 'messages', message.localId ?? undefined);
+                if (item) attachments.set(handle.id, {
+                    ...item, id: workspacePath ? item.id : JSON.stringify(['attachment', handle.id]), attachment: { handle, lifetime },
+                });
+            }
+        }
+        return [...attachments.values()];
+        // The transcript's attachment delta advances revision. Unrelated message edits don't rebuild the gallery.
+    }, [enabled, scope, sessionId, lifetime, revision]);
+    const gallery = React.useMemo(() => {
+        const listed = new Set(messages.items.map(item => item.id));
+        return groupGalleryMedia([...messages.items, ...issued.filter(item => !listed.has(item.id)),
+            ...generated.items, ...artifacts.items, ...captures.items]);
+    }, [messages.items, issued, generated.items, artifacts.items, captures.items]);
     const stores = { messages, generated, artifacts, captures };
     const results = Object.values(stores);
     const pendingFolders = React.useMemo(() => [...messages.pending, ...generated.pending, ...artifacts.pending, ...captures.pending]

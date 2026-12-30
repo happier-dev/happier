@@ -14,9 +14,9 @@ import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
-import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
-import { readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartResultV1Schema, readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
 import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
@@ -28,8 +28,10 @@ import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActio
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from './actionCatalog.js';
 import { readCommittedDiscussionMessage } from './executor/docCollaborationActions.js';
+import { readDiscussionSecondOpinionSourceV1 } from './executor/discussionSecondOpinion.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { projectSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
+import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 
 const request = {
   intent: 'preview', title: 'Review this answer', question: 'What would you change?',
@@ -38,10 +40,12 @@ const request = {
   retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' },
 } as const;
 
+const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {} };
+const resuming = { ...configuration, providerSessionResume: { kind: 'provider_session.v1' as const, providerSessionId: 'earlier-conversation' } };
 function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCreate?: boolean; lostPost?: boolean;
   reviewer?: DiscussionSecondOpinionReviewerV1; sourcePages?: 'paged' | 'truncated'; lostGrant?: boolean;
   publisherSessionId?: string; publisherDisclosure?: boolean; noReviewers?: boolean;
-  discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean;
+  discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean; inviteRefused?: boolean;
   reviewers?: readonly DiscussionSecondOpinionReviewerV1[];
   sourceText?: () => string;
   sourceReadable?: () => boolean;
@@ -145,6 +149,8 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
       if (args.actionId === 'discussion.participants.list') return { discussionId: 'opinion', ownerAccountId: 'alice', access: 'owner', grants: [],
         participants: [...speakers].map(([sessionId, answerPolicy]) => ({ participant: { kind: 'session', sessionId }, answerPolicy, createdAt: 1 })) };
       if (args.actionId === 'discussion.invite') { invites.push(args.input);
+        if (options.inviteRefused) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'engine_unavailable' } };
         const invite = DiscussionInviteInputV1Schema.parse(args.input);
         if (invite.participant.kind === 'session') speakers.set(invite.participant.sessionId, invite.answerPolicy ?? 'when_addressed');
         return { discussionId: 'opinion', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true,
@@ -444,6 +450,48 @@ describe('Second opinion canonical Action composition', () => {
       firstMessage: { localId: request.retry.quoteLocalId, content: { parts: [{ t: 'text', text: 'Exact source answer' }] } } });
     expect(f.posts[0]).toMatchObject({ localId: request.retry.questionLocalId, replyTarget: { kind: 'message', messageId: 'quote' },
       content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` }] } });
+  });
+
+  it.each([{ label: 'an empty', text: '' }, { label: 'a whitespace-only', text: '  \t\n' }])(
+    'rejects $label Session quote at admission before granting access', async ({ text }) => {
+      const f = fixture({ needsGrant: true });
+      const preview = await f.executor.execute('discussion.second_opinion.start', request, f.context);
+      if (!preview.ok) throw new Error(preview.errorCode);
+      const result = DiscussionSecondOpinionStartResultV1Schema.parse(preview.result);
+      if (result.status !== 'preview') throw new Error(`Unexpected preview status: ${result.status}`);
+      expect(await f.executor.execute('discussion.second_opinion.start',
+        { ...request, intent: 'ask', confirmedPreview: result.preview, selectedQuote: text }, f.context)).toMatchObject({
+        ok: false, errorCode: 'invalid_parameters',
+        details: { issues: [expect.objectContaining({ path: ['selectedQuote'] })] },
+      });
+      expect(f.events).not.toContain('session.access.grant.set');
+      expect(f.creates).toEqual([]);
+    },
+  );
+
+  it('keeps the approved question visible in reopened review history when inviting fails before it can be posted', async () => {
+    const f = fixture({ inviteRefused: true, publisherSessionId: 'source', deps: {
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+    } });
+    const ask = { ...request, intent: 'ask', confirmedPreview: f.preview() };
+    const agentContext = { ...f.context, surface: 'agent' as const, authority: 'account_automation' as const,
+      bypassApprovals: false, runtimeAccountId: 'alice',
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'unposted-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
+    expect(await f.executor.execute('discussion.second_opinion.start', ask, agentContext))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' } });
+    const decision = await f.executor.execute('approval.request.decide',
+      { artifactId: 'opinion-approval-1', decision: 'approve' }, { ...f.context, runtimeAccountId: 'alice' });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+      errorCode: 'target_unavailable', details: { stage: 'invite', failure: { details: { reason: 'engine_unavailable' } } },
+    } } });
+    expect(f.posts).toHaveLength(0);
+    const reopened = f.approvals[0]!;
+    expect(reopened.actionArgs).toEqual({ question: request.question });
+    expect(describeApprovalActionFields(reopened).rows).toContainEqual(expect.objectContaining({
+      kind: 'value', path: 'question', value: request.question,
+    }));
   });
 
   it.each([
@@ -777,6 +825,66 @@ describe('Second opinion canonical Action composition', () => {
       expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', { ...child, ...change })).toBeNull();
     }
   });
+  it('recognises a named model whose accounts and place the computer of the asker settled, and keeps every choice the root made', () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const launch = { executionTarget, directory: { kind: 'path', path: '/work' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:acme.agents/reviewer', modelId: 'chosen' } },
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['chosen'] } }, transcriptStorage: 'persisted' } satisfies DiscussionModelParticipantLaunchV1;
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: { kind: 'model', launch } };
+    const root = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: fixture({ reviewer }).preview() };
+    const child = { ...launch, permissionMode: 'read-only', connectedServices: { v: 2, bindingsByServiceId: {} },
+      sessionPlacement: { kind: 'machine', target: executionTarget }, creationKey: 'opinion-reviewer-slot', initialTriggers: [],
+      discussionParticipant: { discussionId: 'opinion', participantSlotId: 'opinion-reviewer-slot' } };
+    const read = readDiscussionSecondOpinionModelChildV1(root, 'machine', child);
+    expect(read?.spawn).toMatchObject({ creationKey: 'opinion-reviewer-slot' });
+    expect(read?.matchesLaunch(DiscussionModelParticipantLaunchV1Schema.parse({ ...launch, permissionMode: 'read-only' }))).toBe(true);
+    // The person's default account can be one a Team shares with them. A Team's model is another choice than the approved one.
+    const purpose = { kind: 'connected_service_purpose' as const, purpose: { consumer: { pluginId: 'acme.agents', localId: 'reviewer' }, purpose: 'authentication' } };
+    const teamAccount = { v: 1 as const, slot: purpose, resourceId: 'team-account', expectedResourceRevision: 1, deliveryMode: 'brokered' as const, teamId: 'team' };
+    const teamModel = { ...teamAccount, slot: { kind: 'provider_model' as const } };
+    for (const teamCredentialBindings of [[teamAccount], [teamModel], [teamAccount, teamModel]]) {
+      const settled = { ...child, teamCredentialBindings };
+      expect(SessionSpawnNewInputV2Schema.safeParse(settled).success, JSON.stringify(teamCredentialBindings)).toBe(true);
+      expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', settled)?.spawn?.teamCredentialBindings)
+        .toEqual(teamCredentialBindings.includes(teamModel) ? undefined : [teamAccount]);
+    }
+    for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } },
+      { modelSelection: { ...launch.modelSelection, ref: { ...launch.modelSelection.ref, modelId: 'other' } } },
+      { capabilitySelection: { skills: { forceIncludeSkillIds: ['other'] } } }, { transcriptStorage: 'direct' },
+      { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'other' } } }, { initialInput: { text: 'unreviewed work' } }]) {
+      expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', { ...child, ...change }), JSON.stringify(change)).toBeNull();
+    }
+    // Valid starts of their own, with a choice the approval never showed.
+    for (const change of [{ roleId: 'release-reader' }, { approvalProfileId: 'custom:other' }, { configuration }, { configuration: { ...configuration, nativeSandbox: 'off' } },
+      { configuration: { ...configuration, allowedTools: ['Bash'] } }, { configuration: { ...configuration, options: { effort: { value: 'max', updatedAtMs: 1 } } } },
+      { configuration: resuming }]) {
+      const changed = { ...child, ...change };
+      expect(SessionSpawnNewInputV2Schema.safeParse(changed).success, JSON.stringify(change)).toBe(true);
+      expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', changed), JSON.stringify(change)).toBeNull();
+    }
+  });
+  it.each(['a Preset', 'a saved choice'] as const)('keeps the configuration of %s and refuses an existing conversation the root did not name', kind => {
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path' as const, path: '/work' } };
+    const launch = { ...placement, permissionMode: 'read-only' as const, profileId: 'review-profile',
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId: 'reviewer' } } };
+    const read = (configuration: unknown, named?: DiscussionModelParticipantLaunchV1['configuration']) => {
+      const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: kind === 'a Preset'
+        ? { kind: 'model', launch: { ...launch, ...(named ? { configuration: named } : {}) } }
+        : { kind: 'agent', choice: { kind: 'preset', presetId: 'review-profile', presetName: 'Review' }, placement } };
+      const child = { ...launch, configuration, connectedServices: { v: 2, bindingsByServiceId: {} },
+        sessionPlacement: { kind: 'machine', target: placement.executionTarget }, creationKey: 'opinion-reviewer-slot', initialTriggers: [],
+        discussionParticipant: { discussionId: 'opinion', participantSlotId: 'opinion-reviewer-slot' } };
+      expect(SessionSpawnNewInputV2Schema.safeParse(child).success).toBe(true);
+      return readDiscussionSecondOpinionModelChildV1({ ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: fixture({ reviewer }).preview() }, 'machine', child);
+    };
+    const filled = read(configuration);
+    expect(filled?.spawn).toMatchObject({ configuration });
+    expect(filled?.matchesLaunch({ ...launch, configuration })).toBe(true);
+    expect(filled?.matchesLaunch({ ...launch, configuration: resuming })).toBe(false);
+    expect(read(resuming)).toBeNull();
+    if (kind === 'a Preset') expect(read(resuming, resuming)?.spawn).toMatchObject({ configuration: resuming });
+  });
   it('admits the actual publishing Agent Session as a speaker without addressing it or forging a different publisher', async () => {
     const f = fixture({ publisherSessionId: 'source' });
     const context = { ...f.context, actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 } };
@@ -798,8 +906,8 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.events).not.toContain('read-source');
     expect(f.creates).toEqual([]);
   });
-  it('opens a revision-qualified Doc passage through its real source Action and refuses a fabricated quote', async () => {
-    const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' };
+  it('opens a revision-qualified Doc passage through an equivalent Home and refuses changed source evidence', async () => {
+    const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'portable-home' };
     const revision = { headerVersion: 1, bodyVersion: 2 };
     const source = { kind: 'doc_passage' as const, passage: { ref, revision, range: { start: 9, end: 18 }, quote: 'Read this' } };
     const artifact = ArtifactDocumentV1Schema.parse({ artifactId: 'doc', ownerAccountId: 'alice', access: 'owner',
@@ -807,22 +915,32 @@ describe('Second opinion canonical Action composition', () => {
       publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 });
     const f = fixture();
     const executor = createActionExecutor({
-      discussionAction: async ({ actionId }) => {
+      resolveServerProfileScopeId: id => ['home', 'portable-home'].includes(id) ? 'home' : null,
+      discussionAction: async ({ actionId, input }) => {
         // Doc reads also project current readable passage-thread counts.
         if (actionId === 'discussion.list') return { v: 1, serverId: 'home', discussions: [], nextCursor: null, incomplete: false };
         if (actionId !== 'discussion.second_opinion.start') throw new Error('Preview must not write');
-        return { ok: true, value: { ...f.preview(), source: { kind: 'doc_passage', doc: { ref, revision } } } };
+        const { passage } = (input as { source: typeof source }).source;
+        return { ok: true, value: { ...f.preview(), source: { kind: 'doc_passage', doc: { ref: passage.ref, revision: passage.revision } } } };
       },
       artifactAction: async ({ actionId }) => {
         if (actionId !== 'artifact.get') throw new Error('Preview must not write');
         return { artifact };
       },
     });
+    // Approved publication also reads the passage directly with the admitted Home.
+    await expect(readDiscussionSecondOpinionSourceV1(source, executor.execute, f.context)).resolves.toBe('Read this');
     expect(await executor.execute('discussion.second_opinion.start', { ...request, source }, f.context)).toMatchObject({ ok: true,
       result: { status: 'preview', sourceText: 'Read this' } });
     expect(await executor.execute('discussion.second_opinion.start', { ...request,
       source: { ...source, passage: { ...source.passage, quote: 'Invented!' } } }, f.context)).toMatchObject({ ok: false,
       errorCode: 'discussion_content_unavailable' });
+    expect(await executor.execute('discussion.second_opinion.start', { ...request,
+      source: { ...source, passage: { ...source.passage, revision: { ...revision, bodyVersion: 1 } } } }, f.context))
+      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+    expect(await executor.execute('discussion.second_opinion.start', { ...request,
+      source: { ...source, passage: { ...source.passage, ref: { ...ref, serverId: 'unrelated-home' } } } }, f.context))
+      .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
   });
   it('exposes one admitted Action with dangerous disclosure defaults on every public surface', () => {
     const parsed = ActionIdSchema.safeParse('discussion.second_opinion.start');

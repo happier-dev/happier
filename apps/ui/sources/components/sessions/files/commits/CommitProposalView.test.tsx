@@ -214,6 +214,32 @@ describe('CommitProposalView (lab WT4-C1/C3/C4)', () => {
         expect(screen.findByTestId('commit-group-edit:two')).toBeTruthy();
     });
 
+    it.each([
+        { file: MODAL, groupId: 'two', number: 2, selectedId: 'group:two' },
+        { file: TEST, groupId: 'three', number: 3, selectedId: 'group:three' },
+        { file: 'yarn.lock', groupId: 'three', number: 3, selectedId: null },
+    ])('offers a new commit after the correct editable group for $file', async ({ file, groupId, number, selectedId }) => {
+        const onMove = vi.fn();
+        const screen = await render(application({ status: 'failed', reason: 'head_moved', nextGroupIndex: 1, steps: [
+            { groupId: 'one', state: 'published', commitSha: 'a'.repeat(40) }, { groupId: 'two', state: 'pending' }, { groupId: 'three', state: 'pending' },
+        ] }), { onCreate: vi.fn(), onMove });
+        const menu = menus(screen).find(node => (node.props.items as { category?: string }[])[0]?.category?.includes(file.split('/').at(-1)!));
+        const items = menu?.props.items as { id: string; title: string }[] | undefined;
+        expect(items?.find(item => item.id.startsWith('new:'))).toMatchObject({
+            id: `new:${groupId}`, title: `commitProposal.move.newCommitAfter:${JSON.stringify({ number })}`,
+        });
+        expect(menu?.props.selectedId).toBe(selectedId);
+        menu?.props.onSelect(`new:${groupId}`);
+        expect(onMove).toHaveBeenCalledWith(expect.objectContaining({ path: file }), { kind: 'newGroupAfter', groupId });
+
+        const { CommitProposalKeyboardShortcuts } = await import('./CommitProposalKeyboardShortcuts');
+        await act(async () => menu?.props.onOpenChange(true));
+        const shortcuts = screen.findByType(CommitProposalKeyboardShortcuts);
+        expect(shortcuts.props.enabled).toBe(true);
+        await act(async () => shortcuts.props.onMove('new'));
+        expect(onMove.mock.calls).toEqual([onMove.mock.calls[0], onMove.mock.calls[0]]);
+    });
+
     it('says what the writer knows: the failed hook by name, a landed commit\'s time, and "signed" only when it was', async () => {
         const writer = (patch: Record<string, unknown>) => ({ state: 'not_published' as const, expectedHeadOid: null, expectedRef: 'refs/heads/main', indexReconciliation: 'not_required' as const, ...patch });
         const onAskSession = vi.fn();
@@ -250,6 +276,20 @@ describe('CommitProposalView (lab WT4-C1/C3/C4)', () => {
             <CommitProposalView proposal={null} phase="none" branch="main" modelLabel={null} layout="wide" actions={{}} onUndoDiscard={onUndoDiscard} />,
         );
         expect(screen.findByTestId('commit-proposal-discarded')).toBeTruthy();
+    });
+
+    it('closes and reopens the first commit on a phone, where it starts open', async () => {
+        const screen = await renderScreen(
+            <CommitProposalView proposal={buildCommitProposal({ comparison: PENDING, plan: PLAN, application: null })} phase="ready"
+                branch="main" modelLabel={null} layout="phone" actions={{}} />,
+        );
+        const first = () => screen.root.findAll(node => typeof node.props.onToggle === 'function' && typeof node.props.open === 'boolean')[0]!;
+        const toggle = () => act(async () => { first().props.onToggle('one'); });
+        expect(first().props.open).toBe(true);
+        await toggle();
+        expect(first().props.open).toBe(false);
+        await toggle();
+        expect(first().props.open).toBe(true);
     });
 
     it('shows the notification offer only while the proposal is being written', async () => {

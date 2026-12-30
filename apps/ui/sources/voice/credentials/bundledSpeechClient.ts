@@ -1,5 +1,6 @@
 import { DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES, DaemonVoiceSpeechDownloadAbortResponseSchema, DaemonVoiceSpeechDownloadChunkResponseSchema, DaemonVoiceSpeechDownloadFinalizeResponseSchema, DaemonVoiceSpeechSettingsActionResponseSchema, DaemonVoiceSpeechSynthesizeResponseSchema, DaemonVoiceSpeechTranscribeResponseSchema, DaemonVoiceSpeechTranscribeUploadAbortResponseSchema, DaemonVoiceSpeechTranscribeUploadChunkResponseSchema, DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpeechTranscribeUploadInitResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { VoiceProviderCatalogResponseSchema } from '@happier-dev/protocol/voice/providerOperations';
+import { resolveVoiceSpeechSettingsCorrespondence, type VoiceSpeechSettingsCorrespondence } from '@happier-dev/protocol/plugins/contributions/voice';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginSettingsActionResult } from '@happier-dev/plugin-sdk/settings';
 import type { SessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
@@ -7,12 +8,16 @@ import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceRe
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
 import { downloadInChunks, uploadBulkPayloadFromFile } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
 import { randomUUID } from '@/platform/randomUUID';
+import { storage } from '@/sync/domains/state/storage';
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
+import { createBundledDirectSpeechClient } from './bundledDirectSpeechClient';
 import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 
 import {
   createSelectedVoiceMachineClient,
   parseCredentialResponse,
   type SelectedVoiceMachineClientDeps,
+  type BoundVoiceMachineOperation,
   VoiceCredentialClientError,
 } from './selectedMachineClient';
 
@@ -24,12 +29,17 @@ function getSpeechTarget(entry: VoiceProviderRegistryEntry) {
     throw new VoiceCredentialClientError('provider_unavailable');
   }
   return Object.freeze({
+    declaration: entry.declaration,
     ref: Object.freeze({
       pluginId: entry.pluginId,
       localId: entry.declaration.id,
     }),
   });
 }
+
+type SpeechPlacement =
+  | { kind: 'machine'; operation: BoundVoiceMachineOperation }
+  | { kind: 'app'; config: VoiceSpeechSettingsCorrespondence['settings']; operation: ReturnType<typeof createBundledDirectSpeechClient> };
 
 export class BundledSpeechDaemonClient {
   private readonly machine;
@@ -38,11 +48,37 @@ export class BundledSpeechDaemonClient {
     this.machine = createSelectedVoiceMachineClient(deps);
   }
 
-  async fetchCatalog(entry: VoiceProviderRegistryEntry, catalog: 'models' | 'voices', signal?: AbortSignal | null, originMachineId?: string | null) {
+  bindOperation(entry: VoiceProviderRegistryEntry, originMachineId?: string | null): SpeechPlacement {
     const target = getSpeechTarget(entry);
-    const response = parseCredentialResponse(VoiceProviderCatalogResponseSchema, await this.machine.bindOperation(originMachineId).invoke(
+    const machine = this.machine.tryBindOperation(originMachineId);
+    if (machine) return { kind: 'machine', operation: machine };
+    const runtime = getBundledDirectSpeech(entry);
+    if (!runtime) throw new VoiceCredentialClientError('machine_unavailable');
+    const settings = entry.providerSettings;
+    const envelope = storage.getState().settings.voiceSettingsV1.providers[entry.providerId];
+    try {
+      const { settings: config } = resolveVoiceSpeechSettingsCorrespondence({
+        contribution: target.declaration,
+        settings: settings?.parseStoredConfig(envelope?.config ?? settings.defaultConfig),
+      });
+      return { kind: 'app', config, operation: createBundledDirectSpeechClient({
+        runtime, providerId: entry.providerId, contribution: target.ref, declaration: target.declaration,
+      }) };
+    } catch {
+      throw new VoiceCredentialClientError('provider_settings_invalid');
+    }
+  }
+
+  async fetchCatalog(entry: VoiceProviderRegistryEntry, catalog: 'models' | 'voices', signal?: AbortSignal | null,
+    originMachineId?: string | null, placement?: SpeechPlacement, accountSettingsVersionHint?: number) {
+    const target = getSpeechTarget(entry);
+    const selected = placement ?? this.bindOperation(entry, originMachineId);
+    if (selected.kind === 'app') {
+      return selected.operation.fetchCatalog(catalog, selected.config, signal);
+    }
+    const response = parseCredentialResponse(VoiceProviderCatalogResponseSchema, await selected.operation.invoke(
       RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG,
-      { target: target.ref, catalog },
+      { target: target.ref, catalog, ...(accountSettingsVersionHint === undefined ? {} : { accountSettingsVersionHint }) },
       signal,
     ));
     if (!response.ok) throw new VoiceCredentialClientError('invalid_response');
@@ -75,14 +111,20 @@ export class BundledSpeechDaemonClient {
     mimeType: 'audio/wav' | 'audio/mpeg' | 'audio/mp4' | 'audio/webm' | 'audio/ogg';
     fileName: string;
     capturePurpose?: 'conversation' | 'dictation';
+    correspondence?: VoiceSpeechSettingsCorrespondence;
     /** Target captured when the originating attempt started, if it had one. */
     originMachineId?: string | null;
     signal?: AbortSignal | null;
-  }>): Promise<string> {
+  }>, placement?: SpeechPlacement): Promise<string> {
     const target = getSpeechTarget(params.entry);
     // Upload init, chunk, finalize, abort and transcribe all name one daemon's
     // `uploadId`; the target is resolved once so no phase can land elsewhere.
-    const machine = this.machine.bindOperation(params.originMachineId);
+    const selected = placement ?? this.bindOperation(params.entry, params.originMachineId);
+    if (selected.kind === 'app') {
+      if (!params.correspondence) throw new VoiceCredentialClientError('provider_settings_invalid');
+      return selected.operation.transcribe({ ...params, correspondence: params.correspondence });
+    }
+    const machine = selected.operation;
     const reader = await openLocalUploadSourceReader(params.source);
     try {
       if (!reader.sizeBytes || reader.sizeBytes > DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES) {
@@ -135,14 +177,21 @@ export class BundledSpeechDaemonClient {
     entry: VoiceProviderRegistryEntry;
     input: string;
     voicePreference?: SessionVoicePreferenceV1;
+    appliedVoice?: SessionVoicePreferenceV1 | null;
+    correspondence?: VoiceSpeechSettingsCorrespondence;
     /** Target captured when the originating attempt started, if it had one. */
     originMachineId?: string | null;
     signal?: AbortSignal | null;
-  }>): Promise<Readonly<{ bytes: Uint8Array; mimeType: 'audio/mpeg' | 'audio/wav'; appliedVoice?: SessionVoicePreferenceV1 | null }>> {
+  }>, placement?: SpeechPlacement): Promise<Readonly<{ bytes: Uint8Array; mimeType: 'audio/mpeg' | 'audio/wav'; appliedVoice?: SessionVoicePreferenceV1 | null }>> {
     const target = getSpeechTarget(params.entry);
     // Synthesis publishes a `downloadId` that only the synthesizing daemon can
     // serve, so chunk, finalize and abort stay bound to that same machine.
-    const machine = this.machine.bindOperation(params.originMachineId);
+    const selected = placement ?? this.bindOperation(params.entry, params.originMachineId);
+    if (selected.kind === 'app') {
+      if (!params.correspondence) throw new VoiceCredentialClientError('provider_settings_invalid');
+      return selected.operation.synthesize({ ...params, correspondence: params.correspondence });
+    }
+    const machine = selected.operation;
     const { signal, entry: _entry, originMachineId: _originMachineId, input } = params;
     const started = parseCredentialResponse(DaemonVoiceSpeechSynthesizeResponseSchema, await machine.invoke(
       RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE,

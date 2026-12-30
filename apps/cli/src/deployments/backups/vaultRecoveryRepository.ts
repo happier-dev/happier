@@ -8,16 +8,19 @@ import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launc
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createEnvironmentBackupDestinationConfigForHost } from '@/deployments/secrets/environmentBackupDestinationConfig';
 import { createOwnServerNativeRuntime } from '@/deployments/targets/ownServer/nativeRuntime';
+import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { readBackupVaultAccessForHost } from './vaultAccess';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export async function verifyVaultRecoveryRepository(input: Readonly<{
     accountId: string; token: string; serverHttpBaseUrl: string; password: string; signal: AbortSignal;
+    termsAcceptance?: BackupVaultTermsAcceptance;
 }>): Promise<'verified' | 'incorrect' | 'empty'> {
     const { accountId, token, serverHttpBaseUrl, password, signal } = input;
     const vault = await readBackupVaultAccessForHost({ accountId, token, serverHttpBaseUrl, signal,
-        requestedBytes: 0, operation: 'recover' });
-    if (vault.repositoryPrefix === null && vault.usageBytes === 0) return 'empty';
+        requestedBytes: 0, operation: 'recover', termsAcceptance: input.termsAcceptance });
+    // Stored bytes without a repository are an initialization that stopped halfway: nothing to open yet.
+    if (vault.repositoryPrefix === null) return 'empty';
     if (typeof vault.repositoryPrefix !== 'string') throw new Error('backup_vault_recovery_repository_unavailable');
     const destination = prepareS3Destination(vault.config, undefined, vault.repositoryPrefix);
     const directory = await mkdtemp(join(tmpdir(), 'happier-vault-recovery-'));

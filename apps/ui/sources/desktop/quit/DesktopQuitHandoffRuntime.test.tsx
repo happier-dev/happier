@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,6 +15,8 @@ import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persis
  */
 const host = vi.hoisted(() => ({
     kind: 'electron' as 'tauri' | 'electron',
+    pendingRecording: null as Record<string, unknown> | null,
+    rejectDiscard: false,
     listeners: new Map<string, (payload: unknown) => void>(),
     invocations: [] as Array<{ command: string; args?: Record<string, unknown> }>,
 }));
@@ -25,6 +28,8 @@ vi.mock('@/utils/platform/desktopHost', async () => {
         isDesktopHost: () => true,
         invokeDesktopHost: async (command: string, args?: Record<string, unknown>) => {
             host.invocations.push(args ? { command, args } : { command });
+            if (command === 'desktop_read_shutdown_state' && args?.listening) return host.pendingRecording;
+            if (command === 'desktop_capture_discard' && host.rejectDiscard) throw 'file_io';
             return null;
         },
         listenDesktopHostEvent: async (event: string, handler: (payload: unknown) => void) => {
@@ -34,13 +39,18 @@ vi.mock('@/utils/platform/desktopHost', async () => {
     };
 });
 
-const modal = vi.hoisted(() => ({ answer: 'keep' as 'keep' | 'stop', asked: [] as string[] }));
+const modal = vi.hoisted(() => ({ answer: 'keep' as 'keep' | 'stop', recordingChoice: null as string | null, asked: [] as string[], buttons: [] as string[] }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
         spies: {
             alertAsync: async (title, _message, buttons) => {
                 modal.asked.push(title);
+                if (title === 'screenCapture.recording.failedTitle') {
+                    modal.buttons = buttons?.map((button) => button.text) ?? [];
+                    buttons?.find((button) => button.text === modal.recordingChoice)?.onPress?.();
+                    return;
+                }
                 const wanted = modal.answer === 'stop' ? 'destructive' : 'cancel';
                 buttons?.find((button) => button.style === wanted)?.onPress?.();
             },
@@ -61,6 +71,8 @@ import { publishLocalDaemonStatus } from '@/components/settings/machines/localCo
 import { readLocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
@@ -116,9 +128,28 @@ function publishStatus(data: Record<string, unknown>) {
     if (status) publishLocalDaemonStatus(tasks.runner as SystemTaskRunner, status);
 }
 
-/** The app is on the Home whose daemon reports this account, with its session list loaded. */
+/** The app is on the Home whose daemon reports this account, after Settings and Profile have loaded. */
 function seeSessionsOfThisComputer() {
     getStorage().setState({ isDataReady: true, profile: { ...profileDefaults, id: 'acct_app' }, sessions: {} });
+}
+
+// Seed the facts the real Sync coverage reader consumes after an ordinary list settles.
+let restoreHomeListCoverage: (() => void) | undefined;
+async function publishCompletedHomeList(rows: SessionListRenderableSession[] = []) {
+    const { sync } = await import('@/sync/syncEngine');
+    const activeHome = getActiveServerSnapshot();
+    const snapshot = Reflect.get(sync, 'hasFetchedSessionsSnapshotForActiveServer');
+    const appliedTarget = Reflect.get(sync, 'appliedServerTarget');
+    restoreHomeListCoverage = () => {
+        Reflect.set(sync, 'hasFetchedSessionsSnapshotForActiveServer', snapshot);
+        Reflect.set(sync, 'appliedServerTarget', appliedTarget);
+    };
+    Reflect.set(sync, 'hasFetchedSessionsSnapshotForActiveServer', true);
+    Reflect.set(sync, 'appliedServerTarget', activeHome);
+    getStorage().getState().applyServerScopedSessionListRows(activeHome.serverId, rows, { source: 'ordinary', mode: 'replace' });
+    getStorage().setState({ concurrentSessionListCacheByServerId: {
+        [activeHome.serverId]: { serverName: 'Home', listObservation: { phase: 'ready', lastSuccessAt: 1 } },
+    } });
 }
 
 const stops = () => tasks.starts.filter((start) => start.kind === 'daemon.service.stop.v1');
@@ -155,6 +186,10 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
 
     afterEach(() => {
         host.kind = 'electron';
+        host.pendingRecording = null;
+        host.rejectDiscard = false;
+        modal.recordingChoice = null;
+        modal.buttons = [];
         host.listeners.clear();
         host.invocations.length = 0;
         tasks.starts.length = 0;
@@ -162,7 +197,55 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
         modal.answer = 'keep';
         tasks.failStop = false;
         tasks.statusData = {};
+        restoreHomeListCoverage?.();
+        restoreHomeListCoverage = undefined;
         getStorage().setState(initialStorage, true);
+    });
+
+    it.each(['event', 'startup'] as const)('offers recording recovery from the native %s before deciding about services', async (delivery) => {
+        host.kind = 'tauri';
+        const pending = { recordingFailure: 'file_io', recordingRef: 'partial' };
+        if (delivery === 'startup') host.pendingRecording = pending;
+        modal.recordingChoice = 'settingsDesktop.tray.quit';
+        publishStatus({ ...baseStatus, serviceAutostart: 'at-login' });
+        const screen = await renderScreen(<DesktopQuitHandoffRuntime />);
+        await act(async () => {
+            if (delivery === 'event') host.listeners.get('desktop_app_exit_requested')?.(pending);
+        });
+
+        expect(modal.buttons).toContain('screenCapture.window.discard');
+        expect(modal.buttons).not.toContain('screenCapture.failed.tryAgain');
+        expect(host.invocations.filter(({ command }) => command === 'desktop_finish_shutdown')).toEqual([
+            { command: 'desktop_finish_shutdown', args: { outcome: 'recordingQuit' } },
+        ]);
+        expect(host.invocations.some(({ command }) => command === 'desktop_capture_discard')).toBe(false);
+        expect(stops()).toEqual([]);
+        await act(async () => screen.tree.unmount());
+    });
+
+    it('offers Retry when the native recorder can retry only finalization', async () => {
+        host.kind = 'tauri';
+        modal.recordingChoice = 'screenCapture.failed.tryAgain';
+        await quit({ recordingFailure: 'file_io', recordingRef: 'partial', recordingCanRetry: true });
+        expect(host.invocations).toContainEqual({ command: 'desktop_finish_shutdown', args: { outcome: 'recordingRetry' } });
+        expect(stops()).toEqual([]);
+    });
+
+    it.each([true, false])('acknowledges recording discard only on success (discard fails: %s)', async (rejectDiscard) => {
+        host.kind = 'tauri';
+        host.rejectDiscard = rejectDiscard;
+        modal.recordingChoice = 'screenCapture.window.discard';
+        const screen = await renderScreen(<DesktopQuitHandoffRuntime />);
+        await act(async () => {
+            host.listeners.get('desktop_app_exit_requested')?.({ recordingFailure: 'file_io', recordingRef: 'partial' });
+        });
+
+        expect(host.invocations.filter(({ command }) => command === 'desktop_capture_discard' || command === 'desktop_finish_shutdown')).toEqual([
+            { command: 'desktop_capture_discard', args: { captureRef: 'partial' } },
+            ...(rejectDiscard ? [] : [{ command: 'desktop_finish_shutdown', args: { outcome: 'recordingDiscard' } }]),
+        ]);
+        expect(stops()).toEqual([]);
+        await act(async () => screen.tree.unmount());
     });
 
     it('starts the on-demand services once the app open proved that mode, through the one aggregate start (A13-03, R13C-F2)', async () => {
@@ -223,8 +306,30 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
         expect(host.invocations.at(-1)).toEqual({ command: 'desktop_finish_shutdown' });
     });
 
+    it('asks before stopping services when only Settings and Profile have loaded', async () => {
+        seeSessionsOfThisComputer();
+        publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test')] });
+        await quit({ stopServices: false });
+        expect(modal.asked).toEqual(['settingsDesktop.tray.quitStopUnknownTitle']);
+        expect(stops()).toEqual([]);
+    });
+
+    it.each([
+        { machineId: 'machine_here', expectedTitle: 'settingsDesktop.tray.quitStopTitle' },
+        { machineId: null, expectedTitle: 'settingsDesktop.tray.quitStopUnknownTitle' },
+    ])('asks before stopping when an active list row precedes Session details ($expectedTitle)', async ({ machineId, expectedTitle }) => {
+        seeSessionsOfThisComputer();
+        const activeRow = createSessionListRenderableSessionFixture({ active: true });
+        await publishCompletedHomeList([{ ...activeRow, metadata: machineId && activeRow.metadata ? { ...activeRow.metadata, machineId } : null }]);
+        publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test')] });
+        await quit({ stopServices: false });
+        expect(modal.asked).toEqual([expectedTitle]);
+        expect(stops()).toEqual([]);
+    });
+
     it('stops without asking when every running managed service is the app\'s own and no session runs there', async () => {
         seeSessionsOfThisComputer();
+        await publishCompletedHomeList();
         publishStatus({ ...baseStatus, serviceAutostart: 'on-demand', serviceRows: [row('https://home.example.test'), row('https://work.example.test', { state: 'offline', actions: ['start'] })] });
         await quit({ stopServices: false });
         expect(modal.asked).toEqual([]);

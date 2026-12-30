@@ -290,6 +290,7 @@ function createHostApi(
         },
         statOpenableContent: async () => unexpectedHostApiCall('statOpenableContent'),
         readOpenableContent: async () => unexpectedHostApiCall('readOpenableContent'),
+        watchOpenableContent: async () => unexpectedHostApiCall('watchOpenableContent'),
         watchResource: async () => {
             throw new Error('not used by this menu');
         },

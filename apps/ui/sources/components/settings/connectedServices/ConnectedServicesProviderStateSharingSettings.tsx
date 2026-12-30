@@ -1,7 +1,6 @@
-import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 
-import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
+import type { AgentId } from '@/agents/catalog/catalog';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -22,8 +21,7 @@ import { buildProviderConfigModeChoices, ProviderStateSharingRows } from './Prov
 import { CONNECTED_SERVICES_SETTINGS, CONNECTED_SERVICES_SHARING_SETTINGS } from './connectedServicesSettings';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveProviderStateSharingAgentIds } from './providerStateSharingSettings';
-export { resolveProviderStateSharingAgentIds } from './providerStateSharingSettings';
+import { resolveProviderStateSharingAgents } from './providerStateSharingSettings';
 
 type ProviderConfigMode = ConnectedServicesProviderConfigSharingModeV1;
 
@@ -45,7 +43,6 @@ export function ConnectedServicesProviderStateSharingDisclosure(props: Readonly<
     showDivider?: boolean;
 }>) {
     const { setSetting } = useSettingActionFeedback();
-    const agentIds = props.agentIds ?? resolveProviderStateSharingAgentIds();
     const [expanded, setExpanded] = React.useState(false);
     const locale = getPreferredLanguage();
     const choices = React.useMemo(() => buildProviderConfigModeChoices(), [locale]);
@@ -111,7 +108,7 @@ export function ConnectedServicesProviderStateSharingDisclosure(props: Readonly<
                 showChevron={false}
                 onPress={() => setProviderStateShared(!stateShared)}
             />
-            {props.onOpenBackendOverrides && agentIds.length > 0 ? (
+            {props.onOpenBackendOverrides && (props.agentIds ?? resolveProviderStateSharingAgents()).length > 0 ? (
                 <SettingRow
                     setting={CONNECTED_SERVICES_SETTINGS.settings.sharingPerAgent}
                     testID="connected-services-provider-state-sharing-backend-overrides"
@@ -127,27 +124,19 @@ export function ConnectedServicesProviderStateSharingBackendGroups(props: Readon
     settings: ConnectedServicesProviderStateSharingSettingsV1;
     agentIds?: readonly AgentId[];
 }>) {
-    const agentIds = props.agentIds ?? resolveProviderStateSharingAgentIds();
+    const agents = resolveProviderStateSharingAgents(props.agentIds);
 
     return (
         <>
-            {agentIds.map((agentId) => {
-                const agentCore = getAgentCore(agentId);
-                if (!agentCore) return null;
-                return (
-                    <ItemGroup
-                        key={agentId}
-                        title={formatAgentLikeIdForDisplay(agentCore.id)}
-                    >
-                        <ProviderStateSharingRows
-                            agentId={agentId}
-                            agentTitle={formatAgentLikeIdForDisplay(agentCore.id)}
-                            capability={agentCore.connectedServices?.providerStateSharing ?? null}
-                            settings={props.settings}
-                        />
-                    </ItemGroup>
-                );
-            })}
+            {agents.map(({ agentId, title, capability }) => (
+                <ItemGroup key={agentId} title={title}>
+                    <ProviderStateSharingRows
+                        agentId={agentId}
+                        capability={capability}
+                        settings={props.settings}
+                    />
+                </ItemGroup>
+            ))}
         </>
     );
 }

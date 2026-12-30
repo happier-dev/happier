@@ -9,6 +9,7 @@ import { applyProviderDefaultModelSelectionV1, SessionModelSelectionV1Schema } f
 import { createAccountProviderActionExecuteV1 } from '../providers/connections/accountProviderActionV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '../providers/connections/connectionRowsV1.js';
 import { createActionExecutor } from './actionExecutor.js';
+import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { ProviderConnectionV1Schema } from '../providers/connections/v1.js';
@@ -179,6 +180,67 @@ describe('Provider Settings Actions', () => {
     expect(await executor.execute('approval.request.get', { artifactId: 'probe-approval' }, { ...invocation, ...context }))
       .toMatchObject({ ok: true, result: { request: { execution: { ok: false, errorCode: error.code, details: error } } } });
   });
+  it('delivers the submitted Batch ID to its requesting Session for status reads', async () => {
+    let stored: ApprovalRequestV2 | null = null;
+    const deliveries: { sessionId: string; message: string }[] = [];
+    const job = { id: 'vendor-batch-42', state: 'queued', model: 'example-model', endpoint: '/chat',
+      requestCounts: { total: 1, completed: 0, failed: 0 } };
+    const executor = createActionExecutor({
+      isApprovalExecutionOriginCurrent: async () => true,
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'batch-approval' };
+      },
+      approvalsGet: async () => stored && structuredClone(stored),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = next;
+        return { ok: true };
+      },
+      sessionSendMessage: async input => {
+        deliveries.push({ sessionId: input.sessionId, message: input.message });
+        return { status: 'accepted', localId: input.localId };
+      },
+      providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
+        rpc: async ({ request }) => {
+          expect(request.input).toMatchObject({ batch: request.actionId === 'providers.batch.status'
+            ? { operation: 'status', batchId: job.id } : { operation: 'submit' } });
+          return { status: 'success', batch: job };
+        },
+        setDefault: async () => ({ status: 'applied' }),
+      }),
+    });
+    const requester = { ...automationContext, serverId: 'test-home', serverIdentityId: 'same-home',
+      runtimeAccountId: 'account', actionRequestId: 'batch-request', defaultSessionId: 'asking-session',
+      defaultSessionMachineId: 'hub',
+      actionCaller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } as const,
+      actionRequestAttributionV1: materializeActionRequestAttributionV1({
+        requestRef: 'batch-request', requester: { serverId: 'test-home', accountId: 'account' },
+        persona: { serverId: 'test-home', sessionId: 'asking-session' }, origin: null,
+      }),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'providers.batch.submit': { approvalRequiredSurfaces: ['agent'] },
+      } }),
+    };
+    const connection = { connectionId: 'gateway', machineId: 'hub' };
+    expect(await executor.execute('providers.batch.submit', { ...connection, batch: { operation: 'submit',
+      endpoint: job.endpoint, model: job.model, requests: [{ customId: 'item', body: { prompt: 'example' } }],
+    } }, requester)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'batch-approval', decision: 'approve' },
+      { ...context, serverId: 'test-home', serverIdentityId: 'same-home', runtimeAccountId: 'account',
+        defaultSessionId: 'reviewing-session' })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]?.sessionId).toBe('asking-session');
+    const receipt = JSON.parse(deliveries[0]!.message).execution.result;
+    expect(receipt).toEqual({ status: 'success', batchId: job.id });
+    expect(await executor.execute('providers.batch.status', { ...connection, batch: {
+      operation: 'status', batchId: receipt.batchId,
+    } }, requester)).toMatchObject({ ok: true, result: { status: 'success', batch: { id: job.id } } });
+  });
+
   it.each(['updated', 'refused', 'conflict', 'terminal_lost'] as const)(
     'settles a deferred Account gateway slot approval with %s disposition without daemon replay', async disposition => {
       const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_approval_gateway', role: 'named',

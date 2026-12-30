@@ -9,7 +9,7 @@ import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { cloudSearchTransferFilter } from './searchPerformance.js';
 import { enrollMovedSiteTriggers } from './siteTriggerEnrollment.js';
-import { cloudGscSecret, matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
+import { brokerGscSiteCredential, cloudGscSecret, matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
     retireSavedSiteTriggers, siteCollection, siteTriggersNeedRebinding, wantsTrigger } from './sites.js';
 
 const text = defineProtocolString({ minLength: 1 });
@@ -18,7 +18,10 @@ export const moveSiteInput = defineProtocolObject({ siteId: text, destination: d
     defineProtocolObject({ kind: defineProtocolLiteral('machine'), machineId: text }, { policy: 'closed' }),
     defineProtocolLiteral(null),
 ]),
-    gscCredential: defineProtocolObject({ accountId: text, pin: cloudGscSecret }, { policy: 'closed' }).optional(),
+    gscCredential: defineProtocolUnion([
+        brokerGscSiteCredential,
+        defineProtocolObject({ accountId: text, pin: cloudGscSecret }, { policy: 'closed' }),
+    ]).optional(),
     termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) },
     { policy: 'closed' }).optional() }, { policy: 'closed' });
 const exportResultSchema = defineProtocolObject({ rows: defineProtocolArray(defineProtocolJsonValue()),
@@ -44,29 +47,43 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     const placement = context.services.growthPlacement;
     if (!placement) throw new PluginError({ code: 'growth_placement_unavailable' });
     const destination: GrowthPlacementDestination | null = input.destination;
+    const { gscCredential } = input;
     if (destination?.kind === 'machine' && destination.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_move_machine_unsupported' });
     }
-    const reconcileTriggers = (placementKind: 'cloud' | 'machine') => mutateHistory(site.id, context, async () => {
-        const record = await readSite(site.id, context);
+    const reconcileTriggers = (placementRevision: number) => mutateHistory(site.id, context, async () => {
+        let record = await readSite(site.id, context);
+        // A later move may have superseded the Home response before this reconciliation could run.
+        const active = await placement.read(site.id, { signal: context.signal });
+        if (active?.revision !== placementRevision || active.placement.kind === 'moving') {
+            throw new PluginError({ code: 'placement_conflict' });
+        }
+        const placementKind = active.placement.kind;
         if (!siteTriggersNeedRebinding(record.value, placementKind)) return;
+        const useBroker = placementKind === 'cloud' && gscCredential?.accountId === record.value.gscConnectedAccountId
+            && 'custody' in gscCredential;
+        if (useBroker && record.value.cloudGscSecret) {
+            const { cloudGscSecret: _old, ...settings } = record.value;
+            record = await siteCollection(context).put({ ...settings, updatedAt: Date.now() },
+                { expectedRevision: record.revision, signal: context.signal });
+        }
         const retired = await retireSavedSiteTriggers(record, context,
             (kind, ref) => !matchesSiteTriggerPlacement(record.value, kind, ref, placementKind));
         const { value } = retired;
         await enrollMovedSiteTriggers(retired, context, placementKind,
             () => localAction(context, value.homeMachineId, SEO_ACTION_IDS.siteTriggersRebind,
-                { siteId: value.id, expectedMachineId: value.homeMachineId }));
+                { siteId: value.id, expectedMachineId: value.homeMachineId }), useBroker);
     });
     let current = await placement.read(site.id, { signal: context.signal });
     // A recovery call can reconcile a committed placement and has no path to transfer history.
     if (destination === null) {
         if (!current || current.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-        await reconcileTriggers(current.placement.kind);
+        await reconcileTriggers(current.revision);
         return current;
     }
-    if (destination.kind === 'cloud' && current?.placement.kind !== 'cloud' && wantsTrigger(site, 'daily')) {
-        const { gscCredential } = input;
-        const settings = gscCredential && gscCredential.accountId === site.gscConnectedAccountId
+    const useBroker = gscCredential?.accountId === site.gscConnectedAccountId && 'custody' in gscCredential;
+    if (destination.kind === 'cloud' && current?.placement.kind !== 'cloud' && wantsTrigger(site, 'daily') && !useBroker) {
+        const settings = gscCredential && 'pin' in gscCredential && gscCredential.accountId === site.gscConnectedAccountId
             ? (await siteCollection(context).put({ ...site, cloudGscSecret: gscCredential.pin, updatedAt: Date.now() },
                 { expectedRevision: revision, signal: context.signal })).value
             : site;
@@ -77,7 +94,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
             { signal: context.signal }));
     }
     if (current.placement.kind !== 'moving' && current.placement.kind === destination.kind) {
-        await reconcileTriggers(destination.kind);
+        await reconcileTriggers(current.revision);
         return current;
     }
     const originalRevision = current.placement.kind === 'moving' ? current.revision - 1 : current.revision;
@@ -111,8 +128,8 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     }
     if (destination.kind === 'machine' && !current.placement.imported) {
         const keep = await cloudSearchTransferFilter(placement, site, context.signal);
-        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportBegin,
-            { siteId: site.id, expectedMachineId: site.homeMachineId });
+        const importInput = { siteId: site.id, expectedMachineId: site.homeMachineId, revision: current.revision };
+        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportBegin, importInput);
         for (const kind of growthRowKindSchema.options) {
             let afterId: string | undefined;
             const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
@@ -122,23 +139,22 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
                 if (!page.length) break;
                 const rows: GrowthRow[] = page.map(row => growthRowSchema.parse(row)).filter(keep);
                 if (rows.length) await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImport,
-                    { siteId: site.id, expectedMachineId: site.homeMachineId, rows });
+                    { ...importInput, rows });
                 if (page.length < take) break;
                 afterId = page.at(-1)!.id;
             }
         }
-        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportFinish,
-            { siteId: site.id, expectedMachineId: site.homeMachineId });
+        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportFinish, importInput);
     }
     const moved = admitted(await placement.move(site.id, originalRevision, destination,
-        destination.kind === 'machine' ? { kind: 'machine', revision: originalRevision + 1 } : undefined,
+        destination.kind === 'machine' ? { kind: 'machine', revision: current.revision } : undefined,
         { signal: context.signal }));
-    await reconcileTriggers(destination.kind);
+    await reconcileTriggers(moved.revision);
     return moved;
 }
 
 export async function readSitePlacement(input: Readonly<{ siteId: string }>, context: PluginAccountActionContext) {
-    const { site, placement } = await readSiteAndPlacement(input.siteId, context);
+    const { site, placement } = await readSiteAndPlacement(input.siteId, context, 'transfer');
     const kind = placement?.placement.kind;
     const rebindPending = (kind === 'cloud' || kind === 'machine') && siteTriggersNeedRebinding(site, kind);
     return { placement, rebindPending };

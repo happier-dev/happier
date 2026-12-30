@@ -2,6 +2,7 @@ import { TEAM_INVITATION_TTL_MS, type TeamInvitationAdmissibleRoleV1 } from '@ha
 import type { Tx } from "@/storage/inTx";
 import type {
     SessionHistoryAccess,
+    TeamAdmissionMode,
     TeamInvitationEmailDeliveryStatus,
     TeamRole,
 } from "@/storage/enums.generated";
@@ -21,6 +22,11 @@ import { publishTeamChangedInTx } from "../teamChanges";
  * expiry decision and the minted history horizon share one time source.
  */
 
+/** An active invitation can admit a new member only in invitation-only mode. */
+export function canAdmitTeamMemberByInvitation(admissionMode: TeamAdmissionMode): boolean {
+    return admissionMode === "invite_only";
+}
+
 export type TeamInvitationRecord = Readonly<{
     id: string;
     teamId: string;
@@ -30,6 +36,7 @@ export type TeamInvitationRecord = Readonly<{
     historyAccess: SessionHistoryAccess;
     /** An owner who saw the seat's price agreed to its charge; accepting then buys the seat without asking again. */
     seatApproved: boolean;
+    seatPurchaseShown: string | null;
     createdByAccountId: string | null;
     acceptedAt: Date | null;
     acceptedByAccountId: string | null;
@@ -45,6 +52,7 @@ export type CreateTeamInvitationInput = Readonly<{
     role: TeamInvitationAdmissibleRoleV1;
     historyAccess: SessionHistoryAccess;
     seatApproved?: boolean;
+    seatPurchaseShown?: string | null;
     recipientEmailNormalized: string | null;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
@@ -68,6 +76,7 @@ export async function createTeamInvitationInTx(
             role: input.role,
             historyAccess: input.role === "guest" ? "from_membership" : input.historyAccess,
             seatApproved: input.seatApproved === true && input.role !== "guest",
+            seatPurchaseShown: input.seatApproved === true && input.role !== "guest" ? input.seatPurchaseShown : null,
             createdByAccountId: input.createdByAccountId,
             expiresAt: new Date(input.now.getTime() + TEAM_INVITATION_TTL_MS),
         },
@@ -93,6 +102,19 @@ export async function readTeamInvitationByIdInTx(
     return tx.teamInvitation.findUnique({ where: { id: invitationId } });
 }
 
+export async function readTeamInvitationAdmissionReferenceInTx(
+    tx: Tx,
+    input: Readonly<{ invitationId: string; tokenHash: string; teamId?: string }>,
+): Promise<TeamInvitationRecord | null> {
+    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)) return null;
+    const invitation = await readTeamInvitationByIdInTx(tx, input.invitationId);
+    return invitation
+        && (input.teamId === undefined || invitation.teamId === input.teamId)
+        && Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))
+        ? invitation
+        : null;
+}
+
 /**
  * Re-reads the exact server-held OAuth admission reference without consuming it.
  *
@@ -109,17 +131,14 @@ export async function readActiveTeamInvitationAdmissionReferenceInTx(
         tokenHash: string;
     }>,
 ): Promise<TeamInvitationRecord | null> {
-    if (!/^[0-9a-f]{64}$/u.test(input.tokenHash)) return null;
     const [invitation, now] = await Promise.all([
-        readTeamInvitationByIdInTx(tx, input.invitationId),
+        readTeamInvitationAdmissionReferenceInTx(tx, input),
         readTransactionDatabaseTime(tx),
     ]);
     if (!invitation
-        || invitation.teamId !== input.teamId
         || invitation.acceptedAt !== null
         || invitation.revokedAt !== null
-        || invitation.expiresAt.getTime() <= now.getTime()
-        || !Buffer.from(invitation.tokenHash).equals(Buffer.from(input.tokenHash, "hex"))) {
+        || invitation.expiresAt.getTime() <= now.getTime()) {
         return null;
     }
     return invitation;
@@ -222,6 +241,8 @@ export type ReissueTeamInvitationInput = Readonly<{
     recipientEmailNormalized: string | null;
     /** Another person at the same price is the owner's choice; anyone else keeps the yes only for the same address, never for a link. */
     actorDecidesSeats?: boolean;
+    /** The prior approval can only carry while the Team has an active paid plan. */
+    planActive: boolean;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
     now: Date;
@@ -260,9 +281,10 @@ export async function reissueTeamInvitationInTx(
         // `owner`, so a persisted invitation can only carry an admissible role.
         role: previous.role as TeamInvitationAdmissibleRoleV1,
         historyAccess: previous.role === "guest" ? "from_membership" : previous.historyAccess,
-        seatApproved: previous.seatApproved
+        seatApproved: input.planActive && previous.seatApproved
             && (input.actorDecidesSeats === true || (input.recipientEmailNormalized !== null
                 && input.recipientEmailNormalized === previous.recipientEmailNormalized)),
+        seatPurchaseShown: previous.seatPurchaseShown,
         recipientEmailNormalized: input.recipientEmailNormalized,
         createdByAccountId: input.createdByAccountId,
         tokenHash: input.tokenHash,

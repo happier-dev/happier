@@ -208,6 +208,35 @@ describe('Qwen v0.25.3 native reader', () => {
     } finally { await f.kit.dispose(); }
   });
 
+  it('reports an equal-count rewind through the cursor returned by a linear append', async () => {
+    const f = await fixture();
+    try {
+      const request = { ...f.request, remoteSessionId: sessionId };
+      const initial = await f.reader.pageTranscript({ ...request, direction: 'older' });
+      if (!initial.ok || !initial.value.tailCursor) throw new Error(JSON.stringify(initial));
+      await appendFile(f.path, jsonl([record('append', 'result', 'user', {
+        message: { role: 'user', parts: [{ text: 'old turn' }] },
+      })]));
+      const appended = await f.reader.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+      expect(appended).toMatchObject({ ok: true, value: {
+        outcome: 'advanced', items: [{ id: 'append', raw: { content: { text: 'old turn' } } }], hasMore: false,
+      } });
+      if (!appended.ok || appended.value.outcome !== 'advanced' || !appended.value.nextCursor) throw new Error(JSON.stringify(appended));
+
+      await appendFile(f.path, jsonl([
+        record('rewind', 'result', 'system', { subtype: 'rewind', systemPayload: { truncatedCount: 1 } }),
+        record('replacement', 'rewind', 'user', { message: { role: 'user', parts: [{ text: 'replacement turn' }] } }),
+      ]));
+      const replacement = await f.reader.readAfterTranscript({ ...request, cursor: appended.value.nextCursor });
+      expect.soft(replacement).toMatchObject({ ok: true, value: { outcome: 'source_replaced' } });
+      const fresh = await f.reader.pageTranscript({ ...request, direction: 'older' });
+      expect(fresh).toMatchObject({ ok: true, value: { items: [
+        ...initial.value.items,
+        { id: 'replacement', raw: { content: { text: 'replacement turn' } } },
+      ] } });
+    } finally { await f.kit.dispose(); }
+  });
+
   it('aggregates native assistant fragments and reads archives without mutating their state', async () => {
     const f = await fixture();
     try {
@@ -221,6 +250,26 @@ describe('Qwen v0.25.3 native reader', () => {
       const page = await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'sapphire', ripgrep: undefined! });
       expect(page).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: archivedId, archived: true }] } });
       expect(await f.reader.resolveLinkIdentity({ ...f.request, remoteSessionId: archivedId })).toMatchObject({ ok: true, value: { remoteSessionId: archivedId } });
+    } finally { await f.kit.dispose(); }
+  });
+
+  it('completes recent history with a session at the cutoff and an older unsupported archive', async () => {
+    const f = await fixture();
+    try {
+      const updatedAfterMs = Math.trunc((await stat(f.path)).mtimeMs);
+      const archive = join(f.chats, 'archive');
+      await mkdir(archive);
+      const archivedId = '5b11e49d-35ef-4adf-b533-096a427e7af5';
+      const archivePath = join(archive, `${archivedId}.jsonl`);
+      await writeFile(archivePath, jsonl(records.map(r => ({ ...r, sessionId: archivedId, version: '99.0.0' }))));
+      const oldTime = (updatedAfterMs - 1_000) / 1_000;
+      await utimes(archivePath, oldTime, oldTime);
+
+      const recent = await f.reader.listCandidates({ ...f.request, updatedAfterMs });
+      expect(recent).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: sessionId, updatedAtMs: updatedAfterMs }], nextCursor: null } });
+      expect.soft(recent).not.toHaveProperty('value.searchIncomplete');
+      expect(await f.reader.listCandidates({ ...f.request, updatedAfterMs: updatedAfterMs - 1_000 }))
+        .toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: sessionId, updatedAtMs: updatedAfterMs }], nextCursor: null, searchIncomplete: true } });
     } finally { await f.kit.dispose(); }
   });
 

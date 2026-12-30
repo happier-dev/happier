@@ -499,6 +499,51 @@ describe('Profile editor entity writer', () => {
         } finally { alert.mockRestore(); confirm.mockRestore(); await hook.unmount(); }
     });
 
+    it.each([204, 409])('uses the reviewed Team Artifact address for New Session deletion (%s)', async status => {
+        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } } };
+        getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
+        const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', profile, secretBindings: {} });
+        const resource = { artifactId: 'team-preset', header: buildLaunchProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), access: 'admin', publicAudience: 'none',
+            owner: { kind: 'team', teamId: 'team-a' }, canDelete: true,
+            revision: { headerVersion: 2, bodyVersion: 3 } } satisfies ArtifactSharingResourceV1;
+        artifacts.set(resource.artifactId, { id: resource.artifactId, publicAudience: 'none',
+            owner: resource.owner, access: resource.access, canDelete: true, encryptionMode: 'plain',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(resource.header),
+            body: encodePlainArtifactStoredContent({ body: resource.body }), ...resource.revision, seq: 1, createdAt: 1, updatedAt: 1 });
+        rowAbsent = true;
+        const snapshot = getProfileCatalogSnapshot(homeScope);
+        if (snapshot?.catalog.status !== 'ready') throw new Error('Expected an admitted Profile catalog');
+        applyProfileCatalogSnapshot(homeScope, { ...snapshot.catalog, records: [] }, true,
+            new Map([[resource.artifactId, resource]]));
+        artifactWrites.mockImplementation(async (url, init) => {
+            expect(new URL(String(url)).pathname).toBe('/v1/artifacts/team-preset/revision/2/3');
+            expect(init?.method).toBe('DELETE');
+            if (status === 204) artifacts.delete(resource.artifactId);
+            return new Response(null, { status });
+        });
+
+        const { useNewSessionProfileActions } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionProfileActions');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const hook = await renderHook(() => {
+            const [selectedProfileId, setSelectedProfileId] = React.useState<string | null>(profile.id);
+            const profiles = useAiLaunchProfilesForLegacyUi();
+            const deleteProfile = useDeleteAiLaunchProfile();
+            return { selectedProfileId, profiles, ...useNewSessionProfileActions({ selectedProfileId, setSelectedProfileId, deleteProfile }) };
+        });
+        try {
+            const reviewed = hook.getCurrent().profiles.find(entry => entry.id === profile.id);
+            expect(reviewed).toMatchObject({ artifactId: resource.artifactId, revision: resource.revision });
+            if (!reviewed) throw new Error('Expected the Team Profile in New Session');
+            expect(reviewed.profileRecordRevision).toBeUndefined();
+            await act(async () => { await hook.getCurrent().handleDeleteProfile(reviewed); });
+            expect(artifactWrites, JSON.stringify(alert.mock.calls)).toHaveBeenCalledOnce();
+            expect(artifacts.has(resource.artifactId)).toBe(status === 409);
+            expect(hook.getCurrent().selectedProfileId).toBe(status === 409 ? profile.id : null);
+            expect(mutation).not.toHaveBeenCalled();
+        } finally { alert.mockRestore(); await hook.unmount(); }
+    });
+
     it('retains a selected new-session Profile when its reviewed removal revision conflicts', async () => {
         accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } } };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });

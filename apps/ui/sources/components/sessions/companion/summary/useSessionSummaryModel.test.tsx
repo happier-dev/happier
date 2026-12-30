@@ -142,7 +142,7 @@ describe('useSessionSummaryModel', () => {
         await hook.unmount();
     });
 
-    it('reads waiting questions from its exact Home-bound transcript source', async () => {
+    it('reads waiting requests from its exact Home-bound transcript source', async () => {
         const row = session(homeA);
         const agentState = { requests: {
             question: { tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: { questions: [] }, createdAt: 100 },
@@ -150,7 +150,7 @@ describe('useSessionSummaryModel', () => {
         } };
         const source = createTestSessionTranscriptSource({ sessionId: row.id, serverId: homeA, agentState });
         const hook = await renderHook(() => useSessionSummaryModel({ session: row }), { source });
-        expect(hook.getCurrent().needsYou).toMatchObject({ request: { id: 'question' }, moreCount: 1 });
+        expect(hook.getCurrent().needsYou).toMatchObject({ request: { id: 'permission' }, moreCount: 1 });
         await hook.rerender(undefined, createTestSessionTranscriptSource({ sessionId: row.id, serverId: homeB, agentState }));
         expect(hook.getCurrent().needsYou).toBeNull();
         await hook.unmount();

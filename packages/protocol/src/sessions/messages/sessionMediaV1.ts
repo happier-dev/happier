@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { BrowserRecordingOutcomeReasonV1Schema } from '../../browser/recording/v1.js';
+import { BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../../browser/recording/v1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 
@@ -73,6 +73,24 @@ export const SESSION_MEDIA_IMAGE_MIME_TYPES_V1 = [
   'image/webp',
   'image/gif',
 ] as const;
+
+// WebP's bytes 8–11 are the longest signature inspected.
+export const SESSION_MEDIA_IMAGE_SIGNATURE_BYTES_V1 = 12;
+
+function matchesImageSignature(bytes: Uint8Array, offset: number, signature: readonly number[]): boolean {
+  return signature.every((value, index) => bytes[offset + index] === value);
+}
+
+/** Identify the supported image container from its signature at the input boundary. */
+export function sniffSessionMediaImageMimeTypeV1(bytes: Uint8Array): typeof SESSION_MEDIA_IMAGE_MIME_TYPES_V1[number] | null {
+  if (matchesImageSignature(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (matchesImageSignature(bytes, 0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (matchesImageSignature(bytes, 0, [0x47, 0x49, 0x46, 0x38])
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif';
+  if (matchesImageSignature(bytes, 0, [0x52, 0x49, 0x46, 0x46])
+    && matchesImageSignature(bytes, 8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  return null;
+}
 
 export const SESSION_MEDIA_VIDEO_MIME_TYPES_V1 = [
   'video/webm',
@@ -203,7 +221,7 @@ function rejectForbiddenSessionMediaKeys(
   }
 }
 
-function isUnsafePassthroughStringValue(value: string): boolean {
+export function isUnsafeSessionMediaMetadataString(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (isForbiddenSessionMediaEnvPathReference(trimmed)) return true;
@@ -249,7 +267,7 @@ function rejectUnsafePassthroughStringValues(
     if (path.length === 0 && allowedRootKeys.has(key)) continue;
 
     if (typeof child === 'string') {
-      if (isUnsafePassthroughStringValue(child)) {
+      if (isUnsafeSessionMediaMetadataString(child)) {
         ctx.addIssue({
           code: 'custom',
           path: childPath,
@@ -262,7 +280,7 @@ function rejectUnsafePassthroughStringValues(
     if (Array.isArray(child)) {
       child.forEach((item, index) => {
         if (typeof item === 'string') {
-          if (isUnsafePassthroughStringValue(item)) {
+          if (isUnsafeSessionMediaMetadataString(item)) {
             ctx.addIssue({
               code: 'custom',
               path: [...childPath, index],
@@ -290,7 +308,7 @@ function createSafeStringSchema(zod: typeof z) {
 
 function createSessionMediaFailureNameSchema(zod: typeof z) {
   return createSafeStringSchema(zod).check(zod.superRefine((name, ctx) => {
-    if (isUnsafePassthroughStringValue(name)) {
+    if (isUnsafeSessionMediaMetadataString(name)) {
       ctx.addIssue({
         code: 'custom',
         message: 'Session media failure name must not persist unsafe source data',
@@ -301,7 +319,7 @@ function createSessionMediaFailureNameSchema(zod: typeof z) {
 
 function createSessionMediaTrustedStringSchema(zod: typeof z, label: string) {
   return createSafeStringSchema(zod).check(zod.superRefine((value, ctx) => {
-    if (isUnsafePassthroughStringValue(value)) {
+    if (isUnsafeSessionMediaMetadataString(value)) {
       ctx.addIssue({
         code: 'custom',
         message: `Session media ${label} must not persist unsafe source data`,
@@ -396,6 +414,7 @@ export function createSessionMediaItemV1Schema(zod: typeof z) {
       origin: createSessionMediaOriginV1Schema(zod),
       browserRecording: zod.optional(zod.strictObject({
         outcomeReason: BrowserRecordingOutcomeReasonV1Schema,
+        actionChapters: zod.optional(zod.array(BrowserRecordingActionChapterV1Schema)),
       })),
     }).check(zod.superRefine((value, ctx) => {
       if (value.mediaKind === 'image' && !isInlineSessionMediaImageMimeType(value.mimeType)) {

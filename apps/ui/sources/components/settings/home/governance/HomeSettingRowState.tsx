@@ -72,7 +72,8 @@ export function homeSettingRunningState(
       ? `${ignored} · ${t('homeSettings.row.runningOn', { value: running })}`
       : ignored;
   }
-  if (applied?.pending) {
+  // The Home redacts running secrets. The pending pill still describes the change.
+  if (applied?.pending && entry.secretSet === undefined) {
     const running = homeSettingValueWords(entry, applied.value);
     return running
       ? t('homeSettings.row.runningWith', { value: running })

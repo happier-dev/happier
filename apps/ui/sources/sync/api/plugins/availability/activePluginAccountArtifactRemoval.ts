@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -103,7 +104,7 @@ export function createActivePluginAccountArtifactRemover<TTarget>(
                     { kind: 'unavailable' as const }, error, 'plugin_availability.artifact_remove'));
             } finally {
                 retirement.dispose();
-                await authority?.release?.();
+                await releaseCompletedServerRequest(authority);
             }
         },
     });

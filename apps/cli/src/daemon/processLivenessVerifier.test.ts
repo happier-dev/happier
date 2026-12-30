@@ -1,9 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  inspectProcessGeneration,
   verifyProcessLiveness,
   verifySessionMarkerProcessLiveness,
 } from './processIdentity';
+
+describe('inspectProcessGeneration', () => {
+  it('proves the recorded generation ended when the replacement is paused', async () => {
+    const pid = 4_242;
+    await expect(inspectProcessGeneration({ pid, processStartTimeMs: 1_000 }, {
+      readProcessIdentityByPid: async () => ({ pid, processStartTimeMs: 2_000, command: '' }),
+      readProcessRunState: async () => 'stopped',
+    })).resolves.toBe('verified_stopped');
+  });
+
+  it('keeps a live PID with an unreadable start time unconfirmed', async () => {
+    const pid = 4_242;
+    await expect(inspectProcessGeneration({ pid, processStartTimeMs: 1_000 }, {
+      readProcessIdentityByPid: async () => null,
+      readProcessRunState: async () => 'servable',
+    })).resolves.toBe('unknown');
+  });
+});
 
 describe('verifyProcessLiveness', () => {
   it.each(['dead', 'zombie'] as const)(

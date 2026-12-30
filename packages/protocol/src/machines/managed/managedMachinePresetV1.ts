@@ -1,5 +1,5 @@
-import { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
-export { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema, ManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
+import { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, WorkflowRunEndEffectV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
+export { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, WorkflowRunEndEffectV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema, ManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePresetRevisionV1.js';
 export { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePresetRevisionV1.js';
@@ -25,6 +25,8 @@ import {
   createManagedMachinePresetStoredContentV1Schema,
   ManagedMachinePresetContentV1Schema,
 } from './managedMachinePresetContentSchemaV1.js';
+import { MachineSetupV1Schema } from './machineSetupV1.js';
+import { SavedSecretReferenceRevisionV1Schema, SavedSecretReferenceV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 export { MachineSetupV1Schema, MachineSetupV1ReadSchema, MachineSetupScriptV1Schema, mergeMachineSetupsV1, type MachineSetupV1, type MachineSetupScriptV1 } from './machineSetupV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
@@ -264,7 +266,7 @@ export type ManagedMachinePresetAcquireRoutingResultV1 = z.infer<typeof ManagedM
 
 /** Structural selection retained by the initiating host until controller/Pool binding. */
 export type ManagedMachinePresetAcquireOriginV1 = Pick<ManagedMachinePresetV1,
-  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage'> & Readonly<{
+  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'teamAcquireDelegated'> & Readonly<{
     /** The Home creates from this Preset itself; the device that asks makes nothing. */
     homeCreates?: true;
   }>;
@@ -273,7 +275,7 @@ export const ManagedMachinePresetCreateInputV1Schema = lazyZodSchema(() => z.omi
   createManagedMachinePresetV1BaseSchema(PluginJsonValueV2Schema), { revision: true, archivedAt: true, sharedWithTeamScope: true },
 ).check(z.refine(hasValidPresetParts, { message: 'A Preset requires complete creation or setup.' })));
 export const ManagedMachinePresetGetInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), id: id() }));
-/** Team Shared requests one page of presets from the collection owner. */
+/** One page of a full preset list. */
 export const MANAGED_MACHINE_PRESET_PAGE_SIZE_V1 = 50;
 export const ManagedMachinePresetListInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), owner: z.optional(ManagedMachinePresetOwnerV1Schema),
@@ -283,8 +285,8 @@ export const ManagedMachinePresetListInputV1Schema = lazyZodSchema(() => z.stric
   ids: z.optional(z.array(id())),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(MANAGED_MACHINE_PRESET_PAGE_SIZE_V1))),
   includeArchived: z.optional(z.boolean()), cursor: z.optional(id()),
-}).check(z.refine(input => input.limit === undefined || (input.sharedWithTeamId !== undefined && input.projection === undefined),
-  { message: 'A preset page limit requires a Team full-list request' }))
+}).check(z.refine(input => input.limit === undefined || input.projection === undefined,
+  { message: 'A preset page limit requires a full-list request' }))
   .check(z.refine(input => input.ids === undefined || input.projection === 'revisions',
     { message: 'Preset ids filter the revision projection' }))
   .check(z.refine(input => input.projection !== 'count' || input.cursor === undefined,
@@ -301,6 +303,7 @@ export const ManagedMachinePresetUpdateInputV1Schema = lazyZodSchema(() => z.str
     controllerPoolId: mini.optional(mini.nullable(MachinePoolIdV1Schema)),
     retention: mini.optional(mini.nullable(ReusableRetentionV1Schema)),
     stopWhenQuiet: z.optional(z.nullable(z.boolean())),
+    workflowRunEndEffect: z.optional(z.nullable(WorkflowRunEndEffectV1Schema)),
     wakeOnAcceptedMessage: z.optional(z.nullable(z.boolean())),
     teamAcquireDelegated: z.optional(z.boolean()),
     simultaneousLimit: z.optional(z.nullable(ManagedMachinePresetLimitV1Schema)),
@@ -337,6 +340,24 @@ export const ManagedMachinePresetRevisionV1Schema = lazyZodSchema(() => z.strict
   archivedAt: z.optional(z.number().check(z.nonnegative())),
 }));
 export type ManagedMachinePresetRevisionV1 = z.infer<typeof ManagedMachinePresetRevisionV1Schema>;
+
+/** The selected Preset revision and its setup carried to a new Restricted computer. */
+export const ManagedMachinePrivateCreationSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  preset: z.pick(ManagedMachinePresetRevisionV1Schema, { id: true, revision: true, setupRevision: true }),
+  setup: MachineSetupV1Schema,
+}));
+export type ManagedMachinePrivateCreationSetupV1 = z.infer<typeof ManagedMachinePrivateCreationSetupV1Schema>;
+
+/** Values selected for Setup scripts travel only inside the foreground Restricted spawn. */
+export const ManagedMachineForegroundCreationSetupV1Schema = lazyZodSchema(() => z.extend(ManagedMachinePrivateCreationSetupV1Schema, {
+  savedSecrets: z.optional(z.array(z.strictObject({
+    ref: SavedSecretReferenceV1Schema.shape.ref,
+    revision: SavedSecretReferenceRevisionV1Schema,
+    value: z.string(),
+  }).check(z.refine(({ ref, revision }) => SavedSecretReferenceV1Schema.safeParse({ ref, revision }).success,
+    'Setup requires an exact shared Saved Secret revision')))),
+}));
+export type ManagedMachineForegroundCreationSetupV1 = z.infer<typeof ManagedMachineForegroundCreationSetupV1Schema>;
 export const ManagedMachinePresetListResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('listed'), presets: z.array(ManagedMachinePresetV1Schema), cursor: z.optional(id()),
     opened: z.optional(z.array(ManagedMachinePresetOpenedContentV1Schema)) }),

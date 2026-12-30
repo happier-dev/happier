@@ -18,6 +18,17 @@ const grantRow = {
 };
 
 describe('Session access operation contracts', () => {
+  it('counts only whole-Team grants as planned Team visibility', () => {
+    const permissions = { accessLevel: 'view', canApprovePermissions: false };
+    const draft = access.SessionInitialAccessDraftV1Schema.parse({
+      grants: [
+        { ...permissions, subject: { kind: 'group', teamId: 'group-parent', groupId: 'group' } },
+        { ...permissions, subject: grantRow.grant.subject },
+      ],
+    });
+    expect(access.readSessionInitialAccessVisibilityTeamIdsV1(draft)).toEqual(['team']);
+  });
+
   it('carries the same strict credential condition through logical and physical Team grants', () => {
     const request = {
       sessionId: 'session', subject: { kind: 'team', teamId: 'team' },

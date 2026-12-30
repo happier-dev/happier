@@ -6,7 +6,6 @@ import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntim
 import { isSystemTaskBridgeUnavailableError } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { resolveCliInvokerNameForCurrentApp, resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 
 /**
  * What removing a Home did to this computer (R15 c). `not_applicable`: this app has no local
@@ -83,11 +82,9 @@ export async function disconnectThisComputerBeforeForgettingHome(
     const disconnect = await disconnectThisComputerFromHome(home, runner);
     if (disconnect.kind === 'canceled') return false;
     if (disconnect.kind === 'uninstall_failed') {
-        // `--ring` selects this Home's own service; without it the CLI removes the one that follows the selected Home.
-        const command = `${resolveCliInvokerNameForCurrentApp()} --server ${home.serverUrl} service uninstall --ring ${resolvePreferredPublicReleaseRingLabelForCurrentApp()}`;
         return await Modal.confirm(
             t('machine.thisComputer.removal.uninstallFailedTitle'),
-            t('machine.thisComputer.removal.uninstallFailedBody', { home: home.label, command }),
+            t('machine.thisComputer.removal.uninstallFailedBody', { home: home.label }),
             { confirmText: t('machine.thisComputer.removal.removeAnyway'), destructive: true },
         ) === true;
     }

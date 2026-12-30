@@ -27,7 +27,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
+import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
 import { useWorkflowAttentionSource } from './useWorkflowAttentionSource';
@@ -58,7 +58,8 @@ import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixture
  */
 const listRuns = vi.fn<(input: { operation: string; request: { attention?: string; projection?: 'membership'; limit?: number; runIds?: readonly string[] } }) => Promise<unknown>>();
 const listAutomationRuns = vi.fn<() => Promise<unknown>>();
-let workflowsEnabled = true;
+let workflowsEnabled: boolean | undefined = true;
+let otherApprovalHomeId: string | null = null;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const initialState = storage.getInitialState();
 let artifactRead = createUsageNoticeArtifactFixture();
@@ -239,6 +240,8 @@ describe('useInboxSummary workflow source', () => {
         await connection?.dispose();
         deleteServerFeaturesSnapshot();
         if (connection) await removeServerProfile(connection.home.id);
+        if (otherApprovalHomeId) await removeServerProfile(otherApprovalHomeId);
+        otherApprovalHomeId = null;
         connection = null;
         storage.setState(initialState, true);
     });
@@ -338,7 +341,7 @@ describe('useInboxSummary workflow source', () => {
         await act(async () => inbox!.markItemOpened(item));
         await waitForHomeGovernance(() => expect(latest?.count).toBe(0));
         expect(inbox!.items.filter(item => item.source.id === run.id)).toEqual([]);
-        expect(runFollowWrites).toEqual([{ once: [remaining], clearOnceDeliveries: true }]);
+        expect(runFollowWrites).toEqual([{ clearOnceDeliveries: true }]);
         expect(runFollows[0]).toMatchObject({ persistent: false, policy: { preset: 'quiet' }, once: [remaining], onceDeliveries: [] });
     });
 
@@ -460,8 +463,12 @@ describe('useInboxSummary workflow source', () => {
         // The approval names its Run; an unrelated held Run and a Run on another Home keep their own rows.
         const approval = createWorkflowPublicationApprovalArtifact({ id: 'approval-held', runId: 'run-held',
             scope: { serverId: home, accountId: 'account-a' } });
+        const foreignIdentity = 'srv_inbox-summary-other';
+        const foreignHome = await setServerProfileIdentityForUrl('https://another-inbox-summary.example.test', foreignIdentity);
+        if (!foreignHome) throw new Error('Expected a registered approval Home');
+        otherApprovalHomeId = foreignHome.id;
         const foreign = createWorkflowPublicationApprovalArtifact({ id: 'approval-elsewhere', runId: 'run-interrupted',
-            scope: { serverId: 'another-home', accountId: 'account-a' } });
+            scope: { serverId: foreignIdentity, accountId: 'account-a' } });
         seedArtifacts({ [approval.id]: { ...approval, ownerAccountId: 'account-a', access: 'owner' },
             [foreign.id]: { ...foreign, ownerAccountId: 'account-a', access: 'owner' } });
         listRuns.mockResolvedValue(page(['run-held', 'run-interrupted']));
@@ -485,23 +492,38 @@ describe('useInboxSummary workflow source', () => {
         await vi.waitFor(() => expect(latest).toEqual({ count: 3, needsYouCount: 3, hasContent: true }));
         const rows = inbox!.workGroups.flatMap(group => group.items.map(item => item.key));
         expect(rows).not.toContain('run:run-held');
-        expect(rows).toEqual(expect.arrayContaining(['run:run-interrupted', 'approval:approval-held', 'approval:approval-elsewhere']));
+        expect(rows).toEqual(expect.arrayContaining([
+            'run:run-interrupted',
+            `approval:${JSON.stringify([home, approval.id])}`,
+            `approval:${JSON.stringify([home, foreign.id])}`,
+        ]));
+        expect(inbox!.items.find(item => item.focus?.id === foreign.id)?.focus).toEqual({
+            kind: 'approval', id: foreign.id, serverId: foreignHome.id,
+        });
         // Boards still know the held Run needs the person.
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
     });
 
-    it('does not read ordinary failures through the released alias when Workflows is disabled', async () => {
+    it('keeps failure news and Automation occurrences out of the badge when Workflows is off', async () => {
         await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
         workflowsEnabled = false;
         primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
+        listRuns.mockResolvedValue({ ...page([]), runs: [createWorkflowRunSummaryFixture({
+            id: 'unseen-failure', state: 'failed', attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
+        })] });
         listAutomationRuns.mockResolvedValue({ runs: [createAutomationRunFixture({ id: 'pre-session', state: 'failed' })], nextCursor: null });
         await renderSummary();
-        expect(listRuns).not.toHaveBeenCalled();
+        expect(listRuns).toHaveBeenCalledWith(expect.objectContaining({
+            request: expect.objectContaining({ attention: 'required', projection: 'membership' }),
+        }));
         expect(listAutomationRuns).not.toHaveBeenCalled();
         expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
-    it('lets an answered off-page hold recede on the next Account-change wake', async () => {
+    it.each([true, false])('lets an answered off-page hold recede with Workflows enabled=%s', async (enabled) => {
+        await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
+        workflowsEnabled = enabled;
+        primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
         let held = true;
         listRuns.mockImplementation(async () => page(held ? ['run-held'] : []));
 
@@ -522,7 +544,7 @@ describe('useInboxSummary workflow source', () => {
     it('reads nothing and counts nothing when the Home does not offer Workflows', async () => {
         // Drain restoration's initial public observation before changing the served capability.
         await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
-        workflowsEnabled = false;
+        workflowsEnabled = undefined;
         primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
 
         await renderSummary();

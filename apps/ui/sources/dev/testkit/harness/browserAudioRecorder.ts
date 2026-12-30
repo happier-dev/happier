@@ -8,7 +8,9 @@ export async function loadExpoWebAudioRecorder() {
         value: { ...globalThis.expo, SharedObject: class { emit() {} } },
     });
     try {
-        return (await import('../../../../../../node_modules/expo-audio/src/AudioRecorder.web')).AudioRecorderWeb;
+        // Outside expo-audio's published entry points: a literal here would type-check the library's own source.
+        const source: string = '../../../../../../node_modules/expo-audio/src/AudioRecorder.web';
+        return (await import(/* @vite-ignore */ source)).AudioRecorderWeb;
     } finally {
         if (expo) Object.defineProperty(globalThis, 'expo', expo);
         else Reflect.deleteProperty(globalThis, 'expo');

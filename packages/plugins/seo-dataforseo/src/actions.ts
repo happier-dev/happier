@@ -1,6 +1,7 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
-    dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
+    dataForSeoAiVisibilityConfirmation, dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
+    dataForSeoGoogleOverviewsConfirmation, dataForSeoGoogleOverviewsInput, dataForSeoGoogleOverviewsResult,
     dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapInput,
     dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch,
 } from '@happier-dev/seo-protocol/v1';
@@ -9,6 +10,7 @@ import { DATAFORSEO_ACTION_IDS as ids } from './dataForSeoActionIds.js';
 import { DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
 import { createDataForSeoClient, readBacklinks, readIdeas, readKeywordMetrics, readSerp } from './reads.js';
 
+import { measureGoogleOverviews } from './googleOverviews.js';
 import { brokenBacklinks, keywordGap, measureMentions, saveMentions } from './research.js';
 
 const text = defineProtocolString({ minLength: 1 });
@@ -94,9 +96,17 @@ export const dataForSeoActions = {
             return brokenBacklinks(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context);
         },
     },
+    [ids.googleOverviews]: {
+        ...paid, changesAccount: true,
+        title: dataForSeoGoogleOverviewsConfirmation.title,
+        confirmation: dataForSeoGoogleOverviewsConfirmation,
+        inputSchema: dataForSeoGoogleOverviewsInput,
+        resultSchema: dataForSeoGoogleOverviewsResult,
+        run: measureGoogleOverviews,
+    },
     [ids.aiVisibility]: {
-        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
-        confirmation: { title: { key: 'bundledPlugins.seoDataforseo.text.runPaidAiMentionResearch', fallback: 'Run paid AI mention research' }, body: { key: 'bundledPlugins.seoDataforseo.text.eachSelectedQueryIncursOneBillableRequest', fallback: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' } },
+        ...paid, changesAccount: true, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
+        confirmation: dataForSeoAiVisibilityConfirmation,
         inputSchema: aiVisibilityInput,
         async run(input: ReturnType<typeof aiVisibilityInput.parse>, context: PluginAccountActionContext) {
             const result = await measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);

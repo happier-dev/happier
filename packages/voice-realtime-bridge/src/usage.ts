@@ -14,11 +14,14 @@ export const promptTokenFieldsByModality = {
   AUDIO: ['audioInputTokens', 'cachedAudioInputTokens'],
 } as const satisfies Record<string, readonly (keyof VoiceProviderUsage)[]>;
 type PromptTokenField = typeof promptTokenFieldsByModality[keyof typeof promptTokenFieldsByModality][number];
-export type LlmUsage = { input: number; output: number; cached: number } & Partial<Record<PromptTokenField, number>>;
+export type LlmUsage = { input: number; output?: number; cached: number } & Partial<Record<PromptTokenField, number>>;
+export type AccumulatedLlmUsage = LlmUsage & { output: number };
 
 // Each provider frame is a snapshot of one model request. The lease report is cumulative.
-export function accumulateLlmUsage(usage: VoiceProviderUsage, previous: LlmUsage, snapshot: LlmUsage): LlmUsage | undefined {
-  const next = { ...previous, ...snapshot };
+export function accumulateLlmUsage(
+  usage: VoiceProviderUsage, previous: AccumulatedLlmUsage, snapshot: LlmUsage,
+): AccumulatedLlmUsage | undefined {
+  const next = { ...previous, ...snapshot, output: snapshot.output ?? previous.output };
   if (Object.values(next).some(count => !Number.isSafeInteger(count) || count < 0) ||
       next.cached > next.input || next.input < previous.input || next.output < previous.output || next.cached < previous.cached) {
     return;

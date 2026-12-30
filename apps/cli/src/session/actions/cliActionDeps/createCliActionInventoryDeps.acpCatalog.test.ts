@@ -1,4 +1,6 @@
+import { writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import axios from 'axios';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -61,6 +63,8 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   initialRecord?: AcpCatalogRecordV1;
   initialRowAbsent?: boolean;
   admitPurposes?: boolean; beforeRowRead?: () => Promise<void>;
+  serveMachines?: boolean;
+  accountToken?: string;
 }> = {}) {
   const requests: string[] = [];
   const writes: unknown[] = [];
@@ -68,12 +72,18 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   let revision = options.initialRowAbsent ? -1 : options.initialRevision ?? 4;
   let current = true;
   let purposeStatus: 'ready' | 'unavailable' | 'absent' = 'ready';
+  const credentials = { token: options.accountToken ?? 'requester-acp', encryption: null } as const;
   const server = createServer(async (request, response) => {
     requests.push(`${request.method} ${request.url}`);
-    expect(request.headers.authorization, request.url).toBe('Bearer requester-acp');
+    expect(request.headers.authorization, request.url).toBe(`Bearer ${credentials.token}`);
     response.setHeader('Content-Type', 'application/json');
     if (request.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    } else if (options.serveMachines && request.url === '/v1/machines?daemonStateScope=active') {
+      response.end(JSON.stringify([true, false].map(active => ({
+        id: active ? 'reachable' : 'offline', kind: 'persistent', active, activeAt: Date.now(),
+        presenceProtocolVersion: 1, revokedAt: null, replacedByMachineId: null, metadata: null,
+      }))));
     } else if (options.admitPurposes && request.url === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
       if (purposeStatus === 'unavailable') { response.statusCode = 503; response.end('{}'); }
       else response.end(JSON.stringify(purposeStatus === 'absent' ? { status: 'absent' } : {
@@ -110,7 +120,6 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing loopback address');
-  const credentials = { token: 'requester-acp', encryption: null } as const;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 99,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-acp', encryption: null }) });
   const incumbent = getActiveAccountSettingsSnapshot();
@@ -145,6 +154,32 @@ describe('ACP Action inventory row authority', () => {
     expect(await read()).toMatchObject({ items: [expect.objectContaining({ value: 'agent:happier.agent.claude/claude', enabled: true })] });
     isCurrent.value = false;
     await expect(read()).rejects.toMatchObject({ reason: 'scope-retired' });
+  });
+
+  it('probes command availability on reachable Account computers during ACP preview', async () => {
+    const { deps, requests, writes, operationContext } = await createInventory('ready', { serveMachines: true });
+    const probed: string[] = [];
+    const backend = { ...record.definitions[0]!, id: 'preview', name: 'preview' };
+    const executor = createActionExecutor({ ...deps, machinesAgentsList: async ({ machineId }) => {
+      probed.push(machineId);
+      return { items: [{
+        agentId: 'happier.agent.custom-acp/custom-acp', definitionId: backend.id, title: backend.title,
+        installed: true, managed: false, version: null, latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+        dependencies: [],
+      }] };
+    } });
+    const result = await runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, () => executor.execute(
+      'agents.acp.backends.upsert', { backend, dryRun: true }, { surface: 'ui', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } },
+    ));
+    expect(result, JSON.stringify({ result, requests })).toMatchObject({ ok: true, result: { dryRun: true, machines: [
+      { machineId: 'reachable', commandFound: true },
+      { machineId: 'offline', commandFound: null },
+    ] } });
+    expect(probed).toEqual(['reachable']);
+    expect(writes).toEqual([]);
   });
 
   it('keeps complete backend discovery and honors a deliberate 201-row projection', async () => {
@@ -459,6 +494,60 @@ describe('ACP Action inventory row authority', () => {
     });
   });
 
+  it.each(['model list', 'Source Control summary'] as const)('scopes configured ACP models in the %s to the requesting Account', async surface => {
+    await withTempDir('happier-acp-account-models-', async dir => {
+      const modelFile = join(dir, 'model.txt');
+      const script = writeAcpTestAgentScript({ dir, fileName: 'account-models.mjs', source: `
+        import { readFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const model = readFileSync(process.argv[2], 'utf8');
+        createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method } = JSON.parse(line);
+          if (id === undefined) return;
+          const result = method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+            : method === 'session/new' ? { sessionId: 'fixture', models: {
+                currentModelId: model, availableModels: [{ id: model, name: model }],
+              } } : {};
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+        });
+      ` });
+      const initialRecord = { v: 1, definitions: [{ ...record.definitions[0],
+        launch: { kind: 'command', command: process.execPath, args: [script, modelFile] },
+      }] } satisfies AcpCatalogRecordV1;
+      const summary = surface === 'Source Control summary';
+      const machineId = 'shared-machine';
+      const readModels = async (accountToken: string) => {
+        const { credentials, operationContext } = await createInventory('ready', {
+          initialRecord, accountToken, admitPurposes: summary,
+        });
+        if (summary) {
+          const snapshot = operationContext.readSnapshot();
+          if (!snapshot) throw new Error('Requester snapshot retired');
+          await operationContext.replaceAccountSettings({ ...snapshot, settingsVersion: snapshot.settingsVersion + 1, settings: accountSettingsParse({
+            backendEnabledByTargetKey: Object.fromEntries([...readCurrentContributionRegistry().agentDefinitionsById.values()]
+              .flatMap(entry => entry.identity ? listAgentExecutionTargetsV1(entry.identity).map(target => [buildBackendTargetKeyV2(target), false]) : [])),
+          }) });
+        }
+        const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+          savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null,
+          machineActionDirectTargetTransport: { machineId, invoke: async () => { throw new Error('Unexpected Machine RPC'); } },
+        }));
+        return executor.execute('agents.models.list', summary
+          ? { purpose: 'scm_diff_summary', machineId } : { backendTargetKey: targetKey },
+        { surface: 'cli', authority: 'account_automation' });
+      };
+      const expectedModel = (model: string) => summary ? { ok: true, result: { scmDiffSummaryCatalog: {
+        profiles: expect.arrayContaining([expect.objectContaining({ modelSelector: { backendTargetKey: targetKey, modelId: model } })]),
+      } } } : { ok: true, result: { source: 'dynamic', items: [{ id: 'default', label: 'Default' }, { id: model, label: model }] } };
+
+      await writeFile(modelFile, 'first-account-model');
+      expect(await readModels('first-model-account')).toMatchObject(expectedModel('first-account-model'));
+      await writeFile(modelFile, 'second-account-model');
+      expect(await readModels('second-model-account')).toMatchObject(expectedModel('second-account-model'));
+      expect(await readModels('first-model-account')).toMatchObject(expectedModel('first-account-model'));
+    });
+  });
+
   it('lists row-backed Agents and review engines in requester custody without a Settings write', async () => {
     const { deps, requests, incumbent, operationContext } = await createInventory();
     // Temporary failure-only network diagnostic; the actual Axios adapter and replies stay unchanged.
@@ -482,7 +571,7 @@ describe('ACP Action inventory row authority', () => {
       return Promise.reject(error);
     });
     try {
-      expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+      expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
         expect.objectContaining({ backendId: 'row-review', label: 'Row Review' }),
       ]) });
       expect(await deps.reviewEnginesList!({ sessionId: 'requester-session' })).toMatchObject({ items: expect.arrayContaining([
@@ -502,7 +591,7 @@ describe('ACP Action inventory row authority', () => {
 
   it.each(['partial', 'unavailable'] as const)('discovers built-in inventory with %s ACP authority but refuses configured metadata fallback', async status => {
     const { deps } = await createInventory(status);
-    const agents = await deps.agentsBackendsList!({});
+    const agents = await deps.agentsBackendsList!({}, undefined, undefined);
     expect(agents.items).toContainEqual(expect.objectContaining({ agentId: 'claude' }));
     expect(agents.items).not.toContainEqual(expect.objectContaining({ backendId: 'row-review' }));
     const reviews = await deps.reviewEnginesList!({ sessionId: 'requester-session' });
@@ -690,7 +779,7 @@ describe('ACP Action inventory row authority', () => {
 
   it('uses current captured preferences on later row-backed inventory requests', async () => {
     const { deps, operationContext } = await createInventory();
-    expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+    expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ backendId: 'row-review', enabled: true }),
     ]) });
     const account = operationContext.readSnapshot();
@@ -698,10 +787,10 @@ describe('ACP Action inventory row authority', () => {
     const rawSettings = { backendEnabledByTargetKey: { [targetKey]: false } };
     expect(await operationContext.replaceAccountSettings({ ...account, settingsVersion: 8,
       rawSettings, settings: accountSettingsParse(rawSettings) })).toBe(true);
-    expect(await deps.agentsBackendsList!({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
+    expect(await deps.agentsBackendsList!({ includeDisabled: true }, undefined, undefined)).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ backendId: 'row-review', enabled: false }),
     ]) });
-    expect(await deps.agentsBackendsList!({})).toMatchObject({ items: expect.not.arrayContaining([
+    expect(await deps.agentsBackendsList!({}, undefined, undefined)).toMatchObject({ items: expect.not.arrayContaining([
       expect.objectContaining({ backendId: 'row-review' }),
     ]) });
   });

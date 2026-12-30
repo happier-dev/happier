@@ -1,6 +1,11 @@
 import { readFile, rm } from 'node:fs/promises';
 
-import { isPidPresent } from '../../process/processLiveness.js';
+import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
+
+import { probeProcessLiveness } from '../../process/processLiveness.js';
+import { resolveLocalRelayRuntimeDefaults } from '../relayRuntime.js';
+import { readConfiguredPersonalHomeRuntimeLayout, resolvePersonalHomeRuntimeArtifactPaths } from './layout.js';
 
 export type PersonalHomeAuthenticatedReadiness = Readonly<{
   authenticated: true;
@@ -54,9 +59,9 @@ export function parsePersonalHomeAuthenticatedReadiness(value: unknown): Persona
   };
 }
 
-function parseReadinessReceipt(text: string): Readonly<{
-  pid: number;
-  readiness: PersonalHomeAuthenticatedReadiness;
+function parseStartupReceipt(text: string): Readonly<{
+  readiness: PersonalHomeAuthenticatedReadiness | null;
+  homeServerIdentityId: string | null;
 }> | null {
   let value: unknown;
   try {
@@ -67,9 +72,32 @@ function parseReadinessReceipt(text: string): Readonly<{
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Readonly<Record<string, unknown>>;
   const pid = record.pid;
-  if (!Number.isSafeInteger(pid) || Number(pid) < 1 || !isPidPresent(Number(pid))) return null;
+  if (!Number.isSafeInteger(pid) || Number(pid) < 1) return null;
+  const liveness = probeProcessLiveness(Number(pid));
+  if (liveness === 'absent') return null;
   const readiness = parsePersonalHomeAuthenticatedReadiness(record.personalHomeReadiness);
-  return readiness ? { pid: Number(pid), readiness } : null;
+  return {
+    readiness,
+    homeServerIdentityId: liveness === 'alive'
+      ? normalizeServerIdentityIdCapability(record.homeServerIdentityId ?? readiness?.homeServerIdentityId) ?? null
+      : null,
+  };
+}
+
+function readStartupReceiptOnce(path: string) {
+  return readFile(path, 'utf8').then(parseStartupReceipt).catch(() => null);
+}
+
+/** Match a bound Home against the live startup receipts of the managed installations on this computer. */
+export async function localRelayRuntimeHostsHome(homeDir: string, homeServerIdentityId: string): Promise<boolean> {
+  const platform = process.platform;
+  const layouts = await Promise.all((['user', 'system'] as const).flatMap(mode => PUBLIC_RELEASE_RING_IDS.map(async channel => {
+    const defaults = await resolveLocalRelayRuntimeDefaults({ homeDir, platform, mode, channel });
+    return readConfiguredPersonalHomeRuntimeLayout({ homeDir, platform, defaults }).catch(() => null);
+  })));
+  const paths = new Set(layouts.flatMap(layout => layout ? [resolvePersonalHomeRuntimeArtifactPaths(layout).startupReceiptPath] : []));
+  const receipts = await Promise.all(Array.from(paths, readStartupReceiptOnce));
+  return receipts.some(receipt => receipt?.homeServerIdentityId === homeServerIdentityId);
 }
 
 /** Reads the server-owned token-free readiness receipt. The caller removes the
@@ -81,10 +109,8 @@ export async function readPersonalHomeStartupReadiness(params: Readonly<{
 }>): Promise<PersonalHomeAuthenticatedReadiness> {
   const deadline = Date.now() + (params.timeoutMs ?? DEFAULT_READINESS_WAIT_MS);
   while (Date.now() <= deadline) {
-    const receipt = await readFile(params.path, 'utf8')
-      .then(parseReadinessReceipt)
-      .catch(() => null);
-    if (receipt) return receipt.readiness;
+    const receipt = await readStartupReceiptOnce(params.path);
+    if (receipt?.readiness) return receipt.readiness;
     await new Promise<void>((resolve) => setTimeout(resolve, READINESS_POLL_MS));
   }
   throw new Error('Personal Home authenticated readiness attestation did not arrive');

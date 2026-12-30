@@ -40,7 +40,7 @@ function SavedWorkflowReference(props: Readonly<{ revision: TranscriptWorkflowDe
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.serverId)) return;
                 const seedId = storeWorkflowAgentRevision(revision, source.sessionId);
-                source.navigate?.(`${createWorkflowDefinitionRoute(revision.definitionId)}?agentRevisionSeedId=${encodeURIComponent(seedId)}&authoringSessionId=${encodeURIComponent(source.sessionId)}`);
+                source.navigate?.(`${createWorkflowDefinitionRoute(revision.definitionId)}?agentRevisionSeedId=${encodeURIComponent(seedId)}`);
             }} />
     </View>;
 }

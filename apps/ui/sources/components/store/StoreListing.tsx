@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { StoreListingPaneTitleContext, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
+import { StoreListingNameContext, StoreListingPaneTitleContext, useStoreListingName, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -14,6 +14,7 @@ import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/det
 import {
   Stack,
   useIsFocused,
+  useIsPresented,
   usePathname,
   useRouter,
   useLocalSearchParams,
@@ -26,6 +27,7 @@ import { PluginListingRoute } from '@/components/settings/plugins/listing/Plugin
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { PluginListingView } from '@/components/settings/plugins/listing/PluginListingScreen';
 import {
+  buildPluginsHomeRoute,
   buildStoreListingRoute,
   isPluginsHomePathname,
   resolvePluginsSurfaceHost,
@@ -287,13 +289,18 @@ export function StoreListingPage(
   }, [params.continuation, router]);
   const close = React.useCallback(() => leave(), [leave]);
   const kindWord = storeListingKindWord(props.reference);
-  const pageTitle = useStoreListingPaneTitleOverride(referenceKey(props.reference));
+  const selectionKey = referenceKey(props.reference);
+  const pageTitle = useStoreListingPaneTitleOverride(selectionKey);
+  const phone = useDeviceType() === 'phone';
+  const itemName = useStoreListingPaneTitleOverride(selectionKey);
   return (
     <StoreListingPageFrame>
-      {/* The listing names the item under its mark; the bar above names only what it is (or the surface it handed to). */}
-      <Stack.Screen options={{ headerTitle: pageTitle.title ?? kindWord }} />
+      {/* A phone's bar names the item, as its other pages' bars do (lab store `h:detail`). On a wide page the listing's
+          own head does, and the bar says only what it is (or the surface it handed to). */}
+      <Stack.Screen options={{ headerTitle: pageTitle.title ?? itemName.title ?? kindWord }} />
       <View style={[styles.pageColumn, maxWidth]}>
         <StoreListingPaneTitleContext.Provider value={pageTitle.set}>
+        <StoreListingNameContext.Provider value={phone ? itemName.set : null}>
           <StoreListingBody
             reference={props.reference}
             presentation="page"
@@ -301,6 +308,7 @@ export function StoreListingPage(
             onClose={close}
             onOpen={leave}
           />
+        </StoreListingNameContext.Provider>
         </StoreListingPaneTitleContext.Provider>
       </View>
     </StoreListingPageFrame>
@@ -324,12 +332,20 @@ export function StoreListingBody(
 ): React.ReactElement {
   const phone = useDeviceType() === 'phone';
   const focused = useIsFocused();
+  const presented = useIsPresented();
   const size: SurfaceStateSize =
     props.presentation === 'pane' ? 'details' : phone ? 'phone' : 'page';
+  const { onClose, onOpen } = props;
+  // A page may have been opened by its link, with no Store behind it; a pane or dialog stands over the Store.
+  const backToStore = React.useCallback(() => {
+    if (onOpen) onOpen(buildPluginsHomeRoute('app'));
+    else onClose();
+  }, [onClose, onOpen]);
   return (
-    <ListingTitleFocus>
+    <StoreListingBackContext.Provider value={backToStore}>
+    <ListingTitleFocus focused={focused}>
       <StoreListingController reference={props.reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}
-        size={size} pushed={phone && props.presentation === 'page'} presented={focused}>
+        size={size} pushed={phone && props.presentation === 'page'} presented={presented}>
         {(state) => (
           <ListingContent
             state={state}
@@ -341,17 +357,20 @@ export function StoreListingBody(
         )}
       </StoreListingController>
     </ListingTitleFocus>
+    </StoreListingBackContext.Provider>
   );
 }
 
 /**
  * Opening a listing moves focus to its title (S40 §9), once its details have drawn; Escape then returns it to the
  * row it came from (the pane host's focus return). The heading takes focus without joining the tab order.
+ * A listing that starts in a pane without the focus leaves the keyboard where it is, also when its pane gets it later.
  */
-function ListingTitleFocus(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+function ListingTitleFocus(props: Readonly<{ focused: boolean; children: React.ReactNode }>): React.ReactElement {
   const ref = React.useRef<View>(null);
+  const openedFocused = React.useRef(props.focused);
   React.useEffect(() => {
-    if (Platform.OS !== 'web') return;
+    if (Platform.OS !== 'web' || !openedFocused.current) return;
     const node = ref.current as unknown as HTMLElement | null;
     if (!node || typeof node.querySelector !== 'function') return;
     const focusTitle = () => {
@@ -386,6 +405,8 @@ function ListingContent(
 ): React.ReactNode {
   const { state, size } = props;
   const router = useRouter();
+  const item = 'item' in state ? state.item : null;
+  useStoreListingName(item === null ? null : 'summary' in item ? item.summary.title : item.title);
   const loading = (
     <ListingState
       kind="loading"
@@ -394,15 +415,7 @@ function ListingContent(
       title={t('common.loading')}
     />
   );
-  const removed = (
-    <ListingState
-      kind="unavailable"
-      size={size}
-      testID="store.listing.removed"
-      title={t('capabilities.store.listing.removed')}
-      body={t('capabilities.store.listing.removedBody')}
-    />
-  );
+  const removed = <StoreListingRemoved size={size} />;
   const catalogFailure = (failures: CapabilityAddModalConfig<unknown>['catalog']['sourceFailures']) =>
     failures?.length ? <RegistrySourcesUnavailable testID="store.listing.failed" size={size === 'line' ? 'line' : 'page'}
       failures={failures.map(failure => ({ key: failure.sourceId, message: failure.message, onRetry: failure.onRetry }))} /> : removed;
@@ -414,6 +427,7 @@ function ListingContent(
   switch (state.kind) {
     case 'theme': return <StoreThemeListing {...state.view} />;
     case 'restricted': return restricted(state.status.reason);
+    case 'removed': return removed;
     case 'starter':
     case 'designTemplate':
     case 'designSystem':
@@ -434,6 +448,7 @@ function ListingContent(
         onClose={props.onClose} pushed={props.pushed} />;
       if (state.resolving) return loading;
       if (state.status?.state === 'restricted') return restricted(state.status.reason);
+      if (state.status?.state === 'not_found') return removed;
       return state.error ? <ListingState kind="error" size={size} testID="store.listing.failed"
         title={t('capabilities.store.listing.failed')} body={state.error} diagnosticCode={state.status?.state}
         action={{ label: t('capabilities.store.retry'), onPress: state.refresh }} /> : removed;
@@ -499,11 +514,7 @@ function ListingContent(
             label: t('capabilities.store.listing.open'),
             onPress: () => {
               const href = state.href;
-              const result = runGuardedNavigation(() =>
-                router.push(href as never),
-              );
-              if (result !== true)
-                fireAndForget(result, { tag: 'StoreListing.continuation' });
+              router.push(href as never);
             },
           }}
         />
@@ -518,6 +529,16 @@ function ListingContent(
         />
       );
   }
+}
+
+const StoreListingBackContext = React.createContext<() => void>(() => {});
+
+/** The Store no longer has this listing. That is final and never says why: what was added stays, one way on. */
+export function StoreListingRemoved({ size }: Readonly<{ size: SurfaceStateSize }>): React.ReactElement {
+  const backToStore = React.useContext(StoreListingBackContext);
+  return <ListingState kind="unavailable" size={size} testID="store.listing.removed"
+    title={t('capabilities.store.listing.removed')} body={t('capabilities.store.listing.removedCopies')}
+    action={{ label: t('capabilities.store.listing.backToStore'), onPress: backToStore }} />;
 }
 
 /** A listing that cannot show its details holds the pane's or page's own room: one state, centred, no resize. */

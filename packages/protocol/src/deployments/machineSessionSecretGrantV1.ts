@@ -1,3 +1,5 @@
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -7,14 +9,10 @@ import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schem
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
-import { PromptBundleActionEntryV1Schema } from '../prompts/library/promptBundleShapeV1.js';
-import { StartProjectV1Schema } from '../projects/projectAccountRowsV1.js';
-import { SessionRequesterBootstrapCredentialsV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
-import { SkillSourceFolderNameV1Schema } from '../prompts/library/skills/skillLibraryItemV1.js';
+import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
-import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
-import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
-import { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
+import { computeTeamCredentialSourceMemberKeyV1 } from '../teams/credentials/directMaterialV1.js';
+import { MachineSessionSecretGrantContentV1Schema, type MachineSessionSecretGrantContentV1 } from './machineSessionSecretGrantContentV1.js';
 import { TeamCredentialDirectMaterialIdentityV1Schema } from '../teams/credentials/directMaterialCensusV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
@@ -30,6 +28,29 @@ import {
     type MachineSessionSecretGrantV1,
 } from './machineSecretGrantV1.js';
 
+import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '../teams/credentials/sessionBindingV1.js';
+import {
+    SessionMetadataTuplePatchSuccessV1Schema,
+    SessionMetadataVersionConflictV1Schema,
+} from '../sessions/metadata/sessionMetadataSchemasV1.js';
+
+export {
+    ConnectedServiceSessionGrantContentV1Schema,
+    MachineSessionSecretGrantContentV1Schema,
+    StartSkillV1Schema,
+    type MachineSessionSecretGrantContentV1,
+    type StartSkillV1,
+} from './machineSessionSecretGrantContentV1.js';
+
+/** The same work proof covers the exact loan and its installation-bound ciphertext. */
+export function sessionConnectedAccountPickProofRequestV1(
+    homeId: string, accountId: string, grant: MachineSessionSecretGrantV1,
+) {
+    const { v, kind, sessionId, machineId, installationId, credential, sealedContent } = grant;
+    return { kind: 'session_connected_account_pick', homeId, accountId,
+        grant: { v, kind, sessionId, machineId, installationId, credential, sealedContent } };
+}
+
 export const RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER = 'x-happier-restricted-spawn-publication-proof';
 
 export const RestrictedSessionBirthPublishedSchema = z.strictObject({
@@ -37,44 +58,6 @@ export const RestrictedSessionBirthPublishedSchema = z.strictObject({
 });
 export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof RestrictedSessionBirthPublishedSchema>>;
 
-/** One chosen Skill of the requester's own library, copied for one Session: its files and nothing else about it. */
-export const StartSkillV1Schema = lazyZodSchema(() => z.strictObject({
-    skillId: z.string().check(z.minLength(1)),
-    sourceFolderName: z.optional(SkillSourceFolderNameV1Schema),
-    files: z.array(PromptBundleActionEntryV1Schema).check(z.minLength(1)),
-}));
-export type StartSkillV1 = Readonly<z.infer<typeof StartSkillV1Schema>>;
-
-export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('connectedService'),
-    authenticationModeId: z.string().check(z.minLength(1), z.maxLength(256)),
-    /** The Account credential revision this content was read from. */
-    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-    payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
-    /** The account's own settings, such as its region. */
-    configuration: z.optional(TeamCredentialDirectConnectedAccountConfigurationV1Schema),
-}).check(z.refine(content => content.payload.secretRefs === undefined)));
-
-/**
- * Session grant content. A connected service carries its whole inline credential,
- * including a refresh token when the service refreshes. Saved Secret references
- * inside a credential are never delegated: the Machine receives values only.
- */
-/** Deferred: the Team credential schemas it reads reach this module again through their own imports. */
-export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
-    ConnectedServiceSessionGrantContentV1Schema,
-    /** Direct Team material already opened and checked by the member's own device; never brokered. */
-    z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
-    /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */
-    z.strictObject({ kind: z.literal('startEnvironment'), values: z.record(z.string().check(z.minLength(1)), z.string()) }),
-    z.strictObject({ kind: z.literal('startSkills'), skills: z.array(StartSkillV1Schema).check(z.minLength(1)) }),
-    /** A renewal replaces it whole, so what the person removed is gone. */
-    z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),
-    /** What a start with Full access carries itself: the sign-in made for this Machine, never an Account key. */
-    z.strictObject({ kind: z.literal('requesterSignIn'), credentials: SessionRequesterBootstrapCredentialsV1Schema }),
-]));
-export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema }));
 
 const teamConnectedAccountEnvelopeSchema = lazyZodSchema(() => z.strictObject({
@@ -99,12 +82,17 @@ function connectedAccountSourceMemberKey(content: MachineSessionSecretGrantConte
     return undefined;
 }
 
-/** Content belongs to its subject: same kind, and Team material names the subject's exact resource revision. */
+/** Team material names the subject's resource. Its prepared revision can precede this Session grant's revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
     if (subject.credential.kind !== content.kind) return false;
+    if (subject.credential.kind === 'startProject' && content.kind === 'startProject' && subject.credential.workspaceRef) {
+        const { id, serverId } = subject.credential.workspaceRef;
+        const [ref] = content.project.rows.workspaceRefs;
+        return content.project.rows.workspaceRefs.length === 1 && ref?.id === id && ref.serverId === serverId
+            && ref.machineId === subject.machineId;
+    }
     if (subject.credential.kind !== 'teamCredential' || content.kind !== 'teamCredential') return true;
-    return content.payload.teamId === subject.credential.teamId && content.payload.resourceId === subject.credential.resourceId
-        && content.payload.resourceRevision === subject.credential.resourceRevision;
+    return content.payload.teamId === subject.credential.teamId && content.payload.resourceId === subject.credential.resourceId;
 }
 
 function admitEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): z.infer<typeof envelopeSchema> {
@@ -123,6 +111,10 @@ function readEnvelope(value: unknown, subject: MachineSessionSecretGrantSubjectV
     const opened = envelopeSchema.safeParse(value);
     if (!opened.success || !contentMatchesSubject(opened.data.subject, opened.data.content)
         || machineSecretGrantSubjectKey(opened.data.subject) !== machineSecretGrantSubjectKey(subject)) return null;
+    const actual = opened.data.subject.credential;
+    const expected = subject.credential;
+    if (actual.kind === 'startProject' && expected.kind === 'startProject'
+        && (actual.workspaceRef?.id !== expected.workspaceRef?.id || actual.workspaceRef?.serverId !== expected.workspaceRef?.serverId)) return null;
     return opened.data.content;
 }
 
@@ -144,6 +136,9 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     content: MachineSessionSecretGrantContentV1;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineSessionSecretGrantV1> {
+    if (input.subject.credential.kind === 'followSource' && !input.sessionCipher) {
+        throw new Error('Follow source grants require a Session cipher');
+    }
     const plaintext = input.sessionCipher
         ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, input.content)))
         : encodeEnvelope(input.subject, input.content);
@@ -173,7 +168,8 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     const parsed = MachineSessionSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
-    const { sealedContent, ...subject } = parsed.data;
+    const { sealedContent, scopedWorkProofs: _proofs, ...subject } = parsed.data;
+    if (subject.credential.kind === 'followSource' && !input.sessionCipher) return null;
     const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
         recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(subject, input.issuer) });
@@ -211,11 +207,15 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
  * installation proof.
  */
 export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
-    z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id) }),
+    z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id),
+        optionalConnectedAccounts: z.optional(z.array(asProtocolZod(QualifiedConnectedAccountRefSchema))),
+        modelChange: z.optional(SessionTeamCredentialBindingMetadataPatchV1Schema),
+        project: z.optional(z.nullable(ProjectAccountWorkspaceRefKeyV1Schema)), connectedAccountPick: z.optional(z.literal(true)) }),
     /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.
      *  Sent before `set`, because the member's device can open Team material for a Session only after its pick exists. */
     z.strictObject({ operation: z.literal('pick'), ...sessionTarget,
-        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)) }),
+        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)),
+        modelChange: z.optional(z.literal(true)) }),
     z.strictObject({ ...SessionSecretGrantMachineBodyV1Schema.shape, proof: MachineInstallationProofV1Schema }),
 ]));
 export type SessionSecretGrantRequestV1 = z.infer<typeof SessionSecretGrantRequestV1Schema>;
@@ -234,10 +234,31 @@ export const SessionSecretGrantWithheldV1Schema = lazyZodSchema(() => z.strictOb
 export type SessionSecretGrantWithheldV1 = z.infer<typeof SessionSecretGrantWithheldV1Schema>;
 export const SessionSecretGrantResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema),
-        withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)) }),
+        withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)),
+        metadataWrite: z.optional(z.union([SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema])) }),
     z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema, reason: z.optional(teamCredentialGrantRefusal) }),
 ]));
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;
+
+const sessionGrantInstallationSchema = lazyZodSchema(() => z.strictObject({
+    installationId: id,
+    accessClass: MachineAccessClassV1Schema,
+    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    installationBinding: z.optional(MachineInstallationStoredBindingSchema),
+    custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
+}));
+
+const sessionProjectSelectionSchema = lazyZodSchema(() => z.strictObject({
+    machineId: id,
+    installationId: id,
+    homeId: id,
+    custodianAccountId: id,
+    installation: sessionGrantInstallationSchema,
+    workspaceRef: z.nullable(ProjectAccountWorkspaceRefKeyV1Schema),
+    hasProject: z.boolean(),
+}));
+export type SessionProjectSelectionV1 = z.infer<typeof sessionProjectSelectionSchema>;
 
 /**
  * The sign-ins and the Project one Session on another person's Machine has from its own person, and the installation they
@@ -248,15 +269,10 @@ export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictO
         homeId: z.string().check(z.minLength(1)),
         custodianAccountId: z.string().check(z.minLength(1)),
         subjects: z.array(MachineSessionSecretGrantSubjectV1Schema).check(z.minLength(1)),
-        installation: z.strictObject({
-            installationId: id,
-            accessClass: MachineAccessClassV1Schema,
-            installationPublicKey: MachineInstallationPublicKeySchema,
-            installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-            installationBinding: z.optional(MachineInstallationStoredBindingSchema),
-            custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
-        }),
+        connectedAccountPicks: z.optional(z.array(MachineSessionSecretGrantV1Schema)),
+        installation: sessionGrantInstallationSchema,
     })),
+    projectSelection: z.optional(z.nullable(sessionProjectSelectionSchema)),
 }));
 export type SessionLentAccountsV1 = NonNullable<z.infer<typeof SessionLentAccountsResponseV1Schema>['lent']>;
 

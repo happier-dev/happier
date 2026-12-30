@@ -1,26 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { recoverRejectedAttachmentDrafts, uploadAttachmentDraftsToSession } from './uploadAttachmentDraftsToSession';
+import { createDeferred } from '@/dev/testkit';
+import { AttachmentUploadCancelled, recoverRejectedAttachmentDrafts, uploadAttachmentDraftsToSession } from './uploadAttachmentDraftsToSession';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { t } from '@/text';
 
+import { Modal } from '@/modal';
+import { TransferFinalizeRecoveryModal } from '@/components/transfers/recovery/TransferFinalizeRecoveryModal';
+import {
+    createTransferFinalizeRecovery,
+    settleTransferFinalizeRecovery,
+} from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
+import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferImportClient';
+
 const sessionAttachmentsUploadFileSpy = vi.hoisted(() => vi.fn());
-const runTransferFinalizeRecoveryMock = vi.hoisted(() => vi.fn());
 const issuedHandle = { v: 1 as const, sessionId: 's1', id: 'issued-file' };
 
 vi.mock('@/sync/domains/transfers/ops/uploadSessionAttachment', () => ({
     sessionAttachmentsUploadFile: (args: unknown) => sessionAttachmentsUploadFileSpy(args),
 }));
 
-vi.mock('@/components/transfers/recovery/runTransferFinalizeRecovery', () => ({
-    runTransferFinalizeRecovery: (...args: unknown[]) => runTransferFinalizeRecoveryMock(...args),
-}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 describe('uploadAttachmentDraftsToSession', () => {
     beforeEach(() => {
         sessionAttachmentsUploadFileSpy.mockReset();
-        runTransferFinalizeRecoveryMock.mockReset();
     });
 
     it.each([undefined, { v: 1 as const, sessionId: 'other-session', id: 'old-issued' }])(
@@ -54,6 +59,38 @@ describe('uploadAttachmentDraftsToSession', () => {
         await expect(uploadAttachmentDraftsToSession(args)).resolves.toMatchObject({ uploaded: [{ attachmentHandle }] });
     });
 
+    it('stops Send while its eager folder is pending and reuses the result on a later Send', async () => {
+        const { startEagerAttachmentDraftUploads } = await import('./attachmentDraftAdmission');
+        const attachmentHandle = { v: 1 as const, sessionId: 's1', id: 'issued-folder' };
+        const uploadedFolder = { success: true, path: 'folder', sizeBytes: 1, attachmentHandle };
+        const uploading = createDeferred<typeof uploadedFolder>();
+        sessionAttachmentsUploadFileSpy.mockReturnValueOnce(uploading.promise);
+        const source = { kind: 'folder' as const, name: 'project', mimeType: 'inode/directory' as const, entries: [{ relativePath: 'note.txt',
+            source: { kind: 'memory' as const, name: 'note.txt', bytes: new Uint8Array([1]) } }] };
+        let draft: AttachmentDraft = { id: 'folder-draft', status: 'pending', source };
+        const target = { sessionId: 's1', config: { uploadLocation: 'workspace' as const,
+            workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none' as const,
+            vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 } };
+        const applyDraftPatch = (_id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>) => { draft = { ...draft, ...patch }; };
+        startEagerAttachmentDraftUploads({ drafts: [draft], target, activeUploads: new Map(), applyDraftPatch });
+        await vi.waitFor(() => expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1));
+        const send = new AbortController();
+        let stopped: unknown;
+        const sending = uploadAttachmentDraftsToSession({ ...target, drafts: [draft], applyDraftPatch, signal: send.signal })
+            .catch(error => { stopped = error; });
+        send.abort();
+        try {
+            await vi.waitFor(() => expect(stopped).toBeInstanceOf(AttachmentUploadCancelled));
+            expect(draft).toMatchObject({ status: 'pending', source });
+        } finally {
+            uploading.resolve(uploadedFolder);
+            await sending;
+        }
+        await expect(uploadAttachmentDraftsToSession({ ...target, drafts: [draft], applyDraftPatch }))
+            .resolves.toMatchObject({ uploaded: [{ attachmentHandle }] });
+        expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('retires the refused eager folder handle before an explicit retry', async () => {
         const staleHandle = { v: 1 as const, sessionId: 's1', id: 'stale-folder' };
         const freshHandle = { ...staleHandle, id: 'fresh-folder' };
@@ -85,8 +122,9 @@ describe('uploadAttachmentDraftsToSession', () => {
         if (mode === 'response') sessionAttachmentsUploadFileSpy.mockResolvedValue({ success: false, error: raw, errorCode: 'EADDRINUSE' });
         else sessionAttachmentsUploadFileSpy.mockRejectedValue(Object.assign(new Error(raw), { errorCode: 'EADDRINUSE' }));
         const applyDraftPatch = vi.fn();
+        const source = { kind: 'memory', name: 'screen.png', bytes: new Uint8Array([1]), mimeType: 'image/png' } as const;
         const failure = await uploadAttachmentDraftsToSession({ sessionId: 's1', messageLocalId: 'm1',
-            drafts: [{ id: 'image', status: 'pending', source: { kind: 'memory', name: 'screen.png', bytes: new Uint8Array([1]), mimeType: 'image/png' } }],
+            drafts: [{ id: 'image', status: 'pending', source }],
             config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
                 vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch,
         }).catch((error: unknown) => error);
@@ -94,7 +132,7 @@ describe('uploadAttachmentDraftsToSession', () => {
         expect(failure).toBeInstanceOf(Error);
         expect((failure as Error).message).toBe(humanReason);
         expect(failure).toMatchObject({ rpcErrorCode: 'EADDRINUSE' });
-        expect(applyDraftPatch).toHaveBeenLastCalledWith('image', { status: 'error', error: humanReason, errorCode: 'EADDRINUSE' });
+        expect(applyDraftPatch).toHaveBeenLastCalledWith('image', { status: 'error', error: humanReason, errorCode: 'EADDRINUSE' }, source);
     });
 
     it.each([
@@ -107,6 +145,35 @@ describe('uploadAttachmentDraftsToSession', () => {
                 vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch: () => {},
         }).catch((error: unknown) => error);
         expect(failure).toMatchObject({ message: describeUploadFailure(reason, t('common.machine')), rpcErrorCode: errorCode });
+    });
+
+    it('shows that the Session target is unavailable when sending a text attachment', async () => {
+        sessionAttachmentsUploadFileSpy.mockResolvedValue({
+            success: false,
+            error: 'RPC target unavailable',
+            errorCode: 'target_unavailable',
+        });
+        const source = { kind: 'memory', name: 'note.txt', bytes: new Uint8Array([1]), mimeType: 'text/plain' } as const;
+        const applyDraftPatch = vi.fn();
+
+        await expect(uploadAttachmentDraftsToSession({
+            sessionId: 's1',
+            messageLocalId: 'm1',
+            drafts: [{ id: 'note', status: 'pending', source }],
+            config: {
+                uploadLocation: 'workspace',
+                workspaceRelativeDir: '.happier/attachments',
+                vcsIgnoreStrategy: 'none',
+                vcsIgnoreWritesEnabled: false,
+                maxFileBytes: 1024,
+            },
+            applyDraftPatch,
+        })).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
+        expect(applyDraftPatch).toHaveBeenLastCalledWith('note', {
+            status: 'error',
+            error: expect.stringContaining(t('errors.actionTargetUnavailable')),
+            errorCode: 'target_unavailable',
+        }, source);
     });
 
     it('retains the issued attachment handle in message metadata and on uploaded-draft retry', async () => {
@@ -355,29 +422,31 @@ describe('uploadAttachmentDraftsToSession', () => {
     });
 
     it('finishes the exact staged attachment without reading or uploading it again', async () => {
-        const { uploadAttachmentDraftsToSession } = await import('./uploadAttachmentDraftsToSession');
-        const recovery = {
-            kind: 'transfer_finalize_recovery' as const,
-            expiresAt: Date.now() + 60_000,
-            actions: ['retry_finalize', 'discard_staged'] as const,
-            isActionable: () => true,
-            invoke: vi.fn(),
+        const response = {
+            success: true as const,
+            path: '.happier/uploads/messages/m1/readme.md',
+            sizeBytes: 12,
+            sha256: 'sha256',
+            attachmentHandle: issuedHandle,
         };
         sessionAttachmentsUploadFileSpy.mockResolvedValueOnce({
             success: false,
             error: 'Finalize recovery is required',
-            errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED',
-            recovery,
+            errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE,
+            recovery: createTransferFinalizeRecovery({
+                expiresAt: Date.now() + 60_000,
+                retryFinalize: async () => settleTransferFinalizeRecovery({ status: 'finalized', response }),
+                discard: async () => settleTransferFinalizeRecovery({ status: 'discarded' }),
+            }),
         });
-        runTransferFinalizeRecoveryMock.mockResolvedValueOnce({
-            status: 'finalized',
-            response: {
-                success: true,
-                path: '.happier/uploads/messages/m1/readme.md',
-                sizeBytes: 12,
-                sha256: 'sha256',
-                attachmentHandle: issuedHandle,
-            },
+        let recoveryMessage: unknown;
+        vi.mocked(Modal.show).mockImplementationOnce(config => {
+            expect(config.component).toBe(TransferFinalizeRecoveryModal);
+            recoveryMessage = Reflect.get(config.props ?? {}, 'message');
+            const onResolve: unknown = Reflect.get(config.props ?? {}, 'onResolve');
+            if (typeof onResolve !== 'function') throw new Error('Missing recovery action handler');
+            onResolve('retry_finalize');
+            return 'attachment-upload-recovery';
         });
 
         const result = await uploadAttachmentDraftsToSession({
@@ -406,7 +475,8 @@ describe('uploadAttachmentDraftsToSession', () => {
 
         expect(result.uploaded).toHaveLength(1);
         expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1);
-        expect(runTransferFinalizeRecoveryMock).toHaveBeenCalledWith(expect.objectContaining({ recovery }));
+        expect(result.uploaded[0]).toMatchObject({ path: response.path, attachmentHandle: issuedHandle });
+        expect(recoveryMessage).toContain('readme.md');
     });
 
     it('awaits the owner checkpoint for each uploaded draft before starting the next file', async () => {

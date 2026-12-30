@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { cp, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';

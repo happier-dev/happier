@@ -150,7 +150,11 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
                     const response = await operations.read(address);
                     if (!current()) return;
                     if (!response.success) { unreadable = true; failure ??= response; continue; }
-                    loadSavedScmDiffSummaryResult({ ...host, scope, result: response.result });
+                    const captured = response.result.output.comparison;
+                    if (response.result.resultId !== address.resultId || !captured
+                        || (comparison.comparisonId && comparison.comparisonId !== captured.id)
+                        || !scmReviewComparisonMatchesSource(comparison, captured.source, captured)) { unreadable = true; continue; }
+                    loadSavedScmDiffSummaryResult({ ...host, scope, cwd: address.cwd, result: response.result });
                 }
                 const discover = selections.filter(({ comparison }) => comparison && !comparison.savedResult);
                 if (discover.length === 0) {
@@ -186,12 +190,12 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
                     if (!current()) return;
                     const captured = response.success ? response.result.output.comparison : null;
                     if (!response.success) { unreadable = true; failure ??= response; continue; }
-                    if (captured?.repository.rootPath !== cwd || captured.id !== candidate.comparisonId) { unreadable = true; continue; }
+                    if (captured?.id !== candidate.comparisonId) { unreadable = true; continue; }
                     const capturedMatches = matches.filter(index => scmReviewComparisonMatchesSource(selections[index]!.comparison!, captured.source, captured));
                     if (capturedMatches.length === 0) { unreadable = true; continue; }
                     // Admit the complete record even when an output is absent. Later publications enter the
                     // same store, and the selectors retain independent newest/proven-value fallback rules.
-                    loadSavedScmDiffSummaryResult({ ...host, scope, result: response.result, savedAtMs: candidate.updatedAtMs });
+                    loadSavedScmDiffSummaryResult({ ...host, scope, cwd: candidate.cwd, result: response.result, savedAtMs: candidate.updatedAtMs });
                     for (const index of capturedMatches) {
                         const requestedOutput = response.result.output.outputs?.[selections[index]!.output];
                         if (!requestedOutput) continue;
@@ -232,7 +236,7 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
         const invalidated = new Map<string, number>();
         const readResult = async (resultId: string, revision?: number): Promise<void> => {
             const value = getSnapshot().find(value => value?.resultId === resultId);
-            if (!current() || !value) return;
+            if (!current() || !value?.cwd) return;
             const savedRevision = value.savedResult?.revision ?? -1;
             // Start can settle the Run handle on an already observed pending revision.
             const awaitsRunId = !value.executionRunId && (value.status === 'running' || value.status === 'unknown');
@@ -243,8 +247,8 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
             }
             pending.add(resultId);
             try {
-                const response = await operations.read({ cwd: value.comparison?.repository.rootPath ?? cwd, resultId });
-                if (response.success && current()) loadSavedScmDiffSummaryResult({ ...host, scope, result: response.result });
+                const response = await operations.read({ cwd: value.cwd, resultId });
+                if (response.success && current()) loadSavedScmDiffSummaryResult({ ...host, scope, cwd: value.cwd, result: response.result });
             } catch { /* Keep the last-known record; reconnect or an explicit refresh retries. */ }
             finally {
                 pending.delete(resultId);

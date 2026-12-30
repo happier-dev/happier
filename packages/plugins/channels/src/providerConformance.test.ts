@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, it } from 'vitest';
 import { simpleParser } from 'mailparser';
 import { definePlugin, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginHttpFixture, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -16,7 +16,7 @@ import { EmailTransportsContributionProtocolV1 as emailProtocol, EmailTransportF
   EmailTransportSubmitRawInputV1Schema, type EmailTransportListSinceResultV1 } from '../../channel-email/src/transports.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { channelsOperationOnlyTargetedContributionsFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
-import { defineProviderConformanceJourneys, type ChannelsJourney, type ProviderConformanceAdapter,
+import { createProviderConformanceFixture, defineProviderConformanceJourneys, type ChannelsJourney, type ProviderConformanceAdapter,
   type ProviderConformanceNativeSend } from './testkit/providerConformance.js';
 
 const connectionId = 'conformance-connection';
@@ -275,3 +275,33 @@ defineProviderConformanceJourneys({ name: 'Discord', create: discordAdapter, top
   { name: 'thread channel', topic: 'thread', endpoint: { kind: 'thread', audience: 'shared', id: 'discord:channel:thread-1', parentId: 'discord:channel:parent-1' }, address: { channel_id: 'thread-1' } },
 ] });
 defineProviderConformanceJourneys({ name: 'Email', create: emailAdapter });
+
+it('routes email to an exact thread, then a linked mailbox Session, then a thread router', async () => {
+  const definition = { name: 'Email', create: emailAdapter };
+  const direct = await createProviderConformanceFixture(definition, { router: true });
+  try {
+    await direct.linkSessionForSender(direct.adapter.allowedPrincipals[0]!);
+    await direct.receive({ id: 20, text: 'one question' });
+    expect(direct.destinations).toEqual(['overlap-session']);
+    expect(direct.births).toHaveLength(0);
+    await direct.answer('one answer');
+    expect(direct.adapter.sent.map(send => send.replyTo)).toEqual([direct.adapter.messageId(20)]);
+  } finally { await direct.dispose(); }
+
+  const routed = await createProviderConformanceFixture(definition, { router: true });
+  try {
+    await routed.linkSessionForSender('someone-else@example.com');
+    await routed.receive({ id: 21, text: 'router fallback' });
+    expect(routed.births).toHaveLength(1);
+    expect(routed.destinations).toEqual(['conformance-session']);
+    const direct = await routed.journey.state.get('overlapping-session');
+    if (!direct) throw new Error('Missing mailbox Session binding');
+    await routed.journey.state.put({ ...direct.value, payload: { ...record(direct.value.payload),
+      allowedPrincipalIds: [routed.adapter.allowedPrincipals[0]!] } }, { expectedRevision: direct.revision });
+    await routed.receive({ id: 22, text: 'existing thread' });
+    expect(routed.births).toHaveLength(1);
+    expect(routed.destinations).toEqual(['conformance-session', 'conformance-session']);
+    await routed.answer('thread answer');
+    expect(routed.adapter.sent.map(send => send.replyTo)).toEqual([routed.adapter.messageId(22)]);
+  } finally { await routed.dispose(); }
+});

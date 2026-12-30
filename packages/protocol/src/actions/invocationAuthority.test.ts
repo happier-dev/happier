@@ -70,7 +70,10 @@ describe('verified invocation authority', () => {
   it('lets only an unlimited token with the approve grant answer a background Run', () => {
     const spec = getActionSpec('execution.run.permission.respond');
     const approving = { ...API_TOKEN_FULL_GRANT_V1, approve: true };
+    const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' };
     for (const [grant, ok] of [[approving, true], [API_TOKEN_FULL_GRANT_V1, false],
+      [{ ...approving, oauth }, true], [{ ...API_TOKEN_FULL_GRANT_V1, oauth }, false],
+      [{ ...approving, oauth, permissionModes: ['default' as const] }, false],
       [{ ...approving, permissionModes: ['default' as const] }, false], [{ ...approving, targets: { sessions: [], machines: ['machine'] } }, false]] as const) {
       expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation', grant, surface: 'api', hasExternalCredential: true }))
         .toEqual(ok ? { ok: true } : { ok: false, errorCode: 'present_user_required' });

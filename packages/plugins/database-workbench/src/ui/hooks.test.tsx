@@ -7,7 +7,7 @@ import { useResource } from './resourceHooks.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { WorkbenchChange, WorkbenchClient, WorkbenchLocation } from './models.js';
 import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
-import { useDatabaseAccess, useDatabaseRelations, useDatabaseSchemaRelations, useDatabaseTableStats, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
+import { useDatabaseAccess, useDatabaseRelations, useDatabaseSchemaRelations, useDatabaseSchemaStats, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
 
 // These hooks run without a mounted plugin surface. The composed surface suite exercises real host activity.
 vi.mock(import('@happier-dev/plugin-ui/hostApi'), async importOriginal => ({
@@ -203,9 +203,9 @@ it('retains the Tables stats projection through unrelated parent renders', async
             group: 'tables', status: 'unavailable', reason: 'visibility_restricted',
         } };
     });
-    const projections = new Set<ReturnType<typeof useDatabaseTableStats>>();
+    const projections = new Set<ReturnType<typeof useDatabaseSchemaStats>>();
     function Probe({ revision }: { revision: number }) {
-        const stats = useDatabaseTableStats(targetKey, 'public', 40);
+        const stats = useDatabaseSchemaStats(targetKey, 'public', 'tables');
         if (stats.status === 'ready') projections.add(stats);
         return createElement('div', {}, revision);
     }

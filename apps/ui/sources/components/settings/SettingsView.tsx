@@ -12,8 +12,7 @@ import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
-import type { FeatureId } from '@happier-dev/protocol/features/catalog';
-import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { isChangelogHistoryEnabled } from '@/changelog/releaseNotes/featureGate';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { SettingsBelowFoldSections, SettingsCatalogGroups } from '@/components/settings/SettingsBelowFoldSections';
@@ -41,8 +40,8 @@ export const SettingsView = React.memo(function SettingsView() {
     const railVisible = useSettingsRailVisible();
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const writeSetting = useSettingActionWriter();
-    const showChangelog = getFeatureBuildPolicyDecision('app.ui.changelog' as const satisfies FeatureId) !== 'deny';
-    const automationsSupport = useAutomationsSupport();
+    const showChangelog = isChangelogHistoryEnabled();
+    const automationsSupport = useAutomationsSupport({ scopeKind: 'runtime' });
     const showAutomations = automationsSupport?.discoverable !== false;
     const automationsNeedLocalEnablement = automationsSupport?.blockedBy === 'local_policy';
     const pushRoute = React.useCallback((route: Parameters<typeof router.push>[0]) => {
@@ -85,7 +84,6 @@ export const SettingsView = React.memo(function SettingsView() {
     const belowFoldProps = {
         appVersion,
         automationsNeedLocalEnablement,
-        devModeEnabled,
         handleGitHub,
         handleReportIssue,
         handleVersionClick,

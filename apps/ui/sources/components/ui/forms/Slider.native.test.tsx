@@ -17,6 +17,19 @@ installFormsCommonModuleMocks({
 });
 
 describe('Slider native responder target', () => {
+    it.each(['ios', 'android'] as const)('decrements one step from an off-grid endpoint on %s', async (os) => {
+        platform.os = os;
+        const { Slider } = await import('./Slider');
+        const onValueChange = vi.fn();
+        const screen = await renderScreen(<Slider testID="slider" value={3.2} min={0} max={3.2} step={1} onValueChange={onValueChange} />);
+        const slider = screen.findByTestId('slider')!;
+        expect(slider.props.accessibilityValue.now).toBe(3.2);
+        await act(async () => {
+            invokeTestInstanceHandler(slider, 'onAccessibilityAction', { nativeEvent: { actionName: 'decrement' } });
+        });
+        expect(onValueChange).toHaveBeenCalledExactlyOnceWith(3);
+    });
+
     it.each([['ios', 44], ['android', 48]] as const)(
         'keeps the %s track frame at its drawn height and reaches the touch target with hitSlop',
         async (os, touchTarget) => {

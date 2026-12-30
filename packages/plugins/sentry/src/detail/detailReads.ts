@@ -228,7 +228,7 @@ export type SentryIssueReadInputV1 = Readonly<{
   nowMs: number;
 }>;
 
-export function projectIssueOverview(body: Readonly<Record<string, unknown>>): SentryIssueOverviewProjectionV1 {
+export function projectIssueOverview(body: Readonly<Record<string, unknown>>, nowMs: number): SentryIssueOverviewProjectionV1 {
   const assignee = readSentryAssignee(body['assignedTo']);
   const state = mapSentryIssueState(body['status'], body['substatus']);
   const eventCount = readCountText(body['count']);
@@ -244,8 +244,9 @@ export function projectIssueOverview(body: Readonly<Record<string, unknown>>): S
     SENTRY_DETAIL_BOUNDS_V1,
   );
   const eventTrend = projectSentryEventTrend(body['stats'], '24h');
+  const fortnightStartMs = nowMs - 14 * 24 * 60 * 60 * 1000;
   const eventTrend14d = projectSentryEventTrend(body['stats'], '14d')
-    ?? projectSentryEventTrend(body['stats'], '30d');
+    ?? projectSentryEventTrend(body['stats'], '30d')?.filter(({ atMs }) => atMs >= fortnightStartMs && atMs <= nowMs);
   return Object.freeze({
     kind: 'overview' as const,
     ...(assignee === undefined ? {} : { assignee }),
@@ -258,7 +259,7 @@ export function projectIssueOverview(body: Readonly<Record<string, unknown>>): S
     ...(firstRelease === null ? {} : { firstRelease }),
     ...(lastRelease === null ? {} : { lastRelease }),
     ...(eventTrend === null ? {} : { eventTrend }),
-    ...(eventTrend14d === null ? {} : { eventTrend14d }),
+    ...(eventTrend14d?.length ? { eventTrend14d } : {}),
   });
 }
 
@@ -301,7 +302,7 @@ export async function readSentryIssueProjection(
     case 'assignment':
       return { ok: true, value: await readSentryIssueAssignment(client, { instance: input.instance, body, nowMs: input.nowMs }) };
     case 'overview':
-      return Object.freeze({ ok: true as const, value: projectIssueOverview(body) });
+      return Object.freeze({ ok: true as const, value: projectIssueOverview(body, input.nowMs) });
     case 'tags': {
       let tags = projectSentryIssueTags(body['tags'], SENTRY_DETAIL_BOUNDS_V1);
       // Real Sentry Cloud omits `topValues` on GET /issues/{id}/; enrich once from /issues/{id}/tags/ (fail-soft).

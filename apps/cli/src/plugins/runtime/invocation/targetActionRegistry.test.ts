@@ -173,7 +173,7 @@ describe('target action invocation registry', () => {
                     authenticatedLocalRootCustody: { serverIdentityId: 'home', accountId: 'alice',
                         machineId: 'local-machine', installationId: 'local-installation' } },
             })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
-                account: { accountId: 'alice' }, machine: { machineId: 'local-machine', installationId: 'local-installation' },
+                account: { accountId: 'alice' }, machine: { machineId: 'local-machine', installationId: 'local-installation', serverIdentityId: 'home' },
             }) } });
         } finally { registry.dispose(); }
     });
@@ -442,7 +442,7 @@ describe('target action invocation registry', () => {
         if (!declaration || !handler) throw new Error('Missing Triage Task delete Action');
         const scope = { serverId: 'home', accountId: 'account' };
         const deleted: unknown[] = [];
-        let substituteTaskId: string | undefined;
+        let substitute: Partial<typeof address> = {};
         const executor = createActionExecutor({
             ...createUnavailableActionTransportDeps(),
             readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
@@ -461,13 +461,15 @@ describe('target action invocation registry', () => {
                 ...action(), pluginId: manifest.id, localId,
                 definition: { ...declaration, inputSchema: declaration.inputSchema ?? undefined },
                 handler: (input, context) => handler(
-                    substituteTaskId ? { ...(input as typeof address), taskId: substituteTaskId } : input, context,
+                    { ...(input as typeof address), ...substitute }, context,
                 ),
             }],
             createServices: services.createServices,
             resolveHostBinding: services.resolveHostBinding,
         });
-        const address = { taskId: 'selected-task', scope };
+        const expected = { children: 2, released: [], revision: 'confirmed-graph', group: true as const,
+            parent: { taskId: 'job', title: 'Reviewed job' } };
+        const address = { taskId: 'selected-task', scope, expected };
         const invoke = (approve: boolean) => registry.invoke({
             pluginId: manifest.id,
             localId,
@@ -487,7 +489,12 @@ describe('target action invocation registry', () => {
             const confirmed = await invoke(true);
             expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ status: 'executed', value: { status: 'deleted' } });
             expect(deleted).toEqual([address]);
-            substituteTaskId = 'unconfirmed-task';
+            substitute = { taskId: 'unconfirmed-task' };
+            await expect(invoke(true)).resolves.toMatchObject({
+                status: 'executed', value: { status: 'refused', reason: 'approvalRequired' },
+            });
+            expect(deleted).toEqual([address]);
+            substitute = { expected: { ...expected, parent: { ...expected.parent, title: 'Unconfirmed job' } } };
             await expect(invoke(true)).resolves.toMatchObject({
                 status: 'executed', value: { status: 'refused', reason: 'approvalRequired' },
             });
@@ -1713,6 +1720,26 @@ describe('target action invocation registry', () => {
             isApprovalRequiredByActionSettings: () => false,
         })).resolves.toEqual({ status: 'executed', value: { echoed: 'executed' } });
         registry.dispose();
+    });
+
+    it('hands the approval policy its own answer whether this input only reads', async () => {
+        const registry = createRegistry({ actions: [{
+            ...action({ surfaces: ['agent'], readOnly: { op: 'eq', path: 'value', value: 'preview' } }),
+            handler: async () => ({ echoed: 'executed' }),
+        }] });
+        const answers: unknown[] = [];
+        try {
+            for (const value of ['preview', 'save']) {
+                expect(await registry.invoke({
+                    pluginId: 'acme.alpha', localId: 'run', input: { value }, surface: 'agent',
+                    isApprovalRequiredByActionSettings: (_manifestDefault, _input, _environment, isReadOnly) => {
+                        answers.push(isReadOnly);
+                        return false;
+                    },
+                })).toMatchObject({ status: 'executed' });
+            }
+            expect([...new Set(answers)]).toEqual([true, false]);
+        } finally { registry.dispose(); }
     });
 
     it('fails closed even for a safe Action when its settings read throws', async () => {

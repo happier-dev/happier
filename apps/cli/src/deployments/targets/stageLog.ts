@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHash } from 'node:crypto';
-import { writeSync } from 'node:fs';
+import { realpathSync, writeSync } from 'node:fs';
 import { lstat, mkdir, readdir, realpath, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { DeploymentReceiptDetailV1, DeploymentStageLogV1 } from '@happier-dev/deployments/contracts/v1';
@@ -34,6 +34,11 @@ const unavailable = (): never => { throw createActionExecuteFailureError({ ok: f
 
 export function resolveDeploymentStageLogPathForHost(input: Placement): string {
     return join(resolveDeploymentSourcePathForHost(input), '.happier', 'deploy.log');
+}
+
+function stageLogObserverPath(input: Placement): string {
+    // Resolve the root before attaching so step boundaries emitted during the read still reach its listener.
+    return resolveDeploymentStageLogPathForHost({ ...input, deploymentRoot: realpathSync(input.deploymentRoot) });
 }
 
 /** The configured root and each owned descendant are real private directories. */
@@ -220,9 +225,12 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
         return total;
     };
     const signal = AbortSignal.any([observation.signal, ...(options.signal ? [options.signal] : [])]);
-    const path = resolveDeploymentStageLogPathForHost({ deploymentRoot: host.deploymentRoot,
+    const placement = { deploymentRoot: host.deploymentRoot,
         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(host.serverId, receipt.deployment.environmentId),
-        deploymentId: receipt.deployment.id });
+        deploymentId: receipt.deployment.id };
+    let path: string;
+    try { path = stageLogObserverPath(placement); }
+    catch { return readStageLogPage(host, receipt, options); }
     const logs = createManagedServiceNativeLogs({ signal, maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
         isCurrent: () => !signal.aborted, redactedValues: () => [], async invoke(request) {
             if (request.kind === 'read') return readStageLogPage(host, currentReceipt, options);
@@ -276,7 +284,7 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
             listeners.add(listener); observers.set(path, listeners);
             return { async dispose() {
                 listeners.delete(listener);
-                if (listeners.size === 0) observers.delete(path);
+                if (listeners.size === 0 && observers.get(path) === listeners) observers.delete(path);
             } };
         } });
     const watch = await logs.watch({ signal, emit: () => {} });
@@ -314,17 +322,22 @@ async function readStageLogPage(host: Readonly<{
     const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost(host.serverId, receipt.deployment.environmentId);
     const placement = { deploymentRoot: host.deploymentRoot, environmentInstanceId,
         deploymentId: receipt.deployment.id };
-    const path = resolveDeploymentStageLogPathForHost(placement);
     // A phase can close while this page awaits filesystem IO. Its writer publishes
     // that exact boundary before any next-phase bytes, so an admitted open range
     // never absorbs a later step. This temporary listener retains no log bytes.
     const changed = (change: StageLogChange) => {
-        if (!change.appended && options?.ref !== undefined)
-            selected = change.provenance.steps?.filter(step => step.ref === options.ref);
+        if (!change.appended)
+            selected = change.provenance.steps?.filter(step => step.ref === options?.ref);
     };
-    const listeners = observers.get(path) ?? new Set<(change: StageLogChange) => void>();
-    if (options?.ref !== undefined) { listeners.add(changed); observers.set(path, listeners); }
+    let subscription: { path: string; listeners: Set<(change: StageLogChange) => void> } | undefined;
     try {
+        if (options?.ref !== undefined) {
+            const path = stageLogObserverPath(placement);
+            const listeners = observers.get(path) ?? new Set<(change: StageLogChange) => void>();
+            listeners.add(changed);
+            observers.set(path, listeners);
+            subscription = { path, listeners };
+        }
         const root = await resolveRetainedDeploymentStageLogRootForHost(placement);
         const handle = await openProtectedLocalStateFile(join(root, DEPLOYMENT_STAGE_LOG_RELATIVE_PATH), 'r');
         try {
@@ -360,8 +373,14 @@ async function readStageLogPage(host: Readonly<{
             options?.signal?.throwIfAborted();
             let start = 0;
             if (options?.tail && !options.cursor) while (start < bytesRead && (bytes[start]! & 0xc0) === 0x80) start++;
-            const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(start, bytesRead), { stream: true });
-            const nextOffset = offset + start + Buffer.byteLength(text, 'utf8');
+            const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+            const text = decoder.decode(bytes.subarray(start, bytesRead), { stream: true });
+            let consumed = bytesRead;
+            // A flush emits one replacement only when the decoder retained an incomplete suffix.
+            if (decoder.decode() !== '') {
+                while ((bytes[--consumed]! & 0xc0) === 0x80) { /* walk back to its leading byte */ }
+            }
+            const nextOffset = offset + consumed;
             return { kind: 'page', page: { sourceRevision, text,
                 nextCursor: { sourceRevision, token: String(nextOffset) }, truncated: nextOffset < size || !!options?.tail && offset > 0 } };
         } finally { await handle.close(); }
@@ -371,7 +390,10 @@ async function readStageLogPage(host: Readonly<{
             projectActionFailureCauseV1(error, 'deployment.logs.read', { allowUnknownErrorCode: false }));
         return { kind: 'unavailable', reason: 'unavailable' };
     } finally {
-        listeners.delete(changed);
-        if (listeners.size === 0) observers.delete(path);
+        if (subscription) {
+            const { path, listeners } = subscription;
+            listeners.delete(changed);
+            if (listeners.size === 0 && observers.get(path) === listeners) observers.delete(path);
+        }
     }
 }

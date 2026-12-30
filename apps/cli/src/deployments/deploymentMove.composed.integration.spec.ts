@@ -102,8 +102,9 @@ function fixture(options: { health?: 'healthy' | 'unhealthy' | 'unknown' | 'runn
             blockId: row.blockId, reason: row.reason, validationIssues: row.validationIssues, execution: row.execution })) }), run: () => coordinator().run(input),
         completeSourceRetainedReview: async () => {
             const review = store.list().find(row => row.blockKind === 'wait' && row.lifecycle === 'waiting_for_review');
-            if (!review) throw new Error('Source-retained review is unavailable');
-            await store.commitFact({ key: review.key, lifecycle: 'completed', result: { sourceRetained: true } });
+            if (!review?.contentRevision) throw new Error('Source-retained review is unavailable');
+            await store.commitFact({ key: review.key, lifecycle: 'completed', result: { sourceRetained: true },
+                review: { decision: { kind: 'use_result', requestedFromContentRevision: review.contentRevision } } });
             return coordinator().run(input);
         } };
 }
@@ -195,9 +196,11 @@ describe('Machine Move through existing Workflow and Actions', () => {
         expect(f.calls.some(call => call.id === 'deployments.teardown' || call.id === 'deployments.targets.unlink')).toBe(false);
     });
 
-    it('fails visibly without retiring the source when the observed service lacks its deployment witness', async () => {
+    it('opens the source-retained review when the observed service lacks its deployment witness', async () => {
         const f = fixture({ missingDeploymentWitness: true });
-        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'failed' });
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
+        expect(f.store.list().find(row => row.blockId === 'serviceRecovery'))
+            .toMatchObject({ blockKind: 'wait', lifecycle: 'waiting_for_review' });
         expect(f.calls.some(call => call.id === 'deployments.health.read' || call.id === 'deployments.teardown'
             || call.id === 'deployments.targets.unlink')).toBe(false);
     });

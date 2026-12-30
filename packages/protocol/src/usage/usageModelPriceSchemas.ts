@@ -123,9 +123,10 @@ export const UsageModelPriceOverridesMutationSchema = lazyZodSchema(() =>
     }
   })));
 
-/** Explicit user mappings win; all readers consume the same exact model identity. */
+/** Explicit user mappings win. Catalog selection can retain the original rows used by the lookup. */
 export function resolveUsageModelPrice(modelId: string | null | undefined, catalog: UsageModelPriceCatalog,
-  overrides: UsageModelPriceOverridesV1 = {}): ResolvedUsageModelPrice | null {
+  overrides: UsageModelPriceOverridesV1 = {},
+  onCatalogEntry?: (id: string, entry: UsageModelPriceCatalog['models'][string]) => void): ResolvedUsageModelPrice | null {
   let current = canonicalUsageModelPriceId(modelId);
   if (current === null) return null;
   const original = modelId!.trim();
@@ -146,14 +147,25 @@ export function resolveUsageModelPrice(modelId: string | null | undefined, catal
     const catalogId = !Object.hasOwn(catalog.models, current) && current === 'claude-haiku-4-5'
       ? 'claude-haiku-4-5-20251001' : current;
     const rates = Object.hasOwn(catalog.models, catalogId) ? catalog.models[catalogId] : undefined;
-    if (rates) return { modelId: current, rates, source: mapped ? 'mapping' : 'catalog', ...(mapped ? { mappedFrom: original } : {}) };
+    if (rates) {
+      onCatalogEntry?.(catalogId, rates);
+      return { modelId: current, rates, source: mapped ? 'mapping' : 'catalog', ...(mapped ? { mappedFrom: original } : {}) };
+    }
     // Retain the existing fallback only after exact overrides and catalog tariffs.
     const alias = /^(openai|anthropic)\/(.+)$/.exec(current);
     const entry = alias && Object.hasOwn(catalog.models, alias[2]!) ? catalog.models[alias[2]!] : undefined;
-    if (entry && entry.provider === alias![1]) { current = canonicalUsageModelPriceId(alias![2]!)!; continue; }
+    if (alias && entry && entry.provider === alias[1]) {
+      onCatalogEntry?.(alias[2]!, entry);
+      current = canonicalUsageModelPriceId(alias[2]!)!;
+      continue;
+    }
     const baseId: string | null = current.endsWith('[1m]') ? current.slice(0, -4).trim() : null;
     const base = baseId && Object.hasOwn(catalog.models, baseId) ? catalog.models[baseId] : undefined;
-    if (base?.provider === 'anthropic') { current = canonicalUsageModelPriceId(baseId)!; continue; }
+    if (baseId && base?.provider === 'anthropic') {
+      onCatalogEntry?.(baseId, base);
+      current = canonicalUsageModelPriceId(baseId)!;
+      continue;
+    }
     return null;
   }
 }

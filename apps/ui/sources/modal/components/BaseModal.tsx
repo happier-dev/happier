@@ -75,7 +75,7 @@ function isInsideWebModalCardBoundary(target: EventTarget | null): boolean {
 
 interface BaseModalProps {
     visible: boolean;
-    onClose?: () => void;
+    onClose?: () => unknown;
     /**
      * Escape and the hardware back step back instead of closing: a sheet that pushed a view inside itself
      * returns to the view under it. The scrim and the sheet's drag still close it (`onClose`).
@@ -86,6 +86,8 @@ interface BaseModalProps {
     testID?: string;
     closeOnBackdrop?: boolean;
     showBackdrop?: boolean;
+    /** A clear native bottom sheet can still close on a tap outside its card. */
+    dismissOnClearBackdrop?: boolean;
     zIndexBase?: number;
     webPlacement?: 'auto' | 'top';
     /** With `webPlacement: 'top'`: how many top-placed cards lie under this one; each steps it down. */
@@ -120,6 +122,7 @@ export function BaseModal({
     testID,
     closeOnBackdrop = true,
     showBackdrop = true,
+    dismissOnClearBackdrop = false,
     zIndexBase,
     webPlacement = 'auto',
     topPlacementDepth = 0,
@@ -142,6 +145,8 @@ export function BaseModal({
     const isBottomSheet = placement === 'bottom';
     const sheetDismiss = isBottomSheet && closeOnBackdrop && onClose ? onClose : null;
     const webContentShellRef = React.useRef<HTMLDivElement | null>(null);
+    /** Whether the press behind the next click began in this dialog, and not on what opened it (a long press). */
+    const pressBeganHereRef = React.useRef(false);
     const nativeScrollRef = React.useRef<ScrollView | null>(null);
     // The page behind a modal is never what a list inside it scrolls: its content follows the modal's own overlay
     // scroller, or none when the content owns its scrolling (the card body can still register its own).
@@ -223,7 +228,7 @@ export function BaseModal({
 
     const goBack = onBack ?? onClose;
     const escapeLayer = useEscapeLayer({
-        enabled: isWeb && presented && Boolean(goBack),
+        enabled: presented && (!isWeb || Boolean(goBack)),
         priority: ESCAPE_LAYER_PRIORITIES.modal,
         allowEditableTarget: true,
         onEscape: () => { goBack?.(); },
@@ -239,10 +244,10 @@ export function BaseModal({
     if (isWeb) {
         if (!modalPresence.present) return null;
 
-        const resolvedWebPortalTarget: ModalPortalTarget = (() => {
-            if (webPortalTarget) return webPortalTarget;
-            return resolveModalWebPortalTarget(inheritedWebPortalTarget, typeof document === 'undefined' ? null : document.body ?? null);
-        })();
+        const resolvedWebPortalTarget = resolveModalWebPortalTarget(
+            webPortalTarget ?? inheritedWebPortalTarget,
+            typeof document === 'undefined' ? null : document.body ?? null,
+        );
 
         const { Branch: DismissableLayerBranch, Root: DismissableLayer } = radixDismissableLayer!;
         const { Root: FocusScope } = radixFocusScope!;
@@ -351,7 +356,7 @@ export function BaseModal({
                         {...(webEventHandlers as any)}
                     />
                 ) : null}
-                <DismissableLayerBranch style={{ display: 'contents' }}>
+                <DismissableLayerBranch data-happy-modal-root="" style={{ display: 'contents' }}>
                     <DismissableLayer asChild>
                     <FocusScope
                         asChild
@@ -369,10 +374,18 @@ export function BaseModal({
                         aria-label={modalAccessibilityLabel}
                         tabIndex={-1}
                         style={{ ...contentStyle, display: suspended ? 'none' : contentStyle.display, pointerEvents: presented ? 'auto' : 'none' }}
-                        onPointerDown={stopPropagation}
-                        onTouchStart={stopPropagation}
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            pressBeganHereRef.current = true;
+                        }}
+                        // Let React Native Web's document responder register the touch before any drag.
                         onClick={(e) => {
                             e.stopPropagation();
+                            // The finger whose long press opened this dialog clicks it on lifting; that is no press beside it.
+                            // A click without a pointer (`detail` 0) has no press to ask about.
+                            const pressBeganElsewhere = e.detail > 0 && !pressBeganHereRef.current;
+                            pressBeganHereRef.current = false;
+                            if (pressBeganElsewhere) return;
                             if (!closeOnBackdrop || !onClose) return;
                             // Close when the click lands outside the modal card boundary.
                             // The dialog content spans the viewport, so clicks on that shell are treated as backdrop clicks.
@@ -526,7 +539,7 @@ export function BaseModal({
                                 centerContent={placement === 'center'}
                             >
                                 {/* A tap outside the card lands on this full-screen scroll host, never on the scrim behind it. */}
-                                {showPresentedBackdrop ? (
+                                {showPresentedBackdrop || (dismissOnClearBackdrop && presented && sheetDismiss !== null) ? (
                                     <Pressable
                                         testID="modal-scrim-target"
                                         accessible={false}

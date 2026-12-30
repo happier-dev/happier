@@ -13,6 +13,7 @@ import { createProviderConnectionHttpTransport } from './providerConnectionHttpT
 import { openPinnedHttpStream, type PinnedHttpStreamRequest } from '@/network/pinnedHttp';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import { createProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
 import { admitProviderBrokerTestStream, installBrokerSavedSecretHome } from './providerBroker.testkit';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_MODEL_ID_HEADER,
   PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
@@ -220,7 +221,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     }
     expect(fixture.leaseReleases()).toBe(1);
   });
-  it('admits source and worker-labelled applications from the same source without a broker Agent', async () => {
+  it.each(['team', null])('admits source and worker-labelled applications without a broker Agent (scope %s)', async (teamId) => {
     const fixture = await sourceFixture(machineId, false, false);
     const observed = await fixture.models.readSourceModelCatalogs({ machineId, source: fixture.source });
     const labelled = await fixture.models.readSourceModelCatalogs({ machineId, source: fixture.source, application });
@@ -229,7 +230,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(labelled.catalogs).toHaveLength(1);
     expect(labelled.catalogs[0]!.sourceRevision).toBe(observed.catalogs[0]!.sourceRevision);
     expect(labelled.catalogs[0]!.rows.map(row => row.descriptor)).toEqual(observed.catalogs[0]!.rows.map(row => row.descriptor));
-    const input = { machineId, teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source,
+    const input = { machineId, teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source,
       modelId: 'gpt-5.1', sourceRevision: labelled.catalogs[0]!.sourceRevision, application };
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility(input)).toEqual({ status: 'eligible' });
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility({ ...input, modelId: 'other-model' }))
@@ -318,10 +319,10 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     for (const use of [list, infer, test]) await use().catch(error => expect(error).not.toMatchObject({ code: 'share_again_required' }));
     expect(readSourceModelCatalogs).toHaveBeenCalledTimes(3);
   });
-  it('uses the route source for resource Test even when the broker has no registered Agent', async () => {
+  it.each(['team', null])('uses the route source for resource Test without a broker Agent (scope %s)', async (teamId) => {
     const fixture = await sourceFixture(machineId, false, false);
     const candidate = await fixture.models.resolveTeamCredentialResourceTestCandidate({ machineId,
-      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
+      teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
     expect(candidate).toMatchObject({ status: 'success', application: {
       implementationIdentity: application.implementationIdentity, protocol: 'openai-responses',
     }, request: { route: 'responses' } });
@@ -331,10 +332,52 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       [connectionId]: [{ id: 'model-z', addedAt: 1 }, { id: 'model-a', addedAt: 1 }],
     } }));
     const ordered = await fixture.models.resolveTeamCredentialResourceTestCandidate({ machineId,
-      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
+      teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
     if (ordered.status !== 'success') throw new Error(ordered.reason);
     expect(JSON.parse(Buffer.from(ordered.request.bodyBase64, 'base64').toString('utf8')))
       .toMatchObject({ model: 'model-a', input: 'Reply with OK.', max_output_tokens: 16 });
+    const savedPolicy = { allowedProtocolKinds: null, allowedModelIds: ['model-z'], reasoningEffort: null };
+    const testInput = { machineId, teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1,
+      source: fixture.source, requestPolicy: savedPolicy };
+    const forward = vi.fn(async (_request: ManagedServiceRequest) => ({
+      ok: true, status: 200, statusText: 'OK', headers: {}, body: null,
+    }));
+    const dispatch = async (requestPolicy: typeof savedPolicy) => {
+      const selected = await fixture.models.resolveTeamCredentialResourceTestCandidate({ ...testInput, requestPolicy });
+      if (selected.status !== 'success') throw new Error(selected.reason);
+      const { request: carrierRequest } = selected;
+      const actorAccountId = 'manager';
+      const binding = { v: 1, kind: 'resource_test', teamId: testInput.teamId, resourceId: testInput.resourceId,
+        requestId: carrierRequest.requestId, expectedResourceRevision: 1, actorAccountId, application: selected.application,
+        source: fixture.source } as const;
+      const resource = { id: testInput.resourceId, teamId: testInput.teamId, source: fixture.source, requestPolicy,
+        enabled: true, revision: 1, brokerPlacement: { kind: 'machine', machineId } } as const;
+      const shareAdmission = plainShareAdmission();
+      const handle = createProviderBrokerRequestHandler({ shareAdmission, resolveRequestPolicy: vi.fn(),
+        admit: vi.fn(), createRequestId: () => 'unused',
+        resolveResourceTestRequestPolicy: ({ binding, request }) => resolveTeamCredentialResourceTestRequestPolicy({
+          machineId, binding, request, shareAdmission, readResource: async () => resource,
+          readSourceModelCatalogs: fixture.models.readSourceModelCatalogs,
+        }),
+        admitResourceTest: async () => ({ ok: true, access: { request: forward, endpointUrl: () => baseUrl } }),
+      });
+      const result = await handle({ context: { kind: 'external', binding, relayAuthorization: {
+        payload: { v: 2, grantId: 'test-grant', accountId: actorAccountId, targetMachineId: machineId,
+          flowKind: 'provider_broker', routeKind: 'server_relay', tunnelId: 'test-tunnel', relaySocketId: 'test-relay',
+          providerBroker: binding, capProfileId: 'server-relay-v1', maxFrameBytes: 65_536, maxIdleMs: 10_000,
+          maxDurationMs: 30_000, iat: 100, exp: 200, aud: 'happier-tcp-tunnel-relay-authorization' },
+        signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'AA' },
+      } }, carrierRequest, request: { method: carrierRequest.method, pathAndQuery: carrierRequest.pathAndQuery,
+        headers: carrierRequest.headers, body: Buffer.from(carrierRequest.bodyBase64, 'base64') } });
+      return { result, selected };
+    };
+    expect(await dispatch(savedPolicy)).toMatchObject({ result: { ok: true, response: { status: 200 } } });
+    expect(forward).toHaveBeenCalledOnce();
+    expect(JSON.parse(Buffer.from(forward.mock.calls[0]![0].body!).toString('utf8'))).toMatchObject({ model: 'model-z' });
+    expect(await dispatch({ ...savedPolicy, allowedModelIds: ['missing-model'] })).toMatchObject({
+      result: { ok: false, reasonCode: 'model_not_allowed' }, selected: { policyDenied: true },
+    });
+    expect(forward).toHaveBeenCalledOnce();
     expect(fixture.probeRequests()).toBe(0);
   });
   it.each(['anthropic', 'openai-chat'] as const)('builds resource Test from the actual %s source route', async protocol => {

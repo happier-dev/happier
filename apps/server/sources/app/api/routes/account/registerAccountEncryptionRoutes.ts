@@ -1,13 +1,17 @@
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
+    AccountEncryptionOffCiphertextSchema,
     AccountRecipientKeyUnavailableResponseSchema,
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+    PlainBrokerSigningNominationConflictV1Schema,
+    SignedPlainBrokerSigningNominationV1Schema,
+} from '@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
@@ -23,26 +27,28 @@ import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { inTx } from "@/storage/inTx";
-import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
-import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountPqEnrollmentConflictResponseSchema, AccountPqEnrollmentMutationRequestV1Schema,
     AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
-import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
 import {
     admitAccountPqEnrollmentInTx,
+    admitPlainBrokerSigningNominationInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
     readAccountResourceRecipientAdmissionsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow, publishAccountEncryptionCurrentnessAfterTx } from '@/app/encryption/accountEncryptionCurrentness';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
     isPresentUserAuthTokenKind,
+    PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
+    requireOwnSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 
@@ -169,6 +175,61 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
+    app.put(
+        ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+        {
+            preHandler: [app.authenticate, requireOwnSignIn],
+            schema: {
+                body: z.strictObject({ encryptionOffStatement: AccountEncryptionOffCiphertextSchema }),
+                response: {
+                    204: z.undefined(),
+                    403: PresentUserRequiredResponseSchema,
+                    409: z.strictObject({ error: z.literal('account_not_plain') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const kept = await inTx(async tx => {
+                const where = { id: request.userId, status: 'active', encryptionMode: 'plain' } as const;
+                const saved = await tx.account.updateMany({
+                    where: { ...where, encryptionOffStatement: null },
+                    data: { encryptionOffStatement: request.body.encryptionOffStatement },
+                });
+                if (saved.count === 1) {
+                    await markAccountChanged(tx, { accountId: request.userId, kind: 'account', entityId: 'self' });
+                    await publishAccountEncryptionCurrentnessAfterTx(tx, request.userId);
+                    return true;
+                }
+                return (await tx.account.findFirst({ where, select: { id: true } })) !== null;
+            });
+            return kept ? reply.code(204).send() : reply.code(409).send({ error: 'account_not_plain' });
+        },
+    );
+
+    app.put(
+        ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+        {
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+            schema: {
+                body: SignedPlainBrokerSigningNominationV1Schema,
+                response: {
+                    204: z.undefined(),
+                    403: z.union([PresentUserRequiredResponseSchema, z.strictObject({ error: z.literal('invalid_proof') })]),
+                    409: PlainBrokerSigningNominationConflictV1Schema,
+                },
+            },
+        },
+        async (request, reply) => {
+            if (!request.authSignInId || request.authOtherComputer) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+            }
+            const result = await inTx(tx => admitPlainBrokerSigningNominationInTx(tx, request.userId, request.body));
+            if (result === 'published') return reply.code(204).send();
+            if (result === 'invalid_proof') return reply.code(403).send({ error: result });
+            return reply.code(409).send({ error: result });
+        },
+    );
+
     app.post(
         ACCOUNT_RECOVERY_HISTORY_PATH_V1,
         {
@@ -226,8 +287,6 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 case 'stale_binding':
                 case 'credential_revision_conflict':
                     return reply.code(409).send({ error: result.status });
-                case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
-                    return reply.code(409).send({ error: result.status, items: result.items });
                 case 'challenge_unavailable':
                     return reply.code(503).send({ error: result.status });
                 case 'rotated':
@@ -242,7 +301,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/reseal/complete",
         {
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireOwnSignIn],
             schema: {
                 body: AccountScopedResealCompletionRequestSchema,
                 response: {
@@ -260,84 +319,37 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
-    const requireEncryptionOptOut = createServerFeatureGatePreHandler("encryption.accountOptOut");
     app.patch(
         "/v1/account/encryption",
         {
             bodyLimit: 12 * 1024,
-            preHandler: [
-                async (request, reply) => {
-                    if (!("operation" in request.body)) {
-                        return await requireEncryptionOptOut(request, reply);
-                    }
-                },
-                app.authenticate,
-                async (request, reply) => {
-                    return "operation" in request.body
-                        ? requirePresentUser(request, reply)
-                        : requireNonMachinePresentUserSignIn(request, reply);
-                },
-            ],
+            // The same enrollment proof binds either credential to its own Account.
+            config: { allowAccountDirectoryToken: "alongsideHome" },
+            preHandler: [app.authenticate, async (request, reply) => {
+                if (request.authTokenKind !== "account_directory") return requireOwnSignIn(request, reply);
+            }],
             schema: {
-                body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
+                body: AccountPqEnrollmentMutationRequestV1Schema,
                 response: {
-                    200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
-                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema, ArtifactKeyHandoffRequiredResponseV1Schema]),
-                    400: z.object({
-                        error: z.enum([
-                            "invalid-params",
-                            "migration-required",
-                            "metadata_privacy_upgrade_required",
-                        ]),
-                    }),
+                    200: AccountPqEnrollmentMutationResponseV1Schema,
+                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema]),
                     403: PresentUserRequiredResponseSchema,
-                    404: z.object({ error: z.literal("not_found") }),
                     500: z.object({ error: z.literal("internal") }),
                 },
             },
         },
         async (request, reply) => {
-            const body = request.body;
             try {
-                if ("operation" in body) {
-                    await getOrCreateServerIdentityId();
-                    const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
-                    if (result.status === "encryption_inconsistent") {
-                        return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
-                    }
-                    return result.status === "conflict"
-                        ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
-                        : reply.send(result);
+                await getOrCreateServerIdentityId();
+                const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, request.body));
+                if (result.status === "encryption_inconsistent") {
+                    return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
                 }
-                const mode = body.mode;
-                const result = await updateAccountEncryptionMode({
-                    accountId: request.userId,
-                    mode,
-                });
-                if (result.status === "account_not_found") {
-                    return reply.code(500).send({ error: "internal" });
-                }
-                if (result.status === "migration_required") {
-                    return reply.code(400).send({ error: "migration-required" });
-                }
-                if (
-                    result.status
-                    === "metadata_privacy_upgrade_required"
-                ) {
-                    return reply.code(400).send({
-                        error: "metadata_privacy_upgrade_required",
-                    });
-                }
-                if (result.status === "invalid_public_key") {
-                    return reply.code(400).send({ error: "invalid-params" });
-                }
-                return reply.send({
-                    mode: result.mode,
-                    updatedAt: result.updatedAt,
-                });
+                return result.status === "conflict"
+                    ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
+                    : reply.send(result);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
-                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 return reply.code(500).send({ error: "internal" });
             }
         },

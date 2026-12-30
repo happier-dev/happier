@@ -10,13 +10,14 @@ import { readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js'
 describe('Machine service log Action', () => {
   it('runs a finite exact-service command through Action policy and preserves its result', async () => {
     const requests: unknown[] = [];
+    let daemonReply: unknown = { exitCode: 7, stdout: 'literal output', stderr: 'command diagnostic' };
     const scope = { kind: 'environment' as const, environmentId: 'environment' };
     // The target daemon is the boundary; shared admission and output parsing stay real.
     const executor = createActionExecutor({
       machineServiceScope: async () => scope,
       machineServiceExec: async request => {
         requests.push(request.input);
-        return { exitCode: 7, stdout: 'literal output', stderr: 'command diagnostic' };
+        return daemonReply;
       },
     });
     const actionId = 'machines.services.exec';
@@ -32,6 +33,12 @@ describe('Machine service log Action', () => {
     expect(await executor.execute(actionId, { ...input, serverId: 'other' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toHaveLength(1);
+
+    daemonReply = { exitCode: 'not-an-exit-code' };
+    expect(await executor.execute(actionId, input, context))
+      .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    daemonReply = { ok: false, errorCode: 'service_generation_changed', error: 'service_generation_changed' };
+    expect(await executor.execute(actionId, input, context)).toMatchObject(daemonReply);
   });
 
   it.each(['machines.services.control', 'machines.services.exec'] as const)(

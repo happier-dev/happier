@@ -39,6 +39,7 @@ describe('qualified Connected Account deadline composition', () => {
     const healthSettled = new Promise<void>(resolve => { resolveHealth = resolve; });
     const healthWrites: unknown[] = [];
     const quotaWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
+    let quotaRecordAvailable = false;
     let manualRefreshRequestedAt: number | undefined;
     const invalidations = new Set<(event?: RequesterConnectedAccountObservation) => void>();
     const profiles: QualifiedConnectedAccountProfileV4[] = [{ ref: fixture.account,
@@ -74,14 +75,14 @@ describe('qualified Connected Account deadline composition', () => {
       if (url.includes('/v4/connect/qualified/credential?')) return { status: 200, data: await fixture.readCredential() };
       if (url.includes('/v4/connect/qualified/quotas?')) {
         const latest = quotaWrites.at(-1);
-        if (manualRefreshRequestedAt !== undefined && latest?.snapshot) {
+        if (quotaRecordAvailable && latest?.snapshot) {
           return { status: 200, data: {
             ref: fixture.account, sourceResolution: { source: latest.source, recordId: latest.recordId,
               providerAccountId: 'work', fetchedAt: latest.snapshot.fetchedAtMs, staleAfterMs: latest.snapshot.staleAfterMs },
             content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
               snapshot: latest.snapshot, ref: fixture.account }) },
             metadata: { fetchedAt: latest.snapshot.fetchedAtMs, staleAfterMs: latest.snapshot.staleAfterMs,
-              status: 'ok', refreshRequestedAt: manualRefreshRequestedAt },
+              status: 'ok', ...(manualRefreshRequestedAt === undefined ? {} : { refreshRequestedAt: manualRefreshRequestedAt }) },
           } };
         }
         return { status: 404, data: { error: 'not_found' } };
@@ -101,8 +102,10 @@ describe('qualified Connected Account deadline composition', () => {
       return { status: 200, data: { success: true, credentialRevision: fixture.firstRevision, configurationRevision: null } };
     });
     const writes = vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
-      if (url.includes('/provider-account-usage')) quotaWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(body));
-      else throw new Error(`Unexpected deadline HTTP write: ${new URL(url).pathname}`);
+      if (!url.includes('/provider-account-usage')) throw new Error(`Unexpected deadline HTTP write: ${new URL(url).pathname}`);
+      const write = QualifiedProviderAccountUsageWriteV4Schema.parse(body);
+      quotaWrites.push(write);
+      if (write.refreshRequestedAt === manualRefreshRequestedAt) manualRefreshRequestedAt = undefined;
       return { status: 200, data: { success: true } };
     });
     const vendorQuotaBody = () => ({ rate_limit: { primary_window: { used_percent: 25,
@@ -240,6 +243,7 @@ describe('qualified Connected Account deadline composition', () => {
         const beforeRefresh = quotaWrites.length;
         const latest = quotaWrites.at(-1);
         if (!latest?.snapshot) throw new Error('Expected the completed quota observation');
+        quotaRecordAvailable = true;
         manualRefreshRequestedAt = latest.snapshot.fetchedAtMs + 1;
         for (const listener of invalidations) listener({ quotaRefreshRecordIds: [latest.recordId] });
         await vi.waitFor(() => expect(reads.mock.calls.filter(([url]) => typeof url === 'string'

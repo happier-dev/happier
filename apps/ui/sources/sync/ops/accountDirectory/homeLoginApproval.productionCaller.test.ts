@@ -85,6 +85,7 @@ describe('Directory enrollment production composition', () => {
         restoreLocalStorage = null;
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
+        vi.unstubAllGlobals();
         endpointFetchMock.mockReset();
         acquireIrohHomeRuntimeOriginMock.mockReset();
     });
@@ -93,7 +94,8 @@ describe('Directory enrollment production composition', () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_enrollment_iroh_${Date.now()}_${Math.random()}`;
         const runtimeSodium = (await import('@/encryption/libsodium.lib')).default;
         const { encodeBase64: runtimeEncodeBase64 } = await import('@/encryption/base64');
-        const { encryptBox: runtimeEncryptBox } = await import('@/encryption/libsodium');
+        const { sealBoxBundle } = await import('@happier-dev/protocol/crypto/boxBundle');
+        const { getRandomBytes } = await import('@/platform/cryptoRandom');
         await runtimeSodium.ready;
         const now = Date.now();
         const endpointId = 'c'.repeat(64);
@@ -119,10 +121,11 @@ describe('Directory enrollment production composition', () => {
             signatureBase64Url: 'A'.repeat(86),
         };
         const sealedHomeTokenBase64Url = runtimeEncodeBase64(
-            runtimeEncryptBox(
-                new TextEncoder().encode(JSON.stringify({ token: 'iroh-home-token' })),
-                keyPair.publicKey,
-            ),
+            sealBoxBundle({
+                plaintext: new TextEncoder().encode(JSON.stringify({ token: 'iroh-home-token' })),
+                recipientPublicKey: keyPair.publicKey,
+                randomBytes: getRandomBytes,
+            }),
             'base64url',
         );
         acquireIrohHomeRuntimeOriginMock.mockResolvedValue({
@@ -343,25 +346,37 @@ describe('Directory enrollment production composition', () => {
         });
     });
 
-    it.each(['fresh', 'same-account', 'different-account'] as const)(
+    it.each(['fresh', 'same-account', 'same-account-desktop', 'different-account', 'different-account-moved'] as const)(
         'keeps the different-Account cause visible without refusing valid Home HTTP redemption (%s)', async (custody) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_account_conflict_${Date.now()}_${Math.random()}`;
+        const sameAccount = custody === 'same-account' || custody === 'same-account-desktop';
+        const nativeInvoke = vi.fn(async (command: string) => {
+            throw new Error(`Unexpected desktop command: ${command}`);
+        });
+        if (custody === 'same-account-desktop') {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+        }
         const fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         fixture.state.approval = 'approved';
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const { AccountDirectorySession } = await import('@/sync/domains/accountDirectory/accountDirectorySession');
-        await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'manual' });
+        const differentAccount = custody === 'different-account' || custody === 'different-account-moved';
+        // The Home announces a new address that this device hasn't saved yet.
+        const savedUrl = custody === 'different-account-moved' ? 'https://home-before-its-move.test' : fixture.home.canonicalServerUrl;
+        if (savedUrl !== fixture.home.canonicalServerUrl) Object.assign(fixture.home.connectionDescriptor, { revision: 2 });
+        await adoptHomeProfile({ source: 'manual', descriptor: savedUrl === fixture.home.canonicalServerUrl ? fixture.home.connectionDescriptor
+            : { ...fixture.home.connectionDescriptor, canonicalServerUrl: savedUrl, revision: 1, endpoints: [{ kind: 'https', url: savedUrl }] } });
         const incumbent = {
             token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
-                sub: custody === 'same-account' ? 'account-directory' : 'incumbent-account', refresh: 1,
+                sub: sameAccount ? 'account-directory' : 'incumbent-account', refresh: 1,
             })), 'base64url')}.signature`,
             // The key belongs to the Account; the refresh credential belongs to the sign-in being replaced.
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), refreshCredential: 'hpr1.previous-sign-in.secret',
             custody: 'historical' as const,
         };
         if (custody !== 'fresh') {
-            await TokenStorage.setCredentialsForServerUrl(fixture.home.canonicalServerUrl,
+            await TokenStorage.setCredentialsForServerUrl(savedUrl,
                 { serverId: fixture.home.homeServerIdentityId }, incumbent);
         }
         await TokenStorage.accountDirectoryAuthCredentials.set(
@@ -381,16 +396,20 @@ describe('Directory enrollment production composition', () => {
             intent: { kind: 'enroll', homeServerIdentityId: fixture.home.homeServerIdentityId },
         });
 
-        expect(result).toMatchObject(custody === 'different-account' ? {
+        expect(result).toMatchObject(differentAccount ? {
             kind: 'failure', stage: 'enroll', homeCredentialCommitted: false,
             code: { source: 'home', code: 'failed', reason: 'account_mismatch' }, recovery: 'use_home_auth',
         } : { kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId });
         expect(fixture.state.calls.map(({ path }) => path)).toContain('/v1/features/authenticated');
-        await expect(TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
+        await expect(TokenStorage.getCredentialsForServerUrl(getServerProfileById(fixture.home.homeServerIdentityId)!.serverUrl,
             { serverId: fixture.home.homeServerIdentityId })).resolves.toEqual(
-                custody === 'different-account' ? incumbent
-                    : { token: fixture.token, ...(custody === 'same-account' ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
+                differentAccount ? incumbent
+                    : { token: fixture.token, ...(sameAccount ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
             );
+        if (custody === 'same-account-desktop') {
+            expect(nativeInvoke.mock.calls.filter(([command]) =>
+                command === 'desktop_app_windows_auth_changed' || command === 'desktop_app_windows_teardown')).toEqual([]);
+        }
     });
 
     it('fails closed before Home contact when the production caller receives the wrong signed destination digest', async () => {

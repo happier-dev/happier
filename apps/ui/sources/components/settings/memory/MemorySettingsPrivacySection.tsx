@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachineMemorySettingsWriter } from './useMachineMemorySettings';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -10,7 +11,7 @@ import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
 
 export const MemorySettingsPrivacySection = React.memo(function MemorySettingsPrivacySection(props: Readonly<{
     settings: MemorySettingsV1;
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>;
+    writeSettings: MachineMemorySettingsWriter;
 }>) {
     const { settings } = props;
 
@@ -27,7 +28,7 @@ export const MemorySettingsPrivacySection = React.memo(function MemorySettingsPr
                         testID="memory-settings-delete-on-disable"
                         value={settings.deleteOnDisable}
                         onValueChange={(value) => {
-                            void props.writeSettings({ ...settings, deleteOnDisable: Boolean(value) });
+                            void props.writeSettings(current => ({ ...current, deleteOnDisable: Boolean(value) }));
                         }}
                     />
                 )}

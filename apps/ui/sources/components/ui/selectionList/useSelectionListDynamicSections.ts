@@ -83,7 +83,7 @@ function makeInitialState(
     const next = new Map<string, DynamicSectionState>();
     for (const section of sections) {
         const seed = deriveSeed(section, inputBehavior, inputValue);
-        const cacheKey = buildDynamicSectionCacheKey(section.id, section.resolverKey, seed);
+        const cacheKey = buildDynamicSectionCacheKey(section.id, section.resolverKey, seed, section.refreshKey);
         const cached = cache.get(cacheKey);
         if (cached !== undefined) {
             next.set(section.id, {
@@ -216,6 +216,7 @@ export function useSelectionListDynamicSections(params: {
     // alone, so plain re-renders never invalidate.
     const lastInputsByIdRef = React.useRef<Map<string, Readonly<{
         resolverKey: string;
+        refreshKey?: string;
         seed: string;
         visible: boolean;
         inputValue: string;
@@ -260,7 +261,7 @@ export function useSelectionListDynamicSections(params: {
                 // popover). Seed from cache when available so the new
                 // section doesn't flicker through an empty state.
                 const seed = deriveSeed(section, inputBehavior, inputValue);
-                const cacheKey = buildDynamicSectionCacheKey(section.id, section.resolverKey, seed);
+                const cacheKey = buildDynamicSectionCacheKey(section.id, section.resolverKey, seed, section.refreshKey);
                 const cached = cacheRef.current.get(cacheKey);
                 if (cached !== undefined) {
                     next.set(section.id, {
@@ -280,8 +281,7 @@ export function useSelectionListDynamicSections(params: {
 
     // R16a (was R9 blocker 2): build a key that changes whenever a section's
     // EXPLICIT `resolverKey` changes for any section. The dispatch effect
-    // depends on this key so a same-id descriptor with a different
-    // `resolverKey` re-triggers the fetch path with a cleared cache.
+    // depends on this key to re-run changed resolvers and refresh settled results.
     //
     // Default identity = `descriptor.id` alone. We intentionally DO NOT key on
     // the resolver closure identity — in React it's normal for parent
@@ -292,11 +292,7 @@ export function useSelectionListDynamicSections(params: {
     // need invalidation (e.g. machine swap rebinds the underlying RPC) MUST
     // bump `resolverKey` explicitly.
     const descriptorIdentityKey = React.useMemo(() => {
-        const tokens: string[] = [];
-        for (const section of dynamicSections) {
-            tokens.push(`${section.id}::${section.resolverKey ?? section.id}`);
-        }
-        return tokens.join('|');
+        return JSON.stringify(dynamicSections.map((section) => [section.id, section.resolverKey, section.refreshKey]));
     }, [dynamicSections]);
 
     // R9 (blocker 2): compute visibility per section at render time so the
@@ -326,7 +322,7 @@ export function useSelectionListDynamicSections(params: {
         const visible = !section.visibleWhen || section.visibleWhen(inputValue);
         currentRequestIdentityByIdRef.current.set(
             section.id,
-            `${section.resolverKey ?? section.id}\u0000${visible ? '1' : '0'}\u0000${seed}`,
+            JSON.stringify([section.resolverKey ?? section.id, visible, seed, section.refreshKey]),
         );
     }
     for (const id of currentRequestIdentityByIdRef.current.keys()) {
@@ -349,7 +345,7 @@ export function useSelectionListDynamicSections(params: {
     // Dispatch / cancel work whenever the input or section set changes.
     React.useEffect(() => {
         for (const section of dynamicSections) {
-            const { id } = section;
+            const { id, refreshKey } = section;
             const currentResolverKey = section.resolverKey ?? id;
             const seed = deriveSeed(section, inputBehavior, inputValue);
             const isVisible = !section.visibleWhen || section.visibleWhen(inputValue);
@@ -366,16 +362,17 @@ export function useSelectionListDynamicSections(params: {
                 && currentState.notFound !== true
                 && currentState.seed === seed;
             if (previousInputs?.resolverKey === currentResolverKey
+                && previousInputs.refreshKey === refreshKey
                 && previousInputs.seed === seed
                 && (previousInputs.visible === isVisible || keepSettledAcrossVisibility)
                 && (section.refreshOnInputChange === false
                     || (previousInputs.inputValue === inputValue && previousInputs.inputBehavior === inputBehavior))) {
                 if (previousInputs.visible !== isVisible) {
-                    lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, seed, visible: isVisible, inputValue, inputBehavior });
+                    lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, refreshKey, seed, visible: isVisible, inputValue, inputBehavior });
                 }
                 continue;
             }
-            lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, seed, visible: isVisible, inputValue, inputBehavior });
+            lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, refreshKey, seed, visible: isVisible, inputValue, inputBehavior });
 
             // R16a (was R9 blocker 2): if the section's EXPLICIT `resolverKey`
             // changed for this id, invalidate the cached lastSuccessOptions so
@@ -414,6 +411,8 @@ export function useSelectionListDynamicSections(params: {
 
             // `visibleWhen` gate: hidden sections stay idle (no fetch, options cleared).
             const wasVisible = previousInputs?.visible;
+            const refreshingResults = !resolverChanged && previousInputs?.seed === seed
+                && previousInputs.visible && previousInputs.refreshKey !== refreshKey;
             if (!isVisible) {
                 // Bump the sequence so any in-flight response from the
                 // visible-side fetch is dropped on arrival; clear cached
@@ -465,7 +464,8 @@ export function useSelectionListDynamicSections(params: {
                 // options so the error path can show stale-cache rows.
                 setStateMap((prev) => {
                     const previous = prev.get(id);
-                    if (retainsSettledState(section, previous, seed)) return prev;
+                    if (retainsSettledState(section, previous, seed)
+                        || (refreshingResults && previous?.status === 'success' && previous.seed === seed)) return prev;
                     const next = new Map(prev);
                     const sameSeed = previous?.seed === seed;
                     const lastSuccess = !sameSeed ? undefined :
@@ -498,7 +498,7 @@ export function useSelectionListDynamicSections(params: {
                     // (not on notFound, which intentionally preserves the
                     // prior cached options for typo recovery).
                     if (complete && result.notFound !== true) {
-                        const cacheKey = buildDynamicSectionCacheKey(id, section.resolverKey, seed);
+                        const cacheKey = buildDynamicSectionCacheKey(id, section.resolverKey, seed, section.refreshKey);
                         cacheRef.current.set(cacheKey, result.options);
                     }
                     setStateMap((prev) => {

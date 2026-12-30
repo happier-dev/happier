@@ -16,7 +16,7 @@ export { telemetryComparisonReasons, type TelemetryComparisonReasonKey } from '.
 export { funnelConversionRate, resolveFunnelPatch } from '../../analytics/funnels.js';
 export { regressionCompareResultSchema } from '../../regressionSchemas.js';
 export { compareProductRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from '../../regressionComparison.js';
-export { countCapturedQueryExecutions } from '../../analysis/requests.js';
+export { countCapturedQueryExecutions, resolveCapturedLogRequest } from '../../analysis/requests.js';
 export { projectWaterfall, slowestSteps } from '../traceWaterfall.js';
 export { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } from '../../exceptions/serviceFactIds.js';
 /** The metric vocabulary the Telemetry widgets read, shared with the Environment's Metrics view. */

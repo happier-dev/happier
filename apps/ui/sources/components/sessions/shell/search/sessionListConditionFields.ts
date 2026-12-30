@@ -13,12 +13,16 @@ import {
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   normalizeSessionListFilterV1,
+  SESSION_LIST_FACT_KINDS,
   SESSION_LIST_KINDS_V1,
   sessionWorkFilterFields,
   type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_WORK_STATUS_FILTERS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
+
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 
 import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOptions';
 
@@ -93,6 +97,8 @@ export type SessionListConditionChoices = Readonly<{
   machines?: readonly SessionListFilterMachineOption[];
   fixedShow?: SessionListViewFilters['show'][number];
   kinds?: SessionListViewFilters['show'];
+  filter?: SessionListFilterV1;
+  menuFieldIds?: ReadonlySet<string>;
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
   sourceAvailable: boolean;
@@ -256,11 +262,18 @@ export function buildSessionListConditionBindings(
   for (const [id, icon] of conditionOnly) {
     fields[id] = { label: label(id), ...(icon === undefined ? {} : { icon }) };
   }
-  const addable = new Set<string>([
+  const addable = new Set<string>(input.menuFieldIds ?? [
     ...SESSION_LIST_CONDITION_GROUPS.work,
     ...SESSION_LIST_CONDITION_GROUPS.people,
     ...SESSION_LIST_CONDITION_GROUPS.kind,
   ]);
+  const filter = input.filter;
+  if (filter?.show.length) {
+    const kinds = filter.show.map(kind => ({ serverId: '', kind: SESSION_LIST_FACT_KINDS[kind] }));
+    for (const { id, appliesTo } of sessionWorkFilterFields) {
+      if (appliesTo && !kinds.some(facts => appliesTo(facts, filter))) addable.delete(id);
+    }
+  }
   if (input.fixedShow) addable.delete('show');
   if (!input.attentionAvailable) {
     addable.delete('attention');
@@ -274,6 +287,9 @@ export function buildSessionListConditionBindings(
     bindings: { fields, ...(input.evaluator ? { evaluator: input.evaluator } : {}) },
     addableFieldIds: addable,
     formatValue: (field, value) => {
+      if (field.id === 'homeServerIds' && typeof value === 'string') {
+        return resolveHomeDisplayLabel(getServerProfileById(value), value);
+      }
       if (field.id === 'agents' && typeof value === 'string') return readSessionListFilterAgentLabel(value);
       if (field.id === 'audiences')
         return (
@@ -404,14 +420,17 @@ export function applySessionListConditionEdit(
 }
 
 /** A token's ×: that one condition goes back to what the space itself says, through the facet's writer. */
-export function restoreSessionListConditionToBase(fieldId: string, input: Readonly<{
-  filters: SessionListViewFilters;
-  base: SessionListViewFilters;
-  baseIncludeInactive: boolean;
-  updateFilters(filters: SessionListViewFilters): void;
-  setSource(source: SessionListViewFilters['source']): void;
-  setIncludeInactive(includeInactive: boolean): void;
-}>): void {
+export function restoreSessionListConditionToBase(
+  { fieldId, operator }: Pick<CollectionConditionModel['rows'][number], 'fieldId' | 'operator'>,
+  input: Readonly<{
+    filters: SessionListViewFilters;
+    base: SessionListViewFilters;
+    baseIncludeInactive: boolean;
+    updateFilters(filters: SessionListViewFilters): void;
+    setSource(source: SessionListViewFilters['source']): void;
+    setIncludeInactive(includeInactive: boolean): void;
+  }>,
+): void {
   if (fieldId === 'includeInactive') {
     input.setIncludeInactive(input.baseIncludeInactive);
     return;
@@ -421,7 +440,16 @@ export function restoreSessionListConditionToBase(fieldId: string, input: Readon
     return;
   }
   const facet = fieldId as keyof SessionListViewFilters;
-  const next: Record<string, unknown> = { ...input.filters, [facet]: input.base[facet] };
+  const conditions = sessionWorkFilterFields.find((field) => field.id === fieldId)?.conditions;
+  let value = input.base[facet];
+  if (operator !== 'unavailable' && conditions?.operators.includes('is') && conditions.operators.includes('is_not')) {
+    const current = toSessionListConditionFilter(input.filters, input.baseIncludeInactive);
+    const base = toSessionListConditionFilter(input.base, input.baseIncludeInactive);
+    const saved = conditions.project(base).find((condition) => condition.operator === operator);
+    const restored = saved ? conditions.replace(current, saved) : conditions.remove(current, operator);
+    value = restored[facet as keyof SessionListFilterV1];
+  }
+  const next: Record<string, unknown> = { ...input.filters, [facet]: value };
   if (next[facet] === undefined) delete next[facet];
   input.updateFilters(next as SessionListViewFilters);
 }

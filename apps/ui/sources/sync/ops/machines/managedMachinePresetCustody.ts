@@ -3,6 +3,7 @@ import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/
 import { readHeldWorkflowSetupRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import {
     projectArmedWorkflowRunMaterialV1,
+    readHostedArmedWorkflowProjectFilesCopySourceOperandV1,
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readRunProviderRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
@@ -34,6 +35,7 @@ import {
     captureLazyActionAccountContext,
     type LazyActionAccountContext,
 } from '@/sync/ops/actions/actionAccountContext';
+import { readOwnMachineRecipientForAccountV1 } from '@/sync/ops/account/readOwnApiTokenComputers';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import {
@@ -239,9 +241,11 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
     preset: Pick<ManagedMachinePresetV1, 'id' | 'homeId' | 'revision' | 'setupRevision' | 'archivedAt'
         | 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>
         & Readonly<{ recipientProjection: ManagedMachinePresetRecipientProjectionV1 }>;
-    material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential'>;
+    material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential' | 'projectFilesCopySourceRecipient'>;
     authoring: Omit<Extract<Parameters<LazyActionAccountContext['prepareAutomationArmingGrant']>[0],
         { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
+    readPrivateProvision?: (funding: ManagedMachinePresetContentV1['funding']) =>
+        Promise<Pick<PrepareHostedWorkflowAutomationArmV1Input['authoring'], 'privateBroker' | 'brokerRental'>>;
     /** Nobody pressed Save. A connection that is gone is stored as such, so the step stops and names it. */
     renewal: boolean;
     interactiveTerms?: boolean;
@@ -290,7 +294,7 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
     const reference = formatSharedSavedSecretRefV1(allowed.resourceId);
     const catalog = await readSavedSecretContentsInContext(account, [reference], signal);
     const selected = catalog.ok ? catalog.contents.get(reference) : undefined;
-    if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2
+    if (!selected || selected.entry.relationship !== 'owner' || selected.content.v === 2 || selected.content.v === 4
         || !selected.content.hostedWorkerConsents?.some(consent =>
             consent.service === 'always_on' && consent.purpose === 'cloud_machine_wake')) return null;
     // The preset allows this key also after an edit. The arm is held to the revision it is made with, which the Home checks again.
@@ -392,12 +396,15 @@ export async function prepareHostedWorkflowAutomationArmV1(
     if (!content) return null;
     const refusal = readHeldWorkflowSetupRefusalV1(content.setup);
     if (refusal) throw Object.assign(new Error(refusal), { code: refusal });
-    if (authoring.privateBroker) {
+    const provision = await input.readPrivateProvision?.(content.funding);
+    assertCurrent();
+    const privateProvision = provision?.privateBroker || provision?.brokerRental || authoring.privateBroker || authoring.brokerRental;
+    if (privateProvision) {
         if (content.hostedProviderSecretRef) return null;
         if (!await ensureHostedTermsOptIn({ account, contexts: ['cloud_machine'], signal,
             interactive: !renewal && input.interactiveTerms === true })) throw hostedTermsDeclined();
     }
-    const wake = authoring.privateBroker
+    const wake = privateProvision
         ? { content, resources: authoring.resources, hostedWakeCredential: undefined }
         : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
         assertCurrent();
@@ -420,14 +427,22 @@ export async function prepareHostedWorkflowAutomationArmV1(
     const copyDataKey = getRandomBytes(32);
     try {
         const { homeId, id, revision } = preset;
+        const scopedPreset = { homeId, id, revision, setupRevision, content: wake.content, copyDataKey: encodeBase64(copyDataKey) };
+        const sourceOperand = readHostedArmedWorkflowProjectFilesCopySourceOperandV1({ definition: material.definition.content, scopedPreset });
+        const projectFilesCopySourceRecipient = sourceOperand
+            ? await readOwnMachineRecipientForAccountV1({ request: account.request, homeId, accountId: account.accountId,
+                contentRoot: material.contentRoot, machineId: sourceOperand.input.machineId, signal })
+            : null;
+        assertCurrent();
         const projected = projectArmedWorkflowRunMaterialV1({
             ...material, preset, signIns: steps?.signIns,
-            scopedPreset: { homeId, id, revision, setupRevision, content: wake.content, copyDataKey: encodeBase64(copyDataKey) },
+            scopedPreset,
             hostedWakeCredential: wake.hostedWakeCredential,
+            ...(projectFilesCopySourceRecipient ? { projectFilesCopySourceRecipient } : {}),
         });
         if (!projected) return null;
         const prepared = await account.prepareAutomationArmingGrant({
-            ...authoring, kind: 'hosted-workflow', material: projected,
+            ...authoring, ...provision, kind: 'hosted-workflow', material: projected,
             // Named without a revision: each account is read as it is when the Run is due, if its owner still allows it then.
             // So is each key of their Provider connections.
             resources: [...wake.resources, ...(steps?.accounts ?? []).map(ref => ({ kind: 'connectedService' as const, ownerAccountId: account.accountId, ref })),

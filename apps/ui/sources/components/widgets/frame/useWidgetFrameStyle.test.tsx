@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
@@ -36,16 +37,21 @@ describe('a widget area frame', () => {
         expect(await frameOn('wallpaper', 'plain')).toEqual({ style: 'plain', areaDefault: 'card' });
     });
 
-    it('stands a widget on its card where a Project page draws its planet behind it, keeping a Plain choice (QA-PROJECTS D8)', async () => {
+    it('stands a widget on its card beside the planet of a wide Project page, keeping a Plain choice, and open below it on a phone', async () => {
         const { AtmosphereBandBoundary } = await import('@/components/atmosphere/atmosphereBandBoundary');
-        const onPlanet = async (override: 'card' | 'plain' | null) => {
-            const screen = await renderScreen(<AtmosphereBandBoundary.Provider value={{ ref: undefined, onLayout: () => {}, onFocusChange: () => {}, planet: true }}>
-                <FrameOf override={override} />
-            </AtmosphereBandBoundary.Provider>);
-            return screen.tree.find(node => (node.type as unknown) === 'FrameOf').props.value;
+        const onPlanet = async (width: number, height: number, override: 'card' | 'plain' | null) => {
+            const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 2, fontScale: 1 });
+            try {
+                const screen = await renderScreen(<AtmosphereBandBoundary.Provider value={{ ref: undefined, onLayout: () => {}, onFocusChange: () => {}, planet: true }}>
+                    <FrameOf override={override} />
+                </AtmosphereBandBoundary.Provider>);
+                return screen.tree.find(node => (node.type as unknown) === 'FrameOf').props.value;
+            } finally { window.mockRestore(); }
         };
-        expect(await onPlanet(null)).toEqual({ style: 'card', areaDefault: 'card' });
-        expect(await onPlanet('plain')).toEqual({ style: 'plain', areaDefault: 'card' });
+        expect(await onPlanet(1024, 1366, null)).toEqual({ style: 'card', areaDefault: 'card' });
+        expect(await onPlanet(1024, 1366, 'plain')).toEqual({ style: 'plain', areaDefault: 'card' });
+        expect(await onPlanet(390, 844, null)).toEqual({ style: 'plain', areaDefault: 'plain' });
+        expect(await onPlanet(390, 844, 'card')).toEqual({ style: 'card', areaDefault: 'plain' });
     });
 
     it('keeps the placement default on the page colour, under a Horizon band and on a session coat', async () => {

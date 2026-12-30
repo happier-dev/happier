@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { deploymentAuthorizationFailure, refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
+import { deploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { projectDeploymentException } from './deploymentFailure';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -48,9 +48,10 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
         // The manager binds the signed wire bytes before decrypting. Compare
         // the full admitted private job here, never ciphertext or lossy routing.
         const admittedChild = readRequesterAccountActionContext(authority)?.deploymentChild;
-        if (ingress?.signal.aborted) return failure('cancelled');
+        if (ingress?.signal.aborted || host.signal?.aborted) return failure('cancelled');
         if (!ingress || !authority || !admission || !packet || !ingress.originalActionEnvelope
             || !ingress.verifyMachineAdmissionCurrent) return failure('deployment_child_custody_missing');
+        const signal = host.signal ? AbortSignal.any([ingress.signal, host.signal]) : ingress.signal;
         if (job.machineId !== host.machineId || admission.machineId !== host.machineId
             || admission.installationId !== job.installationId) return failure('target_mismatch');
         if (packet.method !== `${host.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`
@@ -68,7 +69,7 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
         let admissionFailure: ActionExecuteFailure | undefined;
         // The admitted requester owner performs the one Home verification.
         // Preserve its refusal instead of re-running that same request here.
-        const requesterRuntime = await host.resolveRequesterRuntime({ ...ingress, async verifyMachineAdmissionCurrent() {
+        const requesterRuntime = await host.resolveRequesterRuntime({ ...ingress, signal, async verifyMachineAdmissionCurrent() {
             try {
                 const current = await ingress.verifyMachineAdmissionCurrent!();
                 if (!current) admissionRefusal = 'deployment_child_admission_revoked';
@@ -76,37 +77,43 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
             } catch (error) {
                 // Only the Home transport owner's proven no-dispatch makes this an outage; any other
                 // throw keeps its own typed cause through the one deployment classifier.
-                admissionRefusal = ingress.signal.aborted ? 'cancelled' : 'home_unreachable';
-                if (!ingress.signal.aborted && classifyHomeDomainHttpMutationFailureV1({ error, issued: true, aborted: false }) !== 'not_dispatched') {
+                admissionRefusal = signal.aborted ? 'cancelled' : 'home_unreachable';
+                if (!signal.aborted && classifyHomeDomainHttpMutationFailureV1({ error, issued: true, aborted: false }) !== 'not_dispatched') {
                     admissionFailure = projectDeploymentException(error, { phase: 'deployment.child.admission_current' });
                 }
                 return false;
             }
         } });
-        if (ingress.signal.aborted) return failure('cancelled');
+        if (signal.aborted) return failure('cancelled');
         if (!requesterRuntime && admissionFailure) return admissionFailure;
         if (!requesterRuntime) return admissionRefusal === 'action_forbidden'
             ? deploymentAuthorizationFailure('requester_runtime_unavailable') : failure(admissionRefusal);
         if (requesterRuntime.accountId !== authority.binding.accountId) return deploymentAuthorizationFailure('requester_account_mismatch');
         const requester = readRequesterAccountActionContext(requesterRuntime.accountAuthorization);
         if (!requester) return deploymentAuthorizationFailure('requester_context_unavailable');
-        const installed = await host.resolveInstalledRuntime(ingress.signal, admission.custodianAccountId);
+        const installed = await host.resolveInstalledRuntime(signal, admission.custodianAccountId);
+        if (signal.aborted) return failure('cancelled');
         if (!installed) return deploymentAuthorizationFailure('installed_target_unavailable');
         if (installed.machineId !== host.machineId) return deploymentAuthorizationFailure('installed_target_machine_mismatch');
-        if (!await installed.isCurrent()) return deploymentAuthorizationFailure('installed_target_not_current');
-        const assertInstalledCurrent = async () => {
-            if (ingress.signal.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
-            if (!await installed.isCurrent()) {
-                refuseDeploymentAuthorization('installed_target_not_current');
-            }
+        const readInstalledCurrentness = async () => {
+            const current = await installed.isCurrent();
+            return signal.aborted ? failure('cancelled')
+                : current ? undefined : deploymentAuthorizationFailure('installed_target_not_current');
         };
-        const context = buildActionExecutorContextForRpc({ ...ingress, actionId: job.actionId,
+        const installedFailure = await readInstalledCurrentness();
+        if (installedFailure) return installedFailure;
+        const assertInstalledCurrent = async () => {
+            if (signal.aborted) throw createActionExecuteFailureError(failure('cancelled'));
+            const currentnessFailure = await readInstalledCurrentness();
+            if (currentnessFailure) throw createActionExecuteFailureError(currentnessFailure);
+        };
+        const context = buildActionExecutorContextForRpc({ ...ingress, signal, actionId: job.actionId,
             runtimeAccountId: requesterRuntime.accountId,
             serverId: job.input.serverId, externalActionTarget: authority.binding.target,
             externalActionExecutionAuthorization: requesterRuntime.accountAuthorization });
         if (job.kind === 'domainTemporary') {
             const { executeOwnServerTemporaryDomainForHost } = await import('./targets/ownServer/ownServerTemporaryDomainRoutes');
-            return executeOwnServerTemporaryDomainForHost(host, job, ingress.signal);
+            return executeOwnServerTemporaryDomainForHost(host, job, signal);
         }
         if (job.kind === 'domainDns') {
             const { resolveDomainIngress } = await import('./targets/ownServer/domainRouteSelection');
@@ -120,7 +127,7 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
                 const observed = await inspectOwnServerTemporaryDomainForHost(host, {
                     serverId: job.input.serverId, environmentId: job.input.environmentId, machineId,
                     target: { service: target.service, containerPort: target.containerPort }, provider,
-                }, ingress.signal);
+                }, signal);
                 return DeploymentDomainTemporaryOfferResultV1Schema.parse({ ok: true, environmentId: job.input.environmentId,
                     temporaryOffer: observed.kind === 'available'
                         ? { status: 'available', machineId, provider: observed.offer.provider,
@@ -144,7 +151,7 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
             ...(host.captureNativeSetup ? { captureNativeSetup: host.captureNativeSetup } : {}),
             resolveRequesterIdentity: host.resolveRequesterIdentity,
             resolveRepositoryRemovalRuntime: async context => {
-                const removalIngress = { ...ingress, signal: context.signal ?? ingress.signal, localActionContext: context,
+                const removalIngress = { ...ingress, signal: context.signal ?? signal, localActionContext: context,
                     callerInputAuthorization: context.externalActionExecutionAuthorization ?? ingress.callerInputAuthorization };
                 const runtime = await host.resolveProjectRuntime?.(removalIngress);
                 return runtime ? { runtime, ingress: removalIngress } : null;
@@ -179,8 +186,9 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
         if (authority.binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
             const parent = await readReviewedDeploymentChildRoot({ authorization: requesterRuntime.accountAuthorization,
                 envelope: ingress.originalActionEnvelope, actionId: job.actionId, machineId: host.machineId,
-                params: job, signal: ingress.signal, reviewedChild: packet.externalActionExecution.reviewedChild });
-            if (!parent) return ingress.signal.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
+                params: job, signal, reviewedChild: packet.externalActionExecution.reviewedChild });
+            if (signal.aborted) return failure('cancelled');
+            if (!parent) return deploymentAuthorizationFailure('child_root_not_reviewed');
             return invokeHostReviewedChildV1({ parent, context, receivingAdmission: admission,
                 ...(invocationServices ? { invocationServices } : {}),
                 child: { action: job.actionId, role: packet.externalActionExecution.reviewedChild?.role ?? 'template.deploy',

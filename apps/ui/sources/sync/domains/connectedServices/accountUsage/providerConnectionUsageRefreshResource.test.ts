@@ -192,6 +192,48 @@ describe('Provider connection usage data resource', () => {
         expect(changed.resource.getCurrent()).toBeNull();
     });
 
+    it('refreshes the Account balance and the spending Machine on a matching usage push', async () => {
+        const { serverId } = await account.restore();
+        const controller = new AbortController();
+        const spent = { ...snapshot, observedAtMs: 2000, fetchedAtMs: 2000 };
+        let response = good;
+        const invoke = vi.fn(async (_request: Parameters<typeof refreshProviderConnectionUsage>[0]) => response);
+        const input = {
+            serverId, accountId: 'account-a', connectionId: 'pc_a', identity: 'declaration/key', invoke,
+            lifetime: { signal: controller.signal, isCurrent: () => !controller.signal.aborted },
+        };
+        const balances = [null, 'machine-a', 'machine-b'].map(machineId =>
+            acquireProviderConnectionUsageRefreshResource({ ...input, machineId }));
+        const push = (providerConnectionId: string) => handleEphemeralSocketUpdate({
+            sourceServerId: serverId, sourceAccountId: 'account-a', shouldContinue: () => true,
+            update: { type: 'usage', id: 'session-a', key: 'agent:model', tokens: {}, cost: {}, timestamp: 2000,
+                providerConnectionId, machineId: 'machine-a' }, addActivityUpdate() {}, addMachineActivityUpdate() {},
+            getSessionEncryption: () => null, getSession: () => undefined, applyMessages() {},
+        });
+        try {
+            await waitForHomeGovernance(() => {
+                for (const balance of balances) {
+                    expect(balance.resource.getCurrent()?.snapshotsBySourceId.credits).toEqual(snapshot);
+                }
+            });
+            invoke.mockClear();
+            response = { status: 'success', sources: [{ sourceId: 'credits', status: 'ok', snapshot: spent }] };
+
+            await push('pc_other');
+            expect(invoke).not.toHaveBeenCalled();
+            await push('pc_a');
+            await waitForHomeGovernance(() => {
+                expect(balances.map(balance => balance.resource.getCurrent()?.snapshotsBySourceId.credits))
+                    .toEqual([spent, spent, snapshot]);
+            });
+            expect(invoke.mock.calls.map(([request]) => 'machineId' in request ? request.machineId : request.scope))
+                .toEqual(['account', 'machine-a']);
+        } finally {
+            for (const balance of balances) balance.release();
+            controller.abort();
+        }
+    });
+
     it('retires shared protected facts and pending results when the credential authority changes', async () => {
         const { serverId } = await account.restore({ waivedActions: ['providers.usage.refresh'] });
         const controller = new AbortController();

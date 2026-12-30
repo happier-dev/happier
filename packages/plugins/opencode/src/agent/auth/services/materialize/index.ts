@@ -4,10 +4,10 @@ import {
     requireTokenCredentialRecord as requireConnectedServiceTokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
+    ConnectedAccountRef,
     OauthCredentialRecord,
     TokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 
 import { OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV } from '../../../runtime/server/managedServerState.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
@@ -24,7 +24,7 @@ import {
 } from '../requestAuth/index.js';
 import { buildOpenCodeRequestAuthMarker } from '../requestAuth/source.js';
 import { OPEN_CODE_NATIVE_PROVIDERS, OPEN_CODE_REQUEST_AUTH_PROVIDERS, type OpenCodeNativeProvider } from '../purposes.js';
-import { buildOpenCodeNativeAccountConfigPart } from '../requestAuth/assets.js';
+import { buildOpenCodeNativeAccountConfigPart, type OpenCodeNativeAccountConfigOptions } from '../requestAuth/assets.js';
 
 export type OpenCodeAuthMaterializationInput = Readonly<{
   openaiCodex?: OauthCredentialRecord | TokenCredentialRecord | null;
@@ -192,7 +192,9 @@ function hasExactRequestAuthMarker(
     && candidate.key === buildOpenCodeRequestAuthMarker(provider);
 }
 
-export type OpenCodeNativeAccountCredential = Readonly<{ key?: string; service: PluginContributionRef; baseURL?: string; headers?: Readonly<Record<string, string>> }>;
+export type OpenCodeNativeAccountCredential = OpenCodeNativeAccountConfigOptions & Readonly<{
+  account: ConnectedAccountRef;
+}>;
 
 export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
   baseAuthContent?: unknown;
@@ -201,7 +203,7 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
 }>) {
   const base = readAuthContentRecord(input.baseAuthContent);
   const auth: Record<string, unknown> = {};
-  const nativeAccountServicesByProvider: Partial<Record<OpenCodeNativeProvider, PluginContributionRef>> = {};
+  const nativeAccountsByProvider: Partial<Record<OpenCodeNativeProvider, ConnectedAccountRef>> = {};
   for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
     if (hasExactRequestAuthMarker(base, provider)) {
       auth[provider] = {
@@ -218,22 +220,24 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
   for (const provider of OPEN_CODE_NATIVE_PROVIDERS) {
     const credential = input.directAccountCredentials?.[provider];
     if (!credential) continue;
-    nativeAccountServicesByProvider[provider] = Object.freeze({ ...credential.service });
-    if (!credential.key?.trim()) continue;
+    nativeAccountsByProvider[provider] = credential.account;
+    const { key } = credential;
+    if (!key?.trim()) continue;
     // Native Copilot owns its inference-token exchange. Its refresh slot holds
     // the GitHub token, not a vendor OAuth refresh secret (V1 and V2 loaders).
     auth[provider] = provider === 'github-copilot'
-      ? { type: 'oauth', refresh: credential.key, access: '', expires: 0 }
-      : { type: 'api', key: credential.key };
+      ? { type: 'oauth', refresh: key, access: '', expires: 0 }
+      : { type: 'api', key };
   }
   const enabledProviders = OPEN_CODE_NATIVE_PROVIDERS.filter(provider =>
     auth[provider] || input.directAccountCredentials?.[provider]);
-  const nativeConfigPart = buildOpenCodeNativeAccountConfigPart(input.directAccountCredentials ?? {});
+  const { env, configPart: nativeConfigPart } = buildOpenCodeNativeAccountConfigPart(input.directAccountCredentials ?? {});
   return Object.freeze({ authContent: JSON.stringify(auth),
+    env,
     configPart: enabledProviders.length > 0
       ? { ...nativeConfigPart, enabled_providers: enabledProviders }
       : nativeConfigPart,
-    nativeAccountServicesByProvider: Object.freeze(nativeAccountServicesByProvider) });
+    nativeAccountsByProvider: Object.freeze(nativeAccountsByProvider) });
 }
 
 export function buildOpenCodeAuthContent(input: OpenCodeAuthMaterializationInput): string {

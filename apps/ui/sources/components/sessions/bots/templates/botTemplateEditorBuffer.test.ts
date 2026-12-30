@@ -34,6 +34,50 @@ describe('template editor committed edits', () => {
         buffer.reconcile({ draft: external, revision: { headerVersion: 3, bodyVersion: 3 } });
         expect(buffer.getSnapshot()).toBe(conflict);
     });
+    it('combines keyed edits and uses the adopted draft as the base for the next conflict', async () => {
+        const rule = { key: 'watering', text: 'Water at dusk' };
+        const removed = { key: 'sowing', text: 'Sow after frost' };
+        const localRule = { key: 'weeding', text: 'Weed weekly' };
+        const remoteRule = { key: 'pruning', text: 'Prune in winter' };
+        const base = { ...draft, content: { ...draft.content, memoryRules: [rule, removed] } };
+        const buffer = createBotTemplateEditorBuffer({ draft: base, revision: { headerVersion: 1, bodyVersion: 1 } });
+        buffer.edit(current => ({ ...current, content: { ...current.content, identity: { ...current.content.identity, name: 'Herb garden' },
+            memoryRules: [{ ...rule, text: 'Water before sunrise' }, removed, localRule] } }));
+        const conflict: BotTemplateSave = async () => ({ ok: false, code: 'version_mismatch' });
+        await buffer.commit(conflict);
+        const other = { ...base, content: { ...base.content, identity: { ...base.content.identity, description: 'Plant care' },
+            memoryRules: [{ ...rule, text: 'Water at noon' }, remoteRule] } };
+        buffer.useRevision({ draft: other, revision: { headerVersion: 2, bodyVersion: 2 } });
+
+        const next = { ...other, content: { ...other.content, identity: { ...other.content.identity, description: 'Seasonal plant care' } } };
+        await buffer.commit(conflict);
+        buffer.useRevision({ draft: next, revision: { headerVersion: 3, bodyVersion: 3 } });
+        const save = vi.fn<BotTemplateSave>(async () => ({ ok: true, revision: { headerVersion: 4, bodyVersion: 4 } }));
+        await buffer.commit(save);
+        expect(save.mock.calls[0]?.[0]).toMatchObject({
+            revision: { headerVersion: 3, bodyVersion: 3 },
+            draft: { content: { identity: { name: 'Herb garden', description: 'Seasonal plant care' },
+                memoryRules: [{ ...rule, text: 'Water before sunrise' }, localRule, remoteRule] } },
+        });
+        expect(buffer.getSnapshot().status).toBe('saved');
+    });
+
+    it('adopts a clean revision when the author undoes their edit during a conflict', async () => {
+        const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 1, bodyVersion: 1 } });
+        const rename = (name: string) => buffer.edit(current => ({ ...current,
+            content: { ...current.content, identity: { ...current.content.identity, name } } }));
+        rename('Herb garden');
+        const save = vi.fn<BotTemplateSave>(async () => ({ ok: false, code: 'version_mismatch' }));
+        await buffer.commit(save);
+        rename(draft.content.identity.name);
+        const other = { ...draft, content: { ...draft.content, firstTask: 'Weed the garden' } };
+        buffer.useRevision({ draft: other, revision: { headerVersion: 2, bodyVersion: 2 } });
+        await buffer.commit(save);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(buffer.getSnapshot()).toMatchObject({ status: 'saved', draft: other,
+            revision: { headerVersion: 2, bodyVersion: 2 } });
+    });
+
     it('keeps unfinished need inputs in the shared buffer without saving them as template content', async () => {
         const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 1, bodyVersion: 1 } });
         const save = vi.fn<BotTemplateSave>(async () => ({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }));

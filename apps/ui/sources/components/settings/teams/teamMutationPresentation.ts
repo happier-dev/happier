@@ -1,11 +1,11 @@
 import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
+import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1, isTeamSeatPriceConfirmationRequiredV1 } from '@happier-dev/protocol/teams';
 
 import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readTeamSeatSubscriptionRefusalMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /**
@@ -92,6 +92,9 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
     if (isTeamFreeLimitRefusalV1(failure.code, failure.details)) return t('teams.errors.freeTeamLimit');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    const waitingForTeamPlan = readTeamSeatSubscriptionRefusalMessage(failure.code, failure.details);
+    if (waitingForTeamPlan) return waitingForTeamPlan;
+    if (isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) return t('teams.billing.priceConfirmationRequired');
     if (context === 'seat' && failure.code === 'payment_failed') return t('teams.billing.paymentFailed');
     if (context === 'billing_portal' && failure.code === 'provider_unavailable') return t('teams.billing.portalFailed');
     if (context === 'billing_portal' && failure.code === 'customer_not_found') return t('teams.billing.portalAccountMissing');
@@ -100,6 +103,7 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'teams_unavailable': return t('teams.unavailable.disabled');
         case 'team_authentication_unavailable': return t('teams.credentials.externalApi.authenticationUnavailable');
         case 'team_archived': return t('teams.errors.archived');
+        case 'team_compute_provider_has_machines': return t('teams.errors.computeHasMachines');
         case 'invitation_link_unavailable': return t('teams.invitations.linkUnavailableBody');
         case 'team_member_limit_reached': return t('teams.seats.memberLimit');
         case 'receipt_email_refused': return t('teams.seats.receiptEmailRefused');

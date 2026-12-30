@@ -37,7 +37,7 @@ import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machi
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineRuntimeFactsPublicationRequestV1Schema, type MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -56,17 +56,21 @@ vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sour
 vi.mock('@shopify/react-native-skia', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 
+import { ApiClient } from '@/api/api';
 import { ApiMachineClient } from '@/api/apiMachine';
 import axios from '@/api/client/credentialAxios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { projectMachineDaemonRunningState } from '@/api/machine/machineDaemonStatePublication';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
+import { resolveAutomationPollingConfig } from '@/daemon/automation/automationScheduler';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
@@ -102,6 +106,7 @@ import { registerSessionReadBatchRoute } from '../../../../server/sources/app/ap
 
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
+import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
@@ -119,7 +124,6 @@ import { registerSessionMessageRoutes } from '../../../../server/sources/app/api
 import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
-import { encodedMachineEnvelope } from '../../../../server/sources/app/api/socket/machinePublication';
 import { machineUpdateHandler, observeMachineAliveFromSocket } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
@@ -240,7 +244,7 @@ it('gives a step the model and key of the person\'s own Provider', () => runOnBr
 
 it('gives a step the key that the person\'s Home keeps already, without an Allow and without changing how it is saved', () => runOnBrokerComputer('status first', 'own Provider with a Home key'), 300_000);
 
-it('stops the step and names the key when the person doesn\'t allow it any more', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
+it('stops the step and names its Provider after the person withdraws key use', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
 
 it('runs now on a Broker computer before the schedule is due and deletes it', () => runOnBrokerComputer('status first', 'pressed'), 300_000);
 
@@ -260,6 +264,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const actionAsks = course === 'action asks';
   const agentInstalls = course !== 'no Agent';
+  // Losing the connection and restarting the program both wait for an abandoned lease to lapse.
+  const leaseDurationMs = course === 'connection lost' || course === 'restarted'
+    ? 6_000 : resolveAutomationPollingConfig({}).leaseDurationMs;
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const submitToken = randomBytes(32).toString('base64url');
@@ -352,29 +359,41 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const facts = { installationId: guestIdentity.installationId, installationEd25519Pk: guestIdentity.publicKey,
     installationXWingPk: await readInstallationXWingPublicKey(guestIdentity) };
   let machineSocket!: ReturnType<typeof createAuthenticatedFakeSocket>;
-  let online: Promise<void> | undefined;
+  let online: ReturnType<typeof goOnline> | undefined;
   const atHome = async (event: string, request: unknown) => {
     let answer: unknown;
     await getSocketHandler(machineSocket, event)(request, (value: unknown) => { answer = value; });
     return answer;
   };
   /** A connected daemon sends its state at once, while the Home still handles the connection. Either can be first. */
-  const goOnline = async (machineId: string) => {
+  async function goOnline(machineId: string, token: string) {
+    const machine = await runWithServerHttpBaseUrl('http://localhost', async () =>
+      (await ApiClient.create({ token, encryption: null })).getMachine(machineId));
+    if (machine?.encryptionMode !== 'e2ee') throw new Error('Expected the enrolled Machine to open its own encrypted content');
+    const client = new ApiMachineClient(token, machine, undefined, { resolveCurrentServerIdentityId: () => homeId });
     machineSocket = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId, userId: accountId, authAuthority: 'account_automation',
       [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: facts.installationId }, nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
     const socket = machineSocket as unknown as Parameters<typeof machineUpdateHandler>[1];
     machineUpdateHandler(accountId, socket, { operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' } });
-    const messages = [
-      async () => {
-        const { dataEncryptionKey, daemonStateVersion } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
-        expect(await atHome('machine-update-state', { machineId, daemonState: 'sealed state', expectedVersion: daemonStateVersion,
-          expectedDataEncryptionKey: encodedMachineEnvelope(dataEncryptionKey) })).toMatchObject({ result: 'success' });
+    let publishedCapabilities: MachineOperationProtocolCapabilitiesV1 | undefined;
+    const clientSocket = createApiSessionSocketStub({ connected: true,
+      emitWithAck: async (event, packet) => {
+        if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
+          const publication = MachineRuntimeFactsPublicationRequestV1Schema.parse(packet);
+          if ('capabilities' in publication) publishedCapabilities = publication.capabilities;
+        }
+        return await atHome(event, packet);
       },
+    });
+    Reflect.set(client, 'socket', clientSocket);
+    const messages = [
+      async () => expect(await client.updateDaemonState(state => projectMachineDaemonRunningState(state, undefined, false))).toBe('published'),
       async () => await observeMachineAliveFromSocket({ userId: accountId, socket, timestamp: Date.now(), continuingBeat: false,
         managedActivity: { kind: 'unknown', reasons: ['coverage_unknown'] } }),
     ];
     for (const send of order === 'status first' ? messages : messages.reverse()) await send();
-  };
+    return { client, getPublishedCapabilities: () => publishedCapabilities };
+  }
   /** What a person's device seals once it opened the computer's content, which names only its Ed25519 key. */
   const sealToItsPin = async (machineId: string) => {
     const { machine } = (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${personToken}`,
@@ -422,10 +441,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const web = createBoatWeb(homeId, Date.now, () => {
     const guest = createHostedPlainGuest(homeId, undefined, facts);
     return { ...guest, run: async (command: string, stdin = '') => {
-      const machineId = guest.registration()?.machineId;
-      if (machineId && command.includes('daemon')) {
+      const registration = guest.registration();
+      if (registration && command.includes('daemon')) {
         // A new computer takes some seconds to connect. By then the Home has finished making it.
-        online = worker.settled().then(() => goOnline(machineId));
+        online = worker.settled().then(() => goOnline(registration.machineId, registration.token));
         return JSON.stringify({ ok: true });
       }
       if (command.includes('enroll-remote')) {
@@ -501,6 +520,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // A person who has no AI account for this Agent: the step names a model of their own Provider.
   const providerKey = 'made-up-provider-key', providerKeyId = randomUUID();
   let savedProviderKey: string | undefined;
+  let withdrawProviderKey: (() => Promise<void>) | undefined;
   let connections: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
   const definitions = [...readCurrentContributionRegistry().providersByContributionKey]
     .map(([contributionKey, { definition, provenance }]) => ({ contributionKey, definition, provenance }));
@@ -514,13 +534,28 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const envelopes = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: audience.recipients, resourceDataKey, randomBytes: random, purpose: 'saved-secret',
       homeId, freshKey: true, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey }, admits: () => false });
     const content = { v: 1 as const, kind: 'apiKey' as const, name: 'Provider key', value: providerKey };
+    const sealProviderKey = (allowHomeUse: boolean) => sealSavedSecretResourceStoredContentV1({
+      resourceId: providerKeyId, mode: 'e2ee', resourceDataKey, randomBytes: random, content, ...(allowHomeUse ? { allowHomeUse } : {}),
+    });
     expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId: providerKeyId, displayName: 'Provider key', kind: 'apiKey',
       homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
       // The other key is one the Home keeps already, for this person's deployments.
       ...(course === 'own Provider with a Home key' ? { encryptionMode: 'plain', storedContent: { t: 'plain', v: { ...content, hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } } }
         : { encryptionMode: 'e2ee', keyEnvelopes: envelopes.map(envelope => ({ ...envelope, encryptedDataKey: decodeBase64(envelope.encryptedDataKey) })),
-          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: providerKeyId, mode: 'e2ee', resourceDataKey, randomBytes: random, content,
-            ...(course === 'own Provider' ? { allowHomeUse: true } : {}) }) }) }))).toMatchObject({ ok: true });
+          storedContent: sealProviderKey(true) }) }))).toMatchObject({ ok: true });
+    if (course === 'own Provider without Allow') {
+      withdrawProviderKey = async () => {
+        expect(await inTx(tx => readOwnedHostedCredentialPinInTx(tx, {
+          requesterAccountId: accountId, resourceId: providerKeyId, purpose: 'cloud_session',
+        }))).toMatchObject({ ok: true });
+        const response = await app.inject({
+          method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+          headers: { authorization: `Bearer ${personToken}` },
+          payload: { resourceId: providerKeyId, expectedRevision: 1, kind: 'apiKey', storedContent: sealProviderKey(false) },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+      };
+    }
     const { storedContent } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: providerKeyId } });
     savedProviderKey = storedContent;
     // The Home keeps that copy sealed too: its column shows neither the key nor that there is a copy.
@@ -598,6 +633,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     ...(pressed ? { triggers: { create: { id: triggerId, kind: 'schedule', enabled: true, scheduleKind: 'once',
       scheduledAt: new Date(scheduledFor), nextRunAt: new Date(scheduledFor) } } } : {}),
     armedWorkflowGrant: { ...grant, accountId, tokenEpoch: 0, recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding) } } });
+  await withdrawProviderKey?.();
   const addDueRun = async (id: string, scheduledFor: number) => {
     const at = new Date(scheduledFor);
     await db.automationRun.create({ data: { id, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
@@ -630,7 +666,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await personStorage.execute({ operation: 'pause', runId, expectedRevision: (await readRun()).revision });
   };
   const continueLater = async () => {
-    // Longer than two leases of the Run: nothing begins, and it still waits for the person.
+    // The paused Run stays unclaimed until the person continues it.
     await vi.waitFor(() => expect(pausedBeforeStart).toBe(true), { timeout: 60_000, interval: 100 });
     await new Promise(resolve => setTimeout(resolve, 12_000));
     expect(await readRun()).toMatchObject({ state: 'paused', claimedByMachineId: null, errorCode: null, workflowCustodyState: 'pending' });
@@ -647,7 +683,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     if (pressed) expect((await readRun()).errorCode).toBeNull();
     expect(online, why()).toBeDefined();
   }, { timeout: 60_000, interval: 50 });
-  await online;
+  if (!online) throw new Error('Expected the enrolled Machine to come online');
+  const { client: machineClient, getPublishedCapabilities } = await online;
   const machineId = await vi.waitFor(async () => {
     const row = await db.managedMachine.findUnique({ where: { id: managedId }, include: { enrolledMachine: true } });
     expect(row?.enrolledMachine?.active, `${why()} ${JSON.stringify(await readRun())}`).toBe(true);
@@ -719,14 +756,17 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       permissionMode: options.permissionMode ?? 'default', launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
     return { type: 'success', sessionId, sessionCreationOutcome };
   };
-  const machineClient = new ApiMachineClient(token, { encryptionMode: 'plain', id: machineId, metadata: {}, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 },
-    undefined, { resolveCurrentServerIdentityId: () => homeId });
-  Reflect.set(machineClient, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: atHome }));
-  const roles = await activateSessionsRoleForMachineClient(machineClient, machineClient.setRPCHandlers({
-    spawnSession: launchAgent, stopSession: async () => true, requestShutdown: () => {} }));
+  const registration = machineClient.setRPCHandlers({
+    spawnSession: launchAgent, sessionSpawnV1OutcomeRequired: true, stopSession: async () => true, requestShutdown: () => {},
+  }, { sessionPendingNativeAnswerReceiverInstalled: true });
+  const roles = await activateSessionsRoleForMachineClient(machineClient, registration);
   onTestFinished(() => roles.stop());
-  expect(await atHome(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId,
-    capabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
+  // Await a complete publication with the active role and its installed handlers.
+  await machineClient.setProjectFiniteExecutionLive(registration.projectFiniteExecutionInstalled);
+  expect(getPublishedCapabilities()).toMatchObject({
+    sessionInputAdmission: { protocolVersions: expect.arrayContaining([1]) },
+    sessionMessageReply: { protocolVersions: expect.arrayContaining([1]) },
+  });
   await startPlugins();
   const claims = createAutomationClaimClient({ token });
   // A new computer has no Agent yet. Its own program says which Agents the person can use there.
@@ -737,13 +777,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     // Only the computer that holds this Run ends it, with a code of the list and nothing else.
     for (const change of [{ runId: randomUUID() }, { machineId: 'another-computer' }, { errorCode: task }, { errorDetailEnvelope: task },
       { terminalState: 'skipped' as const }, { errorCode: 'filtered' }, { terminalState: 'skipped' as const, errorCode: task }, { producedSessionId: 'a-session' }]) await expect(reportRefusal!(change)).rejects.toMatchObject(refused);
-    // An install takes longer than one lease lasts. The computer keeps the Run meanwhile.
+    // The computer renews its claim while the Agent installation is still in progress.
     const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
-    await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil + 6_000), { timeout: 20_000, interval: 200 });
-    const { leaseExpiresAt } = await readRun();
-    await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(0) } });
-    await expect(reportRefusal!()).rejects.toMatchObject(refused);
-    await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt } });
+    await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil), { timeout: 20_000, interval: 200 });
     expect(await readRun()).toMatchObject({ state: 'claimed', errorCode: null });
     if (course === 'paused while installing') await pauseBeforeStart();
     installed = agentInstalls;
@@ -774,12 +810,26 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     working.catch(() => {});
   };
   let started = 0;
+  let checkedExpiredStart = false;
+  const claimRun: typeof claims.claimRun = async request => {
+    if (course === 'connection lost' && !lostConnection && reportRefusal && !checkedExpiredStart) {
+      const abandoned = await readRun();
+      if (abandoned.state === 'claimed' && abandoned.leaseExpiresAt && abandoned.leaseExpiresAt.getTime() <= Date.now()) {
+        // Check the old claim after it lapses, before the next request can replace it.
+        await expect(reportRefusal()).rejects.toMatchObject({ response: { status: 403, data: { error: 'present_user_required' } } });
+        checkedExpiredStart = true;
+      }
+    }
+    return await claims.claimRun(request);
+  };
   const startHappier = () => {
     const own = ++started;
     expectResult();
     return createInstalledRestrictedWorkflowFirstStartWorker({ canStart: () => true, reportResult: result => settle(result), reportError: error => { if (!lostConnection) computerFailed(error); lostConnection = false; }, serverId: homeId, homeId, accountId, machineId, installationId: scope.installationId,
-    managedEnrollment: scope.managedEnrollment, leaseDurationMs: 6_000, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
-    hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun: claims.claimRun,
+    managedEnrollment: scope.managedEnrollment,
+    leaseDurationMs,
+    loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(guestIdentity),
+    hostedDelegation: enrolled.hostedDelegation, installationPublicFacts: enrolled.installationPublicFacts, claimRun,
     // A program that ended renews nothing any more.
     heartbeatRun: async (...request) => own === started ? await heartbeatRun(...request) : await Promise.reject(new Error('This program has ended')), failRun: claims.failRun,
     coordinate: async (claim, start) => {
@@ -795,7 +845,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
         machineActionDirectTargetTransport })(claim);
     } });
   };
-  // Load the App modules before the computer takes a short lease. The App still opens the step's real Session below.
+  // Load the App modules before the computer takes the lease. The App still opens the step's real Session below.
   const appStepSession = course === 'answers' && order === 'status first' ? await Promise.all([
     import('../../../../ui/sources/sync/api/session/claimWorkflowStepSession'),
     import('../../../../ui/sources/sync/encryption/encryption'),
@@ -829,7 +879,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     expect(ended).toMatchObject({ ...end, attempt: 1, errorMessage: null, workflowCustodyState: 'settled' });
     // It can't be ended twice or taken again, and nobody else gets it.
     await expect(reportRefusal!({ errorCode: 'content_unavailable' })).rejects.toMatchObject(refused);
-    expect(await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs: 6_000 })).toMatchObject({ run: null });
+    expect(await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs })).toMatchObject({ run: null });
     expect(await readRun()).toEqual(ended);
     expect(await db.session.count({ where: { accountId } })).toBe(0);
     await vi.waitFor(() => expect(web.sandboxes.has(sandboxId!), why()).toBe(false), { timeout: 45_000, interval: 100 });
@@ -867,10 +917,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     return;
   }
   if (course === 'own Provider without Allow') {
-    // The step doesn't start on anything else, and the person reads which key it needs.
+    // The step names the Provider from the signed start. The private Saved Secret name stays sealed.
     expect(await working).toMatchObject({ state: 'failed' });
-    const opened = JSON.stringify(await openSteps());
-    for (const text of ['"code":"hosted_worker_use_not_allowed"', 'Provider connection: Provider key']) expect(opened).toContain(text);
+    expect((await openSteps()).invocationDetails).toContainEqual(expect.objectContaining({
+      progress: expect.objectContaining({ reason: {
+        code: 'hosted_worker_use_not_allowed', message: 'Provider connection: My provider',
+      } }),
+    }));
+    expect(startEnvironment).toBeUndefined();
     expect(await readRun()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
     expect(await db.session.count({ where: { accountId } })).toBe(0);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
@@ -930,6 +984,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   }
   // The Run was given back once: the connection was lost, or the person paused it.
   expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' || pausesAtStart ? 2 : 1);
+  if (course === 'connection lost') expect(checkedExpiredStart).toBe(true);
   // The start names the Workflow this Run was made for. A Team sees the Run only when the Workflow is shared with it.
   expect(await refusedStarts).toEqual(refusedAnswers);
   expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: sharingTeams.length ? 'my-team' : null });
@@ -962,9 +1017,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   for (const errorCode of ['target_unavailable', 'waiting_for_keys', 'automation_rearm_required'])
     await expect(reportRefusal!({ errorCode })).rejects.toMatchObject({ response: { status: 404 } });
   expect(await readRun()).toMatchObject({ state: 'running', errorCode: null });
-  // It thinks longer than one lease lasts.
+  // The pending step keeps its claim. The first renewal is due around half a lease.
   const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
-  await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil), { timeout: 15_000, interval: 200 });
+  await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil),
+    { timeout: Math.max(15_000, leaseDurationMs), interval: 200 });
   const authentication = createPresentUserSessionAccessAuthentication();
   // The Agent's process takes one waiting task and begins its turn.
   const beginTurn = async (waiting: Awaited<ReturnType<typeof db.sessionPendingMessage.findFirstOrThrow>>) => {
@@ -990,7 +1046,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const answer = async () => {
       const { purpose: _purpose, ...answered } = invocation!;
       const message = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
-        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText },
+          meta: { runtimeTurnId: turn.turnId, [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
       await db.session.update({ where: { id: sessionId }, data: { seq: message.seq } });
       expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'complete', action: 'complete', observedAt: Date.now() + 1,
         transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: message.seq, finalAssistantMessageSeq: message.seq } } })).toMatchObject({ ok: true });
@@ -1040,9 +1097,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       steps.push({ blockId: 'tidy', lifecycle: 'completed' });
     }
     // Continue can't reach such a computer, so this is the end and not a wait for the person.
-    expect(await working).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
-    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'session_input_failed', workflowCustodyState: 'settled' });
-    // The person reads why with their key. The Home's own row of the Run says only that the step failed.
+    expect(await working).toMatchObject({ state: 'failed', reason: 'FreeUsageLimitError' });
+    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'FreeUsageLimitError', workflowCustodyState: 'settled' });
+    // The Home retains the failure code. The person opens the detailed reason with their key.
     const opened = await openSteps();
     expect(JSON.stringify(opened)).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
     expect(opened.invocationDetails!.flatMap(({ index, progress }) => index.parentRecordId === null ? [] : [{ blockId: progress!.invocationPath.blockId, lifecycle: index.lifecycle }])).toEqual(steps);

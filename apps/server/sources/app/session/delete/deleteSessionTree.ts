@@ -1,6 +1,8 @@
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { eventRouter } from '@/app/events/eventRouter';
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import type { Prisma } from '@prisma/client';
 import { notifySessionHumanPresenceAccessChanged } from '../humanPresence/sessionHumanPresenceService';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
@@ -8,7 +10,7 @@ import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { invalidateSessionFollowDestinationsForSessionDeleteInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { markWorkflowFollowReceiversChangedInTx } from '@/app/session/follow/changes';
 import { invalidateSessionManagerForSessionDeleteInTx } from '@/app/session/follow/sessionManagerService';
-import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { hasSessionFollowSessionSource, sessionFollowSourceParentFilters } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -17,6 +19,8 @@ import { deleteSessionMessageReactionsForSessionsInTx } from '@/app/expressions/
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { deleteSessionApprovalConsentsInTx } from '@/app/artifacts/sessionApprovalConsentWriteAdmission';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { removeHomeSessionInputPictureCustodyInTx } from '@/app/session/inputPictures/homeSessionInputPictures';
+import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 
 export class SessionDeleteConditionLostError extends Error {
     constructor() {
@@ -39,11 +43,12 @@ export async function readSessionDeleteFollowEdgesInTx(
     sessionId: string,
 ): Promise<Pick<PreloadedSessionDeleteFacts, 'followEdges' | 'managerEdges' | 'hasWorkflowFollowEdge'>> {
     const allEdges = await tx.sessionFollowEdge.findMany({
-        where: { OR: [{ sourceSessionId: sessionId }, { destinationSessionId: sessionId }] },
-        select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
+        where: { OR: [...sessionFollowSourceParentFilters(sessionId), { destinationSessionId: sessionId }] },
+        select: { relation: true, sourceSessionId: true, destinationSessionId: true,
+            sourceExecutionRunSessionId: true, sourceWorkflowRunId: true },
     });
     return {
-        followEdges: allEdges.filter((edge) => edge.sourceSessionId === sessionId),
+        followEdges: allEdges.filter((edge) => edge.sourceSessionId === sessionId || edge.sourceExecutionRunSessionId === sessionId),
         managerEdges: allEdges.filter((edge) => edge.relation === 'manager'),
         hasWorkflowFollowEdge: allEdges.some((edge) =>
             edge.destinationSessionId === sessionId
@@ -161,9 +166,22 @@ function publishSessionTreeRemovalAfterCommit(tx: Tx, sessionId: string): void {
     afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId }));
 }
 
-async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[]) {
+async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[], detachUsage: boolean) {
     await deleteSessionMessageReactionsForSessionsInTx(tx, sessionIds);
     const where = { sessionId: { in: sessionIds } };
+    const reports = await tx.usageReport.findMany({ where, select: { accountId: true, sessionId: true, key: true } });
+    const events = detachUsage ? await tx.usageEvent.findMany({
+        where, select: { ...usageCountEventIdentitySelect, accountId: true },
+    }) : [];
+    const accounts = new Map<string, { rows: typeof events; reports: typeof reports }>();
+    const forAccount = (accountId: string) => {
+        let changes = accounts.get(accountId);
+        if (!changes) accounts.set(accountId, changes = { rows: [], reports: [] });
+        return changes;
+    };
+    for (const row of events) forAccount(row.accountId).rows.push(row, { ...row, sessionId: null });
+    for (const report of reports) forAccount(report.accountId).reports.push(report);
+    for (const [accountId, changes] of accounts) await noteUsageWritten(tx, accountId, changes.rows, changes.reports);
     const deletedMessages = await tx.sessionMessage.deleteMany({ where });
     const deletedReports = await tx.usageReport.deleteMany({ where });
     return { deletedMessages: deletedMessages.count, deletedReports: deletedReports.count };
@@ -190,11 +208,19 @@ export async function deleteRetiredAccountSessionTreesInTx(
 ): Promise<void> {
     for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const ids = [...chunk];
-        await deleteSessionTranscriptRowsInTx(tx, ids);
+        const placements = await tx.session.findMany({
+            where: { accountId, id: { in: ids } }, select: { id: true, accountId: true, runtimeMachineTarget: true },
+        });
+        const homeIds = placements.flatMap(session => {
+            const placement = readRetainedCommittedSessionInputMachineTarget(session);
+            return placement && 'kind' in placement ? [session.id] : [];
+        });
+        await deleteSessionTranscriptRowsInTx(tx, ids, true);
         await deleteSessionTreeAccessKeysInTx(tx, ids);
         await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, sessionId: { in: ids } } });
         const result = await tx.session.deleteMany({ where: { accountId, id: { in: ids } } });
         if (result.count !== ids.length) throw new SessionDeleteConditionLostError();
+        if (homeIds.length > 0) await removeHomeSessionInputPictureCustodyInTx(tx, homeIds);
         for (const sessionId of ids) publishSessionTreeRemovalAfterCommit(tx, sessionId);
     }
 }
@@ -220,7 +246,7 @@ export async function deleteSessionTranscriptChildren(
             select: { id: true, creatorAccountId: true, machineId: true },
         });
 
-    const counts = await deleteSessionTranscriptRowsInTx(tx, [sessionId]);
+    const counts = await deleteSessionTranscriptRowsInTx(tx, [sessionId], keptAccountId === undefined);
 
     let revokedRunnerAccessKeys = 0;
     if (runnerActivation) {

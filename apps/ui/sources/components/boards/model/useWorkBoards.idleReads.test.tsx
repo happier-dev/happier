@@ -78,16 +78,20 @@ describe('Board body reads', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('consumes exact pushed revisions without re-listing headers or reading neighbours', async () => {
-        const id = '22222222-2222-4222-8222-222222222223';
+    it.each([
+        { connection: 'still open', reopen: false },
+        { connection: 'after closing every reader', reopen: true },
+    ])('consumes exact pushed revisions $connection without re-listing headers or reading neighbours', async ({ reopen }) => {
+        const id = reopen ? '22222222-2222-4222-8222-222222222229' : '22222222-2222-4222-8222-222222222223';
         const executor = createDefaultActionExecutor();
         const context = { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true } as const;
         expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Before push' } } }, context))
             .toMatchObject({ ok: true });
-        const hook = await renderHook(() => ({ board: useWorkBoard(id), summaries: useWorkBoardSummaries() }), { wrapper: runtime.Wrapper });
+        const open = () => renderHook(() => ({ board: useWorkBoard(id), summaries: useWorkBoardSummaries() }), { wrapper: runtime.Wrapper });
+        let hook: Awaited<ReturnType<typeof open>> | undefined = await open();
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().board?.name).toBe('Before push'));
-            const oldBoard = hook.getCurrent().board!;
+            await vi.waitFor(() => expect(hook!.getCurrent().board?.name).toBe('Before push'));
+            const oldBoard = hook!.getCurrent().board!;
             const current = storage.getState().artifacts[id]!;
             expect(current).toBeDefined();
             if (!current.isDecrypted) throw new Error('The created Board must be readable');
@@ -105,6 +109,10 @@ describe('Board body reads', () => {
             const bodyUpdate = createArtifactBodyUpdateFixture(committed, 1);
             const update = UpdateContainerSchema.parse({ ...bodyUpdate, body: { ...bodyUpdate.body,
                 header: { value: committed.header, version: committed.headerVersion } } });
+            if (reopen) {
+                await hook.unmount();
+                hook = undefined;
+            }
             await act(async () => {
                 // RPC pool sockets share this boundary but do not consume Account pushes.
                 const pushSockets = homeSockets.filter(socket => socket.connected && socket.listenersAny().length > 0);
@@ -112,16 +120,28 @@ describe('Board body reads', () => {
                 const listeners = pushSockets[0]!.listenersAny();
                 await Promise.all(listeners.map(listener => listener('update', update)));
             });
-            await vi.waitFor(() => expect(hook.getCurrent().board?.name).toBe('After push'));
-            expect(hook.getCurrent().summaries.find(summary => summary.id === id)).toMatchObject({ name: 'After push', pinnedInSessions: true });
+            if (reopen) {
+                expect(storage.getState().artifacts[id]?.header?.title).toBe('After push');
+                expect(requests).toEqual([]);
+                hook = await open();
+            }
+            await vi.waitFor(() => expect(hook!.getCurrent().board?.name).toBe('After push'));
+            expect(hook!.getCurrent().summaries.find(summary => summary.id === id)).toMatchObject({ name: 'After push', pinnedInSessions: true });
             expect(requests.filter(request => request === 'GET /v1/artifacts')).toEqual([]);
             expect(requests.filter(request => request === `GET /v1/artifacts/${id}`)).toHaveLength(1);
-            const acknowledged = hook.getCurrent().board;
+            const acknowledged = hook!.getCurrent().board;
             requests.length = 0;
             await act(async () => { storage.getState().applyArtifacts([{ ...storage.getState().artifacts[id]! }]); });
             expect(requests).toEqual([]);
-            expect(hook.getCurrent().board).toBe(acknowledged);
-        } finally { await hook.unmount(); }
+            expect(hook!.getCurrent().board).toBe(acknowledged);
+            if (reopen) {
+                await hook!.unmount();
+                hook = undefined;
+                hook = await open();
+                expect(hook.getCurrent().board).toBe(acknowledged);
+                expect(requests).toEqual([]);
+            }
+        } finally { await hook?.unmount(); }
     });
     it('leaves a hidden Board revision unread while a visible unfocused Board updates', async () => {
         artifacts.clear();

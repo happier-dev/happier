@@ -521,8 +521,13 @@ export function createVoiceInferenceSpeechStreamManager(
             streamKey,
           };
           if (diagnosticWavFilePath) {
-            await mkdir(streamRoot, { recursive: true });
-            session.diagnosticWavHandle = await openPcm16WavFile(diagnosticWavFilePath);
+            try {
+              await mkdir(streamRoot, { recursive: true });
+              session.diagnosticWavHandle = await openPcm16WavFile(diagnosticWavFilePath);
+            } catch {
+              // Optional recording may be unavailable while native transcription remains usable.
+              session.diagnosticWavFilePath = null;
+            }
           }
         } else {
           await mkdir(streamRoot, { recursive: true });

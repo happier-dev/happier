@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 function isRootOrUnsafeSelectedMutationPath(rawPath: string): boolean {
   if (!rawPath) return true;
   if (rawPath.includes('\0')) return true;
-  if (rawPath.startsWith('-') || rawPath.startsWith(':')) return true;
+  if (rawPath.startsWith('-')) return true;
   if (rawPath.startsWith('/') || rawPath.startsWith('~')) return true;
   if (/^[A-Za-z]:/.test(rawPath)) return true;
 

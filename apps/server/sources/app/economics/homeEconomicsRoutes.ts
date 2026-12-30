@@ -25,6 +25,7 @@ import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeC
 import { inReadSnapshot } from '@/storage/inTx';
 
 import { readOperatorEconomicsOverviewInTx, readOperatorEconomicsPeriodInTx } from './operatorEconomicsRead';
+import { readHostedVoiceConversationUsage } from './operatorEconomicsVoice';
 import { readOperatorEconomicsAnalysisInTx } from './operatorEconomicsAnalysis';
 import { applyOperatorCostRates, readOperatorCostRateHistoryInTx } from './operatorCosts';
 import { buildOperatorEconomicsCsv, buildOperatorEconomicsGroupCsv } from './operatorEconomicsCsv';
@@ -61,8 +62,13 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
         }
-        const outcome = await readEconomicsInSnapshot(request, tx => readOperatorEconomicsPeriodInTx(
-            tx, request.body.fromDay, request.body.toDay, request.body.accountId));
+        const { fromDay, toDay, accountId, voiceConversationId } = request.body;
+        const outcome = await readEconomicsInSnapshot(request, async tx => {
+            const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, accountId);
+            if (!voiceConversationId) return period;
+            const voiceConversation = await readHostedVoiceConversationUsage(tx, voiceConversationId, fromDay, toDay, accountId);
+            return { ...period, voiceConversation };
+        });
         if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
         return await reply.send(outcome.value);
     });

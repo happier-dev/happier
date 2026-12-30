@@ -1,9 +1,8 @@
-import { builtInSettingUiDeclaration, defineSettingsPage, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding } from './voiceSettingBinding';
+import { builtInSettingUiDeclaration, defineSettingsPage, settingsHosts, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
+import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding, voiceShareDefaultBinding, voiceExecutionMachineBinding } from './voiceSettingBinding';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectConversationLanguagePreference } from './language/conversationLanguage';
-import { voiceExecutionMachineBinding } from './executionMachineChoice';
 import { voiceMemoryRestoreBinding } from './memoryRestore';
 import { voiceDiagnosticsCaptureBinding } from '@/voice/diagnostics/diagnosticsSettings';
 import { voiceSettingsOperation } from './voiceSettingsOperation';
@@ -28,7 +27,8 @@ export function resolveVoiceConversationLanguageSetting(voice: VoiceSettings, re
 export function projectVoiceSettingsPageDeclarations(declarations: readonly SettingsPageDeclaration[], voice: VoiceSettings, registry: VoiceProviderRegistry): readonly SettingsPageDeclaration[] {
     const setting = resolveVoiceConversationLanguageSetting(voice, registry);
     return declarations.map((page) => page.pageId === 'voiceConversations'
-        ? { ...page, settings: { ...page.settings, assistantLanguage: setting } } : page);
+        ? { ...page, settings: { ...page.settings, assistantLanguage: setting,
+            spokenReplies: { ...page.settings.spokenReplies!, storage: voiceSettingBinding('spokenReplies', voice) } } } : page);
 }
 
 /**
@@ -86,8 +86,9 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
         sharing: {
             titleKey: 'settingsVoice.visual.sharingTitle',
             settings: {
-                summonShare: { storage: voiceSettingBinding('visual.summonShare') },
-                defaultAccess: { storage: voiceSettingBinding('visual.defaultAccess') },
+                summonShare: { storage: voiceShareDefaultBinding('summonShare') },
+                defaultAccess: { storage: voiceShareDefaultBinding('defaultAccess') },
+                pointOnScreen: { storage: voiceShareDefaultBinding('pointOnScreenEnabled'), host: settingsHosts.macTauriDesktop },
             },
         },
         observation: {

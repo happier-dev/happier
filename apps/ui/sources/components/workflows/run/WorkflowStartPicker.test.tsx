@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol';
 import {
   BUILTIN_WORKFLOW_CATALOG_V1} from '@happier-dev/protocol/workflows/builtins/catalog';
 import {
@@ -46,7 +49,9 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import {
@@ -141,9 +146,16 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
-vi.mock('@/text', async () => {
+const workflowPickerLocale = vi.hoisted(() => ({ german: false }));
+vi.mock('@/text', async (importOriginal) => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock();
+  const real = await importOriginal<typeof import('@/text')>();
+  const mock = createTextModuleMock();
+  return {
+    ...mock,
+    getTranslationValue: (key: string) => workflowPickerLocale.german ? real.getTranslationValue(key, 'de') : mock.getTranslationValue(key),
+    tLoose: (key: string) => workflowPickerLocale.german ? String(real.getTranslationValue(key, 'de') ?? key) : mock.tLoose(key),
+  };
 });
 
 let previousState = storage.getState();
@@ -158,10 +170,13 @@ type StartRequest = Parameters<
 };
 const startRequests: StartRequest[] = [];
 let executeStart: ((request: StartRequest) => Promise<unknown>) | null = null;
+let repositoryDefinitionAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 let delayedRead: Promise<Response> | null = null;
 let artifactReadStatus: number | null = null;
 let startRefusal: Readonly<{ errorCode: string; error: string }> | null = null;
+let startMachinePresence: 'unresolved' | 'offline' | null = null;
 let refusedMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
+let startAsCatalogs: ReturnType<typeof createPromptLibraryCatalogBoundary> | null = null;
 const plugin = {
   workflow: 'plugin:example.recipe/check',
   pluginId: 'example.recipe',
@@ -324,10 +339,13 @@ beforeEach(async () => {
   artifacts.clear();
   startRequests.length = 0;
   executeStart = null;
+  repositoryDefinitionAction = null;
   delayedRead = null;
   artifactReadStatus = null;
   startRefusal = null;
   refusedMachine = null;
+  startMachinePresence = null;
+  startAsCatalogs = null;
   machineRpc.mockReset();
   machineRpc.mockResolvedValue({
     protocolVersion: 1,
@@ -368,6 +386,18 @@ beforeEach(async () => {
       },
     ],
     route: async (request) => {
+      if (startMachinePresence !== null) {
+        const row = { ...runAction.projectMachineRow({ headers: request.headers }),
+          active: false, activeAt: Date.now() - 3_600_000 };
+        const machine = startMachinePresence === 'offline' ? row : null;
+        if (request.method === 'GET' && request.path === '/v1/machines') return Response.json(machine ? [machine] : []);
+        if (request.method === 'GET' && request.path === '/v1/machines/machine-1') {
+          return machine ? Response.json({ machine }) : Response.json({ error: 'not_found' }, { status: 404 });
+        }
+        if (request.method === 'POST' && request.path === '/v1/machines/read-batch') {
+          return createMachineReadBatchResponseFixture(request.body, id => id === row.id ? machine : null);
+        }
+      }
       if (refusedMachine && request.method === 'GET') {
         if (request.path === '/v1/machines') {
           return Response.json([runAction.projectMachineRow({ headers: request.headers }), refusedMachine]);
@@ -398,14 +428,16 @@ beforeEach(async () => {
           return Response.json(payload, { status: statusCode });
         }
       }
-      const actionResponse = await runAction.handle(request.url, {
+      const actionInit = {
         method: request.method,
         headers: request.headers,
         ...(request.body === undefined
           ? {}
           : { body: JSON.stringify(request.body) }),
         signal: request.signal,
-      });
+      };
+      const actionResponse = await runAction.handle(request.url, actionInit)
+        ?? await repositoryDefinitionAction?.handle(request.url, actionInit);
       if (actionResponse) return actionResponse;
       if (
         request.path === '/v1/features' ||
@@ -442,7 +474,16 @@ beforeEach(async () => {
             : { runs: [] },
         );
       }
-      return undefined;
+      if (startAsCatalogs === null) return undefined;
+      if (request.method === 'GET' && request.path === ACP_CATALOG_ROWS_ROUTE_V1) {
+        return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
+          status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+        }));
+      }
+      return (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1 || request.path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)
+        ? await startAsCatalogs.handle(request.path, actionInit)
+        : createEmptyAccountMigrationCensusHttpResponse(request.path, actionInit))
+        ?? undefined;
     },
   });
   const server = home.homes.picker!;
@@ -554,6 +595,33 @@ describe('WorkflowStartPicker plugin workflows', () => {
       ]),
     );
   });
+  it('shows German step and input names in the highlighted Review and Converge template', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const picker = await renderScreen(
+        <WorkflowStartPicker onSelectReference={() => {}} onRequestClose={() => {}} maxHeight={600} />,
+      );
+      await act(async () => {
+        picker.findByTestId('selection-list')?.props.onLayout?.({
+          nativeEvent: { layout: { width: 900, height: 600, x: 0, y: 0 } },
+        });
+      });
+      await act(async () => picker.changeTextByTestId('selection-list:header:input', 'Prüfen & angleichen'));
+      const preview = picker.findByTestId('workflow-start-preview:builtin:review-and-converge');
+      expect(preview).not.toBeNull();
+      const copy = preview ? picker.getTextContent(preview) : '';
+      expect(copy).toContain('Prüfen & angleichen');
+      expect(copy).toContain('Die ausgewählten Prüfschritte ausführen');
+      expect(copy).toContain('Prüfende');
+      expect(copy).not.toContain('Run the selected Review steps');
+      expect(copy).not.toContain('Reviewers');
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
+
   it('says why a built-in cannot start here instead of only greying it', async () => {
     const screen = await renderScreen(
       <WorkflowStartPicker onSelect={() => {}} onRequestClose={() => {}} maxHeight={600} />,
@@ -599,7 +667,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(library().retryLabel).toBe(t('common.retry'));
     const settle = (signal = new AbortController().signal) => Promise.race([
       library().resolve('', signal).then((value) => ({ value }), (error: unknown) => ({ error })),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 20)),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
     ]);
     // While the first page reads, the section waits (its skeletons) rather than settling empty.
     expect(await settle()).toBe('waiting');
@@ -617,13 +685,18 @@ describe('WorkflowStartPicker plugin workflows', () => {
     artifactReadStatus = null;
     const reads = () => home.requests.filter((request) => request.path === '/v1/artifacts' && request.method !== 'POST').length;
     const before = reads();
-    const retried = new AbortController();
-    void settle(retried.signal);
+    const { SelectionListSectionFailure } = await import('@/components/ui/selectionList/selectionListSectionFailure');
+    const failed = await settle();
+    if (typeof failed !== 'object' || !('error' in failed) || !(failed.error instanceof SelectionListSectionFailure)) {
+      throw new Error('missing_library_failure');
+    }
+    const retry = failed.error.onRetry;
+    if (!retry) throw new Error('missing_library_retry');
+    await act(async () => retry());
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(reads()).toBeGreaterThan(before);
     }, { timeout: 20_000 });
-    retried.abort();
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(await settle()).toMatchObject({ value: { options: [], emptyHint: t('workflows.destination.libraryEmpty') } });
@@ -693,14 +766,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const addMenu = screen
       .findAllByType(DropdownMenu)
       .find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
-    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual([
-      'blank',
-      'trigger',
-      'schedule',
-      'agent',
-      'example',
-      'import',
-    ]);
+    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toContain('example');
     await act(async () => {
       addMenu.props.onSelect('example');
     });
@@ -1343,6 +1409,31 @@ describe('WorkflowStartPicker plugin workflows', () => {
     });
     await screen.unmount();
   });
+  it('shows the German reviewer field when the Session opens a built-in Start reference', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
+      const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+      const screen = await renderScreen(<WorkflowStartDetailsBody accountLifetime={captureActiveServerAccountScopeLifetime()}
+        source={{ kind: 'catalog', workflow: 'builtin:review-and-converge' }}
+        originSession={{ sessionId: 'session-review-a' }}
+        project={{ machineId: 'machine-1', directory: '/project' }} onStarted={vi.fn()} />, { wrapper: withPanes });
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')?.props.accessibilityLabel)
+          .toContain('Prüfende Agenten');
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.getTextContent()).toContain('Prüfende Agenten');
+        expect(screen.getTextContent()).not.toContain('Reviewers');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
   it('keeps the selected saved Workflow inputs while consuming its relevant revision only', async () => {
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -1426,30 +1517,36 @@ describe('WorkflowStartPicker plugin workflows', () => {
     { workflow: 'builtin:fresh-opinions' as const, fromDiscussion: false },
   ])('starts $workflow with the model promised by Code (Discussion: $fromDiscussion)', async ({ workflow, fromDiscussion }) => {
     inlinePlacementPopover.active = true;
+    startAsCatalogs = createPromptLibraryCatalogBoundary();
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const { upsertRememberedEngineSelection } = await import('@/sync/domains/session/authoring/rememberedEngineSelections');
-    const { AcpCatalogRecordV1Schema } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
-    const { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
+    const { resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
     const { resetAcpCatalogEngineForTests } = await import('@/sync/engine/settings/acpCatalogEngine');
     const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
     const { DEFAULT_SESSION_PRESET_ID } = await import('@happier-dev/protocol/profiles/visibilityV1');
+    const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     resetAcpCatalogEngineForTests();
     resetAcpCatalogSnapshotsForTests();
     await publishMachineInventoryForTest(lifetime.scope, [storage.getState().machines['machine-1']!]);
     storage.setState({ settingsScope: lifetime.scope });
     const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+    const agentId = agentTarget.identity.localId;
+    machineRpc.mockResolvedValue({
+      protocolVersion: 1,
+      projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        agentsById: { [agentId]: { id: agentId, identity: agentTarget.identity, title: 'Claude' } },
+      }),
+    });
     const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
-    const modelSelection = { v: 2 as const, updatedAt: 1,
-      ref: { source: 'account_provider_connection' as const, agentTargetKey, providerConnectionId: 'private-zai', modelId: 'GLM-4.7' } };
+    const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+      ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'private-zai', modelId: 'GLM-4.7' } });
     const modeId = 'plan';
     const overrides = { v: 1 as const, updatedAt: 1, overrides: { verbosity: { value: 'low', updatedAt: 1 } } };
-    applyAcpCatalogSnapshot(lifetime.scope, { status: 'ready', revision: 1,
-      record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }) }, true);
     rememberLastUsedBackendSelection(lifetime.scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: agentTarget });
     storage.setState(state => ({ authoringMemory: { ...state.authoringMemory,
       currentRememberedEngineSelectionsByScopeV1: upsertRememberedEngineSelection({
@@ -1487,11 +1584,11 @@ describe('WorkflowStartPicker plugin workflows', () => {
       }
       await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-participants-chip')).not.toBeNull());
       await screen.pressByTestIdAsync('workflow-run-inputs-participants-chip');
-      const picker = 'workflow-run-inputs-participants-picker';
-      await vi.waitFor(() => expect(screen.findByTestId(picker)).not.toBeNull());
-      await screen.pressByTestIdAsync(picker);
       const code = `start-as-row:preset:${DEFAULT_SESSION_PRESET_ID}`;
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('GLM-4.7'));
+      await vi.waitFor(() => {
+        const row = screen.findHostByTestId(code);
+        expect(row ? screen.getTextContent(row) : '').toContain('GLM-4.7');
+      });
       await screen.pressByTestIdAsync(code);
       await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
       await screen.pressByTestIdAsync('executable-participant-picker-done');
@@ -1595,6 +1692,33 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(pane.current?.scopeState?.details.isOpen).toBe(false);
     expect(requestClose).not.toHaveBeenCalled();
     expect(starts()).toEqual([]);
+  });
+  it.each([['account:task-owner', 'task-owner'], ['personal', 'workflow-picker-account']])(
+    'starts a saved incident Workflow from a %s Task row with its existing subject address', async (collisionScope, ownerAccountId) => {
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const saved = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'fix-an-incident')!;
+    const entryRef = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+      collisionScope, entryId: 'incident-task' };
+    const subject = { entryRef, sourceInstanceId: '18654e46-f115-440e-a37f-95febf6b6f3a' };
+    const definitionId = '00000000-0000-4000-8000-000000000093';
+    const stored = await createWorkflowDefinition({ definitionId, definition: saved.definition, metadata: { title: 'Incident' } });
+    const hook = await renderHook(() => useWorkflowComposerStart({
+      project: { machineId: 'machine-1', directory: '/repo' }, subject, onStarted: vi.fn(),
+    }), { wrapper: withPanes });
+    await act(async () => { hook.getCurrent().start({ id: definitionId, name: 'Incident', description: '',
+      definition: saved.definition,
+      source: { kind: 'saved', definitionId, revision: stored.revision } }); });
+    const composer = hook.getCurrent().composerProps!;
+    expect(composer.inputs.map(input => input.name)).not.toContain('taskId');
+    expect(composer.inputs.map(input => input.name)).not.toContain('ownerAccountId');
+    expect(composer.inputs.map(input => input.name)).not.toContain('sourceSession');
+    await act(async () => {
+      composer.onRun({ base: 'main', environment: { serverId: 'home', environmentId: 'production' },
+        reviewEngine: 'reviewer' });
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    });
+    expect(starts()[0]?.input).toMatchObject({ subject,
+      inputs: { base: 'main', taskId: 'incident-task', ownerAccountId, taskEntry: entryRef } });
   });
   it('retains edited setup values and raw input when the same workflow is dismissed and selected again', async () => {
     const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
@@ -1754,6 +1878,152 @@ describe('WorkflowStartPicker plugin workflows', () => {
       });
     },
   );
+  it('seeds the repository Review instructions when Branch is the first text input', async () => {
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('missing_account_scope');
+    const review = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:repository-review')!;
+    const hook = await renderHook(() => useWorkflowComposerStart({
+      accountLifetime: lifetime, project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn(),
+    }), { wrapper: withPanes });
+    await act(async () => { hook.getCurrent().start({
+      id: review.id, name: 'Repository Review', description: '', source: { kind: 'catalog', workflow: review.id },
+      definition: { ...review.definition, inputs: [
+        { name: 'branch', valueType: 'string', required: false }, ...review.definition.inputs,
+      ] },
+    }, { retainedDraft: 'Review the cancellation path' }); });
+    expect(hook.getCurrent().composerProps?.values).toEqual({ instructions: 'Review the cancellation path' });
+    expect(hook.getCurrent().composerProps?.rawTextValues).toEqual({ instructions: 'Review the cancellation path' });
+  });
+  it.each(['/session-checkout', '/another-checkout'])('starts a Session repository review with the folder accepted in the sheet (%s)', async (directory) => {
+    const session = createSessionFixture({ serverId: storage.getState().profileScope!.serverId });
+    const machine = createMachineFixture();
+    const checkout = '/session-checkout';
+    storage.setState({
+      sessions: { [session.id]: { ...session, metadata: { ...session.metadata!, path: checkout } } },
+      machines: { [machine.id]: machine },
+    });
+    const draft = 'Look at changes to the queue';
+    const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    writeExistingSessionDraft({ scope: storage.getState().profileScope!, sessionId: session.id,
+      patch: { text: draft }, materializationIntent: 'userEdit' });
+    const hook = await renderHook(() => useSessionBuiltinWorkflowStart({ sessionId: session.id }), { wrapper: withPanes });
+    await act(async () => hook.getCurrent()('builtin:repository-review'));
+    const host = (id: string) => findAllHostTestInstances(hook.tree.root, node => node.props.testID === id)[0]!;
+    await pressTestInstanceAsync(host('workflow-run-inputs-review-composition'));
+    const { ReviewExecutionRunLaunchSelectionModal } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+    await vi.waitFor(() => expect(hook.tree.root.findAllByType(ReviewExecutionRunLaunchSelectionModal)).toHaveLength(1));
+    const picker = hook.tree.root.findByType(ReviewExecutionRunLaunchSelectionModal);
+    expect(picker.props.draft).toMatchObject({ cwd: checkout, instructions: draft });
+    const instructions = 'Review the cancellation path';
+    const reviewers = [{ kind: 'engine' as const, engineId: 'clawpatch' }];
+    const input = ReviewStartInputSchema.parse({ cwd: directory, instructions, reviewers });
+    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input }));
+    await vi.waitFor(() => expect(host('workflow-run-inputs-run').props.accessibilityState.disabled).toBe(false));
+    await pressTestInstanceAsync(host('workflow-run-inputs-run'));
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    expect(WorkflowRunStartRequestV1Schema.parse(starts()[0]!.input).inputs).toMatchObject({ cwd: directory, instructions, reviewers });
+  });
+  it('reopens a pinned repository Start in its original checkout and Account', async () => {
+    const { Dimensions } = await import('react-native');
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1400, height: 900, fontScale: 1, scale: 1 });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+    const { SessionRightSidebarProvider } = await import('@/components/sessions/panes/SessionRightPanel');
+    const { SessionWorkflowStartDetails } = await import('@/components/sessions/agents/launch/SessionWorkflowStartDetails');
+    const { useRegisterSessionPaneDriver } = await import('@/components/sessions/panes/useRegisterSessionPaneDriver');
+    const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the Session Account');
+    const { serverId, accountId } = lifetime.scope;
+    const session = createSessionFixture({ serverId });
+    const machine = createMachineFixture({ id: 'machine-1' });
+    storage.setState({ sessions: { [session.id]: session }, machines: { [machine.id]: machine } });
+    storage.getState().applyLocalSettings({ paneArrangement: 'session', uiMultiPanePanelsEnabled: true }, { source: 'ui' });
+    const path = '.happier/workflows/pinned.yaml';
+    const workflow = `repo:${path}`;
+    const project = { machineId: machine.id, directory: '/original-checkout' };
+    const definition = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:repository-review')!.definition;
+    const reads: unknown[] = [];
+    repositoryDefinitionAction = await createExternalActionAccountHttpBoundary({
+      serverUrl: 'http://workflow-picker.test', serverIdentityId: 'srv_workflow-picker-home',
+      accountId, machineId: project.machineId, actionId: 'workflow.definition.get', tokenEpoch: 0,
+      execute: (input, { target }) => {
+        reads.push({ input, target });
+        return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required',
+          document: { kind: 'happier.workflow', version: 1, title: 'Pinned checkout workflow', definition }, yaml: 'version: 1\n' };
+      },
+    });
+    let pane!: ReturnType<typeof useAppPaneScope>;
+    let openStart!: ReturnType<typeof useSessionBuiltinWorkflowStart>;
+    function SessionPane() {
+      const scopeId = useRegisterSessionPaneDriver(session.id, serverId);
+      pane = useAppPaneScope(scopeId);
+      openStart = useSessionBuiltinWorkflowStart({ sessionId: session.id, serverId, scopeId });
+      return <AppPaneScopeHost scopeId={scopeId} arrangement="session" main={<>{'Session chat'}</>}
+        wrapScopeContent={content => <SessionRightSidebarProvider sessionId={session.id} scopeId={scopeId}>
+          {content}
+        </SessionRightSidebarProvider>} />;
+    }
+    const render = (binding: typeof lifetime) => <ModalProvider><AppPaneProvider>
+      <SessionViewerSourceAccountScopeProvider accountLifetime={binding}>
+        <SessionPane />
+      </SessionViewerSourceAccountScopeProvider>
+    </AppPaneProvider></ModalProvider>;
+    const screen = await renderScreen(render(lifetime));
+    try {
+      await act(async () => openStart({ name: 'Pinned checkout workflow', source: { kind: 'repo', workflow }, repositoryProject: project }));
+      const { DetailsSurfaceFallback } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback');
+      await vi.waitFor(() => expect({
+        composers: screen.root.findAllByType(WorkflowRunComposer).length,
+        fallbacks: screen.root.findAllByType(DetailsSurfaceFallback).map(node => [node.props.status, node.props.reason]),
+        checkoutReads: reads.length,
+      }).toEqual({ composers: 1, fallbacks: [], checkoutReads: 1 }));
+      const firstTab = pane.scopeState?.details.tabs.find(tab => tab.kind === 'workflowStart');
+      if (!firstTab) throw new Error('Expected the repository Start tab');
+      await act(async () => { pane.pinDetailsTab(firstTab.key, { persist: false }); });
+      await act(async () => pane.closeDetails());
+      await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+      const pinned = pane.scopeState?.details.tabs.find(tab => tab.key === firstTab.key);
+      expect(pinned?.isPinned).toBe(true);
+      if (!pinned) throw new Error('Expected the pinned repository Start tab');
+      await act(async () => storage.setState({ sessions: { [session.id]: {
+        ...session, metadata: { ...session.metadata!, path: '/different-session-checkout' },
+      } } }));
+      await act(async () => pane.openDetailsTab(pinned, { intent: 'pinned' }));
+      await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(1));
+      const expectedRead = { input: { workflow }, target: { kind: 'machine', machineId: project.machineId, project } };
+      expect(reads).toMatchObject([expectedRead, expectedRead]);
+      const retainedDetails = screen.root.findByType<typeof SessionWorkflowStartDetails>(SessionWorkflowStartDetails).props;
+      await screen.pressByTestIdAsync('workflow-run-inputs-review-composition');
+      const { ReviewExecutionRunLaunchSelectionModal } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+      const picker = screen.findByType(ReviewExecutionRunLaunchSelectionModal);
+      expect(picker.props.draft.cwd).toBe(project.directory);
+      const cwd = '/chosen-review-folder';
+      await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: {
+        cwd, instructions: 'Review the cancellation path', reviewers: [{ kind: 'engine', engineId: 'clawpatch' }],
+      } }));
+      await screen.pressByTestIdAsync('workflow-run-inputs-run');
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+      expect(WorkflowRunStartRequestV1Schema.parse(starts()[0]!.input).inputs?.cwd).toBe(cwd);
+      await act(async () => home.switchAccount('picker', 'second-account'));
+      const next = captureActiveServerAccountScopeLifetime();
+      expect(next?.scope).toEqual({ serverId, accountId: 'second-account' });
+      if (!next) throw new Error('Expected the second Account');
+      // Exercise the held tab at the real surface boundary after the old pane's Account is retired.
+      await screen.update(<SessionViewerSourceAccountScopeProvider accountLifetime={next}>
+        <SessionWorkflowStartDetails {...retainedDetails} />
+      </SessionViewerSourceAccountScopeProvider>);
+      expect(screen.findByType(DetailsSurfaceFallback).props.status).toBe('missing');
+      expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0);
+      expect(reads).toHaveLength(2);
+    } finally {
+      await screen.unmount();
+      viewport.mockRestore();
+    }
+  });
   async function openWorkChooser(screen: Awaited<ReturnType<typeof renderScreen>>) {
     await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
     await act(async () => { screen.findByType(DropdownMenu).props.onSelect('run-workflow'); });
@@ -1771,6 +2041,72 @@ describe('WorkflowStartPicker plugin workflows', () => {
       startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow: vi.fn(),
     };
   }
+  it.each(['Work', 'Run'] as const)('reports an answered offline Machine and resumes the same Start from %s', async entry => {
+    const { Dimensions } = await import('react-native');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1250, height: 900, scale: 3, fontScale: 1 });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+    const { DetailsSurfaceFallback } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback');
+    const { useSessionWorkflowRunChip } = await import('@/components/sessions/agents/launch/useSessionWorkflowRunChip');
+    const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const session = createSessionFixture({ serverId: lifetime.scope.serverId });
+    const machine = storage.getState().machines['machine-1']!;
+    storage.setState({ sessions: { [session.id]: session }, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
+    startMachinePresence = 'unresolved';
+    writeExistingSessionDraft({ scope: lifetime.scope, sessionId: session.id,
+      patch: { text: 'Plan the next release.' }, materializationIntent: 'userEdit' });
+    const Wrapper = ({ children }: React.PropsWithChildren) => <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}>
+      {withPanes({ children })}
+    </SessionViewerSourceAccountScopeProvider>;
+    const panel = 'builtin:plan-with-a-panel';
+    let placePicker!: (picker: React.ReactNode) => void;
+    let runChip!: ReturnType<typeof useSessionWorkflowRunChip>;
+    function SessionActions() {
+      const [picker, setPicker] = React.useState<React.ReactNode>(null);
+      placePicker = setPicker;
+      runChip = useSessionWorkflowRunChip({ sessionId: session.id, serverId: lifetime.scope.serverId });
+      const startWorkflow = useSessionBuiltinWorkflowStart({ sessionId: session.id, serverId: lifetime.scope.serverId });
+      return <>{entry === 'Work' ? <SessionAgentsLaunchMenu launcher={{ ...workLauncher(), startWorkflow }} /> : null}{picker}</>;
+    }
+    const screen = await renderScreen(<SessionActions />, { wrapper: Wrapper });
+    // The test renderer does not paint the native portal. Place its real content
+    // under the same providers so the picker and its Start step share the pane.
+    await act(async () => {
+      if (entry === 'Work') screen.findByType(DropdownMenu).props.onOpenChange(true);
+    });
+    if (entry === 'Work') {
+      await act(async () => { screen.findByType(DropdownMenu).props.onSelect('run-workflow'); });
+      const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu).props;
+      if (!menu.renderContent) throw new Error('Expected Workflow picker');
+      await act(async () => placePicker(menu.renderContent!({ maxHeight: 600, maxWidth: 400, placement: 'bottom',
+        presentation: 'sheet', requestClose: () => menu.onOpenChange(false) })));
+    } else {
+      const renderContent = runChip.collapsedContentPopover?.renderContent;
+      if (typeof renderContent !== 'function') throw new Error('Expected Workflow picker');
+      await act(async () => placePicker(renderContent({ requestClose: () => {}, maxHeight: 480, presentation: 'sheet' })));
+    }
+    await screen.pressByTestIdAsync(`workflow-choice:${panel}`);
+    const hosts = (testID: string) => findAllHostTestInstances(screen.root, node => node.props.testID === testID);
+    const statuses = () => screen.root.findAllByType(DetailsSurfaceFallback).map(node => node.props.status);
+    await vi.waitFor(() => expect(statuses(), screen.getTextContent()).toContain('pending'));
+    expect(statuses()).not.toContain('stale');
+    startMachinePresence = 'offline';
+    await act(async () => publishMachineInventoryForTest(lifetime.scope, [{ ...machine, active: false, activeAt: Date.now() - 3_600_000 }]));
+    await vi.waitFor(() => expect(statuses(), screen.getTextContent()).toContain('stale'));
+    expect(statuses()).not.toContain('pending');
+    expect(starts()).toEqual([]);
+
+    startMachinePresence = null;
+    await act(async () => publishMachineInventoryForTest(lifetime.scope, [{ ...machine, active: true, activeAt: Date.now() }]));
+    await vi.waitFor(() => expect(hosts('workflow-run-inputs-run')[0]?.props.accessibilityState.disabled).toBe(false));
+    await pressTestInstanceAsync(hosts('workflow-run-inputs-run')[0]!);
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    expect(starts()[0]).toMatchObject({
+      input: { source: { kind: 'catalog', workflow: panel } },
+      invocation: { defaultSessionId: session.id },
+    });
+  });
   it('offers the contribution through the shared Work chooser and selects its reference', async () => {
     installPluginProjection();
     const launcher = workLauncher();

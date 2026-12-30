@@ -31,7 +31,7 @@ import { alertScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableA
 import { reportSessionScmOperation, trackBlockedScmOperation } from '@/scm/operations/reporting';
 import { tracking } from '@/track';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { buildDiffBlocks, buildDiffFileEntries } from '@/components/ui/code/model/diff/diffViewModel';
+import { buildCommitDiffFileEntries } from '@/components/ui/code/model/diff/diffViewModel';
 import { DiffFilesListView } from '@/components/ui/code/diff/DiffFilesListView';
 import { DiffPresentationStyleToggleButton } from '@/components/ui/code/diff/DiffPresentationStyleToggleButton';
 import { WrapLinesToggleButton } from '@/components/ui/code/WrapLinesToggleButton';
@@ -85,8 +85,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
     const wrapLines = useSetting('wrapLinesInDiffs');
     const showLineNumbers = useSetting('showLineNumbers');
 
-    const diffBlocks = React.useMemo(() => buildDiffBlocks({ unified_diff: diff }), [diff]);
-    const diffFiles = React.useMemo(() => buildDiffFileEntries(diffBlocks), [diffBlocks]);
+    const diffFiles = React.useMemo(() => buildCommitDiffFileEntries(diff), [diff]);
     const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
     const totalChangedLines = React.useMemo(() => {
         let total = 0;

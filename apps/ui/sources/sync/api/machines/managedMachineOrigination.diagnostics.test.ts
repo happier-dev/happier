@@ -204,4 +204,12 @@ it.each(['its owner', 'its owner, computer offline', 'another person who may man
     // Only the daemon log is asked for, and nobody but its owner reaches the computer.
     expect(machineRpc.requests).toEqual(foreign ? [] : [{ serverId: account.serverId, accountId, machineId: 'cloud-computer', method: 'bugreport.collectDiagnostics',
         payload: { logSelection: { daemon: true, session: false, provider: false } } }]);
+    if (foreign) return;
+    // Check now asks no provider: only the Home holds the key for this computer.
+    const check = { homeId, managedId: machine.id };
+    expect(await prepareUiManagedProvisionerAdmission({ actionId: 'machines.managed.inspect', input: check,
+        context: { surface: 'ui', authority: 'present_user' } }, account)).toEqual({ children: [] });
+    const checked = await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.inspect', input: check,
+        context: { surface: 'ui', authority: 'present_user', actionRequestId: 'check-now', runtimeAccountId: accountId } });
+    expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true, result: { machine: { id: machine.id, resource: machine.resource } } });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
-import { getActionSpec, PublicActionIdSchema } from './actionSpecs.js';
+import { getActionSpec, PublicActionIdSchema, requiresRequesterAppReview } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 
 describe('local Voice Action contract', () => {
@@ -60,9 +60,18 @@ describe('local Voice Action contract', () => {
       const spec = getActionSpec(parsed.data);
       expect(spec.executionPlacement).toBe('client');
       expect(spec.requiredAuthority).toBe('account_automation');
-      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, plugin: true, cli: false, voice: id === 'brief.request' });
+      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, plugin: true, cli: id.startsWith('dictation.'), voice: id === 'brief.request' || id === 'end' });
       expect(PublicActionIdSchema.safeParse(actionId).success).toBe(true);
     }
+  });
+
+  it('keeps Dictation Start review in the answering App for CLI calls', () => {
+    const input = { commandId: 'mounted-field' };
+    const start = getActionSpec('ui.voice_global.dictation.start');
+    expect(requiresRequesterAppReview(start, input, undefined, 'cli')).toBe(true);
+    expect(requiresRequesterAppReview(start, input, undefined, 'agent')).toBe(false);
+    expect(requiresRequesterAppReview(start, input, undefined, 'mcp')).toBe(false);
+    expect(requiresRequesterAppReview(getActionSpec('ui.voice_global.dictation.cancel'), input, undefined, 'cli')).toBe(false);
   });
 
   it('watches a Session, a Run or the marked region, and asks the person unless their own words or an assistant they connected started it', () => {

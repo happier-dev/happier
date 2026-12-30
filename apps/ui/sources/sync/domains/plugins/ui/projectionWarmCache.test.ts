@@ -2,10 +2,14 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PluginUiTargetedContributionsV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory, IDBKeyRange, IDBObjectStore, IDBOpenDBRequest, IDBVersionChangeEvent } from 'fake-indexeddb';
+import { Platform } from 'react-native';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
 const store = new Map<string, string>();
 // Storage reads at the MMKV boundary: each one copies the whole retained record into JS.
 const storageReads = new Map<string, number>();
+let deviceQuota = Infinity;
 
 vi.mock('react-native-mmkv', () => {
     class MMKV {
@@ -15,6 +19,11 @@ vi.mock('react-native-mmkv', () => {
         }
 
         set(key: string, value: string) {
+            const used = [...store].reduce((size, [current, saved]) =>
+                current === key ? size : size + 2 * (current.length + saved.length), 0);
+            if (used + 2 * (key.length + value.length) > deviceQuota) {
+                throw new DOMException('Device storage is full', 'QuotaExceededError');
+            }
             store.set(key, value);
         }
 
@@ -55,6 +64,267 @@ const ACCOUNT_A = { serverId: 'server-a', accountId: 'account-a' } as const;
 const ACCOUNT_B = { serverId: 'server-a', accountId: 'account-b' } as const;
 const MACHINE_ID = 'machine-1';
 const TARGET_KEY = pluginUiProjectionAdmissionTargetKey({ serverId: 'server-1', machineId: MACHINE_ID });
+
+function useWebPlatform(): () => void {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    return () => Object.defineProperty(Platform, 'OS', descriptor);
+}
+
+it('recovers a full signed-out browser and restores read-only plugin presentation after a reload', async () => {
+    const indexedDB = new IDBFactory();
+    vi.stubGlobal('indexedDB', indexedDB);
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', {});
+    store.clear();
+    storageReads.clear();
+    const prefix = 'plugin-ui-projection-warm-cache-v1:';
+    const legacyKeys = [ACCOUNT_A, ACCOUNT_B].map(scope => `${prefix}${scope.serverId}:${scope.accountId}`);
+    for (const key of legacyKeys) store.set(key, ' '.repeat(5_000_000 / 2));
+    deviceQuota = [...store].reduce((size, [key, value]) => size + (key.length + value.length) * 2, 0);
+    vi.resetModules();
+    try {
+        const persistence = await import('@/sync/domains/state/warmCachePersistence');
+        const cache = await import('./projectionWarmCache');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        expect(() => getPersistenceStorage().set('unrelated', '{}')).toThrow();
+        await persistence.prepareWarmCacheStorage();
+        expect(legacyKeys.map(key => store.has(key))).toEqual([false, false]);
+        expect(legacyKeys.map(key => storageReads.get(key) ?? 0)).toEqual([0, 0]);
+        getPersistenceStorage().set('unrelated', '{}');
+        cache.savePluginUiProjectionAdmissionSnapshot({ scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID,
+            projection: projectionAtGeneration('reload', 77) });
+        const records = await import('@/sync/domains/state/browserRecordStorage');
+        expect(await records.listBrowserRecords(prefix)).toHaveProperty('size', 1);
+        expect([...store.keys()].some(key => key.startsWith(prefix))).toBe(false);
+        vi.resetModules();
+        const fresh = await import('./projectionWarmCache');
+        const freshPersistence = await import('@/sync/domains/state/warmCachePersistence');
+        const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
+        const readFirstFrame = vi.fn(() => fresh.readPluginUiProjectionAdmissionSnapshot({
+            scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID, platform: 'web',
+        })?.generation);
+        await runAppBootSequence({
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => ({ token: 'boot-test-token' }),
+            prepareWarmCache: freshPersistence.prepareWarmCacheStorage,
+            prepareCredentialWarmCache: () =>
+                freshPersistence.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId),
+            prepareSessionDrafts: async () => {},
+            prepareTranslations: async () => {},
+            restoreSync: null,
+            onReady: readFirstFrame,
+        });
+        expect(readFirstFrame).toHaveBeenCalledOnce();
+        await freshPersistence.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+        expect(readFirstFrame()).toBe(77);
+        vi.resetModules();
+        const racingCache = await import('./projectionWarmCache');
+        const racingPersistence = await import('@/sync/domains/state/warmCachePersistence');
+        const pending = racingPersistence.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+        racingCache.savePluginUiProjectionAdmissionSnapshot({
+            scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID, projection: projectionAtGeneration('live', 78),
+        });
+        await pending;
+        expect(racingCache.readPluginUiProjectionAdmissionSnapshot({ scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID })?.generation).toBe(78);
+    } finally {
+        deviceQuota = Infinity;
+        store.clear();
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it('releases the App while the browser cache read is unanswered', async () => {
+    const restorePlatform = useWebPlatform();
+    const open = vi.fn(() => new EventTarget() as IDBOpenDBRequest);
+    vi.stubGlobal('indexedDB', { open });
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', {});
+    vi.resetModules();
+    try {
+        const cache = await import('@/sync/domains/state/warmCachePersistence');
+        const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
+        const onReady = vi.fn();
+        const started = runAppBootSequence({
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => ({ token: 'boot-test-token' }),
+            prepareWarmCache: cache.prepareWarmCacheStorage,
+            prepareCredentialWarmCache: () => cache.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId),
+            prepareSessionDrafts: async () => {},
+            prepareTranslations: async () => {},
+            restoreSync: null,
+            onReady,
+        });
+        expect(await Promise.race([started.then(() => 'ready'), new Promise(resolve => setImmediate(() => resolve('blocked')))])).toBe('ready');
+        expect(open).toHaveBeenCalledOnce();
+        expect(onReady).toHaveBeenCalledOnce();
+    } finally {
+        restorePlatform();
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it('opens cold without IndexedDB and never saves a plugin projection in localStorage', async () => {
+    const restorePlatform = useWebPlatform();
+    vi.stubGlobal('indexedDB', undefined);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', {});
+    vi.resetModules();
+    try {
+        const persistence = await import('@/sync/domains/state/warmCachePersistence');
+        const cache = await import('./projectionWarmCache');
+        const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
+        const { getSessionDraftPersistenceStorage, prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const onReady = vi.fn();
+        await runAppBootSequence({
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => ({ token: 'boot-test-token' }),
+            prepareWarmCache: persistence.prepareWarmCacheStorage,
+            prepareCredentialWarmCache: () => persistence.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId),
+            prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
+            prepareTranslations: async () => {},
+            restoreSync: null,
+            onReady,
+        });
+        expect(onReady).toHaveBeenCalledOnce();
+        const target = { scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID };
+        expect(cache.readPluginUiProjectionAdmissionSnapshot(target)).toBeNull();
+        cache.savePluginUiProjectionAdmissionSnapshot({ ...target, projection: projectionAtGeneration('live-read', 77) });
+        expect(cache.readPluginUiProjectionAdmissionSnapshot(target)?.generation).toBe(77);
+        expect([...store.keys()].some(key => key.startsWith('plugin-ui-projection-warm-cache-v1:'))).toBe(false);
+        const drafts = getSessionDraftPersistenceStorage();
+        if (!('flush' in drafts)) throw new Error('Expected the browser draft owner');
+        drafts.set('session-drafts-repository-v1:fixture', '{}');
+        await expect(drafts.flush()).rejects.toMatchObject({ code: 'indexeddb_open_failed' });
+        expect(store.has('session-drafts-repository-v1:fixture')).toBe(false);
+    } finally {
+        restorePlatform();
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it.each(['sign-out', 'switch'] as const)('removes the cache after a queued browser write on %s and preserves the other Account', async operation => {
+    const restorePlatform = useWebPlatform();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', {});
+    vi.resetModules();
+    try {
+        const cache = await import('./projectionWarmCache');
+        const { forgetStoredLists } = await import('@/sync/domains/state/forgetStoredAccounts');
+        const { listBrowserRecords } = await import('@/sync/domains/state/browserRecordStorage');
+        for (const scope of [ACCOUNT_B, ACCOUNT_A]) {
+            cache.savePluginUiProjectionAdmissionSnapshot({ scope, targetKey: TARGET_KEY, machineId: MACHINE_ID,
+                projection: projectionAtGeneration('queued-write', 77) });
+        }
+        const deleted = vi.fn();
+        const originalDelete = IDBObjectStore.prototype.delete;
+        vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (this: IDBObjectStore, key) {
+            if (key === `plugin-ui-projection-warm-cache-v1:${ACCOUNT_A.serverId}:${ACCOUNT_A.accountId}`) {
+                this.transaction.addEventListener('complete', deleted);
+            }
+            return originalDelete.call(this, key);
+        });
+        if (operation === 'switch') {
+            const { completeHomeCredentialReplacement } = await import('@/auth/storage/tokenStorage');
+            await completeHomeCredentialReplacement('https://home.test', ACCOUNT_A.serverId,
+                createAccountTokenForTests(ACCOUNT_A.accountId), createAccountTokenForTests(ACCOUNT_B.accountId));
+            await vi.waitFor(() => expect(deleted).toHaveBeenCalledOnce());
+        } else {
+            await forgetStoredLists({ homeIds: [ACCOUNT_A.serverId], accountId: ACCOUNT_A.accountId });
+            expect(deleted).toHaveBeenCalledOnce();
+        }
+        const keys = await listBrowserRecords('plugin-ui-projection-warm-cache-v1:');
+        expect([...keys.keys()]).toEqual([`plugin-ui-projection-warm-cache-v1:${ACCOUNT_B.serverId}:${ACCOUNT_B.accountId}`]);
+        expect(cache.readPluginUiProjectionAdmissionSnapshot({ scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID })).toBeNull();
+    } finally {
+        restorePlatform();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it('reports when another tab blocks saved-list removal in the browser record owner', async () => {
+    const restorePlatform = useWebPlatform();
+    const indexedDB = new IDBFactory();
+    vi.stubGlobal('indexedDB', indexedDB);
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', { getElementById: () => null });
+    vi.resetModules();
+    try {
+        const { forgetStoredLists, forgetStoredAccounts, SavedListsRemovalError } = await import('@/sync/domains/state/forgetStoredAccounts');
+        const open = indexedDB.open.bind(indexedDB);
+        vi.spyOn(indexedDB, 'open').mockImplementation((name, version) => {
+            if (name !== 'happier-local-records') return open(name, version);
+            const request = new IDBOpenDBRequest();
+            queueMicrotask(() => request.dispatchEvent(new IDBVersionChangeEvent('blocked')));
+            return request;
+        });
+        const scope = { homeIds: [ACCOUNT_A.serverId], accountId: ACCOUNT_A.accountId };
+        await expect(forgetStoredLists(scope)).rejects.toBeInstanceOf(SavedListsRemovalError);
+        await expect(forgetStoredAccounts(scope)).rejects.toBeInstanceOf(SavedListsRemovalError);
+        const { completeHomeCredentialReplacement } = await import('@/auth/storage/tokenStorage');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        await completeHomeCredentialReplacement('https://home.test', ACCOUNT_A.serverId,
+            createAccountTokenForTests(ACCOUNT_A.accountId), createAccountTokenForTests(ACCOUNT_B.accountId));
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(t('settingsAccount.storedDataKeptTitle'), t('settingsAccount.savedListsKeptBody')));
+    } finally {
+        restorePlatform();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it('restores artifact manifests and locale dictionaries across Machines running different plugin versions', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    vi.resetModules();
+    try {
+        const { savePluginUiProjectionAdmissionSnapshot } = await import('./projectionWarmCache');
+        const graph = { files: [{ path: 'a'.repeat(8000) }] };
+        const sharedCopy = 'b'.repeat(8000);
+        for (const [generation, machineId] of ['machine-a', 'machine-b'].entries()) {
+            const projection = projectionAtGeneration(machineId, generation + 10);
+            const rows = projection.familiesById.pluginUi!.entriesById;
+            Object.assign(rows['translations:acme.browser']!, {
+                locales: ['en', 'fr'], bundles: { en: { title: machineId }, fr: { title: sharedCopy } },
+            });
+            rows.bundle = {
+                id: 'bundle', pluginId: 'acme.browser', occurrenceId: machineId,
+                contributionKind: 'reactNativeBundle', artifactGraph: structuredClone(graph),
+            };
+            const targetKey = pluginUiProjectionAdmissionTargetKey({ serverId: ACCOUNT_A.serverId, machineId });
+            savePluginUiProjectionAdmissionSnapshot({ scope: ACCOUNT_A, targetKey, machineId, projection });
+        }
+        vi.resetModules();
+        const persistence = await import('@/sync/domains/state/warmCachePersistence');
+        await persistence.preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+        const restored = persistence.loadPluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+        expect(Object.values(restored).map(entry => entry.projection.familiesById.pluginUi?.entriesById))
+            .toMatchObject(['machine-a', 'machine-b'].map(title => ({
+                bundle: { artifactGraph: graph },
+                'translations:acme.browser': { bundles: { en: { title }, fr: { title: sharedCopy } } },
+            })));
+    } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
 
 it('admits 100 Machine snapshots without reparsing transport-admitted projections, and never rewrites equal replays', async () => {
     await prepareWarmCacheEncryptionKey();

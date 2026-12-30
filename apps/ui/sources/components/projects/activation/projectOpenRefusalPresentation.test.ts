@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { t } from '@/text';
-import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { projectOpenRefusalPresentation, readProjectOpenPrivateDestinationReview } from './projectOpenRefusalPresentation';
 
 describe('Project Open refusal presentation', () => {
+    it('names the refused nested repository in Project Open and its Action result', () => {
+        const code = 'workspace_file_unsupported';
+        const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';
+        const refusal = OpenProjectResultV1Schema.parse({ kind: 'refused', code, message });
+        if (refusal.kind !== 'refused') throw new Error('Expected Project Open to refuse');
+        expect(projectOpenRefusalPresentation(code, null, undefined, null, undefined, null, undefined, refusal.message))
+            .toMatchObject({ title: message, details: [code] });
+        expect(projectOpenProjectRefusalV1(refusal)).toMatchObject({ errorCode: code, error: message });
+    });
+
     it('explains why Git files were refused and how to choose All files', () => {
         expect(projectOpenRefusalPresentation('git_selection_unavailable', null)).toEqual({
             title: t('workspaceSync.error.gitPreparationFailed'), details: ['git_selection_unavailable'],
@@ -16,6 +27,39 @@ describe('Project Open refusal presentation', () => {
         expect(projectOpenRefusalPresentation(code, null)).toEqual({
             title: t('deploymentRecovery.remedy.installation_key_unbound'), details: [code],
         });
+    });
+    it('asks the person to pair the computer again when its Account key is outdated', () => {
+        expect(projectOpenRefusalPresentation(PAIRING_CONTENT_RELINK_REQUIRED, null)).toEqual({
+            title: t('errors.ownMachineKeysOutdated'), details: [PAIRING_CONTENT_RELINK_REQUIRED],
+        });
+    });
+    it.each([
+        ['ssh://git@gitlab.com:22/acme/app.git', 'gitlab.com', 'ssh -T git@gitlab.com'],
+        ['git@forge.example:acme/app.git', 'forge.example', 'ssh -T git@forge.example'],
+        ['ssh://git@forge.example:2222/acme/app.git', 'forge.example', 'ssh -T -p 2222 git@forge.example'],
+    ])('names the unverified Git host and a terminal command for %s', (url, host, command) => {
+        const cause = { phase: 'scm.repository_auth.git', errorClass: 'Error', errorCode: null,
+            httpStatus: null, nativeErrorReason: 'ssh_host_key_unverified' } as const;
+        const shown = projectOpenRefusalPresentation('COMMAND_FAILED', null, undefined, 'acme/app', cause,
+            undefined, undefined, undefined, url);
+        expect(shown.title).toContain(host);
+        expect(shown.description).toContain(command);
+        expect(shown.description).toMatch(/HTTPS/u);
+    });
+
+    it('directs a changed host key to verification and keeps SSH key rejection on the sign-in path', () => {
+        const cause = { phase: 'scm.repository_auth.git', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+        const changed = projectOpenRefusalPresentation('COMMAND_FAILED', null, undefined, null,
+            { ...cause, nativeErrorReason: 'ssh_host_key_changed' }, undefined, undefined, undefined, 'git@gitlab.com:acme/app');
+        expect(changed.title).toContain('gitlab.com');
+        expect(changed.description).toMatch(/check|verify/iu);
+        expect(changed.description).not.toContain('ssh -T');
+
+        const denied = projectOpenRefusalPresentation('REMOTE_AUTH_REQUIRED', null, undefined, 'gitlab.com/acme/app',
+            { ...cause, nativeErrorReason: 'native_ssh_key_authentication_failed' });
+        expect(denied.title).toBe(t('projects.open.gitDenied', { repository: 'gitlab.com/acme/app' }));
+        expect(denied.description).toMatch(/SSH key/u);
+        expect(denied.description).not.toMatch(/GitHub/u);
     });
     it('shows the credential repair supplied by the owning clone failure', () => {
         expect(projectOpenRefusalPresentation('REMOTE_AUTH_REQUIRED', null, {
@@ -93,6 +137,18 @@ describe('Project Open refusal presentation', () => {
     it('names Machine access separately from a failed access check', () => {
         expect(projectOpenRefusalPresentation('machine_access_denied', null).title)
             .not.toBe(projectOpenRefusalPresentation('requester_authority_unavailable', null).title);
+    });
+    it('says the computer joined another Home when the selected profile no longer matches, retaining the phase for support', () => {
+        expect(projectOpenRefusalPresentation('project_open_unavailable', null, undefined, null,
+            { phase: 'projects.open.target_profile', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null }))
+            .toEqual({ title: t('newApp.machineHomeMismatch'),
+                details: ['project_open_unavailable', 'projects.open.target_profile'] });
+    });
+    it('asks the person to choose the Machine again when its selected target is no longer current, retaining the phase for support', () => {
+        expect(projectOpenRefusalPresentation('project_open_unavailable', null, undefined, null,
+            { phase: 'projects.open.target_currentness', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null }))
+            .toEqual({ title: t('projects.open.targetMismatch'), description: t('projects.open.targetMismatchHint'),
+                details: ['project_open_unavailable', 'projects.open.target_currentness'] });
     });
     it('says an unclassified failure honestly and keeps what failed behind Details, never the Action id', () => {
         const cause: ActionFailureCauseV1 = { phase: 'projects.open', errorClass: 'TypeError', errorCode: null, httpStatus: null };

@@ -18,7 +18,7 @@ import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListR
 import { t } from '@/text';
 
 import { useArtifactActionsClient } from './artifactActionsClient';
-import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
+import { isArtifactProseDocument } from './artifactBrowserModel';
 import type { ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { ArtifactPassageThreadCard } from './ArtifactPassageThreadCard';
 import type { AdmittedDocRead } from './ArtifactEditProposal';
@@ -33,7 +33,6 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { useDocPassageThreads } from './useDocPassageThreads';
 import { rememberDocReturn } from './docThreadReturn';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
-import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { planDocSuggestionPaint } from './docSuggestionPaint';
 import { useArtifactAudience } from './useArtifactAudience';
 import { ArtifactNewPassageThread, type DocNewPassageComment } from './ArtifactNewPassageThread';
@@ -51,10 +50,12 @@ export type DocThreadListItem = Readonly<{
   preview: string | null;
   replies: number;
   changed: boolean;
+  /** When the thread's newest message was written. */
+  lastActivityAt: number;
 }>;
 
 export type DocCollaboration = Readonly<{
-  /** The authorized exact-read count; `null` while unknown or unavailable, never a guessed zero. */
+  /** How many open conversations the Doc has, as its list shows them; `null` while unknown or unavailable, never a guessed zero. */
   openCommentCount: number | null;
   /** Whether that count is still loading, authoritatively ready (including zero), or unavailable. */
   commentCountStatus: 'loading' | 'ready' | 'unavailable';
@@ -98,9 +99,7 @@ export function useDocCollaboration(
   const eligible =
     artifact !== null &&
     artifact.isDecrypted !== false &&
-    !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) &&
-    !readArtifactCodeLanguage(artifact) &&
-    isArtifactTextDocument(artifact)
+    isArtifactProseDocument(artifact)
       ? artifact
       : null;
   const candidate = openedProse || knownDocIdentity ? eligible : null;
@@ -147,18 +146,22 @@ export function useDocCollaboration(
 
   const membership = React.useMemo<Readonly<{
     status: 'loading' | 'ready' | 'unavailable';
+    /** Every open comment, as `doc.read` counts them: one conversation can hold several. */
     count: number | null;
+    conversations: number;
   }>>(() => {
-    if (read.status !== 'ready') return { status: read.status, count: null };
+    if (read.status !== 'ready') return { status: read.status, count: null, conversations: 0 };
     let count = 0;
+    let conversations = 0;
     try {
       for (const summary of read.membership ?? []) {
         if (summary.firstMessage === null) continue;
         if (summary.firstMessage === undefined) throw new Error('Doc thread root was not admitted');
         count = sumDocPassageOpenCommentCountsV1(count, summary.openCommentCount);
+        if (summary.archivedAt === null) conversations += 1;
       }
-    } catch { return { status: 'unavailable', count: null }; }
-    return { status: 'ready', count };
+    } catch { return { status: 'unavailable', count: null, conversations: 0 }; }
+    return { status: 'ready', count, conversations };
   }, [read.membership, read.status]);
 
   const docRead: AdmittedDocRead = React.useMemo(() => {
@@ -178,9 +181,9 @@ export function useDocCollaboration(
   );
   // Guests' comments count with everyone else's, so the number is known once both are read.
   const guestStatus = read.guests.status === 'ready' && read.guests.reviews.length > 0 && !prose ? 'loading' : read.guests.status;
-  const comments: typeof membership = membership.status !== 'ready' ? membership
+  const comments: Pick<typeof membership, 'status' | 'count'> = membership.status !== 'ready' ? membership
     : guestStatus !== 'ready' ? { status: guestStatus, count: null }
-    : { status: 'ready', count: (membership.count ?? 0) + guestThreads.length };
+    : { status: 'ready', count: membership.conversations + guestThreads.length };
   const ownModel = React.useMemo(
     () =>
       prose && read.status === 'ready' && prose.bodyVersion !== undefined
@@ -419,6 +422,8 @@ export function useDocCollaboration(
           replies: Math.max(thread.replies.length, (summary?.messageSeq ?? 0) - root.seq)
             - (thread.proposal && thread.proposal !== root ? 1 : 0),
           changed: thread.location.state === 'detached' && thread.quote !== '',
+          lastActivityAt: Math.max(root.createdAt, summary?.latestMessage?.createdAt ?? 0,
+            ...thread.replies.map((reply) => reply.createdAt)),
         };
       });
     },

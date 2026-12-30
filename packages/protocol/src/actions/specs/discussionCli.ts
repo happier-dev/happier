@@ -60,17 +60,17 @@ export function bindDiscussionCreateCliInput(
   context: ActionCliBindContext,
 ): Readonly<Record<string, unknown>> {
   // Over canonical whole-input JSON this binder sees only the caller fields the
-  // caller actually typed, so each projection is conditional on its source: the
-  // first message exists exactly when the caller authored one.
+  // caller actually typed. Project every authored first-message field so
+  // the common composer can detect overlap with a canonical firstMessage.
   return {
     creationLocalId: value.creationLocalId ?? actionCliDerivedDefault(`discussion-${context.invocationId}`),
     ...(value.title === undefined ? {} : {
       title: DiscussionTitleV1Schema.shape.title.parse(normalizeAuthoredCliText(value.title)),
     }),
-    ...(value.message === undefined ? {} : {
+    ...(value.message === undefined && value.mentionedAccountIds === undefined && value.messageLocalId === undefined ? {} : {
       firstMessage: {
         localId: value.messageLocalId ?? `message-${context.invocationId}`,
-        content: textContent(value.message),
+        ...(value.message === undefined ? {} : { content: textContent(value.message) }),
         mentionedAccountIds: value.mentionedAccountIds ?? [],
       },
     }),

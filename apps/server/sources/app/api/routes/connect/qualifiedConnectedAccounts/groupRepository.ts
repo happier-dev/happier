@@ -1,5 +1,6 @@
 import type { ConnectedAccountDirectExportContractV1, ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedServiceAuthGroupMemberStateV1Schema, ConnectedServiceAuthGroupPolicyV2Schema, parseConnectedServiceAuthGroupPolicy, type ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { readQuotaRefusal, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupStateV4Schema, qualifiedConnectedAccountGroupMemberSelectorKeyV4, type QualifiedConnectedAccountGroupMemberSelectorV4, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { clearConnectedServiceAuthGroupMemberRuntimeBlockers, readConnectedServiceManualActiveProfileRuntimeBlocker } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -50,7 +51,7 @@ type QualifiedGroupRow = Readonly<{
         id?: string;
         credentialId?: string | null;
         teamCredentialResourceId?: string | null;
-        teamCredentialResource?: Readonly<{ teamId: string }> | null;
+        teamCredentialResource?: Readonly<{ teamId: string | null }> | null;
         profileId?: string | null;
         accountId: string;
         qualifiedServiceDigest: string;
@@ -152,13 +153,14 @@ export function toQualifiedConnectedAccountGroup(
         };
         const credential = member.credential;
         if (member.teamCredentialResourceId != null) {
-            if (credential || member.qualifiedIdentityDigest !== null || !member.id || !member.teamCredentialResource) {
+            const teamId = member.teamCredentialResource?.teamId;
+            if (credential || member.qualifiedIdentityDigest !== null || !member.id || teamId == null) {
                 throw new Error("Qualified Connected Account group shared member identity mismatch");
             }
             return {
                 ...details,
                 memberKey: member.id,
-                teamCredential: { teamId: member.teamCredentialResource.teamId, resourceId: member.teamCredentialResourceId },
+                teamCredential: { teamId, resourceId: member.teamCredentialResourceId },
             };
         }
         if (
@@ -448,8 +450,8 @@ type QualifiedConnectedAccountGroupSourceMember = Readonly<{
         directExportContract: ConnectedAccountDirectExportContractV1 | null;
         directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
         contributionContractVersion: string | null;
-        /** Until when the vendor refuses this account. */
-        quotaExhaustedUntilMs?: number;
+        /** The vendor's present refusal of this account. */
+        quotaRefusal?: QuotaRefusal | null;
     }
 )>;
 
@@ -484,7 +486,7 @@ function projectQualifiedConnectedAccountGroupSourceSnapshot(
                 directExportContract: sourceMetadata.directExportContract,
                 ...(sourceMetadata.directExportFailure ? { directExportFailure: sourceMetadata.directExportFailure } : {}),
                 contributionContractVersion: sourceMetadata.contributionContractVersion,
-                ...(member.state.quotaExhaustedUntilMs ? { quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs } : {}),
+                quotaRefusal: readQuotaRefusal(member.state),
                 priority,
                 enabled,
             });
@@ -647,7 +649,7 @@ export type QualifiedConnectedAccountGroupMutationResult =
     }>
     | Readonly<{ status: "incarnation_superseded" }>
     | Readonly<{ status: "source_superseded" }>
-    | Readonly<{ status: "member_not_found" }>
+    | Readonly<{ status: "member_not_found" | "member_account_required" }>
     | Readonly<{ status: "member_disabled" }>
     | Readonly<{
         status: "runtime_cooldown";
@@ -1000,7 +1002,6 @@ export async function patchQualifiedConnectedAccountGroup(
         accountId: string;
         patch: unknown;
         expectedIncarnation?: string | null;
-        activeConnectedAccountId?: string | null;
     }>,
 ): Promise<QualifiedConnectedAccountGroupMutationResult> {
     const patch = QualifiedConnectedAccountGroupPatchV4Schema.parse(
@@ -1034,66 +1035,25 @@ export async function patchQualifiedConnectedAccountGroup(
                 runtimeStateRevision: current.runtimeStateRevision,
             };
         }
-        const nextPolicyJson = patch.policy === undefined
-            ? null
-            : encodeStoredState(
-                ConnectedServiceAuthGroupPolicyV2Schema,
-                {
-                    // Feature-masked readers omit the reset opt-in; an unrelated
-                    // policy edit must preserve that saved choice.
-                    ...parseConnectedServiceAuthGroupPolicy(JSON.parse(current.policyJson)),
-                    ...patch.policy,
-                },
-            );
+        let nextPolicyJson: string | null = null;
+        if (patch.policy !== undefined) {
+            // Merge with stored policy so fields hidden from readers by feature settings survive edits.
+            const currentPolicy = parseConnectedServiceAuthGroupPolicy(JSON.parse(current.policyJson));
+            nextPolicyJson = encodeStoredState(ConnectedServiceAuthGroupPolicyV2Schema, {
+                ...currentPolicy,
+                ...patch.policy,
+                switchOn: { ...currentPolicy.switchOn, ...patch.policy.switchOn },
+            });
+        }
         const active = readGroupActiveSelection(current);
-        const nextActive = params.activeConnectedAccountId === undefined ? active
-            : params.activeConnectedAccountId === null ? null : { connectedAccountId: params.activeConnectedAccountId };
-        const activeAccountChanged = params.activeConnectedAccountId !== undefined
-            && (params.activeConnectedAccountId !== current.activeConnectedAccountId
-                || current.activeTeamCredentialMemberKey !== null);
-        const nextStateJson = patch.state === undefined && !activeAccountChanged ? null
+        const nextStateJson = patch.state === undefined ? null
             : encodeQualifiedGroupStateForSelection({
                 currentStateJson: current.stateJson,
                 nextState: patch.state,
                 previous: active,
-                next: nextActive,
+                next: active,
             });
         const runtimeStateChanged = nextStateJson !== null && nextStateJson !== current.stateJson;
-        if (
-            params.activeConnectedAccountId !== undefined
-            && params.activeConnectedAccountId !== null
-        ) {
-            const activeMember = current.members.find((member) =>
-                member.credential?.connectedAccountId === params.activeConnectedAccountId);
-            if (!activeMember) return { status: "member_not_found" };
-            if (!activeMember.enabled) return { status: "member_disabled" };
-            if (
-                !activeMember.credential
-                || resolveQualifiedConnectedAccountStoredMetadata({
-                    rowId: activeMember.credential.id,
-                    metadata: activeMember.credential.metadata,
-                }).revisionSemantics === "legacy_unfenced"
-            ) {
-                return { status: "source_superseded" };
-            }
-            const runtimeBlocker =
-                readConnectedServiceManualActiveProfileRuntimeBlocker(
-                    parseStoredJson(
-                        ConnectedServiceAuthGroupMemberStateV1Schema,
-                        activeMember.stateJson,
-                    ),
-                    Date.now(),
-                );
-            if (
-                runtimeBlocker !== null
-                && patch.overrideRuntimeCooldown !== true
-            ) {
-                return {
-                    status: "runtime_cooldown",
-                    ...runtimeBlocker,
-                };
-            }
-        }
         const structuralChanged =
             patch.displayName !== undefined || patch.policy !== undefined;
         const updated = await tx.connectedServiceAuthGroup.updateMany({
@@ -1114,16 +1074,6 @@ export async function patchQualifiedConnectedAccountGroup(
                 ...(nextStateJson !== null
                     ? {
                         stateJson: nextStateJson,
-                    }
-                    : {}),
-                ...(activeAccountChanged
-                    ? {
-                        activeConnectedAccountId:
-                            params.activeConnectedAccountId,
-                        activeTeamCredentialMemberKey: null,
-                        activeProfileId: current.vendor === null
-                            ? null
-                            : params.activeConnectedAccountId,
                     }
                     : {}),
                 ...(structuralChanged
@@ -1418,19 +1368,22 @@ async function admitBorrowedGroupMemberInTx(tx: Tx, input: Readonly<{
     accountId: string;
     service: QualifiedConnectedAccountServiceRef;
     source: TeamCredentialPoolSource;
-}>): Promise<boolean> {
+}>): Promise<"eligible" | "member_not_found" | "member_account_required"> {
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
         accountId: input.accountId, resourceId: input.source.resourceId,
     });
-    if (!entitlement.ok || !entitlement.mayBroker) return false;
+    if (!entitlement.ok || !entitlement.mayBroker) return "member_not_found";
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.source.resourceId, teamId: input.source.teamId, revision: entitlement.resourceRevision },
         select: { sourceBindingJson: true },
     });
-    if (!resource) return false;
+    if (!resource) return "member_not_found";
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    const upstream = readTeamCredentialPoolMemberService(source.success ? source.data : null);
-    return upstream?.pluginId === input.service.pluginId && upstream.localId === input.service.localId;
+    if (!source.success) return "member_not_found";
+    if (source.data.kind === "connected_pool") return "member_account_required";
+    const upstream = readTeamCredentialPoolMemberService(source.data);
+    return upstream?.pluginId === input.service.pluginId && upstream.localId === input.service.localId
+        ? "eligible" : "member_not_found";
 }
 
 async function mutateQualifiedGroupMember(
@@ -1499,9 +1452,10 @@ async function mutateQualifiedGroupMember(
                     stateJson: encodeStoredState(ConnectedServiceAuthGroupMemberStateV1Schema, mutation.state ?? {}),
                 };
                 if ("teamCredential" in mutation) {
-                    if (!await admitBorrowedGroupMemberInTx(tx, {
+                    const admission = await admitBorrowedGroupMemberInTx(tx, {
                         accountId: params.accountId, service: mutation.group.service, source: mutation.teamCredential,
-                    })) return { status: "member_not_found" };
+                    });
+                    if (admission !== "eligible") return { status: admission };
                     const created = await tx.connectedServiceAuthGroupMember.create({
                         data: { ...details, teamCredentialResourceId: mutation.teamCredential.resourceId },
                         select: { id: true },

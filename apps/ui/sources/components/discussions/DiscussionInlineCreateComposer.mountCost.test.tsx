@@ -18,6 +18,8 @@ import {
 import { resetSessionDraftRepositoryForTests, writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
+import { AgentInput } from '@/components/sessions/agentInput';
+
 import { DiscussionComposer } from './DiscussionComposer';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { useNewDiscussionCreate } from './useNewDiscussionCreate';
@@ -61,7 +63,7 @@ const BINDING: ServerCredentialAccountScopeBinding = {
   scope: SCOPE,
   isCurrent: () => true,
   subscribe: () => () => {},
-  onRetire: () => () => {},
+  onRetire: () => ({ dispose() {} }),
 } as unknown as ServerCredentialAccountScopeBinding;
 
 const TASK_ANCHOR = {
@@ -131,6 +133,42 @@ describe('F6: DiscussionInlineCreateComposer mount cost contract', () => {
       node.props.children === 'artifacts.browser.passage.commentModeChanged').length).toBeGreaterThan(0);
     expect(composer().props.value).toMatchObject({ text });
   });
+  it('sends a file as a Doc passage’s first comment without a title', async () => {
+    const draftId = 'doc-margin-file';
+    const passage = captureDocPassageV1({
+      ref: { kind: 'doc', artifactId: 'runbook', serverId: SCOPE.serverId },
+      revision: { headerVersion: 1, bodyVersion: 1 },
+      source: 'Selected passage.',
+      range: { start: 0, end: 17 },
+    });
+    if (!passage) throw new Error('Expected the selected Doc passage');
+    writeDiscussionSessionDraft({ scope: SCOPE, address: { kind: 'newDiscussion', draftId }, patch: { passage } });
+    const onCreated = vi.fn();
+    discussionApi.create.mockImplementation(async input => {
+      const row = makeCreatedDiscussion(input.creationLocalId);
+      const firstMessage = { ...row.latestMessage, discussionId: row.id, localId: input.messageLocalId,
+        authorAccountId: SCOPE.accountId, accountActor: null, producerV1: null, content: input.content, mentionedAccountIds: [],
+        replyTarget: { kind: 'doc_passage', doc: { ref: passage.ref, revision: passage.revision } } };
+      return { kind: 'succeeded', value: { v: 1, serverId: SCOPE.serverId,
+        discussion: { ...row, anchor: { kind: 'doc', doc: firstMessage.replyTarget.doc }, latestMessage: firstMessage }, firstMessage } };
+    });
+    const screen = await renderScreen(<DiscussionInlineCreateComposer testID="doc-margin"
+      binding={BINDING} draftId={draftId} onCreated={onCreated} />);
+    await act(async () => {
+      await screen.findByType(AgentInput).props.onAttachmentsAdded([], { sources: [{ kind: 'memory', name: 'notes.txt', bytes: new Uint8Array([1, 2, 3]) }] });
+    });
+    expect(screen.findByType(AgentInput).props.hasSendableAttachments).toBe(true);
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects();
+    expect(discussionApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.objectContaining({ kind: 'doc_passage_comment', passage, content: { v: 1, parts: [
+        expect.objectContaining({ t: 'attachment', attachment: expect.objectContaining({ name: 'notes.txt' }) }),
+      ] } }),
+    }), undefined);
+    expect(discussionApi.create).toHaveBeenCalledOnce();
+    expect(onCreated).toHaveBeenCalledOnce();
+  });
+
   it('mounts 0 Account-wide Discussions home lists when an anchor is present, and still creates + notifies onCreated on submit', async () => {
     // Prime the singleton repository so we can observe repository.mount calls directly at the owner boundary.
     const repo = getDiscussionRepository({

@@ -34,7 +34,7 @@ function renderInstallSummary(heading: readonly string[], { plugin, summary }: A
     .map(({ family, count }) => `${family.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('.', ' ').toLowerCase()} (${count})`);
   const section = (title: string, items: readonly string[]) => {
     output.blank();
-    output.section(title, body => body.bullets(items.map(terminalText)));
+    output.section(title, body => body.bullets(items.map(line => terminalText(line))));
   };
   output.line(terminalText(`${plugin.title} ${plugin.version} (${plugin.pluginId})`));
   for (const line of heading) output.line(terminalText(line));
@@ -76,7 +76,7 @@ export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
     const result = readRecord(payload);
     if (json) return false;
     if (result.dryRun === true) {
-      // An npm or archive package is only fetched when it is installed.
+      // An npm package or a remote archive is only fetched when it is installed.
       const request = readRecord(result.request);
       if (request.kind) {
         console.log(terminalText(`Preview only: nothing was installed. This would download ${String(request.packageName ?? request.locator)}`

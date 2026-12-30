@@ -9,6 +9,7 @@ import {
   UsageObservationCostSchema,
   UsageAnalyticsTokensSchema,
 } from '../../usage/usageAnalyticsContracts.js';
+import { USAGE_LIMIT_DECIMAL_PLACES_V1, UsageLimitAmountV1Schema, usageLimitDecimalV1 } from '../../usage/usageMoney.js';
 
 export const TeamCredentialUsageLimitSubjectKindV1Schema = lazyZodSchema(() => z.enum([
   'resource',
@@ -42,22 +43,18 @@ export const TeamCredentialUsageCapabilitiesV1Schema = lazyZodSchema(() => z.str
 }));
 export type TeamCredentialUsageCapabilitiesV1 = z.infer<typeof TeamCredentialUsageCapabilitiesV1Schema>;
 
-export const TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1 = 8;
-const teamCredentialUsageLimitDecimalV1 = new RegExp(
-  `^(?:0|[1-9]\\d*)(?:\\.\\d{1,${TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1}})?$`, 'u',
-);
+export const TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1 = USAGE_LIMIT_DECIMAL_PLACES_V1;
 
 /** Recipient-safe exhaustion facts. A provider pool may have only a confirmed reset.
  * Limit identity, audience, maximum and other members' recorded use stay manager-private. */
 export const TeamCredentialUsageLimitDenialV1Schema = lazyZodSchema(() => z.strictObject({
   metric: z.optional(TeamCredentialUsageLimitMetricV1Schema),
-  remaining: z.optional(z.string().check(z.regex(teamCredentialUsageLimitDecimalV1, 'remaining must be a canonical decimal'))),
+  remaining: z.optional(z.string().check(z.regex(usageLimitDecimalV1, 'remaining must be a canonical decimal'))),
   resetsAtUtc: z.string().check(z.iso.datetime({ offset: true })),
 }));
 export type TeamCredentialUsageLimitDenialV1 = z.infer<typeof TeamCredentialUsageLimitDenialV1Schema>;
 
-const DecimalValueV1Schema = lazyZodSchema(() => z.string().check(z.regex(teamCredentialUsageLimitDecimalV1, 'value must be a canonical decimal')));
-const DecimalMaximumV1Schema = lazyZodSchema(() => DecimalValueV1Schema.check(z.refine((value) => Number(value) > 0, 'maximum must be positive')));
+const DecimalValueV1Schema = lazyZodSchema(() => z.string().check(z.regex(usageLimitDecimalV1, 'value must be a canonical decimal')));
 
 export const TeamCredentialUsageLimitV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
@@ -65,7 +62,7 @@ export const TeamCredentialUsageLimitV1Schema = lazyZodSchema(() => z.strictObje
   subjectId: z.string(),
   period: TeamCredentialUsageLimitPeriodV1Schema,
   metric: TeamCredentialUsageLimitMetricV1Schema,
-  maximum: DecimalMaximumV1Schema,
+  maximum: UsageLimitAmountV1Schema,
   enabled: z.boolean(),
   currentWindow: z.strictObject({
     recorded: DecimalValueV1Schema,
@@ -79,7 +76,7 @@ export const TeamCredentialUsageLimitDefinitionV1Schema = lazyZodSchema(() => z.
   subjectId: z.string(),
   period: TeamCredentialUsageLimitPeriodV1Schema,
   metric: TeamCredentialUsageLimitMetricV1Schema,
-  maximum: DecimalMaximumV1Schema,
+  maximum: UsageLimitAmountV1Schema,
   enabled: z.boolean(),
 }).check(z.superRefine((value, ctx) => {
   if ((value.subjectKind === 'resource' || value.subjectKind === 'each_member') && value.subjectId !== '') {

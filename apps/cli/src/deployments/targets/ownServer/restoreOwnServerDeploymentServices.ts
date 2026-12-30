@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { getDeploymentTargetLinkLineageV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
@@ -5,9 +6,9 @@ import type { createManagedServicesOwner, EnvironmentProjectManagedServiceHandle
 import { configuration } from '@/configuration';
 import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
-import { readColdNativeComposeTargetsForHost, readNativeComposeTelemetryRelayCandidates } from '@/daemon/local/services/launch/nativeComposeDiscovery';
-import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
+import { readRetainedNativeComposeTargetsForHost, readNativeComposeTelemetryRelayCandidates } from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerSourceCustodyReader } from './sourceProvenance';
@@ -31,7 +32,7 @@ export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     receipt: DeploymentReceiptDetailV1;
     targetLink?: DeploymentTargetLinkHeaderV1;
     targetLinks?: readonly DeploymentTargetLinkHeaderV1[];
-    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveEnvironmentService'>;
+    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveEnvironmentService' | 'machineServiceRows'>;
     signal: AbortSignal;
     isCurrent(): boolean;
     readReceipt?(deploymentId: string): Promise<DeploymentReceiptDetailV1>;
@@ -79,6 +80,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
     await assertCurrent();
     const custody = createOwnServerSourceCustodyReader({ ...identity, machineId: input.machineId,
         installationId: input.installationId, assertCurrent,
+        observeScaleRestoration: { deploymentId: receipt.deployment.id, manifestFingerprint: projection.manifestFingerprint },
         history: (async function* () { yield receipt; })(),
         ...(input.readReceipt ? { readIncumbentReceipt: fact => input.readReceipt!(fact.restorationForDeploymentId ?? fact.sourceDeploymentId) } : {}) });
     const runtime = createOwnServerNativeRuntime({ cwd: configuration.happyHomeDir, signal: input.signal,
@@ -149,16 +151,28 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 return { ...result, exitCode: result.exitCode ?? -1 };
             },
         };
-        const restoreTelemetryRelays = async (candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>, key: string) => {
-            if (!forward || uid === undefined || closingReferences) return;
+        const restoreTelemetryRelays = async (
+            candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>, deploymentId: string,
+        ) => {
+            if (uid === undefined || closingReferences) return;
+            const standaloneKey = ownServerTelemetryRelayKey(identity.environmentInstanceId, deploymentId);
+            const domainKey = ownServerTelemetryRelayKey(identity.environmentInstanceId, deploymentId, 'domain');
             for (const { host, networkIds } of candidates) {
-                const networkId = networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
-                    uid, engineId: engine.id, networkId, key,
-                }));
-                if (!networkId) continue;
                 let pending = telemetryRelays.get(host);
                 if (!pending) {
-                    pending = acquirePrivateServiceContainerBridge({ docker, engine, networkId, forward, route: { key }, signal: input.signal })
+                    const domainNetwork = networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
+                        uid, engineId: engine.id, networkId, key: domainKey,
+                    }));
+                    const standaloneNetwork = forward && !domainNetwork ? networkIds.find(networkId => host === resolvePrivateServiceContainerRelayHost({
+                        uid, engineId: engine.id, networkId, key: standaloneKey,
+                    })) : undefined;
+                    const bridge = { docker, engine, signal: input.signal };
+                    const acquisition = domainNetwork ? acquirePrivateServiceContainerBridge({ ...bridge, networkId: domainNetwork,
+                        route: { key: domainKey }, restoreHttpOrigin: true })
+                        : forward && standaloneNetwork ? acquirePrivateServiceContainerBridge({ ...bridge, networkId: standaloneNetwork,
+                            route: { key: standaloneKey }, forward }) : undefined;
+                    if (!acquisition) continue;
+                    pending = acquisition
                         .catch(error => {
                             telemetryRelays.delete(host);
                             throw error;
@@ -168,62 +182,65 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 await pending;
             }
         };
-        const generations = [];
-        for (const projectName of new Set([projection.physicalProjectName,
-            resolveNativeComposeCandidateProjectName(projection.physicalProjectName, receipt.deployment.id)])) {
-            // Compose can serve this receipt with a container retained from an
-            // earlier release. Native source identity comes from its working
-            // directory; custody below resolves that exact source receipt.
-            const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName,
-                composeServices: projection.services, run, observeTelemetryRelay: forward !== undefined });
-            if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
-            if (targets.some(Boolean)) generations.push({ projectName, targets });
-        }
-        if (generations.length > 1) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'Native service generation is ambiguous' });
-        const generation = generations[0];
+        const targets = await readRetainedNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+            candidateForDeploymentId: receipt.deployment.id, composeServices: projection.services, run,
+            observeTelemetryRelay: uid !== undefined });
+        if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
+        const projectName = targets.find(Boolean)?.project;
         // A removed generation has no native resources to observe. Retained
         // source alone never manufactures an executable service generation.
-        if (!generation) return [];
+        if (!projectName) return [];
         serviceReferences = await input.restoreServiceReferences?.({ engine,
             onFailure(failure) { referenceFailure = failure ?? undefined; for (const consumer of consumers) consumer.reportDependencyFailure?.(failure); },
             docker });
-        const { projectName, targets } = generation;
-        const keys = [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName }] as const;
-        // Compose may retain an unchanged service from an earlier source while
-        // creating another service from the current one. Each source is proven
-        // by the same retained-receipt custody owner before it is observed.
-        const servicesBySource = new Map<string, string[]>();
+        const admissionProjectName = projectName === resolveNativeComposeCandidateProjectName(projection.physicalProjectName, receipt.deployment.id)
+            ? projection.physicalProjectName : projectName;
+        const keys = [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName: admissionProjectName }] as const;
+        const restoreTargetRelays = async (target: NonNullable<typeof targets[number]>,
+            candidates: Awaited<ReturnType<typeof readNativeComposeTelemetryRelayCandidates>>) => {
+            for (const source of target.sources) {
+                await restoreTelemetryRelays(candidates.filter(candidate => source.containerIds.includes(candidate.containerId)), source.deploymentId);
+            }
+        };
+        // Prove all sources of the service before registering its replica roster.
+        const servicesBySources = new Map<string, { paths: string[]; services: string[] }>();
         for (const [index, service] of projection.services.entries()) {
             const target = targets[index];
             if (!target || !pendingServices.has(service)) continue;
-            const services = servicesBySource.get(target.sourcePath) ?? [];
-            services.push(service);
-            servicesBySource.set(target.sourcePath, services);
+            const paths = target.sources.map(source => source.sourcePath).sort();
+            const key = JSON.stringify(paths);
+            const group = servicesBySources.get(key) ?? { paths, services: [] };
+            group.services.push(service);
+            servicesBySources.set(key, group);
         }
-        for (const [sourcePath, services] of servicesBySource) {
+        for (const { paths, services } of servicesBySources.values()) {
             try {
-                const source = await custody(sourcePath);
-                if (!source) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained source is unavailable' });
-                if (forward && uid !== undefined) {
-                    for (const service of services) {
-                        const target = targets[projection.services.indexOf(service)]!;
-                        const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
-                        await restoreTelemetryRelays(target.telemetryRelayCandidates ?? [], key);
-                    }
+                const proveSource = async (path: string) => {
+                    const source = await custody(path);
+                    if (!source) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained source is unavailable' });
+                    return source;
+                };
+                const proveSources = async () => {
+                    const [firstPath, ...remainingPaths] = paths;
+                    const firstSource = await proveSource(firstPath!);
+                    for (const path of remainingPaths) await proveSource(path);
+                    return firstSource;
+                };
+                const source = await proveSources();
+                for (const service of services) {
+                    const target = targets[projection.services.indexOf(service)]!;
+                    await restoreTargetRelays(target, target.telemetryRelayCandidates ?? []);
                 }
                 const releaseSource = observeRetainedDeploymentSourceForHost({ environmentId: identity.environmentId,
                     environmentInstanceId: identity.environmentInstanceId, deploymentId: receipt.deployment.id,
                     machineId: input.machineId, installationId: input.installationId, rootPath: source.rootPath,
-                    manifestFingerprint: projection.manifestFingerprint, manifest: source.manifest,
-                    async assertCurrent() {
-                        await assertCurrent();
-                        if (!await custody(sourcePath)) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained source is unavailable' });
-                    } });
+                    manifestFingerprint: projection.manifestFingerprint, manifest: source.manifest, async assertCurrent() { await proveSources(); } });
                 const composeArgs = ['compose', '--project-name', projectName];
                 const handles = await produceEnvironmentProjectServices({ owner: input.owner, serverId: identity.homeServerIdentityId,
                     appliedServiceExports: basis.ownServer?.serviceExports,
                     release: releaseSource, specIdentity: receipt.deployment.id, signal: input.signal, isCurrent: input.isCurrent,
                     recovery: true,
+                    copyFacts: { environmentRoot: join(identity.deploymentRoot, identity.environmentInstanceId), receipt: receipt.deployment.id },
                     nativeEffects: { keys, settleNative: runtime.settleNative },
                     io: runtime.nativeIo, project: { composeArgs,
                         services,
@@ -248,7 +265,6 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                     const target = targets[projection.services.indexOf(handle.composeService)];
                     const candidates = target?.telemetryRelayCandidates;
                     if (!target || !candidates?.some(candidate => !telemetryRelays.has(candidate.host))) continue;
-                    const key = ownServerTelemetryRelayKey(identity.environmentInstanceId, target.deploymentId);
                     let startedAtMs: number | null | undefined;
                     // Stopped exporters retain their relay origin, but may have no network attachment until Docker starts them.
                     const observation = handle.observe(snapshot => {
@@ -260,7 +276,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                             || closingReferences || candidates.every(candidate => telemetryRelays.has(candidate.host))) return;
                         startedAtMs = snapshot.startedAtMs;
                         void readNativeComposeTelemetryRelayCandidates(target.containerIds, run).then(async current => {
-                            if (!handle.retirementSignal.aborted) await restoreTelemetryRelays(current, key);
+                            if (!handle.retirementSignal.aborted) await restoreTargetRelays(target, current);
                         }).catch(error => {
                             if (!handle.retirementSignal.aborted && !closingReferences) {
                                 logger.warnLocalFile('[Deployment] Telemetry relay restoration failed',

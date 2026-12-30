@@ -6,10 +6,11 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildReviewStartWithWalkthroughInput,
     type ReviewWalkthroughEngine,
@@ -37,7 +38,7 @@ function failure(result: unknown, fallback: string): Failure {
 }
 
 function executorFor(serverId: string | null) {
-    return createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
+    return createLazyDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
 }
 
 type ReviewNarrationTarget = Readonly<{ sessionId: string; machineId?: never } | { sessionId: null; machineId: string }>;
@@ -61,6 +62,7 @@ export async function listReviewEngines(params: Readonly<{
     serverId: string | null;
     expectedAccountId?: string;
     includeDisabled?: boolean;
+    includeExecutionRunProfiles?: boolean;
     scope?: ReviewEngineScope;
     profileSelections?: readonly ReviewEngineProfileSelection[];
     signal?: AbortSignal;
@@ -70,7 +72,8 @@ export async function listReviewEngines(params: Readonly<{
         { sessionId: params.sessionId, ...(!params.sessionId && params.machineId ? { machineId: params.machineId } : {}),
             ...(params.scope ? { scope: params.scope } : {}),
             ...(params.includeDisabled !== undefined ? { includeDisabled: params.includeDisabled } : {}),
-            ...(params.profileSelections?.length ? { profileSelections: params.profileSelections } : {}) },
+            ...(params.profileSelections?.length ? { profileSelections: params.profileSelections } : {}),
+            ...(params.includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}) },
         { ...(params.sessionId ? { defaultSessionId: params.sessionId } : {}), ...(params.serverId ? { serverId: params.serverId } : {}),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -98,6 +101,7 @@ async function resolveComparisonId(params: Readonly<{
     cwd: string;
     comparison: ScmReviewComparisonSelector;
     comparisonId?: string | null;
+    authority?: ComparisonLaunchAuthority;
 }>): Promise<Readonly<{ ok: true; comparisonId: string }> | Failure> {
     const existing = params.comparisonId ?? params.comparison.comparisonId;
     if (existing) return { ok: true, comparisonId: existing };
@@ -107,6 +111,7 @@ async function resolveComparisonId(params: Readonly<{
     const captured = await captureScmComparisonForSession({
         ...(params.sessionId ? { sessionId: params.sessionId } : { machineId: params.machineId! }),
         serverId: params.serverId,
+        ...params.authority,
         input: { cwd: params.cwd, source: scmComparisonSourceOf(params.comparison, params.sessionId ?? '') },
     });
     if (!captured.success) {
@@ -126,6 +131,8 @@ export type ReviewOfComparisonStarted = Readonly<{
     narrationError: string | null;
 }>;
 
+type ComparisonLaunchAuthority = Readonly<{ scope: ServerAccountScope; signal: AbortSignal }>;
+
 /** One review of the exact comparison on screen; the comparison is captured first and named by its id. */
 export async function startReviewOfComparison(params: Readonly<{
     sessionId: string | null;
@@ -137,6 +144,7 @@ export async function startReviewOfComparison(params: Readonly<{
     plan: ReviewWalkthroughPlan;
     instructions: string;
     launchInput?: Record<string, unknown>;
+    authority?: ComparisonLaunchAuthority;
     /** The launcher owns exact-target admission, Session resume and Action dispatch. */
     start: (input: Record<string, unknown>) => Promise<ActionExecuteResult>;
 }>): Promise<ReviewOfComparisonStarted | Failure> {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { getRichMarkdownRoundTripOutput } from '../core/tiptap/markdownRoundTrip.web';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { EditorContent, useEditor } from '@tiptap/react';
@@ -29,7 +30,8 @@ import { buildMarkdownProseCss } from '../markdownEditorProseStyle';
 // canonical merged ref type so web + native expose an identical ref.
 import type { MarkdownEditorSurfaceRef } from './TiptapWebViewSurface.native';
 import { createMarkdownEditorExtensions } from '../core/tiptap/createMarkdownEditorExtensions';
-import { markdownToDoc } from '../core/tiptap/markdownSerialization';
+import { markdownToDoc, serializeEditedMarkdown } from '../core/tiptap/markdownSerialization';
+import { isAllowedMarkdownLinkUri } from '../core/tiptap/markdownLinkOpening';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
 import { normalizeSoftBreaks } from '../core/tiptap/normalizeSoftBreaks';
 import { runWithPreservedTiptapViewState } from '../core/tiptap/preserveTiptapViewState';
@@ -75,6 +77,7 @@ function openMarkdownLink(href: string): void {
         void requestOpenExternalUrl(href);
         return;
     }
+    if (!isAllowedMarkdownLinkUri(href)) return;
     // Other schemes and browser-relative links remain explicit, person-only operations.
     if (typeof window !== 'undefined' && typeof window.open === 'function') {
         window.open(href, '_blank', 'noopener,noreferrer');
@@ -122,6 +125,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
 
         // --- Latest-prop refs (kept current via effects; read inside callbacks) ---
         const onChangeRef = React.useRef(props.onChange);
+        const externalValueRef = React.useRef(props);
+        externalValueRef.current = props;
         const onReadyRef = React.useRef(props.onReady);
         onReadyRef.current = props.onReady;
         const changeDebounceMsRef = React.useRef<number>(
@@ -188,6 +193,11 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             pendingChangeRef.current = null;
         }, []);
 
+        const readMarkdown = React.useCallback((editor: Editor) => (
+            seedDocumentRef.current && editor.state.doc.eq(seedDocumentRef.current)
+                ? seedRef.current : serializeEditedMarkdown(editor, seedRef.current)
+        ), []);
+
         const runTextCommand = React.useCallback((command: CodeEditorCommand, beforeApply?: () => void) => {
             const live = editorRef.current;
             if (!live || live.isDestroyed || readOnlyRef.current) return;
@@ -196,7 +206,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             let history: 'undo' | 'redo' | undefined;
             if (command === 'undo' || command === 'redo') {
                 if (!historyRef.current) { live.commands[command](); return; }
-                const current = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+                const current = readMarkdown(live);
                 replacement = historyRef.current[command](current);
                 history = command;
             } else if (typeof command === 'object' && 'replaceDocument' in command) {
@@ -205,6 +215,13 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             }
             if (replacement === null) return;
             const next = replacement;
+            beforeApply?.();
+            const { isExternalValueEligible, onUnavailable } = externalValueRef.current;
+            if (isExternalValueEligible?.(next, getRichMarkdownRoundTripOutput) === false) {
+                if (history) onUnavailable?.(next, { history });
+                else onUnavailable?.(next);
+                return;
+            }
             ignoreChangeRef.current = true;
             try {
                 runWithPreservedTiptapViewState(live, () => {
@@ -215,21 +232,19 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 seedDocumentRef.current = live.state.doc;
                 latestValueRef.current = next;
             } finally { ignoreChangeRef.current = false; }
-            beforeApply?.();
             if (history) onChangeRef.current(next, { history });
             else onChangeRef.current(next);
-        }, [flushPendingChange]);
+        }, [flushPendingChange, readMarkdown]);
 
         const replaceDocumentIfCurrent = React.useCallback<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>(async (edit, documentContext) => {
             const live = editorRef.current;
             if (!live || live.isDestroyed || readOnlyRef.current || live.view.composing) return { ok: false, code: 'unavailable' };
             flushPendingChange();
-            const before = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+            const before = readMarkdown(live);
             if (documentContext?.isCurrent() === false || before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
             if (before !== edit.replacement || documentContext?.beforePublish) runTextCommand({ replaceDocument: edit.replacement }, documentContext?.beforePublish);
-            const after = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
-            return { ok: true, before, after };
-        }, [flushPendingChange, runTextCommand]);
+            return { ok: true, before, after: edit.replacement };
+        }, [flushPendingChange, readMarkdown, runTextCommand]);
 
         const scheduleChange = React.useCallback(
             (next: string) => {
@@ -349,13 +364,12 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         const handleUpdate = React.useCallback(
             (editor: Editor) => {
                 if (ignoreChangeRef.current) return;
-                const next = seedDocumentRef.current && editor.state.doc.eq(seedDocumentRef.current)
-                    ? seedRef.current : editor.getMarkdown();
+                const next = readMarkdown(editor);
                 if (next === latestValueRef.current) return;
                 latestValueRef.current = next;
                 scheduleChange(next);
             },
-            [scheduleChange],
+            [readMarkdown, scheduleChange],
         );
 
         // Build the live editor. Seeded from `value`; the suffix in `resetKey` is
@@ -370,7 +384,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     onMenuTriggerChange: (state) => notifyMenuTriggerRef.current(state),
                     onMenuTriggerKeyDown: (event) => notifyMenuKeyDownRef.current(event),
                 }),
-                content: markdownToDoc(props.value),
+                // TipTap reads this option when it constructs an editor for a new dependency key.
+                get content() { return markdownToDoc(props.value); },
                 editable: !readOnly,
                 // Scope the prose stylesheet to THIS editor's contenteditable.
                 editorProps: {
@@ -378,7 +393,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     handleKeyDown: (_view, event) => {
                         if (!historyRef.current || event.isComposing || readOnlyRef.current || event.altKey || !(event.metaKey || event.ctrlKey)) return false;
                         const key = event.key.toLowerCase();
-                        if (key !== 'z' && key !== 'y') return false;
+                        if (key !== 'z' && (key !== 'y' || event.shiftKey)) return false;
                         event.preventDefault();
                         runTextCommand(key === 'y' || event.shiftKey ? 'redo' : 'undo');
                         return true;
@@ -532,7 +547,20 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             editor.on('selectionUpdate', onSelectionUpdate);
             editor.on('transaction', onSelectionUpdate);
 
+            const dom = editor.view.dom;
+            const ownerDocument = dom.ownerDocument;
+            const onScroll = (event: Event) => {
+                if (editor.isDestroyed) return;
+                const target = event.target;
+                const Node = ownerDocument.defaultView?.Node;
+                if (!Node || !(target instanceof Node) || !target.contains(dom)) return;
+                if (lastLinkBubbleStateRef.current && linkBubbleSubscribersRef.current.size > 0) notifyLinkBubble(editor);
+                if (lastSelectionRectRef.current && selectionRectSubscribersRef.current.size > 0) notifySelectionRect(editor);
+            };
+            ownerDocument.addEventListener('scroll', onScroll, true);
+
             return () => {
+                ownerDocument.removeEventListener('scroll', onScroll, true);
                 try {
                     editor.off('update', onUpdate);
                     editor.off('selectionUpdate', onSelectionUpdate);
@@ -555,12 +583,15 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             }
         }, [editor, readOnly]);
 
+        const appliedSeed = React.useRef({ value: props.value, accept: props.onAcceptSeed });
         // Sync external value changes into the editor without echoing them back as
         // user edits (mirrors Monaco's ignoreChangeRef guard).
         React.useEffect(() => {
             if (!editor || editor.isDestroyed) return;
-            const current = editor.getMarkdown();
+            const current = readMarkdown(editor);
             if (current === props.value) {
+                props.onAcceptSeed?.();
+                appliedSeed.current = { value: props.value, accept: props.onAcceptSeed };
                 seedRef.current = props.value;
                 seedDocumentRef.current = editor.state.doc;
                 ignoreChangeRef.current = false;
@@ -576,6 +607,17 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 flushPendingChange();
                 return;
             }
+            if (appliedSeed.current.value !== props.value || appliedSeed.current.accept !== props.onAcceptSeed) {
+                props.onAcceptSeed?.();
+                appliedSeed.current = { value: props.value, accept: props.onAcceptSeed };
+                const { isExternalValueEligible, onUnavailable } = externalValueRef.current;
+                if (isExternalValueEligible?.(props.value, getRichMarkdownRoundTripOutput) === false) {
+                    onUnavailable?.(props.value);
+                    return;
+                }
+            } else {
+                props.onAcceptSeed?.();
+            }
             seedRef.current = props.value;
             ignoreChangeRef.current = true;
             try {
@@ -589,7 +631,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 seedDocumentRef.current = editor.state.doc;
                 ignoreChangeRef.current = false;
             }
-        }, [cancelPendingChange, editor, flushPendingChange, props.value]);
+        }, [cancelPendingChange, editor, flushPendingChange, props.onAcceptSeed, props.value, readMarkdown]);
 
         React.useImperativeHandle(
             ref,
@@ -599,8 +641,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     const live = editorRef.current;
                     if (!live) return latestValueRef.current;
                     try {
-                        return seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current)
-                            ? seedRef.current : live.getMarkdown();
+                        return readMarkdown(live);
                     } catch {
                         return latestValueRef.current;
                     }
@@ -634,7 +675,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 subscribeSelectionRect: (callback) =>
                     controllerRef.current?.subscribeSelectionRect?.(callback) ?? (() => {}),
             }),
-            [flushPendingChange, replaceDocumentIfCurrent, richFind, runTextCommand],
+            [flushPendingChange, readMarkdown, replaceDocumentIfCurrent, richFind, runTextCommand],
         );
 
         React.useEffect(() => {
@@ -709,8 +750,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         // F10: resolve the prose tokens from the SAME shared resolver the native
         // surface uses, so web + native never drift apart.
         const canvas = props.presentation === 'canvas';
-        const editorTheme = resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed');
-        const proseLayout = resolveMarkdownRichProseLayout(canvas ? 'canvas' : 'framed');
+        const editorTheme = resolveMarkdownEditorTheme(theme, props.presentation);
+        const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const prosePadding = { paddingHorizontal: proseLayout.prose.horizontal, paddingVertical: proseLayout.prose.vertical };
         const backgroundColor = editorTheme.backgroundColor;
         const dividerColor = editorTheme.dividerColor;

@@ -1,4 +1,3 @@
-import type { View } from 'react-native';
 import type { NewSessionTemporaryComputerLaunch } from '../../components/NewSessionLaunchSurface';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
@@ -21,7 +20,7 @@ import type {
 import { presentNewSessionManagedRun } from './newSessionManagedRun';
 import { buildSessionIsolationProgressBadge } from './sessionIsolationProgressBadge';
 import { buildSessionAuthoringCredentialOperands } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
-import { t } from '@/text';
+import { credentialShareApprovalLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveCapturedTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -39,7 +38,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         /** What an inherited Team model does to the Session; a chosen one said it in the picker. */
         inheritedConsequence?: string | null;
     }>;
-    popoverBoundaryRef: React.RefObject<View>;
+    popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
     /** A Session that continues another says what comes along. */
     carriedOver?: string | null;
     temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
@@ -62,9 +61,8 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         selection: getActionSpec('session.spawn_new').approvalPresentation?.teamCredentialSources?.(actionArgs),
         context: { serverId: params.creationReview.serverId, teamCredentialPresentation: params.creationReview.teamCredentialPresentation },
     }) : [];
-    // The signed Start review states its Team sources as typed notices (ApprovalPreviewCard); the inline review says the same words.
-    const creationReviewSummary = [params.carriedOver, ...selectedSources.map(source => t('actionConfirmations.spawnTeamCredentialSource',
-        { team: source.teamName, account: source.accountName })), params.creationReview?.inheritedConsequence]
+    // The signed and inline Start reviews describe the same selected sources.
+    const creationReviewSummary = [params.carriedOver, ...selectedSources.map(credentialShareApprovalLabel), params.creationReview?.inheritedConsequence]
         .filter(Boolean).join(' ') || null;
     // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
     // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
@@ -124,8 +122,10 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
                 ...params.wizardFooterProps,
                 textOnlyReason: params.sessionIsolation?.agentEnvironment?.textOnlyReason,
                 hostedByHome: params.sessionIsolation?.hostedByHome,
+                homePictureLimits: params.sessionIsolation?.homePictureLimits,
                 creationReviewSummary,
                 requesterIsolation: params.requesterIsolation,
+                sessionIsolation: params.sessionIsolation,
                 managedRun,
                 ...(managedProgressBadge ? { statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] } : {}),
             },

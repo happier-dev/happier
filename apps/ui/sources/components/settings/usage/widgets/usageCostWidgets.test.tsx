@@ -261,10 +261,11 @@ describe('one selected money basis across Usage bodies', () => {
   it('tells a new Account that models appear after recorded usage instead of an empty price sheet (C6)', async () => {
     const base = mountedCosts();
     const slice = { ...base.slice, accounting: { ...base.slice.accounting!, contributions: [], breakdowns: {} } };
-    const screen = await renderScreen(<UsageModelPricesEditor slice={slice} serverId="home" testID="prices" />);
-    expect(screen.findHostByTestId('prices.empty')).not.toBeNull();
-    const priced = await renderScreen(<UsageModelPricesEditor slice={base.slice} serverId="home" testID="priced" />);
-    expect(priced.findHostByTestId('priced.empty')).toBeNull();
+    // The sheet says "no models yet" only once this Account's own prices are read.
+    const screen = await renderControls(<UsageModelPricesEditor slice={slice} serverId="home" testID="prices" />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('prices.empty')).not.toBeNull());
+    await screen.update(<UsageModelPricesEditor slice={base.slice} serverId="home" testID="priced" />);
+    expect(screen.findHostByTestId('priced.empty')).toBeNull();
   });
   it('keeps unknown token figures as dashes in the period summary and unpriced fact widgets', async () => {
     const base = mountedCosts(true);
@@ -303,15 +304,27 @@ describe('one selected money basis across Usage bodies', () => {
     const coverage = { status: 'unknown' as const, reasons: [], missingDimensions: [],
       range: { startMs: 0, endMs: day, complete: false }, ranked: [], sources: [] };
     const accounting = { v: 1 as const, coverage, totals: { ...measured.totals, eventCount: 0 } };
-    const summary = (accounting: typeof measured) => <UsagePeriodSummaryWidget {...base} query={query}
-      slice={{ ...base.slice, accounting }} id="usage_period_summary" testID="empty-session-summary" />;
-    const screen = await renderScreen(summary(accounting));
+    const retry = vi.fn(async () => {});
+    const summary = (accounting: typeof measured, status: 'pending' | 'error' | 'available' = 'available') =>
+      <UsagePeriodSummaryWidget {...base} query={query} model={{ ...base.model, refresh: retry }}
+        slice={{ ...base.slice, accounting, sources: [{ source: 'accounting', status }] }}
+        id="usage_period_summary" testID="empty-session-summary" />;
+    const screen = await renderControls(summary(accounting, 'pending'));
+    expect.soft(screen.getTextContent()).toContain(t('usage.board.page.loading'));
+    await screen.update(summary(accounting, 'error'));
+    expect.soft(screen.getTextContent()).toContain(t('common.retry'));
+    const retryButton = screen.findAll(node => typeof node.type === 'string'
+      && node.props.accessibilityLabel === t('common.retry') && typeof node.props.onPress === 'function')[0];
+    expect(retryButton).toBeDefined();
+    await act(async () => { retryButton!.props.onPress(); });
+    expect(retry).toHaveBeenCalledOnce();
+    await screen.update(summary(accounting));
     const hero = () => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'empty-session-summary.hero');
     // A period nothing witnessed has no figure to lead with: no headline slot is kept for it (never "0 tokens", never a
     // headline-size dash), only the one line that says why (C93-3).
     expect(hero()).toBeUndefined();
     expect(screen.findAllByType(HappierDataMetric)).toHaveLength(0);
-    expect(screen.findHostByTestId('empty-session-summary.coverage')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
     await screen.update(summary({ ...measured, coverage }));
     expect(hero()!.props).toMatchObject({ value: 0, unit: t('usage.board.page.tokensUnit') });
   });
@@ -1716,6 +1729,25 @@ describe('one selected money basis across Usage bodies', () => {
     const metrics = screen.findAllByType(HappierDataMetric).filter(metric => String(metric.props.testID).startsWith('efficiency.'));
     expect(metrics.map(metric => metric.props.testID)).toEqual(['efficiency.cacheHit', 'efficiency.perMtok']);
   });
+  it('names the chart currency beside the title and identifies excluded amounts', async () => {
+    const base = mountedCosts();
+    const source = base.slice.accounting!;
+    const accounting = repriceUsageAnalyticsResponse({ ...source, contributions: source.contributions!.map((row, index) => ({
+      ...row, cost: { reportedUsd: index === 0 ? 1 : 3.75, estimatedUsd: null, currency: index === 0 ? 'USD' : 'EUR' },
+    })) }, bundledUsageModelPriceCatalog);
+    const { query } = base;
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: accounting }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const caption = lentCaption();
+    const screen = await renderScreen(<WidgetFrameBodyCaptionContext.Provider value={caption.lend}>
+      <UsageDailyWidget {...base} slice={slice} id="usage_daily" testID="mixed-daily" />
+    </WidgetFrameBodyCaptionContext.Provider>);
+    expect(screen.findByType(StackedSeriesChart)).toBeTruthy();
+    const currency = projectUsagePageCost(accounting, 'auto').selection!.currency;
+    expect(caption.read()).toContain(currency);
+    expect(caption.read()).toMatch(currency === 'EUR' ? /\$1\.00/ : /€3\.75/);
+  });
+
   it('uses the common reported basis rather than mixing one invoice with another reported charge', async () => {
     const props = mountedCosts();
     const screen = await renderScreen(<>

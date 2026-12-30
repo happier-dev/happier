@@ -12,7 +12,7 @@ export type WorkflowInputTextDraft = Readonly<{
 }>;
 
 /** Raw editor buffers and semantic JSON strings are distinct at the input owner. */
-export function parseWorkflowInputTextDraft(definition: WorkflowInputDefinition, text: string): WorkflowInputTextDraft {
+export function parseWorkflowInputTextDraft(definition: Pick<WorkflowInputDefinition, 'valueType'>, text: string): WorkflowInputTextDraft {
     if (text.length === 0) return { value: undefined, invalid: false };
     switch (definition.valueType) {
         case 'string':
@@ -37,13 +37,8 @@ export function parseWorkflowInputTextDraft(definition: WorkflowInputDefinition,
     }
 }
 
-export function parseWorkflowInputText(definition: WorkflowInputDefinition, text: string): JsonValue | undefined {
-    const draft = parseWorkflowInputTextDraft(definition, text);
-    return draft.invalid ? text : draft.value;
-}
-
-export function formatWorkflowInputValue(value: JsonValue | undefined): string {
+export function formatWorkflowInputValue(value: JsonValue | undefined, valueType?: WorkflowInputDefinition['valueType']): string {
     if (value === undefined) return '';
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string' && valueType !== 'json') return value;
     return JSON.stringify(value);
 }

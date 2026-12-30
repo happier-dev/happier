@@ -51,12 +51,19 @@ describe('R11 navigation', () => {
   let alphaReply: WorkerReply;
   let starsReply: WorkerReply;
   let unsubscribeReply: number | 'offline' = 200;
+  let root: ReturnType<typeof createRoot> | undefined;
+  const confirmPosts: string[] = [];
+  const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
   const unsubscribePosts: { url: string; body: string }[] = [];
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/github/stars')
         return Response.json(starsReply.body, { status: starsReply.status });
+      if (url.startsWith('/api/alpha/confirm?') && init?.method === 'POST') {
+        confirmPosts.push(url);
+        return new Response(null, { status: 200 });
+      }
       if (url.startsWith('/api/alpha/unsubscribe?') && init?.method === 'POST') {
         unsubscribePosts.push({ url, body: String(init.body) });
         if (unsubscribeReply === 'offline') throw new TypeError('Failed to fetch');
@@ -81,10 +88,16 @@ describe('R11 navigation', () => {
     fetchMock.mockClear();
     unsubscribeReply = 200;
     unsubscribePosts.length = 0;
+    confirmPosts.length = 0;
     vi.stubGlobal('fetch', fetchMock);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = undefined;
+    vi.restoreAllMocks();
+    if (originalDecode) Object.defineProperty(HTMLImageElement.prototype, 'decode', originalDecode);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     window.localStorage.clear();
@@ -95,9 +108,9 @@ describe('R11 navigation', () => {
   async function mountNav() {
     const container = document.createElement('div');
     document.body.append(container);
-    const root = createRoot(container);
+    const navRoot = root = createRoot(container);
     await act(async () =>
-      root.render(
+      navRoot.render(
         <LocaleProvider locale="en" path="/">
           <R11Nav plusPrice={PLUS_PRICE} storeLinks={[]} useCases={[]} />
         </LocaleProvider>,
@@ -105,6 +118,93 @@ describe('R11 navigation', () => {
     );
     return container;
   }
+
+  it('moves focus into the mobile menu, skips collapsed links, and restores focus on Escape', async () => {
+    // jsdom cannot decode images or rasterize the decorative menu icons.
+    HTMLImageElement.prototype.decode = async () => {};
+    vi.stubGlobal('Path2D', class Path2D { addPath() {} moveTo() {} lineTo() {} rect() {} roundRect() {} ellipse() {} arc() {} closePath() {} });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:,');
+    const noop = () => {};
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      setTransform: noop, clearRect: noop, drawImage: noop, beginPath: noop,
+      moveTo: noop, arc: noop, fill: noop, fillRect: noop, stroke: noop,
+      save: noop, restore: noop, translate: noop, createLinearGradient: () => ({ addColorStop: noop }),
+      getImageData: (_x: number, _y: number, width: number, height: number) => ({
+        data: new Uint8ClampedArray(width * height * 4),
+      }),
+    } as unknown as CanvasRenderingContext2D);
+    await import('../engines/marks-r11.js');
+    const container = await mountNav();
+    const opener = container.querySelector<HTMLButtonElement>('[aria-label="Open menu"]')!;
+    opener.focus();
+    await act(async () => opener.click());
+    const menu = container.querySelector<HTMLElement>('[aria-label="Menu"]')!;
+    expect(document.activeElement).toBe(menu.querySelector('[aria-label="Close menu"]'));
+
+    const groups = [...menu.querySelectorAll<HTMLButtonElement>('.navsheet__g h2 button')];
+    for (const group of [groups[1], groups.find(button => button.textContent?.includes('Use cases'))!]) {
+      const list = group.closest('section')!.querySelector('.navsheet__list')!;
+      expect(list.hasAttribute('inert')).toBe(true);
+      expect(group.getAttribute('aria-expanded')).toBe('false');
+      await act(async () => group.click());
+      expect(list.hasAttribute('inert')).toBe(false);
+      expect(group.getAttribute('aria-expanded')).toBe('true');
+    }
+
+    const first = menu.querySelector<HTMLAnchorElement>('a[href]')!;
+    const last = menu.querySelector<HTMLAnchorElement>('.navsheet__foot a')!;
+    first.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true }));
+    expect(document.activeElement).toBe(last);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    expect(document.activeElement).toBe(first);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(container.querySelector('[aria-label="Menu"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+
+    await act(async () => opener.click());
+    await act(async () => container.querySelector<HTMLAnchorElement>('.navsheet__foot a')!.click());
+    expect(document.activeElement).toBe(container.querySelector('input[type="email"]'));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('waits for the visitor to submit email confirmation', async () => {
+    window.history.replaceState(null, '', '/?alpha=email-confirm&t=fixture#alpha');
+    const container = await mountNav();
+    const modal = container.querySelector('[aria-modal="true"]')!;
+    const confirm = [...modal.querySelectorAll('button')].find(button => button.textContent === 'Confirm email')!;
+    expect(confirm).toBeDefined();
+    expect(confirmPosts).toHaveLength(0);
+    expect(window.location.search).toBe('');
+    await act(async () => {
+      confirm.click();
+    });
+    expect(confirmPosts).toEqual(['/api/alpha/confirm?t=fixture']);
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.querySelector('#wl-title')?.textContent).toBe('Email confirmed.');
+      expect(modal.querySelector('.wl-primary')).toBeNull();
+    });
+    const close = modal.querySelector('[aria-label="Close"]');
+    expect(close).toBeInstanceOf(HTMLButtonElement);
+    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.activeElement?.dispatchEvent(forwardTab);
+    expect.soft(forwardTab.defaultPrevented).toBe(true);
+    expect.soft(document.activeElement === close).toBe(true);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(container.querySelector('[aria-modal="true"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
+    expect(container.querySelector('[aria-modal="true"] input[type="email"]')).toBeTruthy();
+    expect(container.querySelector('[aria-modal="true"] .wl-primary')).toBeNull();
+  });
+
+  it.each(['email-confirmed', 'email-unsubscribed'])('focuses Close on arrival from %s', async (result) => {
+    window.history.replaceState(null, '', `/?alpha=${result}`);
+    const container = await mountNav();
+    const modal = container.querySelector('[aria-modal="true"]')!;
+    expect(document.activeElement).toBe(modal.querySelector('[aria-label="Close"]'));
+  });
 
   it('shows the formatted star count from the same-origin Worker', async () => {
     starsReply = { status: 200, body: { stars: 1490 } };
@@ -251,6 +351,9 @@ describe('R11 navigation', () => {
     ).toMatch(/Open Discord/);
     expect(window.location.search).toBe('?ref=x');
     expect(window.location.hash).toBe('');
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
+    expect(container.querySelector(`[aria-modal="true"] a[href="${DISCORD_INVITE_URL}"]`)).toBeTruthy();
   });
 
   it('opens the GitHub success state with Discord as the next step', async () => {

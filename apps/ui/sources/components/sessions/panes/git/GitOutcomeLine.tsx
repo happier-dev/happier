@@ -12,7 +12,8 @@ import { hapticsError, hapticsSuccess } from '@/components/ui/theme/haptics';
 import type { ScmWriteOperation, ScmWriteTerminalOperation } from '@/scm/operations/selectScmWriteOperation';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { ScmProjectOperationKind } from '@/sync/runtime/orchestration/projectManager';
-import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
+import { readGitScmSshFailure } from '@happier-dev/protocol/scm';
+import { describeScmSshFailure, getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
@@ -62,7 +63,7 @@ export type GitOutcomeRecovery = Readonly<{
 const SUCCESS_LINE_VISIBLE_MS = 6_000;
 
 /** Actions whose progress already lives in the control that started them (the header action, the commit button). */
-const PROGRESS_SHOWN_IN_CONTROL: ReadonlySet<ScmProjectOperationKind> = new Set(['commit', 'fetch', 'create_pr']);
+const PROGRESS_SHOWN_IN_CONTROL: ReadonlySet<ScmProjectOperationKind> = new Set(['commit', 'create_pr']);
 
 /**
  * The Git pane's one outcome (Git lab C/S/SX): progress for work that has no control of its own, one quiet line
@@ -311,7 +312,10 @@ function AttentionNotice(props: Readonly<{
     } else if (errorCode === 'REMOTE_AUTH_REQUIRED') {
         tone = 'danger';
         title = t('sessionGitPane.flow.failed.authTitle', { provider: operation.provider ?? target, machine });
-        description = props.authenticationCommand ? t('sessionGitPane.fidelity.authenticationHint', { command: props.authenticationCommand, machine }) : t('sessionGitPane.flow.failed.authBody', { machine });
+        const ssh = describeScmSshFailure(readGitScmSshFailure(outcome.message ?? ''));
+        description = ssh?.description ?? (props.authenticationCommand
+            ? t('sessionGitPane.fidelity.authenticationHint', { command: props.authenticationCommand, machine })
+            : t('sessionGitPane.flow.failed.authBody', { machine }));
         action = recovery.openTerminal ? { label: t('sessionGitPane.fidelity.openTerminal'), onPress: recovery.openTerminal } : action ?? (recovery.retry && RETRYABLE.has(operation.action) ? { label: t('sessionGitPane.flow.recover.tryAgain'), onPress: () => recovery.retry?.(operation.action) } : null);
     } else if (errorCode === 'REMOTE_NETWORK_FAILED') {
         title = t('sessionGitPane.flow.failed.networkTitle', { target });
@@ -359,6 +363,7 @@ const RETRYABLE: ReadonlySet<ScmProjectOperationKind> = new Set(['push', 'pull',
 
 function runningTitle(action: ScmProjectOperationKind): string {
     switch (action) {
+        case 'fetch': return t('sessionGitPane.flow.action.fetching');
         case 'commit_undo': return t('sessionGitPane.flow.undo.running');
         case 'branch_switch': return t('sessionGitPane.flow.running.branchSwitch');
         case 'branch_create': return t('sessionGitPane.flow.running.branchCreate');
@@ -394,7 +399,7 @@ function successCopy(
                 title: count > 0
                     ? t('sessionGitPane.flow.done.commitFiles', { count, formatted: formatExactCount(count) })
                     : t('sessionGitPane.flow.done.commit'),
-                detail: operation.result?.sha ? operation.result.sha.slice(0, 7) : null,
+                detail: [operation.result?.sha?.slice(0, 7), operation.message].filter(Boolean).join(' · ') || null,
             };
         }
         case 'push': {

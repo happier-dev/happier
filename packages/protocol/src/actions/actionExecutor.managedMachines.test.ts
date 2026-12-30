@@ -718,14 +718,16 @@ describe('managed Machine Action executor', () => {
     const executor = createActionExecutor({ managedMachineAction } as unknown as ActionExecutorDeps);
     const result = await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
       creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, ...(named ? { agentTarget: named } : {}), roleId: 'worker',
-    } }, { ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }), agentStartContext: { ...agentContext.agentStartContext, roles: {
+    } }, { ...agentContext, callerPermissionMode: 'read-only',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }), agentStartContext: { ...agentContext.agentStartContext, roles: {
       worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
         engine: { agentTargetKey: 'agent:role.agent/worker', modelId: 'role-model' },
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
     } } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(managedMachineAction.mock.calls[0]?.[0]).toMatchObject({
-      input: { agentStart: { creationKey: 'start-1', agentTarget: { kind: 'agent', identity: agent },
+      input: { agentStart: { creationKey: 'start-1', permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: agent },
         ...(modelId ? { modelSelection: { ref: { modelId } } } : {}) } },
       context: { agentStartWorkDepth: 1, agentStartWorkspaceWrites: 'deny' },
     });

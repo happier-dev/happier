@@ -31,6 +31,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 import { getResolvedLazyDefinitionValue } from '../../lazyZodSchema.js';
 import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { createWeakContentMap } from './weakContentMap.js';
 
 export {
   containsEquivalentPluginJsonValue,
@@ -118,10 +119,9 @@ function isDeepFrozenDataGraph(value: unknown): boolean {
  * this process already admitted (every wire parse of an Action output or manifest carries new
  * objects) is the same document: it reuses that admission and its compiler identity instead of
  * re-validating. The text itself is not kept as the key (a daemon held 7 MiB of schema texts).
- * Ceiling: one entry per distinct schema text, i.e. the declared contribution and output schemas.
- * A producer minting a new schema text per read would grow this map without bound.
+ * An entry lasts only while its document is in use: a Task may bring its own result schema.
  */
-const admittedSchemaDocumentsByTextDigest = new Map<string, PluginJsonSchemaV2>();
+const admittedSchemaDocumentsByTextDigest = createWeakContentMap<PluginJsonSchemaV2>();
 
 // Mutable declarations still pass strict admission on every read; unchanged bytes keep
 // one immutable compiler identity, and edits replace it instead of reusing stale code.
@@ -625,9 +625,10 @@ class ProtocolSchemaLifetime<TOutput> {
 export function isProtocolComposableSchema<TInput, TOutput = TInput>(
   value: unknown,
 ): value is ProtocolComposableSchema<TInput, TOutput> {
+  // Reading `parse` first resolves a deferred definition of our own, which is then known without building its document.
   return isOwnedProtocolComposableSchema(value) || (isProtocolRecord(value)
-    && isProtocolRecord(value.jsonSchema)
     && typeof value.parse === 'function'
+    && (isOwnedProtocolComposableSchema(value) || isProtocolRecord(value.jsonSchema))
     && typeof value.safeParse === 'function'
     && typeof value.optional === 'function'
     && typeof value.nullable === 'function');
@@ -668,6 +669,10 @@ function embedAdmittedProtocolProjection(projection: PluginJsonSchemaV2, path: r
 }
 
 function protocolComposableProjection(schema: ProtocolComposableSchema<unknown, unknown>, path: readonly (string | number)[]): PluginJsonSchemaV2 {
+  const owned = readProtocolSchemaLifetime(schema);
+  // An owned parser already has an admitted fragment. Its standalone document
+  // would only add a dialect marker that the parent immediately removes.
+  if (owned) return embedAdmittedProtocolProjection(owned.readProjection(), path);
   const { $schema: _dialect, ...projection } = normalizePluginJsonSchema(schema.jsonSchema);
   return embedAdmittedProtocolProjection(projection, path);
 }
@@ -739,12 +744,17 @@ function readProtocolStringConstraint(options: ProtocolStringOptions): (value: s
       throw new TypeError('Protocol string pattern must be a valid ECMAScript pattern source');
     }
   }
+  const hasLengthBounds = options.minLength !== undefined || options.maxLength !== undefined;
   return (value: string): boolean => {
     if (options.format === 'byte' && readPaddedBase64DecodedLength(value) === null) return false;
-    const length = options.format === 'byte' ? value.length : codePointLength(value);
-    return !((options.minLength !== undefined && length < options.minLength)
-      || (options.maxLength !== undefined && length > options.maxLength)
-      || (pattern !== undefined && !pattern.test(value)));
+    if (hasLengthBounds) {
+      const length = options.format === 'byte' ? value.length : codePointLength(value);
+      if ((options.minLength !== undefined && length < options.minLength)
+        || (options.maxLength !== undefined && length > options.maxLength)) {
+        return false;
+      }
+    }
+    return pattern === undefined || pattern.test(value);
   };
 }
 

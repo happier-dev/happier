@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { createServer } from 'node:http';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
@@ -20,6 +19,13 @@ vi.mock('@/api/session/sockets', () => ({
     observationSocket = socket;
     return { socket, transport: createSocketTransportAdapter(socket) };
   },
+}));
+
+// The computer that starts the Session. Each test says what it answers.
+const startExecute = vi.hoisted(() => vi.fn());
+vi.mock('@/session/actions/createCliActionExecutorFromCredentials', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/actions/createCliActionExecutorFromCredentials')>(),
+  createCliActionExecutorFromCredentials: () => ({ execute: startExecute }),
 }));
 
 import { waitForSessionInputResult } from './sendSessionMessage';
@@ -147,7 +153,7 @@ describe('waitForSessionInputResult', () => {
       }
       // These retained inputs predate the Turn ledger. A current empty ledger
       // would authoritatively mean that this input has not begun a turn yet.
-      if (url.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
       if (url.includes('/messages?')) {
         const query = new URL(url).searchParams;
         if (query.get('scope') !== 'main') return { status: 400, data: {} };
@@ -365,7 +371,7 @@ describe('waitForSessionInputResult', () => {
           ...(committed ? { outcome } : {}),
         } } };
       }
-      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 102, turns: [{
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 102, turns: [{
         turnId: 'turn-1', status: 'completed', startedAt: 100, updatedAt: 102, initiator: 'workflow', workDepth: 1,
         transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], finalAssistantMessageSeq: 8, endSeqInclusive: 8 },
       }] } };
@@ -639,7 +645,7 @@ describe('waitForSessionInputResult', () => {
     let reads = 0;
     let failed = false;
     httpGet.mockImplementation(async (url, config) => {
-      if (!url.endsWith('/turns')) return read(url, config);
+      if (!new URL(url).pathname.endsWith('/turns')) return read(url, config);
       reads += 1;
       if (reads === 1) firstTurnRead.resolve();
       if (reads === 2) unrelatedTurnRead.resolve();
@@ -758,37 +764,26 @@ describe('waitForSessionInputResult', () => {
           meta: { source: 'runtime', runtimeIssueCode: runtimeIssueV1.code, runtimeIssueSource: runtimeIssueV1.source, runtimeIssueV1 },
         }, rawLifecycle('turn_failed')] });
     const actionRequests: string[] = [];
-    const server = createServer(async (request, response) => {
-      const actionId = request.url?.split('/').at(-1);
-      actionRequests.push(actionId ?? '');
-      let body = '';
-      for await (const chunk of request) body += String(chunk);
-      const { requestId } = JSON.parse(body) as { requestId?: string };
-      // A failed Turn leaves the Session idle too, so both executions have this same idle result.
-      const result = actionId === 'session.spawn_new' ? SessionSpawnNewActionResultV1Schema.parse({
+    startExecute.mockReset().mockImplementation(async (actionId: string) => {
+      actionRequests.push(actionId);
+      return actionId === 'session.spawn_new' ? { ok: true, result: SessionSpawnNewActionResultV1Schema.parse({
         type: 'success', sessionId, disposition: 'created',
         executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-a' },
         organizationPlacement: { sectionId: null, tagIds: [] },
         initialInput: { status: 'accepted', localId: inputRow.localId },
-      }) : { ok: true, sessionId, idle: true, observedAt: 102 };
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ v: 1, actionId, requestId, execution: { ok: true, result } }));
+      }) } : { ok: false, errorCode: 'unsupported_action', error: actionId };
     });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected Action endpoint');
-    const url = `http://127.0.0.1:${address.port}`;
     const previousExitCode = process.exitCode;
     try {
       process.exitCode = undefined;
-      await withConfiguredDaemonTestHome({ prefix: 'start-turn-result-',
-        env: { HAPPIER_SERVER_URL: url, HAPPIER_WEBAPP_URL: url } }, async () => {
+      await withConfiguredDaemonTestHome({ prefix: 'start-turn-result-' }, async () => {
         const { cmdSessionCreate } = await import('@/cli/commands/session/create');
         const output = captureStdoutJsonOutput();
         try {
           const argv = ['create', '--machine-id', 'machine-a', '--path', '/tmp', '--prompt', 'Please respond', '--wait', '--timeout', '1'];
-          const deps = { readCredentialsFn: async () => ({ token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
-            encryption: null, credentialProvenance: 'api_token' as const }) };
+          // Only a signed-in computer can read the reply. An API token is told so at once.
+          const deps = { readCredentialsFn: async () => ({ token: 'token', encryption: null,
+            credentialProvenance: 'stored_session' as const }) };
           await cmdSessionCreate([...argv, '--json'], deps);
           if (state === 'failed') {
             expect.soft(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
@@ -806,12 +801,12 @@ describe('waitForSessionInputResult', () => {
             expect(output.json()).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: sessionId } } });
             expect(process.exitCode).toBe(0);
           }
+          expect(actionRequests).toContain('session.spawn_new');
           expect(actionRequests).not.toContain('session.message.send');
         } finally { output.restore(); }
       });
     } finally {
       process.exitCode = previousExitCode;
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   });
 

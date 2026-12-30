@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, chmod, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, chmod, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -12,6 +12,7 @@ import { spawnDetachedInlineNodeTestProcess, spawnDetachedTestProcess } from '..
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { linkNativeMetroCompiler, nativeMetroServerSource } from '../../testkit/core/native_metro_fixture.mjs';
+import { removeDirForce } from '../test/test_cleanup.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { once } from 'node:events';
@@ -313,7 +314,7 @@ test('ensureDevExpoServer does not reserve prior metro port when restart cannot 
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(foreignPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -396,7 +397,7 @@ test('ensureDevExpoServer restarts when running Expo state targets a different A
       killProcessTreeByPid(child?.pid);
     }
     await new Promise((resolve) => metro?.close(() => resolve())).catch(() => {});
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -489,7 +490,7 @@ test('ensureDevExpoServer restarts mobile dev-client when running Expo state tar
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(previousExpoPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -581,7 +582,7 @@ test('ensureDevExpoServer restarts a running Expo process whose state does not p
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(previousExpoPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -670,7 +671,7 @@ test('ensureDevExpoServer adopts a running Expo process that loaded the current 
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(previousExpoPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -765,7 +766,7 @@ test('initial Expo replacement preserves producer identity and refuses a same-pi
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(previousExpoPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -843,7 +844,7 @@ test('ensureDevExpoServer in stack mode does not adopt port-only fallback as alr
       killProcessTreeByPid(child?.pid);
     }
     await new Promise((resolve) => metro?.close(() => resolve())).catch(() => {});
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -908,7 +909,7 @@ test('ensureDevExpoServer fails closed in stable port mode when forced expo port
       killProcessTreeByPid(child?.pid);
     }
     await new Promise((resolve) => metro?.close(() => resolve())).catch(() => {});
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -1001,7 +1002,7 @@ test('ensureDevExpoServer in stable port mode stops stack-owned leftover Expo pr
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(holderPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 
@@ -1098,7 +1099,7 @@ test('stable-port Expo cleanup refuses a same-pid successor recorded with predec
       killProcessTreeByPid(child?.pid);
     }
     killProcessTreeByPid(holderPid);
-    await rm(tmp, { recursive: true, force: true });
+    await removeDirForce(tmp);
   }
 });
 

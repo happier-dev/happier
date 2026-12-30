@@ -1,3 +1,4 @@
+import { readSessionActionInputAuthorSurfaceV1 } from '../../invocationAuthority.js';
 import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js';
 import { SessionAgentTransitionRequestV1Schema } from '../../../sessions/agentTransition.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
@@ -5,7 +6,7 @@ import { completeActionResult } from '../resultProjection.js';
 import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputAdmissionRejectionCodeV1Schema, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2, stripSessionInputProtectedMeta, SESSION_MESSAGE_PROVENANCE_META_KEY } from '../../../sessions/messages/sessionInputAdmission.js';
 import { resolveSubagentLaunchStructuredSend } from '../../../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../../../messages/structured/subagentCommandV1.js';
-import { PendingRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
 import { SCM_WALKTHROUGH_QUESTION_META_KEY_V1, SESSION_TOOL_ANSWER_DELIVERY_KIND, SessionMessageMetaSchema } from '../../../sessions/messages/sessionMessageMeta.js';
 import { SessionSendMessageInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
@@ -37,6 +38,8 @@ function resolveSessionMessageSendLocalId(
 export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'parsed' | 'ctx' | 'data'> & Readonly<{
   sessionMessageSendAdmission: Extract<SessionMessageSendAdmission, { ok: true }>;
   dispatchFacts: DispatchFacts;
+  acceptsHomePictureUploadIds?: true;
+  acceptsBrokerSessionSelection?: boolean;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts } = inv;
   if (actionId === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
@@ -55,7 +58,13 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           }));
         }
         if (actionId === 'session.message.send') {
-          if (!deps.sessionSendMessage) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          const sendInput = parsed.data as AdmittedActionInputById['session.message.send'];
+          const uploadIds = 'homePictureUploadIds' in sendInput ? sendInput.homePictureUploadIds : undefined;
+          if (!deps.sessionSendMessage
+            || ('sessionSelection' in sendInput && sendInput.sessionSelection && !inv.acceptsBrokerSessionSelection)
+            || (uploadIds && !inv.acceptsHomePictureUploadIds && !deps.ownsStagedSessionPictureUploadIds?.(uploadIds))) {
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          }
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const actionCaller = ctx.actionCaller ?? { kind: 'host' as const };
@@ -142,7 +151,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             : data.kind === 'sessionSubagentCommand'
               ? resolveSubagentCommandStructuredSend(data.command)
               : null;
-          const requestedAction = PendingRequestedActionV1Schema.parse(
+          const requestedAction = PendingMessageRequestedActionV1Schema.parse(
             structuredSubagentInput
               ? { v: 1, kind: 'send_now' }
               : data.requestedAction ?? { v: 1, kind: 'steer_if_active' },
@@ -183,6 +192,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
                 } : {}),
               }
             : undefined;
+          const callerSurface = readSessionActionInputAuthorSurfaceV1(actionId, ctx);
           const sendMessageArgs = {
             context: ctx,
             authoredInput: SessionSendMessageInputSchema.parse({ ...data, sessionId }),
@@ -230,7 +240,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             ...(typeof data.returnToSessionId === 'string' ? { returnToSessionId: data.returnToSessionId } : {}),
             ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
             ...(serverId ? { serverId } : {}),
-            ...(ctx.surface ? { callerSurface: ctx.surface } : {}),
+            ...(callerSurface ? { callerSurface } : {}),
             ...(sessionInputSource ? { sessionInputSource } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           } satisfies Parameters<typeof deps.sessionSendMessage>[0];

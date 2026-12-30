@@ -7,6 +7,8 @@ import { t } from '@/text';
  */
 export function describeTtsSampleFailure(reason: string | null): string {
   switch (reason) {
+    case 'speech_endpoint_unreachable':
+      return t('voiceAssistant.dictationErrors.speechEndpointUnreachable');
     case 'machine_unreachable':
     case 'execution_machine_unavailable':
       return t('settingsVoice.local.daemonInference.states.machineUnreachable');

@@ -136,7 +136,8 @@ export function setSocketInitialCurrentnessBoundary(read: (serverUrl: string, to
 }
 
 type SocketResponder = Readonly<{ configure: ConfigureSocketBoundary }>;
-type SocketIoClientFactory = (...args: Parameters<typeof import('socket.io-client').io>) => Socket;
+type SocketIoDial = typeof import('socket.io-client').io;
+export type SocketIoClientFactory = (dialActual: SocketIoDial, ...args: Parameters<SocketIoDial>) => Socket;
 type ServerSocketBoundaryState = {
     ownerFile: string | undefined;
     configure: ConfigureSocketBoundary | undefined;
@@ -206,7 +207,7 @@ async function createSocketIoClientModuleBoundary(
     const actual = await importOriginal<typeof import('socket.io-client')>();
     recordBoundaryImportOriginal(actual);
     const createSocket = (...args: Parameters<typeof actual.io>) => {
-        if (socketBoundary.factory) return socketBoundary.factory(...args);
+        if (socketBoundary.factory) return socketBoundary.factory(actual.io, ...args);
         const socket = actual.io(...args);
         if (!isInstalled()) return socket;
         // The SDK dials the endpoint root with a trailing slash; fixtures see the Home as configured.

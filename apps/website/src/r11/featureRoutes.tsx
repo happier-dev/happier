@@ -7,6 +7,7 @@ import { BUNDLED_PLUGIN_COUNT, NATIVE_HISTORY_AGENT_COUNT } from './generated/bu
  * in src/routes.tsx and upgrade in-place so their localized SEO URLs stay intact.)
  */
 import type { ReactElement } from 'react';
+import { featurePreview } from './socialPreviews';
 import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
@@ -56,6 +57,20 @@ import usageData from './data/usage.js';
 import voiceData from './data/voice.js';
 import voiceControlData from './data/voice-control.js';
 import workflowsData from './data/workflows.js';
+import ciReleasesData from './data/ci-releases.js';
+import projectsData from './data/projects.js';
+import littleThingsData from './data/little-things.js';
+import builtAsDesignedData from './data/built-as-designed.js';
+import sharedAccessData from './data/shared-access.js';
+import officeFilesData from './data/office-files.js';
+import storeData from './data/store.js';
+import yourHomeData from './data/your-home.js';
+import parallelAgentsData from './data/parallel-agents.js';
+import abTestingData from './data/ab-testing.js';
+import featureFlagsData from './data/feature-flags.js';
+import tellMeWhenData from './data/tell-me-when.js';
+import goalsData from './data/goals.js';
+import tasksData from './data/tasks.js';
 
 export { terminalData, usageData };
 
@@ -104,7 +119,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'boards',
         title: 'Boards & widgets — Kanban, dashboards & HTML | Happier',
         description:
-            'Build Kanban or freeform boards with sessions, machines, and live widgets. Let agents drop custom HTML widgets into sessions, companion, Home & Projects.',
+            'Build Kanban or freeform boards with sessions, machines and live widgets. Agents add custom HTML widgets to sessions, their Overview, Home and Projects.',
         ogTitle: 'Boards, widgets, and custom pages shaped by you and your agents',
         ogDescription:
             'Kanban and freeform dashboards, customizable Home and Project pages, sandboxed agent-authored HTML widgets, and E2EE team sharing.',
@@ -332,7 +347,7 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'secrets',
-        title: 'Credentials & secrets — 1Password, vault & E2EE | Happier',
+        title: 'Credentials & secrets — encrypted vault, 1Password | Happier',
         description:
             'Store API keys in an end-to-end encrypted vault or 1Password, inject them at runtime without exposing plaintext, and gate secret access.',
         ogTitle: 'End-to-end encrypted secrets with masked approvals and 1Password',
@@ -369,6 +384,146 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Live app checks with recordings, tests that replay without AI, suites on pull requests, in CI or on a schedule, and before and after comparisons.',
         data: appTestingData,
+    },
+    {
+        slug: 'shared-access',
+        title: 'Shared access — use an API key without seeing it | Happier',
+        description:
+            'Share an AI Gateway key, a model plan, deployments, a database or a cloud account with your team. Nobody gets the key itself, and you set the limits.',
+        ogTitle: 'Let them in. Keep the key.',
+        ogDescription:
+            'One gateway key, one deploy account and one cloud account for the whole team: used within your limits, never handed out.',
+        data: sharedAccessData,
+    },
+    {
+        slug: 'store',
+        title: 'The Store — workflows, crews and Bots to copy | Happier',
+        description:
+            'Take a workflow, crew, Bot, design or prompt that works for somebody else and make it yours. Publish your own, with keys and private things left out.',
+        ogTitle: 'What is that? I’ll have one, too.',
+        ogDescription:
+            'Look at it first, take your own copy, compare before you update, and give something back.',
+        data: storeData,
+    },
+    {
+        slug: 'your-home',
+        title: 'Your Home page — widgets, order and sky, your way | Happier',
+        description:
+            'Fill Happier’s first screen with widgets for limits, pull requests, services, checks and your own numbers. Drag them, size them, find them on your phone.',
+        ogTitle: 'The first thing you see. Make it good.',
+        ogDescription:
+            'Choose what greets you, in which order and under which sky. The same page on every device, and back to the start whenever you like.',
+        data: yourHomeData,
+    },
+    {
+        slug: 'office-files',
+        title: 'Office files — Word, Excel & PowerPoint edits | Happier',
+        description:
+            'Open Word, Excel and PowerPoint files on any device, point at a place, say what should change, and keep or undo it. Everything else in the file stays.',
+        ogTitle: 'Point at a cell, say it, and keep or undo the change',
+        ogDescription:
+            'Word, Excel and PowerPoint files changed by pointing, with old and new in place and every earlier version kept.',
+        data: officeFilesData,
+    },
+    {
+        slug: 'built-as-designed',
+        title: 'Built as designed — the agent checks its own build | Happier',
+        description:
+            'Say “build this” and the agent brings back a picture of the running app beside your design. It repairs what you would notice and asks you the rest.',
+        ogTitle: '“It’s built!” And it looks like it',
+        ogDescription:
+            'Websites, phone apps and desktop apps held up against their design: repaired, looked at again, and every version kept beside what it answered.',
+        data: builtAsDesignedData,
+    },
+    {
+        slug: 'ab-testing',
+        title: 'A/B testing — try two versions with real visitors | Happier',
+        description:
+            'Ask agents for two versions of a page, show each to a share of your visitors, read the result without fooling yourself, and keep the better one.',
+        ogTitle: 'Try two versions with real visitors and keep the better one',
+        ogDescription:
+            'Shares, groups and dates, how many visitors it takes, Stop at any time, and the winner in your code.',
+        data: abTestingData,
+    },
+    {
+        slug: 'feature-flags',
+        title: 'Feature flags & live changes — no release needed | Happier',
+        description:
+            'Change a live page by pressing on it, put a feature behind a switch, show it to some people, then to everybody, and take it back at once.',
+        ogTitle: 'Change your live site without a release',
+        ogDescription:
+            'Press the page and change it, first for you, then for ten in a hundred, then for everybody.',
+        data: featureFlagsData,
+    },
+    {
+        slug: 'parallel-agents',
+        title: 'Parallel agents — one folder, worktrees, sandboxes | Happier',
+        description:
+            'Run many coding agents at once: in one folder, a Git worktree each or a sandbox each. Tests and builds run on your other computers.',
+        ogTitle: 'Ten agents at work. Not a sound from your laptop',
+        ogDescription:
+            'Choose how your agents share the code, and send tests, typechecks and builds to computers that have room for them.',
+        data: parallelAgentsData,
+    },
+    {
+        slug: 'tell-me-when',
+        title: 'Tell me when — alerts on any number or list | Happier',
+        description:
+            'Say it in one sentence: tell me when fewer than 25 people sign up in a week. See what it would have told you, and choose what happens then.',
+        ogTitle: 'Tell me when a number drops or a message waits',
+        ogDescription:
+            'One sentence, a look back at what it would have told you, and an agent that looks into it.',
+        data: tellMeWhenData,
+    },
+    {
+        slug: 'goals',
+        title: 'Goals and hill climbs — measurably better | Happier',
+        description:
+            'Ask for twice as fast. Agents hill climb to your goal: they try, measure, keep what helps and check that nothing broke, until you’re satisfied.',
+        ogTitle: 'Don’t ask for better. Ask for twice as fast.',
+        ogDescription:
+            'Goals with real numbers, hill climbs overnight, and your limits on tries, money and time.',
+        data: goalsData,
+    },
+    {
+        slug: 'tasks',
+        title: 'Plans and tasks — a big job on one page | Happier',
+        description:
+            'See a big plan as one picture, start what can start, give a task to an agent or a person, and take over a changed plan while the work goes on.',
+        ogTitle: 'See a big plan at a glance and start what can start',
+        ogDescription:
+            'Phases, boards and flow for one plan, with your GitHub and Linear issues in it.',
+        data: tasksData,
+    },
+    {
+        slug: 'ci-releases',
+        title: 'CI and releases — GitHub Actions & release notes | Happier',
+        description:
+            'Follow GitHub Actions runs beside your sessions, hand a failed job to an agent, rerun only what failed, and publish the release, from your phone too.',
+        ogTitle: 'GitHub Actions and releases, beside your agents',
+        ogDescription:
+            'Runs, logs and artifacts in one place, a red job handed to an agent, and release notes from what shipped.',
+        data: ciReleasesData,
+    },
+    {
+        slug: 'projects',
+        title: 'Projects and worktrees — all of it in one place | Happier',
+        description:
+            'One place for a piece of work: code, agent sessions, dev servers, deployments and decisions, on all your computers. With a worktree for every agent.',
+        ogTitle: 'A project is more than its code',
+        ogDescription:
+            'Its conversations, what runs, what is live and what you decided, in one place. Look around without starting an agent.',
+        data: projectsData,
+    },
+    {
+        slug: 'little-things',
+        title: 'Little things — skies, pets, sounds and more | Happier',
+        description:
+            'Choose a sky behind your work, an app icon, a pet and a sound, watch your agents noodle and percolate, and hide private names while you show your screen.',
+        ogTitle: 'The small pleasures of working in Happier',
+        ogDescription:
+            'Backdrops, pets, sounds, working words and shortcuts that make the day nicer.',
+        data: littleThingsData,
     },
     {
         slug: 'databases',
@@ -544,8 +699,7 @@ export const R11_FEATURE_ROUTES: R11RouteDef[] = NEW_FEATURES.map((f) => {
         description: f.description,
         ogTitle: f.ogTitle,
         ogDescription: f.ogDescription,
-        ogImage: '/images/og.png',
-        ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+        ...featurePreview(path),
         jsonLd: [
             {
                 '@context': 'https://schema.org',

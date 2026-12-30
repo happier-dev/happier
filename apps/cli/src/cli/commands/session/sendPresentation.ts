@@ -1,8 +1,11 @@
 import { ok } from '@happier-dev/cli-common/output';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 
@@ -13,6 +16,7 @@ import type {
 } from '@/cli/actions/commandPresentation';
 import { describeUnregisteredComputerRefusal } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Canonical `session.message.send` statuses that are not a delivered send. */
 type UndeliveredSendStatus = 'rejected' | 'failed' | 'cancelled' | 'outcomeUnknown';
@@ -67,11 +71,13 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
 function describeStartFailure(value: unknown): string | null {
   const detail = normalizeSpawnSessionErrorDetail(value);
   if (!detail) return null;
-  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError).replace(/\.$/u, '');
+  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError, undefined, { cliOwnComputer: true }).replace(/\.$/u, '');
   const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
+  const message = 'message' in detail ? readString(detail.message) : null;
   const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
-    : 'message' in detail ? readString(detail.message)?.replace(/\.$/u, '') : null;
-  return reason ? `${reason} (${code})` : code;
+    : message && message !== code ? message
+    : readSessionStartupFailurePreview(code, null, detail.kind === 'launch_error' ? detail.failureCause : undefined) ?? message;
+  return reason ? `${reason.replace(/\.$/u, '')} (${code})` : code;
 }
 
 function replyReceiptFields(result: Readonly<Record<string, unknown>>, context: ActionCliPresentationContext) {
@@ -133,12 +139,16 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         ? 'Your message was not sent. This conversation was started outside Happier: take it over in the app first, then send it again.'
         : unregisteredComputer
         ? `Your message was not sent. ${unregisteredComputer}`
+        : cause === 'execution_run_resume_required'
+        ? `The Run is stopped, so your message was not sent. Use \`${readCliToolName()} session run ensure --session-id SESSION_ID --run-id RUN_ID --resume\` and send again.`
+        : cause === 'execution_run_input_required'
+        ? 'Your message was not sent. Use Resume conversation in the App, when offered, to continue with a message. You can also start a new Run.'
         : cause === 'execution_run_not_running'
-        ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
+        ? 'Your message was not sent. This Run can no longer resume. Start a new Run. For a Review, ask for a follow-up.'
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'
-        ? 'Your message was not sent. Its session could not be started: the computer it runs on can’t be reached, or you no longer have access to it.'
+        ? SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE
         : startFailure
         ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,
@@ -178,7 +188,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     else if (result.status === 'accepted') summary = 'Message queued';
     else if (result.status === 'alreadyAccepted') summary = 'Message already accepted';
     console.log(ok(localId ? `${summary} (local id ${localId})` : summary));
-    if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
+    if (readRecord(result.startFailure).code === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
+      console.log('Send once from the App to start the queued message.');
+    } else if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
     if (replied) {
       const outcome = readRecord(result.outcome);
       const text = readString(outcome.text) ?? readString(outcome.partialText);

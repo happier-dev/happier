@@ -1,4 +1,5 @@
 // CLI release QA runs this file on a Linux worker with an alternate UID and HAPPIER_RUN_REAL_UID_INTEGRATION=1.
+import type { PrepareRequesterNativeOperationInput } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -23,6 +24,7 @@ it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEG
     await writeFile(ownerFile, 'machine-owner-only', { mode: 0o600 });
     await copyFile('/usr/bin/node', executable);
     const sourceRoot = resolve(__dirname, '../../../../..');
+    await copyFile(join(sourceRoot, 'apps/cli/package.json'), join(root, 'package.json'));
     await mkdir(join(root, 'dist'));
     await mkdir(join(root, 'scripts'));
     const processTree = join(root, 'scripts/process_tree.cjs');
@@ -41,7 +43,7 @@ if ('action' in payload && payload.action === 'resolve_cwd') {
   process.stdout.write(JSON.stringify(resolved));
 } else {
   const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(home)}, input: process.stdin,
-    stdout: process.stdout, stderr: process.stderr }); process.exitCode = result.code ?? 1;
+    stdout: process.stdout, stderr: process.stderr, signal: new AbortController().signal }); process.exitCode = result.code ?? 1;
 }
 } catch (error) { process.stderr.write(String(error?.stack ?? error)); process.exitCode = 1; }`,
       resolveDir: sourceRoot, sourcefile: 'native-run-shim.ts' }, bundle: true, platform: 'node', format: 'esm',
@@ -68,25 +70,32 @@ if ('action' in payload && payload.action === 'resolve_cwd') {
         requester: { serverId: 'home', accountId: 'folder-member', machineId: 'machine', installationId: 'installation' } };
       const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ ...requesterIdentity, homeServerIdentityId: 'home' }),
         username: 'nobody', primaryGroup: 'nogroup', home, workspaceRoot: home, agentUid: 65534, agentGid: 65534 };
-      const environment = { ...resolveAgentLaunchNativeEnvironment(home), SELECTED_PROVIDER: 'requester-account' };
+      const environment = resolveAgentLaunchNativeEnvironment(home);
+      let readMaterial = () => ({ materializationKey: 'requester-run', environment, selectedMaterials: [] } as
+        import('@/daemon/agentIsolation/agentLaunchMaterials').AgentLaunchOperationMaterialization);
       const nativeOperation: ExecutionRunNativeOperation = { requesterIdentity, homeServerIdentityId: 'home', memberIdentity, workingDirectory: home,
         signal: new AbortController().signal, materialTarget: { runtimeHome: join(home, 'runtime/operations/native-run'), memberIdentity },
         agentIsolation: { requesterIdentity, read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' },
           workspaceRoots: [home], memberIdentity, localTransport: { agentUid: 65534, agentGid: 65534 },
           launch: { managedHappierBinaryPath: shim, runtimeHome: join(home, 'runtime/operations/native-run'),
-            environment, selectedEnvironmentKeys: Object.keys(environment), selectedMaterials: [] } }) }, async dispose() {} };
+            environment: readMaterial().environment, selectedEnvironmentKeys: Object.keys(readMaterial().environment),
+            selectedMaterials: readMaterial().selectedMaterials } }) }, async dispose() {} };
       const caller = new AbortController();
       const owner = createExecutionRunNativeOperationOwner({ ingress: { signal: caller.signal },
         agentIsolation: nativeOperation.agentIsolation,
         // The same person's own member folder; another person's folder is refused before preparation.
         resolveRequesterIdentity: async () => ({ kind: 'owner_person', requester: requesterIdentity.requester }),
         machine: { readMemberFolderOwner: async () => requesterIdentity,
-          prepareNativeOperation: async input => {
+          prepareNativeOperation: async (input: PrepareRequesterNativeOperationInput) => {
             expect(input.requesterIdentity).toEqual(requesterIdentity);
+            readMaterial = () => input.readMaterial(memberIdentity)!;
             return nativeOperation;
           } },
       });
       const admittedOperation = await owner.prepareNativeOperation(home, caller.signal, 'requester-run');
+      expect(admittedOperation?.agentIsolation.read()?.launch?.environment?.SELECTED_PROVIDER).toBeUndefined();
+      admittedOperation?.selectMemberLaunchMaterial?.({ provider: { environment: { SELECTED_PROVIDER: 'requester-account' } } });
+      expect(admittedOperation?.agentIsolation.read()?.launch?.environment?.SELECTED_PROVIDER).toBe('requester-account');
       const services = await fixture.registry.createAgentInvocationServices({ pluginId: lease.pluginId,
         pluginVersion: lease.pluginVersion, agentId: lease.agentId, occurrenceId: lease.occurrenceId,
         correlationId: 'requester-run', cwd: home, signal: nativeOperation.signal, isOccurrenceCurrent: lease.isCurrent,

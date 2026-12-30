@@ -72,7 +72,6 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
         return <NativeCloudControllerReadiness {...controllerProps}
             testID={readiness.testId}
             readyLabel={translate(readyLabelKey)}
-            usesConnectedAccount={usesConnectedAccount}
             installLabel={translate(readiness.installKey)}
             updateLabel={translate(readiness.updateKey)}
             signInLabel={translate(readiness.signInKey)}
@@ -91,11 +90,12 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
     </View>;
     const credentialPayerLabel = readiness.kind === 'credential' ? payerLabel : undefined;
     const key = personal?.usable === true ? credential.readyKey
-        : personal?.usable === false || unselected ? credential.missingKey
+        : personal?.usable === false ? credential.missingKey
             : target !== null && (outcome === null || outcome.status === 'checking') ? credential.checkingKey
                 : credential.unavailableKey;
-    return key || credentialPayerLabel ? <View style={styles.section} testID={readiness.testId}>
-        {key ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{translate(key)}</Text> : null}
+    const label = unselected ? t('connectedServices.purposeTargets.requiredPrompt') : key ? translate(key) : undefined;
+    return label || credentialPayerLabel ? <View style={styles.section} testID={readiness.testId}>
+        {label ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{label}</Text> : null}
         {credentialPayerLabel ? <Text variant="meta" style={styles.copy}>{credentialPayerLabel}</Text> : null}
         {(personal?.usable === false || unselected) && credential.recovery === 'connectedAccounts' ? (
             <RoundButton size="small" display="inverted" title={t('settings.connectedServices')}

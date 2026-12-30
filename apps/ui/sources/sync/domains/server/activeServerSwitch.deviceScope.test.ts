@@ -103,6 +103,24 @@ describe('activeServerSwitch device scope', () => {
         expect(appliedServerId()).toBe(tabId);
     });
 
+    it('makes a Home with its own stable identity the device default from a tab that uses another Home', async () => {
+        requireOrigin();
+        const tabId = await homes.addHome({ name: 'Tab', serverUrl: 'https://focus-tab.test', accountId: 'tab-account', active: false });
+        const targetId = await homes.addHome({
+            name: 'Target', serverUrl: 'https://focus-target.test', serverIdentityId: 'srv_target_home',
+            accountId: 'target-account', active: false,
+        });
+        expect(targetId).not.toBe('srv_target_home');
+        const { selectClientHome } = await import('./activeServerSwitch');
+        await expect(selectClientHome({ serverId: tabId, scope: 'tab' })).resolves.toBe('switched');
+
+        await expect(selectClientHome({ serverId: targetId, scope: 'device' })).resolves.toBe('switched');
+
+        expect(profiles.getDeviceDefaultServerId()).toBe(targetId);
+        expect(profiles.getTabActiveServerId()).toBeNull();
+        expect(appliedServerId()).toBe('srv_target_home');
+    });
+
     it('re-adopts a known Home without moving focus, then opens it without changing the saved groups', async () => {
         const originId = requireOrigin();
         const adoptedId = await homes.addHome({
@@ -119,7 +137,6 @@ describe('activeServerSwitch device scope', () => {
         const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
         const reconnected = await connectHomeAtAddress({
             serverUrl: 'https://focus-adopted.test',
-            confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
         });
         expect(reconnected.kind).toBe('connected');
@@ -156,7 +173,6 @@ describe('activeServerSwitch device scope', () => {
             const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
             const reconnected = await connectHomeAtAddress({
                 serverUrl: 'https://focus-known.test',
-                confirmInsecureHttp: async () => true,
                 confirmCanonicalUrl: async () => true,
             });
             expect(reconnected.kind).toBe('connected');
@@ -169,6 +185,33 @@ describe('activeServerSwitch device scope', () => {
         } finally {
             await hook.unmount();
         }
+    });
+
+    it('starts a new Session on the Home just made the device default, not on the one this tab showed before', async () => {
+        const originId = requireOrigin();
+        const targetId = await homes.addHome({ name: 'Target', serverUrl: 'https://focus-target.test', accountId: 'target-account', active: false });
+        const { selectClientHome } = await import('./activeServerSwitch');
+        const { renderHook } = await import('@/dev/testkit');
+        const { useHomeViewSelectionSettings } = await import('@/hooks/server/useHomeViewSelectionSettings');
+        const { useNewSessionServerTargetState } = await import('@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState');
+        const openNewSession = async () => {
+            const hook = await renderHook(() => useNewSessionServerTargetState({
+                settings: useHomeViewSelectionSettings(),
+                activeServerId: profiles.getActiveServerId(),
+                request: {},
+            }));
+            const serverId = hook.getCurrent().targetServerId;
+            await hook.unmount();
+            return serverId;
+        };
+        // Choosing the Home already in use changes no connection, only what this tab shows.
+        await expect(selectClientHome({ serverId: originId, scope: 'tab' })).resolves.toBe('already_active');
+        expect(await openNewSession()).toBe(originId);
+
+        await expect(selectClientHome({ serverId: targetId, scope: 'device' })).resolves.toBe('switched');
+
+        expect(profiles.getDeviceDefaultServerId()).toBe(targetId);
+        expect(await openNewSession()).toBe(targetId);
     });
 
     it('does not switch when the target id aliases the active Home identity', async () => {

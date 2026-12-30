@@ -72,7 +72,8 @@ export type WorkspaceNavigationContextValue = Readonly<{
     closeTabs: (groupId: string, tabIds: readonly string[]) => void;
     dispatch: (action: WorkspaceAction) => void;
     navigationForTab: (tabId: string) => DestinationNavigation;
-    registerBackStep: (tabId: string, consume: () => boolean) => () => void;
+    /** `keepsPage`: the step stays on its page with its draft, so Back spends it without the unsaved-changes question. */
+    registerBackStep: (tabId: string, consume: () => boolean, keepsPage?: boolean) => () => void;
     back: () => void;
     forward: () => void;
 }>;
@@ -87,7 +88,13 @@ const WorkspaceFileNavigationContext = React.createContext<Readonly<{ canOpen: b
 /** The target the active workspace presents in its focused group, with the catalog that resolves it. */
 export type WorkspaceFocusedRoute = Readonly<{ target: DestinationRef; catalog: readonly CompactAppDestination[] }>;
 const WorkspaceFocusedRouteContext = React.createContext<WorkspaceFocusedRoute | null>(null);
-type WorkspaceFocusedRouteStore = Readonly<{ getSnapshot(): WorkspaceFocusedRoute | null; subscribe(listener: () => void): () => void }>;
+export type WorkspaceRouteParams = Readonly<Record<string, string | string[] | undefined>>;
+const NO_ROUTE_PARAMS: WorkspaceRouteParams = Object.freeze({});
+type WorkspaceFocusedRouteStore = Readonly<{
+    getSnapshot(): WorkspaceFocusedRoute | null;
+    getParams(): WorkspaceRouteParams;
+    subscribe(listener: () => void): () => void;
+}>;
 /** The same focused route as a store, so a reader can select one fact of it (see `useWorkspaceFocusedRouteSelector`). */
 const WorkspaceFocusedRouteStoreContext = React.createContext<WorkspaceFocusedRouteStore | null>(null);
 /** The focused target's path alone: params-only updates keep this value, so path readers do not render. */
@@ -128,6 +135,8 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
     value: WorkspaceNavigationContextValue;
     /** The router's own path, republished for readers while no workspace tab is focused. */
     routePathname?: string;
+    /** The router’s own params, used while no workspace tab is focused. */
+    routeParams?: WorkspaceRouteParams;
     /** Mounted pages' published titles; a change reaches title readers only. */
     destinationTitles?: WorkspaceDestinationTitles;
 }>) {
@@ -161,14 +170,16 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
         subscribe(listener) { focusedPathnameListeners.add(listener); return () => { focusedPathnameListeners.delete(listener); }; },
     }));
     React.useLayoutEffect(() => { for (const listener of focusedPathnameListeners) listener(); }, [focusedPathname, focusedPathnameListeners]);
-    const focusedRouteRef = React.useRef(focusedRoute);
-    focusedRouteRef.current = focusedRoute;
+    const currentParams = focusedRoute?.target.params ?? props.routeParams ?? NO_ROUTE_PARAMS;
+    const focusedRouteRef = React.useRef({ route: focusedRoute, params: currentParams });
+    focusedRouteRef.current = { route: focusedRoute, params: currentParams };
     const [focusedRouteListeners] = React.useState(() => new Set<() => void>());
     const [focusedRouteStore] = React.useState<WorkspaceFocusedRouteStore>(() => ({
-        getSnapshot: () => focusedRouteRef.current,
+        getSnapshot: () => focusedRouteRef.current.route,
+        getParams: () => focusedRouteRef.current.params,
         subscribe(listener) { focusedRouteListeners.add(listener); return () => { focusedRouteListeners.delete(listener); }; },
     }));
-    React.useLayoutEffect(() => { for (const listener of focusedRouteListeners) listener(); }, [focusedRouteListeners, focusedRoute]);
+    React.useLayoutEffect(() => { for (const listener of focusedRouteListeners) listener(); }, [focusedRouteListeners, focusedRoute, currentParams]);
     const { active, openHref, navigationForTab } = props.value;
     // A redirect issued before admission (a cold link's route qualifying itself) is the route's only way
     // forward; navigation is refused until then, so it runs when admission lands instead of being lost.
@@ -237,14 +248,36 @@ const subscribeNoFocusedRoute = () => () => {};
  */
 export function useWorkspaceFocusedRouteSelector<T>(select: (route: WorkspaceFocusedRoute | null) => T): T {
     const store = React.useContext(WorkspaceFocusedRouteStoreContext);
+    return useWorkspaceRouteSelection(store, store?.getSnapshot ?? readNoFocusedRoute, select);
+}
+
+const readNoFocusedRoute = () => null;
+const readNoRouteParams = () => NO_ROUTE_PARAMS;
+
+/** The provider stays mounted when the focused route changes. */
+export function useHasWorkspaceRouteParams(): boolean {
+    return React.useContext(WorkspaceFocusedRouteStoreContext) !== null;
+}
+
+/** Select from the focused tab when present, otherwise from the router. */
+export function useWorkspaceRouteParamsSelector<T>(select: (params: WorkspaceRouteParams) => T): T {
+    const store = React.useContext(WorkspaceFocusedRouteStoreContext);
+    return useWorkspaceRouteSelection(store, store?.getParams ?? readNoRouteParams, select);
+}
+
+function useWorkspaceRouteSelection<Value, Selection>(
+    store: WorkspaceFocusedRouteStore | null,
+    read: () => Value,
+    select: (value: Value) => Selection,
+): Selection {
     const getSnapshot = React.useMemo(() => {
-        let previous: Readonly<{ value: T }> | undefined;
+        let previous: Readonly<{ value: Selection }> | undefined;
         return () => {
-            const next = select(store?.getSnapshot() ?? null);
+            const next = select(read());
             if (!previous || !shallow(previous.value, next)) previous = { value: next };
             return previous.value;
         };
-    }, [select, store]);
+    }, [read, select]);
     return React.useSyncExternalStore(store?.subscribe ?? subscribeNoFocusedRoute, getSnapshot, getSnapshot);
 }
 

@@ -13,8 +13,9 @@ export function useLocalServiceSessionProgramSummary(input: Readonly<{
     machineId: string | null;
     sessionId: string;
     enabled: boolean;
+    includePrograms?: boolean;
 }>): LocalServiceSessionProgramSummaryV1 | null {
-    const { serverId, machineId, sessionId, enabled } = input;
+    const { serverId, machineId, sessionId, enabled, includePrograms } = input;
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const presentation = useLayoutPresentationSignal();
     const scope = React.useMemo(() => serverId && machineId && binding?.isCurrent()
@@ -43,7 +44,8 @@ export function useLocalServiceSessionProgramSummary(input: Readonly<{
                     while (!signal.aborted) {
                         const summary = await watchLocalServiceSessionProgramSummaryViaMachineRpc({
                             serverId, machineId, accountId: binding.accountId,
-                            projection: { sessionId, ...(current ? { held: current } : {}) }, signal,
+                            projection: { sessionId, ...(includePrograms ? { includePrograms: true } : {}),
+                                ...(current ? { held: current } : {}) }, signal,
                         });
                         if (!summary || signal.aborted || !binding.isCurrent()) return;
                         current = summary;
@@ -58,7 +60,7 @@ export function useLocalServiceSessionProgramSummary(input: Readonly<{
             const retirement = binding.onRetire(() => { watch?.abort(); release(); setHeld(null); });
             return () => { watch?.abort(); release(); retirement.dispose(); };
         });
-    }, [enabled, presentation, scope]);
+    }, [enabled, includePrograms, presentation, scope]);
 
     return held && held.scope === scope && held.scope.binding.isCurrent() ? held.summary : null;
 }

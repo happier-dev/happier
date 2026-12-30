@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AcpRegistryAgentV1Schema, RegistryItemV1Schema, type AcpRegistryAgentV1, type RegistryItemSummaryV1 } from '../registryItemsV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import type { RegistrySourceV1 } from '../registrySourcesV1.js';
-import type { RegistryFetchContextV1, RegistryFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 import { ACP_REGISTRY_PLATFORM_TARGETS_V1 as targets } from '../../acp/catalog/registry/acpPlatformTargetsV1.js';
 import { ACP_REGISTRY_ICONS_MONOCHROME_V1 } from '../../acp/catalog/registry/mapAcpRegistryAgentV1.js';
 import { summarizeAcpRegistryDistributionV1 } from '../../acp/catalog/registry/acpPlatformFitV1.js';
@@ -85,7 +85,12 @@ export const acpRegistryAdapterV1: RegistryFormatAdapterV1 = {
   format: 'acp-registry', kinds: ['agent'], browserFetchable: () => true, supportsQuery: true,
   async detect(ctx, url) {
     const response = await ctx.http.getJson(url);
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status.state === 'auth_failed' || response.status.state === 'rate_limited') {
+        throw new RegistryFetchErrorV1(response.status);
+      }
+      return null;
+    }
     const envelope = envelopeSchema.safeParse(response.value);
     return envelope.success ? { format: 'acp-registry', kinds: ['agent'], title: new URL(url).hostname, itemCount: envelope.data.agents.length } : null;
   },
@@ -109,14 +114,15 @@ export const acpRegistryAdapterV1: RegistryFormatAdapterV1 = {
     return RegistryItemV1Schema.parse({ summary: summary(req.source, entry), payload: { kind: 'agent', agent: entry.agent }, fetchedAt: index.fetchedAt });
   },
   async latest(ctx, items, options) {
-    const result = new Map<string, import('../registryItemsV1.js').RegistryContentRefV1 | 'removed'>();
+    const result = new Map<string, RegistryLatestRefV1>();
     for (const url of new Set(items.map(item => item.sourceUrl))) {
       const source: RegistrySourceV1 = options?.source ?? { id: items.find(item => item.sourceUrl === url)!.sourceId, title: url, format: 'acp-registry', kinds: ['agent'], url, enabled: true, addedAt: 0 };
       const index = await readIndex(ctx, source);
       for (const item of items.filter(item => item.sourceUrl === url)) {
         const entry = index.entries.find(entry => entry.metadata.id === item.itemId);
-        if (entry && !entry.agent || !entry && index.declaredIds.has(item.itemId)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        result.set(item.itemId, entry ? { kind: 'version', version: entry.metadata.version } : 'removed');
+        const malformed = entry ? !entry.agent : index.declaredIds.has(item.itemId);
+        result.set(item.itemId, malformed ? new RegistryFetchErrorV1({ state: 'invalid_source' })
+          : entry ? { kind: 'version', version: entry.metadata.version } : 'removed');
       }
     }
     return result;

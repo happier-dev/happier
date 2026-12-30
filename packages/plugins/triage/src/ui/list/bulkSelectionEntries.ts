@@ -1,4 +1,6 @@
+import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
+import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import type { TriageEntrySessionStartRequestV1 } from '../../sessions/entrySessionStartController.js';
@@ -23,6 +25,8 @@ import type { TriageReviewWorkspacePreparationV1 } from '../header/newSessionDes
 export type TriageBulkSelectedEntryV1 = Readonly<{ key: string }>
     & Omit<TriageEntrySessionStartRequestV1, 'action' | 'preference'>
     & Readonly<{
+        /** The Task owner checks this version when the individual Session takes the Task. */
+        take?: TriageTakeTaskV1;
         /** Present observation facts; exact configured instance is joined at press time. */
         reviewWorkspacePreparation?: Omit<TriageReviewWorkspacePreparationV1, 'instance'>;
     }>;
@@ -83,10 +87,13 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
                 sourceInstanceId: selected.sourceInstanceId,
             },
             presentation: buildTriageEntryAttachmentPresentation({
+                entryRef: row.entryRef,
                 title: observation.snapshot.title,
                 scopeLabel: observation.snapshot.scopeLabel,
             }),
             lastKnownLocator: observation.locator,
+            ...(isInternalTaskReferenceV1(row.entryRef) && observation.snapshot.version !== undefined
+                ? { taskVersion: observation.snapshot.version } : {}),
             ...(reviewRevision === undefined
                 ? {}
                 : {

@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
@@ -62,6 +62,18 @@ import { readEnvironmentDomainSecretLaunchAdmissionForHost, readEnvironmentSecre
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2,
+    sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionInvocationTransportKeyV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import {
@@ -76,6 +88,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { registerWorkflowRunStorageRoutes } from '../automations/registerWorkflowRunStorageRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
@@ -113,6 +126,7 @@ import type { LoadedPlugin } from '../../../../../../cli/src/plugins/discovery/l
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { PLUGIN_MANIFEST as machineServicesManifest } from '../../../../../../../packages/plugins/machine-services/src/manifest';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -206,6 +220,113 @@ describe('public roots through real reviewed-child packet producers', () => {
             close: async () => { try { if (app.machineDaemonPresence instanceof Server) await app.machineDaemonPresence.close(); }
                 finally { await app.close(); await f.app.close(); } } };
     }
+
+    it.each([
+        { reader: 'the owner reading a failed build log', actionId: DEPLOYMENT_LOGS_READ_ACTION_ID_V1 },
+        { reader: 'a viewer querying a shared database', actionId: ACTION_INVOKE_ACTION_ID_V1 },
+    ])('relays a sealed plain Account read for $reader', async ({ actionId }) => {
+        const f = await deploymentFixture();
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        try {
+            const buildLog = actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1;
+            const machineId = f.machine.id;
+            const installationId = f.machine.installationId!;
+            await db.machine.update({ where: { id: machineId }, data: {
+                active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+            const receipt = await db.deployment.create({ data: {
+                environmentId: f.environment.id, targetLinkId: f.link.id, operation: 'deploy',
+                state: buildLog ? 'failed' : 'succeeded', requestKey: crypto.randomUUID(),
+                actionOperationId: crypto.randomUUID(), requestedByAccountId: f.account.id,
+                ...await f.artifact('deployment-receipt.v1', createDeploymentReceiptDetailV1().content),
+            } });
+            const requester = buildLog ? f.account : await db.account.create({ data: { encryptionMode: 'plain' } });
+            if (!buildLog) {
+                await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: receipt.id } });
+                await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.link.contentArtifactId!,
+                    accountId: requester.id, accessLevel: 'view', createdByAccountId: f.account.id } });
+            }
+            const token = buildLog ? f.presentUserToken : await auth.createToken(requester.id, undefined, {
+                kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
+            });
+            const headers = { authorization: `Bearer ${token}` };
+            const placement = { serverId: f.serverId, environmentId: f.environment.id,
+                deploymentId: receipt.id, targetLinkId: f.link.id };
+            // The exact receipt placement lets the App address the historical builder before it knows the Machine.
+            const sql = 'SELECT 1 AS visible_value';
+            const input = buildLog ? { ...placement, machineId, installationId, kind: 'build' }
+                : { action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!, input: {
+                    operation: 'statement.run', mode: 'read', target: { kind: 'deployment_service',
+                        environment: { serverId: f.serverId, projectSourceId: f.source.id, environmentId: f.environment.id },
+                        deploymentId: receipt.id, targetLinkId: f.link.id, serviceId: 'postgres', database: 'app' },
+                    statement: { sql, parameters: [] },
+                } };
+            const binding = { serverIdentityId: f.serverId, accountId: requester.id,
+                authentication: { kind: 'account' as const, tokenEpoch: requester.tokenEpoch }, actionId,
+                requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId } };
+            const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+            const envelope = sealExternalActionRequestV2({ binding, input, material, writePolicy: 'invocation',
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
+            const execution = { ok: true as const, result: { accepted: true } };
+            const forwardRpc = vi.fn(async ({ callParams, targetUserId }: {
+                callParams: unknown; targetUserId: string;
+            }) => {
+                const forwarded = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+                expect(targetUserId).toBe(f.account.id);
+                expect(forwarded.principal.accountId).toBe(requester.id);
+                expect(forwarded.envelope).toEqual(envelope);
+                expect(callParams).not.toHaveProperty('envelope.input');
+                expect(JSON.stringify(callParams)).not.toContain(sql);
+                const authorization = forwarded.executionAuthorization!;
+                const openedMaterial = openExternalActionInvocationTransportKeyV1({ authorization, machineId, installationId,
+                    serverIdentityId: f.serverId,
+                    installationXWing: installationXWingFixture(f.keyPair.secretKey) });
+                if (!openedMaterial) throw new Error('The receiving installation could not open the invocation key');
+                expect(openExternalActionRequestV2({ envelope: forwarded.envelope, binding, material: openedMaterial,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual(input);
+                return { ok: true as const, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseV2({
+                    binding, request: envelope, executedMachineId: machineId, execution, material: openedMaterial,
+                    randomBytes: nacl.randomBytes,
+                })) };
+            });
+            registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
+                io: createSocketRoomDiscoveryHarness(async () => []), forwardRpc,
+            }) });
+            const packet = { v: 1, machineId, envelope };
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers, payload: packet });
+            expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.id, accountEncryptionMode: 'plain',
+                custodianAccountId: f.account.id, installationId });
+            if (!buildLog) {
+                expect(authorization.binding.deploymentDatabaseAccess?.summary).toMatchObject({ canRead: true, canWrite: false });
+            }
+            const recipient = await readAuthorizationRecipientV1(authorization);
+            if (!recipient) throw new Error('The mint did not publish the installation recipient');
+            const sealer = { invocationSecret: material.machineKey, randomBytes: nacl.randomBytes };
+            const executionAuthorization = sealExternalActionOwnInstallationInvocationV1({ ...sealer, ...recipient, authorization });
+            const relay = (proof: typeof executionAuthorization) => app.inject({ method: 'POST',
+                url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, headers,
+                payload: { ...packet, executionAuthorization: proof },
+            });
+            if (buildLog) {
+                const refused = await relay({ ...executionAuthorization, invocationTransportKey: {
+                    ...executionAuthorization.invocationTransportKey!, installationId: crypto.randomUUID() } });
+                expect(refused.statusCode, refused.body).toBe(400);
+                expect(refused.json()).toMatchObject({ code: 'invalid_encrypted_envelope', requestId: binding.requestId });
+                expect(forwardRpc).not.toHaveBeenCalled();
+            }
+            const response = await relay(executionAuthorization);
+            expect(response.statusCode, response.statusCode === 200 ? undefined : response.body).toBe(200);
+            expect(openExternalActionResponseV2({ envelope: response.json(), binding, request: envelope, material })).toEqual(execution);
+            expect(forwardRpc).toHaveBeenCalledOnce();
+        } finally {
+            await app.close();
+            await f.close();
+        }
+    });
 
     it('settles a contributed-target observer through the real reviewed role and native transition producer', async () => {
         const f = await deploymentFixture({ sockets: true });
@@ -317,6 +438,7 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect(f.dispatches).toHaveLength(1);
             const dispatch = f.dispatches[0];
             const received = await runWithServerHttpBaseUrl(f.origin, () => executeExternalAction({
+                receivingCustody: testAccountActionCustody,
                 actionId: dispatch.actionId, envelope: dispatch.envelope, principal: dispatch.principal,
                 executionAuthorization: rootObserver, executor, currentMachineId: f.machine.id,
                 currentInstallationId: f.machine.installationId!, currentServerId: f.serverId,
@@ -2197,15 +2319,55 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect((await send({ ...get, operation: 'cancel', expectedRevision: 0 })).statusCode).toBe(401);
             expect((await send({ machineId: receiver.id },
                 { path: `/v3/automations/runs/${runId}/requester-custody-unavailable` })).statusCode).toBe(401);
+            const invocationId = crypto.randomUUID();
+            const failureCode = 'workflow_step_timeout';
+            const parentRecordId = crypto.randomUUID();
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: f.account.id, runId,
+                    recordId: invocationId, sequence: '1', parentRecordId, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'setup-0', scope: [] },
+                    blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocationId, reason: { code: failureCode } },
+            }));
+            const detail = { ...get, operation: 'invocations.get', invocationId };
+            const retainedRun = {
+                originKind: 'direct', causeKind: null, workflowAcceptedSnapshotEnvelope: '{}',
+                workflowCustodyState: 'pending' as const, scheduledAt: new Date(), dueAt: new Date(),
+                assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } },
+            };
             const otherAccount = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
-            await db.automationRun.create({ data: { id: runId, accountId: otherAccount.id, linkedAccountId: otherAccount.id, originKind: 'direct', causeKind: null,
-                workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date(),
-                assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } } } });
+            await db.automationRun.create({ data: { ...retainedRun, id: runId, accountId: otherAccount.id, linkedAccountId: otherAccount.id } });
             try {
                 expect((await send(get)).statusCode).toBe(401);
+                expect((await send(detail)).statusCode).toBe(401);
             } finally {
                 await db.account.delete({ where: { id: otherAccount.id } });
             }
+
+            // Re-enter with the original signed Setup after the failed step has settled.
+            await db.automationRun.create({ data: { ...retainedRun, id: runId, accountId: f.account.id, linkedAccountId: f.account.id,
+                state: 'interrupted', errorCode: failureCode, workflowInvocations: { create: {
+                    id: invocationId, sequence: 1n, parentRecordId, memberOrdinal: 0n, lifecycle: 'failed', contentEnvelope,
+                } } } });
+            const otherRun = await db.automationRun.create({ data: { ...retainedRun, accountId: f.account.id, linkedAccountId: f.account.id } });
+            const reentered = await send({ ...get, projection: 'revision' });
+            expect(reentered.statusCode, reentered.body).toBe(200);
+            expect(reentered.json()).toMatchObject({ run: { state: 'interrupted' } });
+            const listed = await send({ ...get, operation: 'invocations.list', lifecycles: ['failed'],
+                progressEnvelopes: true, pageByteLimit: 4096 });
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json()).toMatchObject({ invocations: [{ id: invocationId, runId, lifecycle: 'failed' }],
+                progressEnvelopesByInvocationId: { [invocationId]: contentEnvelope } });
+            expect((await send({ ...detail, runId: otherRun.id })).statusCode).toBe(401);
+
+            const opened = await send(detail);
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json()).toMatchObject({
+                invocation: { index: { id: invocationId, runId, lifecycle: 'failed' }, contentEnvelope },
+                keyCensus: { ownerAccountId: f.account.id, encryptionMode: 'plain' },
+            });
+            const missing = await send({ ...detail, invocationId: crypto.randomUUID() });
+            expect(missing.statusCode, missing.body).toBe(404);
+            expect(missing.json()).toEqual({ error: 'run_not_found' });
             await db.machine.update({ where: { id: receiver.id }, data: { revokedAt: new Date() } });
             expect((await send(get)).statusCode).toBe(401);
         } finally { await f.close(); }

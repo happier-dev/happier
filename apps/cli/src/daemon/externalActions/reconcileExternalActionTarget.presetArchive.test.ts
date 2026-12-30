@@ -13,11 +13,11 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { configuration } from '@/configuration';
 import { writeDaemonState } from '@/persistence';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { PLUGIN_MANIFEST as LIMA } from '../../../../../packages/plugins/machine-lima/src/manifest';
@@ -66,7 +66,7 @@ it.each(['plain', 'e2ee'] as const)('places only retained host-image Archive on 
         rawInput: { homeId: preset.homeId, id: preset.id, expectedRevision: 5 }, credentials, serverHttpBaseUrl });
     const encodeMode = async () => {
         if (mode === 'plain') return;
-        const targetContentPublicKey = libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(crypto.material));
+        const targetContentPublicKey = deriveBoxPublicKeyFromSeed(resolveAccountContentSecretKey(crypto.material));
         const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId: preset.homeId, accountId,
             recoverySecret: secret, randomBytes });
         const targetAccountRecipient = await resolveVerifiedResourceRecipientV1({ homeId: preset.homeId, accountId, signedXWingRecipient,

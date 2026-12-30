@@ -32,6 +32,8 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
+export { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { teamCredentialConnectionChangedMessage, teamCredentialConnectionOffMessage, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
 import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -109,6 +111,9 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
             return t('teams.credentials.source.providerConnection');
     }
 }
+
+/** A row whose name this Account can't open: the service it is for, when known, helps to tell it from the next one. */
+export type UnnamedCredentialRow = Readonly<{ serviceName: string | null }>;
 
 /** The source family of a resource. A shared connection its owner's computer hasn't described yet still is one. */
 export function resourceSourceLabel(resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1): string {
@@ -228,16 +233,18 @@ export function sessionUsePolicyLabel(policy: TeamCredentialSessionUsePolicyV1):
 function resourceRowFacts(
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
     share: TeamCredentialShareState | null = null,
+    unnamed: UnnamedCredentialRow | null = null,
 ): Readonly<{ identity: readonly string[]; state: readonly string[] }> {
     const administration = 'capabilities' in resource ? resource : null;
     const recipientDelivery = 'allowedRoutes' in resource ? recipientDeliveryMode(resource) : null;
     const identity = [
+        unnamed?.serviceName ?? null,
         resourceSourceLabel(resource),
         administration
             ? administration.capabilities.manageAudience ? resourceDeliverySummary(administration) : null
             : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
         // Only the person's own share has a state on this device.
-        share === null ? null : t('teams.credentials.sharedByYou'),
+        share !== null ? t('teams.credentials.sharedByYou') : unnamed ? resourceSharerLabel(resource) : null,
     ].filter((part): part is string => part !== null && part !== '');
     // A list asks no computer, so a connection nobody was asked about has no state to report.
     if (isTeamCredentialSourceUnobserved(resource) && administration === null) return { identity, state: [] };
@@ -259,9 +266,9 @@ export function resourceAccessibilityLabel(
     displayName: string | null,
     // The Home's per-resource `capabilities` is the one viewer-authority gate;
     // a caller cannot widen or narrow what this viewer was told.
-    options?: Readonly<{ audienceKnown?: boolean; share?: TeamCredentialShareState | null }>,
+    options?: Readonly<{ audienceKnown?: boolean; share?: TeamCredentialShareState | null; unnamed?: UnnamedCredentialRow | null }>,
 ): string {
-    const facts = resourceRowFacts(resource, options?.share);
+    const facts = resourceRowFacts(resource, options?.share, options?.unnamed);
     return [displayName ?? t('teams.credentials.title'), ...facts.identity, ...facts.state].join(', ');
 }
 
@@ -277,8 +284,9 @@ export function resourceAdministrationSummaryLines(
     sharedState: string | null = null,
     /** How the viewer's own share stands: it needs them before the Home refuses anybody. */
     share: TeamCredentialShareState | null = null,
+    unnamed: UnnamedCredentialRow | null = null,
 ): readonly string[] {
-    const facts = resourceRowFacts(resource, share);
+    const facts = resourceRowFacts(resource, share, unnamed);
     // A usable resource says nothing about its state: only a state that needs someone earns a line.
     if (share?.kind !== 'share_again' && resourceState(resource) === 'available') return [facts.identity.join(' · ')];
     const state = facts.state.join('\n');
@@ -499,7 +507,11 @@ export function credentialExternalApiFailureLabel(failure: Pick<HomeDomainFailur
     return credentialExternalApiUnavailableLabel(refusal.success ? refusal.data.externalApiUnavailableReason ?? 'feature_disabled' : 'feature_disabled');
 }
 
-export function credentialFailureMessage(failure: HomeDomainFailure<string>): string | null {
+export function credentialFailureMessage(
+    failure: HomeDomainFailure<string>,
+    /** Where the refused change was to run; `null` when nobody has chosen a machine. */
+    brokerPlacement?: TeamCredentialBrokerPlacementV1 | null,
+): string | null {
     const reconnect = teamCredentialReconnectPresentation(failure.code);
     if (reconnect) return reconnect.message;
     switch (failure.code) {
@@ -507,6 +519,8 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
             return failure.details && typeof failure.details === 'object'
                 && 'message' in failure.details && typeof failure.details.message === 'string'
                 ? failure.details.message : t('common.unavailable');
+        case 'encryption_unavailable':
+            return t('connectedServices.errors.catalogEncryptionUnavailable');
         case 'share_requires_account_key':
             return t('teams.credentials.share.keyBody');
         case 'share_record_unavailable':
@@ -524,7 +538,10 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
         case 'model_not_allowed':
             return t('session.pendingMessages.admissionRejected.modelNotGranted');
         case 'broker_unavailable':
+            if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
+        case 'broker_signer_unavailable':
+            return t('deploymentRecovery.remedy.broker_signer_unavailable');
         case 'source_owner_required':
             return t('teams.credentials.errors.sourceOwnerRequired');
         case 'resource_corrupt':
@@ -583,8 +600,10 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
  * code arriving late, so it reads in exactly the same words it would have had
  * the approval not been required.
  */
-export function credentialApprovalFailureMessage(code: string): string | null {
-    return credentialFailureMessage({ kind: 'unknown', retryable: false, code });
+export function credentialApprovalFailureMessage(
+    code: string, brokerPlacement?: TeamCredentialBrokerPlacementV1 | null,
+): string | null {
+    return credentialFailureMessage({ kind: 'unknown', retryable: false, code }, brokerPlacement);
 }
 
 /** Ending a share: when the sharer's own list can't be updated, the share stays. */

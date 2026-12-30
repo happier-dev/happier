@@ -15,6 +15,19 @@ const name = { path: 'name', title: 'Name', widget: 'text', required: true } as 
 const controller = { path: 'controller', title: 'Controller', widget: 'json', required: true } as const;
 const retention = { path: 'retention', title: 'Retention policy', widget: 'json', required: true } as const;
 const wake = { path: 'wakeOnAcceptedMessage', title: 'Wake on accepted message', widget: 'boolean', required: true } as const;
+const managedRetentionUpdateFields = [home, managed, intentRevision,
+  { ...retention, required: false }, { ...wake, required: false }] satisfies ActionInputFieldHint[];
+export const MANAGED_RETENTION_SCOPE_APPROVAL_FIELD = {
+  path: 'creationScopeRetention', title: 'When the session ends', widget: 'select',
+  options: [
+    { value: 'stop', label: 'Stop', labelKey: 'actionPresentation.options.stop' },
+    { value: 'delete', label: 'Delete', labelKey: 'actionPresentation.options.delete' },
+    { value: 'keep', label: 'Keep', labelKey: 'common.keep' },
+  ],
+} satisfies ActionInputFieldHint;
+export const MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS = {
+  fields: [...managedRetentionUpdateFields, MANAGED_RETENTION_SCOPE_APPROVAL_FIELD],
+};
 const owner = { path: 'owner', title: 'Owner', widget: 'json' } as const;
 const contribution = { path: 'contribution', title: 'Provisioner', widget: 'json', required: true } as const;
 const credentials = { path: 'credentials', title: 'Credential selections', widget: 'json' } as const;
@@ -48,7 +61,8 @@ const effectFields = (options: readonly ActionInputOption[]): ActionInputFieldHi
 // wrapped recipient keys remain in replay custody, never in review rows.
 const presetContentFields = (prefix: string): ActionInputFieldHint[] => [
   { path: `${prefix}contentEncryptionMode`, title: 'Content encryption mode', widget: 'text' },
-  { path: `${prefix}content.t`, title: 'Content', widget: 'text' },
+  { path: `${prefix}content.t`, title: 'Content', widget: 'select', options: [
+    { value: 'plain', label: 'Not end-to-end encrypted', labelKey: 'settingsAccount.notEndToEndEncrypted' }] },
   { path: `${prefix}content.v`, title: 'Preset configuration', widget: 'json', required: true,
     visibleWhen: { op: 'eq', path: `${prefix}content.t`, value: 'plain' } },
   { path: `${prefix}recipients.[].accountId`, title: 'Recipients', widget: 'text' },
@@ -126,18 +140,21 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
   'machines.managed.credentials.install': [home, managed,
     { path: 'operation', title: 'Binding operation', widget: 'select', options: [{ value: 'install', label: 'Install' }, { value: 'release', label: 'Release' }] },
     { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
-    { path: 'executionRunId', title: 'Attached Run id', widget: 'text' },
+    { path: 'executionRunId', title: 'Execution Run id', widget: 'text',
+      description: 'Omit this field. Attached Runs use the credential binding of their owning Session.' },
     { path: 'bindingKey', title: 'Accepted binding', widget: 'text', required: true },
     { path: 'expectedResourceRevision', title: 'Credential revision', widget: 'number', required: true },
     { path: 'expectedSourceRevision', title: 'Source revision', widget: 'text', required: true },
     { path: 'expectedProviderTicket', title: 'Accepted source reference', widget: 'text', required: true }],
-  'machines.managed.bootstrap.retry': [home, managed, intentRevision],
+  'machines.managed.bootstrap.retry': [home, managed, intentRevision,
+    { path: 'signInAgain', title: 'Sign your Account in again on this computer, with full access', widget: 'boolean' }],
   'machines.managed.setup.skip': [home, managed, intentRevision],
   'machines.setup.plan': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
     { path: 'sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
       visibleWhen: { op: 'eq', path: 'sources.0.setup.items.0.kind', value: 'softwareRecipe' },
-      optionsSourceId: 'machines.setup.software.available' }],
+      optionsSourceId: 'machines.setup.software.available' },
+    { path: 'checkAccess', title: 'Check access', widget: 'select', options: [{ value: 'administrator', label: 'As administrator' }] }],
   'machines.setup.apply': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
     { path: 'targets.0.sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
@@ -156,13 +173,23 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'failurePolicy', title: 'Workflow failure policy', widget: 'text', required: true }],
   'machines.managed.cancel': [home, managed, intentRevision],
   'machines.managed.power.set': effectFields(nativeEffectOptions.filter(option => option.value !== 'delete')),
-  'machines.managed.delete': [...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')),
+  'machines.managed.delete': [
+    ...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')).map(field =>
+      field.path === 'managedId' || field.path === 'when'
+        ? { ...field, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'providerInventory' } } } as const
+        : field),
+    { path: 'providerInventory', title: 'Provider computer with no Happier record', widget: 'json' },
     { path: 'reviewedDependencies', title: 'Dependencies reviewed', widget: 'boolean', required: true }],
   'machines.managed.rebuild': [home,
     { path: 'managedMachineId', title: 'Managed machine id', widget: 'text', required: true }, revision,
     { path: 'kind', title: 'Requested effect', widget: 'text', required: true },
     { path: 'reviewedEffectDigest', title: 'Reviewed effect digest', widget: 'text', required: true }],
-  'machines.managed.retention.update': [home, managed, intentRevision, retention, wake],
+  'machines.managed.retention.update': [...managedRetentionUpdateFields, {
+    ...MANAGED_RETENTION_SCOPE_APPROVAL_FIELD,
+    options: MANAGED_RETENTION_SCOPE_APPROVAL_FIELD.options.map(({ value, ...option }) => ({
+      ...option, value: value === 'keep' ? null : { effect: value },
+    })),
+  }],
   'machines.managed.resize': [home, managed,
     { path: 'size.cpuCores', title: 'CPU cores', widget: 'number' },
     { path: 'size.memoryBytes', title: 'Memory (bytes)', widget: 'integer' },

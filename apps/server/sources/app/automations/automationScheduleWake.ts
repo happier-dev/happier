@@ -39,41 +39,66 @@ const hostedPresetListeners = new Set<HostedPresetWakeListener>();
 const hostedPresetRedisListeners = new Map<HostedPresetWakeListener, ((available: boolean) => void) | undefined>();
 const hostedPresetChannel = 'happier:hosted-preset:wake';
 const publisherId = randomUUID();
-type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate'>;
+type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate' | 'status' | 'on' | 'off' | 'options'>;
 let hostedPresetPublisher: HostedPresetRedisClient | undefined;
-let hostedPresetSubscriber: ReturnType<HostedPresetRedisClient['duplicate']> | null = null;
+type WakeSubscriber = ReturnType<typeof getRedisClient>;
+let hostedPresetSubscriber: WakeSubscriber | null = null;
 let hostedPresetSubscribed = false;
-const subscriptionRetries = new Map<string, ReturnType<typeof setTimeout>>();
+const subscriptionRetries = new WeakMap<WakeSubscriber, Map<string, () => void>>();
 
-function cancelSubscriptionRetry(channel: string): void {
-    clearTimeout(subscriptionRetries.get(channel));
-    subscriptionRetries.delete(channel);
+export function cancelWakeSubscriptions(connection: WakeSubscriber, channel?: string): void {
+    const retries = subscriptionRetries.get(connection);
+    if (!retries) return;
+    if (channel === undefined) {
+        for (const cancel of retries.values()) cancel();
+        retries.clear();
+    } else {
+        retries.get(channel)?.();
+        retries.delete(channel);
+    }
 }
 
-function subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }: {
-    connection: NonNullable<typeof hostedPresetSubscriber>;
+function cancelSubscriptionRetry(channel: string): void {
+    if (hostedPresetSubscriber) cancelWakeSubscriptions(hostedPresetSubscriber, channel);
+}
+
+export function subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }: {
+    connection: WakeSubscriber;
     channel: string;
     wanted: () => boolean;
     subscribed: () => void;
     failed: () => void;
-}, attempt = 1): void {
-    const active = () => connection === hostedPresetSubscriber && wanted();
-    if (!active()) return;
-    cancelSubscriptionRetry(channel);
-    void connection.subscribe(channel).then(() => {
-        if (active() && connection.status === 'ready') subscribed();
-    }, () => {
+}): void {
+    if (!wanted()) return;
+    const retries = subscriptionRetries.get(connection) ?? new Map<string, () => void>();
+    subscriptionRetries.set(connection, retries);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => clearTimeout(timer);
+    retries.get(channel)?.();
+    retries.set(channel, cancel);
+
+    const active = () => retries.get(channel) === cancel && wanted();
+    function subscribe(attempt: number): void {
         if (!active()) return;
-        if (attempt === 1) failed();
-        // The connection's ready event owns reconnect. Command refusal on a
-        // healthy link uses the same retry strategy to restore the subscription.
-        if (connection.status !== 'ready') return;
-        const delay = connection.options.retryStrategy?.(attempt);
-        if (typeof delay !== 'number') return;
-        const retry = setTimeout(() => subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }, attempt + 1), delay);
-        retry.unref();
-        subscriptionRetries.set(channel, retry);
-    });
+        void connection.subscribe(channel).then(() => {
+            if (!active()) return;
+            retries.delete(channel);
+            if (connection.status === 'ready') subscribed();
+        }, () => {
+            if (!active()) return;
+            if (attempt === 1) failed();
+            // The connection's ready event owns reconnect. Command refusal on a
+            // healthy link uses the same retry strategy to restore the subscription.
+            const delay = connection.status === 'ready' ? connection.options.retryStrategy?.(attempt) : undefined;
+            if (typeof delay !== 'number') {
+                retries.delete(channel);
+                return;
+            }
+            timer = setTimeout(() => subscribe(attempt + 1), delay);
+            timer.unref();
+        });
+    }
+    subscribe(1);
 }
 
 function wakeHostedPresetRedisListeners(hint?: HostedPresetWakeHint): void {
@@ -90,7 +115,7 @@ function subscribeHostedPresetChannel(connection: NonNullable<typeof hostedPrese
     subscribeWakeChannel({
         connection,
         channel: hostedPresetChannel,
-        wanted: () => hostedPresetRedisListeners.size > 0,
+        wanted: () => connection === hostedPresetSubscriber && hostedPresetRedisListeners.size > 0,
         subscribed: () => {
             setHostedPresetSubscribed(true);
             wakeHostedPresetRedisListeners();
@@ -104,9 +129,7 @@ export function emitHostedPresetWake(hint?: HostedPresetWakeHint): void {
     for (const listener of hostedPresetListeners) listener(hint);
     if (process.env.REDIS_URL?.trim() || hostedPresetPublisher) {
         const message = hint ? JSON.stringify({ publisherId, hint }) : publisherId;
-        void (hostedPresetPublisher ?? getRedisClient()).publish(hostedPresetChannel, message).catch(() => warn(
-            { module: 'hosted-preset-wake' }, 'Could not publish hosted preset wake',
-        ));
+        publishWorkerWake(hostedPresetChannel, message);
     }
 }
 
@@ -142,7 +165,7 @@ type DueWake = 'schedule' | 'reply' | 'voice';
 let dueWake: Readonly<{
     channel: string;
     publisher?: ReturnType<typeof startDueWakePublisher>;
-    worker?: { wakeVoice: (deadlineMs?: number) => void; initial: (subscribed: boolean) => boolean };
+    worker?: { wakeVoice: (deadlineMs?: number) => void };
 }> | undefined;
 
 function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
@@ -153,53 +176,66 @@ function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
     for (const listener of kind === 'schedule' ? listeners : replyHandoffListeners) listener();
 }
 
-function startDueWakePublisher(channel: string) {
-    const pending = new Map<DueWake, number | null>();
-    let client: ReturnType<typeof getRedisClient> | undefined;
+let wakePublisher: ReturnType<typeof startDueWakePublisher> | undefined;
+
+export function publishWorkerWake(channel: string, message: string): void {
+    (wakePublisher ??= startDueWakePublisher()).publish(`${channel}\n${message}`);
+}
+
+function startDueWakePublisher() {
+    const pending = new Map<string, number | null>();
+    let client: HostedPresetRedisClient | undefined;
     let flushScheduled = false;
-    let publishing: Promise<void> | undefined;
+    let publishing: Promise<boolean> | undefined;
     let consecutiveFailures = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
 
-    function mergePending(kind: DueWake, deadlineMs: number | null): void {
+    function mergePending(kind: string, deadlineMs: number | null): void {
         const previous = pending.get(kind);
         pending.set(kind, previous === null || deadlineMs === null ? null : Math.min(previous ?? deadlineMs, deadlineMs));
     }
 
-    function flush(): Promise<void> | undefined {
-        if (!client) {
-            client = getRedisClient();
+    function flush(): Promise<boolean> | undefined {
+        const redis = hostedPresetPublisher ?? client ?? getRedisClient();
+        if (client !== redis) {
+            client?.off('ready', scheduleFlush);
+            client = redis;
             if (!stopped) client.on('ready', scheduleFlush);
         }
-        const redis = client;
-        // Retain one pending wake per kind across a publisher-only outage.
         if (redis.status !== 'ready' || pending.size === 0) return;
-        const batch = [...pending];
-        pending.clear();
-        // Keep the bare kind so old subscribers still reconcile the committed work.
-        const message = batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
+        const first = pending.keys().next().value!;
+        const separator = first.indexOf('\n');
+        const channel = separator < 0 ? dueWake?.channel : first.slice(0, separator);
+        const batch = separator < 0 ? [...pending].filter(([key]) => !key.includes('\n')) : [[first, null] as const];
+        for (const [key] of batch) pending.delete(key);
+        if (!channel) return;
+        // Due work keeps the bare kind for old readers. Other channels repeat the exact original payload.
+        const message = separator >= 0 ? first.slice(separator + 1)
+            : batch.map(([kind, deadlineMs]) => deadlineMs === null ? kind : `${kind},${kind}:${deadlineMs}`).join(',');
         return redis.publish(channel, message).then(() => {
             publishing = undefined;
             consecutiveFailures = 0;
             scheduleFlush();
+            return true;
         }, () => {
             publishing = undefined;
             for (const [kind, deadlineMs] of batch) mergePending(kind, deadlineMs);
             consecutiveFailures += 1;
             if (consecutiveFailures === 1) {
-                warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
+                warn({ module: 'worker-wake', channel }, 'Could not publish committed worker wake');
             }
-            if (stopped || redis.status !== 'ready') return;
+            if (stopped || redis.status !== 'ready') return false;
 
             // A failed command on a ready link may never trigger another ready event.
             const delay = redis.options.retryStrategy?.(consecutiveFailures);
-            if (typeof delay !== 'number') return;
+            if (typeof delay !== 'number') return false;
             retryTimer = setTimeout(() => {
                 retryTimer = undefined;
                 scheduleFlush();
             }, delay);
             retryTimer.unref();
+            return false;
         });
     }
 
@@ -213,7 +249,7 @@ function startDueWakePublisher(channel: string) {
     }
 
     return {
-        publish(kind: DueWake, deadlineMs: number | null = null) {
+        publish(kind: string, deadlineMs: number | null = null) {
             mergePending(kind, deadlineMs);
             scheduleFlush();
         },
@@ -222,7 +258,7 @@ function startDueWakePublisher(channel: string) {
             client?.off('ready', scheduleFlush);
             clearTimeout(retryTimer);
             if (publishing) await publishing;
-            if (pending.size > 0) await flush();
+            while (pending.size > 0 && await flush()) { /* drain ready publications */ }
             pending.clear();
         },
     };
@@ -243,18 +279,14 @@ function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubs
     subscribeWakeChannel({
         connection,
         channel: current.channel,
-        wanted: () => dueWake === current,
+        wanted: () => connection === hostedPresetSubscriber && dueWake === current,
         subscribed: () => {
-            if (worker.initial(true)) return;
-            // A subscriber that missed hints rejoins the existing durable scans.
+            // Acknowledgement covers commits that missed the subscription, including during startup.
             deliverDueWake('schedule');
             deliverDueWake('reply');
             deliverDueWake('voice');
         },
-        failed: () => {
-            worker.initial(false);
-            warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes');
-        },
+        failed: () => warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes'),
     });
 }
 
@@ -270,9 +302,8 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
     });
     connection.on('close', () => {
         if (connection !== hostedPresetSubscriber) return;
-        for (const channel of subscriptionRetries.keys()) cancelSubscriptionRetry(channel);
+        cancelWakeSubscriptions(connection);
         setHostedPresetSubscribed(false);
-        dueWake?.worker?.initial(false);
     });
     connection.on('message', (channel, message) => {
         if (channel === dueWake?.channel) {
@@ -325,45 +356,34 @@ function closeWakeSubscriberIfIdle(): void {
     const connection = hostedPresetSubscriber;
     hostedPresetSubscriber = null;
     hostedPresetPublisher = undefined;
+    cancelWakeSubscriptions(connection);
     connection.disconnect();
 }
 
 /** One split-role connection owner. API processes publish and the singleton worker subscribes. */
 export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadlineMs?: number) => void) {
-    let resolve!: () => void;
-    const ready = new Promise<void>((complete) => { resolve = complete; });
-    let initializing = true;
-    const worker = voiceWake && {
-        wakeVoice: voiceWake,
-        initial(subscribed: boolean) {
-            if (!initializing) return false;
-            initializing = false;
-            resolve();
-            return subscribed;
-        },
-    };
+    const worker = voiceWake && { wakeVoice: voiceWake };
     const channel = `${channelPrefix}#due-work`;
-    const publisher = worker ? undefined : startDueWakePublisher(channel);
+    const publisher = worker ? undefined : (wakePublisher ??= startDueWakePublisher());
     const current = { channel, publisher, worker };
     dueWake = current;
     if (worker) {
         const connection = ensureWakeSubscriber();
         if (connection.status === 'ready') subscribeDueWakeChannel(connection);
-    } else {
-        resolve();
     }
     return {
-        ready,
         async stop() {
             if (dueWake !== current) return;
             cancelSubscriptionRetry(channel);
-            worker?.initial(false);
-            dueWake = undefined;
             if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
                 void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
             }
+            if (publisher && wakePublisher === publisher) {
+                wakePublisher = undefined;
+                await publisher.stop();
+            }
+            if (dueWake === current) dueWake = undefined;
             closeWakeSubscriberIfIdle();
-            await publisher?.stop();
         },
     };
 }

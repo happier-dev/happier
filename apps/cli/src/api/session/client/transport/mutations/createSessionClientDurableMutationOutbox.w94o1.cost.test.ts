@@ -38,6 +38,7 @@ vi.mock('node:fs/promises', async () => {
 
 import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createDaemonSessionClientDurableMutationOutbox } from './createDaemonSessionClientDurableMutationOutbox';
 import { createRuntimeSessionClientDurableMutationOutbox } from './createRuntimeSessionClientDurableMutationOutbox';
@@ -498,8 +499,10 @@ describe('W94-O1 durable mutation outbox dead-letter recovery cost & correctness
 
     it('re-arms dead-letter recovery on activateDelivery(), flush("connect"), and transient recovery EIO, then re-arms fast path', async () => {
         const deliveredEndTimes: number[] = [];
+        const recoveredEnd = createDeferred();
         vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
             deliveredEndTimes.push(Number((body as { time?: unknown })?.time ?? -1));
+            recoveredEnd.resolve();
             return { status: 200, data: { ok: true } };
         });
 
@@ -563,6 +566,7 @@ describe('W94-O1 durable mutation outbox dead-letter recovery cost & correctness
             ], ctx);
             fsHooks.nextDeadLetterReadError = Object.assign(new Error('transient dead-letter EIO'), { code: 'EIO' });
             await outbox.flush('connect');
+            expect(fsHooks.nextDeadLetterReadError).toBeNull();
             expect(deliveredEndTimes).toEqual([]);
 
             // Next steady-state enqueue sees recovery still pending after the EIO, recovers & delivers it, then disarms.
@@ -573,6 +577,8 @@ describe('W94-O1 durable mutation outbox dead-letter recovery cost & correctness
                 createdAt: 8_100,
                 provenance: { kind: 'non_dependent', source: 'background' },
             }));
+            // Transcript enqueue can settle on its own ACK before the recovered end is sent.
+            await recoveredEnd.promise;
             expect(deliveredEndTimes).toEqual([8_001]);
 
             const readsAfterRecovered = countReadsOf(paths.deadLetterPath);

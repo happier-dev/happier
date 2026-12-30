@@ -12,6 +12,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 installSettingsViewCommonModuleMocks();
 
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+const { PageFrame } = await import('@/components/ui/layout/PageFrame');
 const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
 const { PAGE_LIST_METRICS, resolvePageBackPlacement } = await import('@/components/ui/lists/pageListMetrics');
 
@@ -67,6 +68,21 @@ function gutterBacks(screen: Awaited<ReturnType<typeof renderHeader>>): number {
 }
 
 describe('PageHeader back control placement', () => {
+    // Settings beside another page in a split: only the frame itself knows how wide its half is.
+    it('puts Back above the title once a page frame turns out narrower than the window', async () => {
+        const screen = await renderScreen(<NavigationBackChromeProvider control={BackArrow}>
+            <PageFrame content="sections" testID="page-frame"><PageHeader testID="page-header" title="Themes" /></PageFrame>
+        </NavigationBackChromeProvider>);
+        const frame = screen.root.find((node: ReactTestInstance) => typeof node.type === 'string' && node.props.testID === 'page-frame');
+        const layoutFrame = (width: number) => act(() => {
+            frame.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 80 } } });
+        });
+        layoutFrame(1440);
+        expect(gutterBacks(screen)).toBe(1);
+        layoutFrame(545);
+        expect(gutterBacks(screen)).toBe(0);
+        expect(screen.findHostByTestId('page-header-back-line')).toBeTruthy();
+    });
     it('keeps entity controls reachable after compact recomposition and column details outside the identity', async () => {
         let presses = 0;
         const screen = await renderScreen(<NavigationBackChromeProvider control={BackArrow}><PageHeader testID="page-header" title="Personal" compactPresentation="centered" detailsPlacement="column" details={React.createElement('Summary')} actions={React.createElement('Pressable', { testID: 'refresh', onPress: () => { presses += 1; } })} /></NavigationBackChromeProvider>);

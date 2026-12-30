@@ -26,6 +26,7 @@ export const ExternalSessionsResumeIdPickerModal = React.memo(function ExternalS
         <View style={styles.body}>
             <ExternalSessionsBrowseScreen
                 interaction="pickRemoteSessionId"
+                closeButton
                 lockScope={props.lockScope}
                 onPickRemoteSessionId={(remoteSessionId) => {
                     props.onResolve(remoteSessionId);

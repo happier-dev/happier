@@ -2,6 +2,7 @@ import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } fro
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, readNonBlankOpaqueIdentifier, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { formatToolPolicyRefusal } from '../permissions/formatToolPolicyRefusal.js';
 import { isKiloProviderBindingModel } from '../providerBinding/adapter.js';
 import { KILO_ACP_STDERR_RULES, KILO_ACP_TIMEOUTS, KILO_ACP_TOOL_NAME_INFERENCE } from './transport.js';
 
@@ -32,13 +33,43 @@ export function projectKiloTerminalEvidence(evidence: AgentAcpTerminalEvidence, 
   }) : null;
 }
 
+function sanitizeToolUpdateContent<T extends { content?: unknown }>(update: T): T {
+  const { content, rawOutput, sessionUpdate, status } = update as T & {
+    rawOutput?: unknown;
+    sessionUpdate?: unknown;
+    status?: unknown;
+  };
+  if (sessionUpdate !== 'tool_call_update' || status !== 'failed'
+    || !isRecord(rawOutput) || typeof rawOutput.error !== 'string') return update;
+
+  const error = formatToolPolicyRefusal(rawOutput.error);
+  if (error === rawOutput.error) return update;
+
+  return {
+    ...update,
+    rawOutput: { ...rawOutput, error },
+    ...(Array.isArray(content) ? { content: content.map(block => {
+      if (!isRecord(block) || block.type !== 'content' || !isRecord(block.content)
+        || block.content.type !== 'text' || block.content.text !== rawOutput.error) return block;
+      return { ...block, content: { ...block.content, text: error } };
+    }) } : {}),
+  };
+}
+
 export const KILO_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   isProviderBindingModel: isKiloProviderBindingModel,
   timeouts: KILO_ACP_TIMEOUTS,
   toolNameInference: KILO_ACP_TOOL_NAME_INFERENCE,
   stderrRules: KILO_ACP_STDERR_RULES,
+  sanitizeToolUpdateContent,
   sessionUpdates: {
+    readBackgroundReplyId(notification, context) {
+      if (!context?.betweenPrompts || !isRecord(notification)) return null;
+      const { update } = notification;
+      return isRecord(update) && update.sessionUpdate === 'agent_message_chunk'
+        ? readNonBlankOpaqueIdentifier(update.messageId) : null;
+    },
     readCompletedChildReplay(result) {
       if (!isRecord(result)) return null;
       const output = typeof result.output === 'string' ? result.output : '';

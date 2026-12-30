@@ -16,6 +16,11 @@ import { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/syn
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionAgentStartAllowListsControls } from './SessionAgentStartAllowListsControls';
+import { Modal } from '@/modal';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { invalidateRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 // Native rendering is a boundary; catalog hooks, stores, selectors and menu policy stay real.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
@@ -24,16 +29,64 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 installDisconnectedServerSocketBoundary();
 beforeAll(loadSyncSingletonForTests);
 let account: SecretSettingsTestHarness;
+let skipRoleRow: boolean;
 beforeEach(async () => {
-    account = await createSecretSettingsTestHarness({ settings: settingsParse({
-        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
-    }) });
+    skipRoleRow = false;
+    account = await createSecretSettingsTestHarness({
+        settings: settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } }),
+        handleRequest: async path => {
+            const url = new URL(path, 'https://roles.example.test');
+            if (url.pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } });
+            }
+            if (url.pathname !== '/v1/artifacts' || !url.searchParams.get('kinds')?.includes('role.v1')) return null;
+            const response = createArtifactListHttpResponse(url, []);
+            if (!skipRoleRow) return response;
+            return Response.json({ ...await response.json(), items: [{ access: 'owner' }] });
+        },
+    });
 });
 afterEach(async () => {
     await standardCleanup();
     await account.dispose();
     resetAcpCatalogEngineForTests();
     resetAcpCatalogSnapshotsForTests();
+});
+
+it('keeps All Roles until coverage is complete, then excludes a visible Role', async () => {
+    skipRoleRow = true;
+    function PolicyOwner() {
+        return <SessionAgentStartAllowListsControls rawAllowLists={useSetting('sessionAgentStartAllowListsV1')} />;
+    }
+    const screen = await renderSettingsView(<PolicyOwner />);
+    await screen.pressByTestIdAsync('settings-actions:session-start-allow-lists:roles');
+    const menu = () => screen.findAll(node => node.type === DropdownMenu)[0];
+    const builder = () => menu().props.items.find((item: { id: string }) => item.id === 'choice:builder');
+    await vi.waitFor(() => expect(builder()).toBeDefined());
+    expect(builder()).toMatchObject({ checked: true, disabled: true });
+    await act(async () => { menu().props.onSelect('choice:builder'); });
+    expect(account.settingsWrites).toHaveLength(0);
+
+    await act(async () => {
+        skipRoleRow = false;
+        invalidateRoleCatalog();
+    });
+    await vi.waitFor(() => expect(builder().disabled).not.toBe(true));
+    await act(async () => { menu().props.onSelect('choice:builder'); });
+    await vi.waitFor(() => expect(account.persistedSettings.sessionAgentStartAllowListsV1.allowedRoleIds)
+        .toEqual(expect.arrayContaining(['reviewer'])));
+    expect(account.persistedSettings.sessionAgentStartAllowListsV1.allowedRoleIds).not.toContain('builder');
+});
+
+it.each(['roles', 'agents'] as const)('says so when the %s choice cannot be saved', async list => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const screen = await renderSettingsView(<SessionAgentStartAllowListsControls rawAllowLists={null} />);
+    await screen.pressByTestIdAsync(`settings-actions:session-start-allow-lists:${list}`);
+    await act(async () => { getStorage().setState({ settingsVersion: null }); });
+    await act(async () => { screen.findAll(node => node.type === DropdownMenu)[0].props.onSelect('none'); });
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(account.settingsWrites).toHaveLength(0);
+    alert.mockRestore();
 });
 
 describe('session start Agent allow-list catalog readiness', () => {

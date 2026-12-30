@@ -15,8 +15,6 @@ import {
   useFoundSkillsCount,
 } from '@/sync/domains/skills/useFoundSkills';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   SKILLS_FOUND_ROUTE,
@@ -24,7 +22,7 @@ import {
   pickFoundHomeRows,
   type FoundHomeRow,
 } from './foundSkillsModel';
-import { describeSkillInstallIncomplete, type SkillCreationAcknowledgment } from '../add/skillInstall';
+import { describeSkillActionFailure, describeSkillInstallIncomplete, type SkillCreationAcknowledgment } from '../add/skillInstall';
 
 const foundKey = (row: FoundHomeRow) => `${row.machineId}:${row.item.path}`;
 
@@ -36,11 +34,7 @@ const NO_MACHINES: readonly Readonly<{ machineId: string; name: string }>[] = Ob
 export function useOpenSkillsFound(): () => void {
   const router = useRouter();
   return React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(SKILLS_FOUND_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'SkillsFoundBlock.open' });
+    router.push(SKILLS_FOUND_ROUTE as never);
   }, [router]);
 }
 
@@ -87,22 +81,17 @@ export const SkillsFoundBlock = React.memo(function SkillsFoundBlock(
     [props.machines],
   );
 
-  // Adding keeps the row busy until its machine has been read again; then it leaves (it is in the library).
+  // Keep the receipt even when the last known scan still shows the original copy.
   const add = React.useCallback(
     async (row: FoundHomeRow) => {
       const key = foundKey(row);
       setAdding((prev) => new Set(prev).add(key));
       try {
         const outcome = await adopt(row.machineId, [row.item]);
-        if (outcome === null) {
-          Modal.alert(
-            t('common.error'),
-            t('capabilities.skillsFound.addFailed', { name: row.item.name }),
-          );
-          return;
-        }
-        if (outcome.incomplete.length > 0) setAcknowledged(previous => new Map(previous).set(key, { name: row.item.name, receipt: outcome }));
+        setAcknowledged(previous => new Map(previous).set(key, { name: row.item.name, receipt: outcome }));
         await scan(row.machineId);
+      } catch (error) {
+        Modal.alert(t('common.error'), describeSkillActionFailure(error));
       } finally {
         setAdding((prev) => {
           const next = new Set(prev);
@@ -139,17 +128,14 @@ export const SkillsFoundBlock = React.memo(function SkillsFoundBlock(
           setAdding(previous => new Set(previous).add(key));
           try {
             const repaired = await found.retryRules(receipt);
-            setAcknowledged(previous => {
-              const next = new Map(previous);
-              if (repaired.incomplete.length > 0) next.set(key, { name, receipt: repaired });
-              else next.delete(key);
-              return next;
-            });
+            setAcknowledged(previous => new Map(previous).set(key, { name, receipt: repaired }));
           } finally { setAdding(previous => { const next = new Set(previous); next.delete(key); return next; }); }
         } }} />)}
       {rows.map((row) => {
         const machine = machineById.get(row.machineId);
-        const busy = adding.has(foundKey(row));
+        const key = foundKey(row);
+        const busy = adding.has(key);
+        const added = acknowledged.has(key);
         const agents = names.agentNames(foundAgentIds(row.item));
         return (
           <CapabilityRow
@@ -179,10 +165,10 @@ export const SkillsFoundBlock = React.memo(function SkillsFoundBlock(
                 title={
                   busy
                     ? t('capabilities.skillsFound.adding')
-                    : t('capabilities.skillsFound.add')
+                    : t(added ? 'capabilities.skillsFound.inLibrary' : 'capabilities.skillsFound.add')
                 }
                 loading={busy}
-                disabled={busy || acknowledged.has(foundKey(row)) || machine?.online !== true}
+                disabled={busy || added || machine?.online !== true}
                 onPress={() => void add(row)}
               />
             }

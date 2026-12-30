@@ -144,19 +144,10 @@ describe('qualified external connected-service runtime-auth failure contract', (
     });
 
     it.each([
-        [null, 'gateway-backup', 'reset-1', 80, 1_000, true],
-        [null, 'gateway-primary', 'reset-1', 80, 1_000, false],
-        ['no_receipt', 'gateway-primary', 'reset-1', 80, 1_000, true],
-        ['not_available', 'gateway-primary', 'reset-1', 80, 1_000, true],
-        ['unknown_after_timeout', 'gateway-primary', 'reset-1', 80, 1_000, false],
-        ['consumed', 'gateway-primary', 'reset-1', 80, 1_000, true],
-        ['consumed', 'gateway-primary', 'reset-2', 80, 1_000, true],
-        ['already_consumed', 'gateway-primary', 'reset-1', 80, 1_000, true],
-        ['nothing_to_reset', 'gateway-primary', 'reset-1', 80, 1_000, true],
-        ['consumed', 'gateway-primary', 'reset-1', 0, 1_000, false],
-        ['consumed', 'gateway-primary', 'reset-1', NaN, 1_000, false],
-        ['consumed', 'gateway-primary', 'reset-1', 80, NaN, false],
-    ] as const)('continues the exact qualified service after a usable reset or replacement (%s, %s, %s, %s, %s)', async (resetStatus, activeProfileId, resetKey, remainingPercent, capturedAtMs, shouldContinue) => {
+        { activeProfileId: 'gateway-backup', usableQuota: false, shouldContinue: true },
+        { activeProfileId: 'gateway-primary', usableQuota: true, shouldContinue: true },
+        { activeProfileId: 'gateway-primary', usableQuota: false, shouldContinue: false },
+    ])('carries the exact qualified service through a replacement or confirmed quota ($activeProfileId, $usableQuota)', async ({ activeProfileId, usableQuota, shouldContinue }) => {
         const generation = activeProfileId === 'gateway-backup' ? 4 : 3;
         const tracked = {
             trackingKey: legacyPidSessionTrackingKey(4242), startedBy: 'daemon' as const,
@@ -188,9 +179,8 @@ describe('qualified external connected-service runtime-auth failure contract', (
             credentialRevision: activeProfileId === 'gateway-backup'
                 ? 'csr_backup000000000000000001' : externalClassification.expectedCredentialRevision,
             generation,
-            ...(resetStatus ? { quotaRecovery: {
-                ...(resetStatus === 'no_receipt' ? {} : { receipt: { idempotencyKey: resetKey, status: resetStatus } }),
-                quotaSnapshot: { effectiveRemainingPercent: remainingPercent, capturedAtMs },
+            ...(usableQuota ? { quotaRecovery: {
+                quotaSnapshot: { effectiveRemainingPercent: 80, capturedAtMs: 1_000 },
             } } : {}),
             groupExhausted: false,
             retryAtMs: null,

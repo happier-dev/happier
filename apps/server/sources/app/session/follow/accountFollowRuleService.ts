@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesV1, type SessionAutoFollowTriggerV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema, buildSessionFollowRulePhysicalKeyV1,
@@ -21,7 +22,7 @@ import { readSessionMessageSeqBeforeBySessionInTx } from '@/app/session/messages
 import { createSessionTranscriptPublicationLiveFactsWhere, resolveSessionTranscriptPublicationCeiling,
     SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import type { SessionCollectiveAccessSnapshot } from '@/app/session/access/sessionAccessWhere';
+import type { SessionCollectiveAccessSnapshot, SessionRecipientRelationshipBranches } from '@/app/session/access/sessionAccessWhere';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -83,6 +84,10 @@ type JoinedAccountFollowRuleRow = Readonly<{
     publicKey: string | null;
     contentPublicKey: Uint8Array | null;
     contentPublicKeySig: Uint8Array | null;
+    sessionAutoFollowAssigned: boolean | number | bigint;
+    sessionAutoFollowDirect: boolean | number | bigint;
+    sessionAutoFollowTeam: boolean | number | bigint;
+    sessionAutoFollowGroup: boolean | number | bigint;
     kvKey: string | null;
     kvVersion: number | bigint | null;
     kvValue: Uint8Array | null;
@@ -123,6 +128,10 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
             a.${identifier('publicKey')},
             a.${identifier('contentPublicKey')},
             a.${identifier('contentPublicKeySig')},
+            a.${identifier('sessionAutoFollowAssigned')},
+            a.${identifier('sessionAutoFollowDirect')},
+            a.${identifier('sessionAutoFollowTeam')},
+            a.${identifier('sessionAutoFollowGroup')},
             kv.${identifier('key')} AS ${identifier('kvKey')},
             kv.${identifier('version')} AS ${identifier('kvVersion')},
             kv.${identifier('value')} AS ${identifier('kvValue')},
@@ -182,6 +191,12 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
             complete: true,
             diagnostics: [],
             changesFloor: Number(first.changesFloor ?? 0),
+            defaultPreferences: {
+                assigned: Boolean(first.sessionAutoFollowAssigned),
+                direct: Boolean(first.sessionAutoFollowDirect),
+                team: Boolean(first.sessionAutoFollowTeam),
+                group: Boolean(first.sessionAutoFollowGroup),
+            },
         },
     };
 }
@@ -193,6 +208,7 @@ export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: Pro
 
 type AccountFollowRuleListedRows = Extract<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }> & Readonly<{
     changesFloor?: number;
+    defaultPreferences?: SessionAutoFollowPreferencesV1;
 }>;
 export type AccountFollowRuleProjectionRows = Exclude<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }>
     | AccountFollowRuleListedRows
@@ -267,19 +283,56 @@ async function readRuleSourceChangeWindowInTx(
     };
 }
 
+/** The enabled Follow defaults of an admitted census; an unreadable census establishes none. */
+export function readAccountDefaultFollowPreferences(listed: AccountFollowRuleProjectionRows | undefined): SessionAutoFollowPreferencesV1 | undefined {
+    return listed?.status === 'listed' ? listed.defaultPreferences : undefined;
+}
+
+/**
+ * The relationships whose Follow default is on. The containing query supplies
+ * transcript publication and access, and decides what a Follow choice made by hand means.
+ * One condition per relationship, so a page can start from each one's grants.
+ */
+export function createAccountDefaultFollowWheres(input: Readonly<{
+    accountId: string;
+    preferences: SessionAutoFollowPreferencesV1 | undefined;
+    recipientRelationships?: SessionRecipientRelationshipBranches;
+    triggers?: readonly SessionAutoFollowTriggerV1[];
+}>): readonly Prisma.SessionWhereInput[] {
+    const defaults: Prisma.SessionWhereInput[] = [];
+    for (const trigger of input.triggers ?? SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
+        if (!input.preferences?.[trigger]) continue;
+        if (trigger === 'assigned') {
+            defaults.push({ responsibleAccountId: input.accountId });
+            continue;
+        }
+        const relationship = input.recipientRelationships?.[trigger];
+        // An owner's own rows never project a recipient relationship, even if a grant also matches.
+        if (relationship) defaults.push({ AND: [{ accountId: { not: input.accountId } }, relationship] });
+    }
+    return defaults;
+}
+
 /** A coarse candidate filter. The containing list independently admits effective transcript access. */
-export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: string, listed: AccountFollowRuleProjectionRows): Promise<Prisma.SessionWhereInput | undefined> {
+export async function resolveAccountFollowCandidateWhereInTx(
+    tx: Tx,
+    accountId: string,
+    listed: AccountFollowRuleProjectionRows,
+    recipientRelationships?: SessionRecipientRelationshipBranches,
+): Promise<Prisma.SessionWhereInput | undefined> {
     if (listed?.status !== 'listed') return undefined;
+    const defaults = createAccountDefaultFollowWheres({ accountId, preferences: listed.defaultPreferences, recipientRelationships });
     const rules = listed.rows.flatMap(row => {
         if (row.envelope?.receiver.kind !== 'account' || parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) return [];
         const { content } = row.envelope;
         // E2EE rule selectors and enabled state remain private to the client.
         return content.t === 'plain' && !content.v.enabled ? [] : [row.envelope];
     });
-    if (!rules.length) return { id: { in: [] } };
+    if (!rules.length) return defaults.length ? { OR: [...defaults] } : { id: { in: [] } };
     const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules, listed.changesFloor);
     if (!window.covered) return undefined;
     return { OR: [
+        ...defaults,
         { accountChanges: { some: window.where } },
         { AND: [createSessionTranscriptPublicationLiveFactsWhere(), { OR: [
             // Older active runtimes can expose transcript-only pending requests.

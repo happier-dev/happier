@@ -7,11 +7,15 @@ import { sessionDraftPhysicalKey } from "@/app/account/sessionDrafts/sessionDraf
 import { captureSessionAccessMembershipImpactsInTx, applySessionAccessMembershipImpactsInTx } from "./sessionAccessMembershipImpact";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { putSessionAccessGrantInTx } from "./sessionAccessGrantService";
+import { teamOperationAuthenticationFromSessionAccess } from "./sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "./sessionAccessAuthentication.testkit";
 import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { setTeamMemberRoleForActorInTx } from "@/app/teams/memberships/memberAdministration";
+import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
+import { resolveEffectiveSessionAccess } from "./sessionAccess";
 
 describe("Membership Session access effects (SQLite integration)", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -103,6 +107,58 @@ describe("Membership Session access effects (SQLite integration)", () => {
         expect(await applySessionDataKeyEnvelopes({ actorAccountId: owner.id, sessionId: session.id, authentication, entries: [{
             recipientAccountId: admitted.id, encryptedDataKey: encodeBase64(sealFor(admitted.contentPublicKey)),
         }] })).toEqual({ ok: false, error: "recipient_changed" });
+    });
+
+    it("publishes Group-only Session changes when a member loses and regains their seat", async () => {
+        const f = await fixture();
+        await db.team.update({ where: { id: f.team.id }, data: { paidSeats: 2 } });
+        await db.sessionGrant.deleteMany({ where: { sessionId: f.session.id, principalKind: "team" } });
+        await db.sessionGrant.updateMany({ where: { sessionId: f.session.id, principalKind: "group" }, data: { accessLevel: "edit" } });
+
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: f.owner.id, role: "owner" } });
+        const unrelatedGroup = await db.teamGroup.create({
+            data: { teamId: f.team.id, name: storedPlainPrivateLabel("Other Group") },
+        });
+        const unrelatedSession = await db.session.create({ data: {
+            accountId: f.owner.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain", currentStorageState: "hosted",
+            grants: { create: { principalKind: "group", teamGroupId: unrelatedGroup.id, accessLevel: "edit", effectiveAt: new Date() } },
+        } });
+
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const access = () => resolveEffectiveSessionAccess(db, {
+            accountId: f.member.id, sessionId: f.session.id, authentication,
+        });
+        const changeRole = (role: "guest" | "member") => inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+            actorAccountId: f.owner.id, teamId: f.team.id, membershipId: f.membership.id, role,
+            authentication: teamOperationAuthenticationFromSessionAccess(authentication),
+        }));
+        const change = () => db.accountChange.findFirst({
+            where: { accountId: f.member.id, entityId: f.session.id, kind: "session" }, select: { cursor: true },
+        });
+
+        await expect(access()).resolves.toMatchObject({ level: "edit" });
+        await expect(changeRole("guest")).resolves.toMatchObject({ ok: true, value: { role: "guest" } });
+        await expect(access()).resolves.toMatchObject({ level: "view" });
+        const demoted = await change();
+        if (!demoted) throw new Error("expected a Session change for the new Guest");
+
+        const promotion = await changeRole("member");
+        if (!promotion.ok || !("outcome" in promotion) || promotion.outcome !== "seat_pending") {
+            throw new Error(`expected a seat request: ${JSON.stringify(promotion)}`);
+        }
+        await expect(access()).resolves.toMatchObject({ level: "view" });
+        await expect(change()).resolves.toEqual(demoted);
+        await db.teamSeatRequest.update({
+            where: { id: promotion.requestId }, data: { status: "pending_confirmation" },
+        });
+        await expect(inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
+            requestId: promotion.requestId, teamId: f.team.id, accountId: f.member.id, requestedRole: "member",
+        }))).resolves.toMatchObject({ outcome: "confirmed", membershipId: f.membership.id });
+        await expect(access()).resolves.toMatchObject({ level: "edit" });
+        expect((await change())?.cursor).toBeGreaterThan(demoted.cursor);
+        await expect(db.accountChange.count({
+            where: { accountId: f.member.id, entityId: unrelatedSession.id, kind: "session" },
+        })).resolves.toBe(0);
     });
 
     it("keeps the draft and clears responsibility after final Group loss", async () => {

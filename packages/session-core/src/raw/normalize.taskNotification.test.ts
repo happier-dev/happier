@@ -76,7 +76,7 @@ describe('typesRaw.normalizeRawMessage (task-notification)', () => {
     expect(state.sidechains.get('parent-scope')?.find(message => message.tool?.id === 'shared-main-child')?.tool?.result).toBe('Child outcome');
   });
 
-  it('retains the existing permission mirror when a scoped child result completes the approved request', () => {
+  it('moves the approved command onto its scoped child and settles that call with the result', () => {
     const state = createReducer();
     reducer(state, [], { requests: {}, completedRequests: { 'mirrored-tool': {
       tool: 'Bash', arguments: {}, status: 'approved', createdAt: 1, completedAt: 2,
@@ -89,9 +89,12 @@ describe('typesRaw.normalizeRawMessage (task-notification)', () => {
       const normalized = normalizeRawMessage(`mirror-${index}`, null, index + 3, { role: 'agent', content: { type: 'output', data }, meta: { source: 'cli' } } as never);
       if (normalized) reducer(state, [normalized]);
     });
-    const mainId = state.toolIdToMessageId.get('mirrored-tool');
-    expect(mainId ? state.messages.get(mainId)?.tool?.result : null).toBe('Mirrored outcome');
-    expect(state.sidechains.get('mirror-parent')?.find(message => message.tool?.id === 'mirrored-tool')?.tool?.result).toBe('Mirrored outcome');
+    expect(state.toolIdToMessageId.has('mirrored-tool')).toBe(false);
+    expect(state.sidechains.get('mirror-parent')?.find(message => message.tool?.id === 'mirrored-tool')?.tool).toMatchObject({
+      state: 'completed',
+      result: 'Mirrored outcome',
+      permission: { id: 'mirrored-tool', status: 'approved' },
+    });
   });
 
   it.each([true, false])('accepts native result with isMeta=%s through normalization and replaces the async ACK', (isMeta) => {

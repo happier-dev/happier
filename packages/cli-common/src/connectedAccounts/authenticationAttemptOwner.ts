@@ -15,7 +15,7 @@ import type {
 } from './authenticationTypes.js';
 import { applyConnectedAccountConfigurationFields, type ConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationRecord } from './configurationOwner.js';
 import { resolveConnectedAccountAttemptTransactionExpiry, type ConnectedAccountAttemptTransactionRecord, type PendingConnectedAccountAttemptTransaction } from './attemptTransactionApi.js';
-import { type ConnectedAccountDirectExportContractV1, resolveConnectedAccountDirectExportContractV1, isConnectedAccountApiKeyModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { type ConnectedAccountDirectExportContractV1, resolveConnectedAccountDirectExportContractV1, isConnectedAccountApiKeyModeV1, listConnectedAccountSecretCredentialKeysV1, nameNewConnectedAccountSecretV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountIdSchema, sameQualifiedConnectedAccountRef,
     connectedAccountSourceCustodyV1Equal, type ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -23,12 +23,14 @@ import type { PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccount
 import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { areConnectedAccountManualFieldsValidV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { normalizeLegacyConnectedServiceUxDiagnosticCode } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { formatBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
-import type { ConnectedAccountDaemonCommand, ConnectedAccountOAuthDenialDiagnostic } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import type { ConnectedAccountDaemonCommand, ConnectedAccountDaemonControlResponse, ConnectedAccountOAuthDenialDiagnostic } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 
 import { ConnectedAccountAuthenticationModeUnavailableError, ConnectedAccountRuntimeInvocationNotStartedError } from './runtimeInvocationError.js';
 import { projectConnectedAccountFailure } from './failureProjection.js';
 import type { PluginDiagnosticData } from '../plugins/errors.js';
+import { readPluginFetchTransportFailure } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedAccountManualAttemptBasis } from './manualAttemptDraft.js';
 
@@ -278,6 +280,7 @@ export type ConnectedAccountAttemptResponse =
         status: 'awaitingOAuth';
         attemptId: string;
         authorizationUrl?: string;
+        brokerEntryDigest?: string;
         callbackUrl: string;
         expiresAtMs?: number;
     }>
@@ -324,6 +327,14 @@ export type ConnectedAccountAttemptResponse =
 
 type AttemptResponse = ConnectedAccountAttemptResponse;
 
+type InstalledOAuthAttempt = Readonly<{
+    authorizationUrl: string;
+    callbackUrl: string;
+    entryDigest: string;
+    complete(returnUrl: string): Promise<PluginConnectedAccountRef>;
+    close(): void;
+}>;
+
 type ActiveStoredAttempt = {
     id: string;
     active: boolean;
@@ -345,6 +356,7 @@ type ActiveStoredAttempt = {
     providerStart?: Readonly<{ promise: Promise<AttemptResponse>; settle(response: AttemptResponse): void }>;
     oauthTransaction: ConnectedAccountOAuthTransaction | null;
     oauthExpiresAtMs: number | null;
+    installedOAuth?: InstalledOAuthAttempt;
     /** Acknowledged addressed-record lifetime; never a new provider deadline. */
     addressExpiresAtMs?: number;
     oauthAuthorizationUrl: string | null;
@@ -438,6 +450,23 @@ type StoredAttempt =
 
 function sameService(left: PluginContributionRef, right: PluginContributionRef): boolean {
     return left.pluginId === right.pluginId && left.localId === right.localId;
+}
+
+type ProviderIdentity = NonNullable<QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity']>;
+
+function sameProviderAccount(current: ProviderIdentity | undefined, incoming: ProviderIdentity): boolean {
+    return current?.accountId === incoming.accountId
+        && (current?.organizationId ?? null) === (incoming.organizationId ?? null);
+}
+
+export function listConnectedAccountProfilesMatchingProviderIdentity(
+    profiles: readonly QualifiedConnectedAccountProfileV4[],
+    service: PluginContributionRef,
+    identity: ProviderIdentity,
+): QualifiedConnectedAccountProfileV4[] {
+    return profiles.filter(profile => sameService(profile.ref.service, service)
+        && sameProviderAccount(profile.providerIdentity, identity))
+        .sort((left, right) => left.ref.accountId.localeCompare(right.ref.accountId));
 }
 
 function snapshotSourceMatchesAdmission(
@@ -534,6 +563,21 @@ function snapshotProviderResult(value: unknown): ValidatedProviderResult {
     return structuredClone(value) as ValidatedProviderResult;
 }
 
+function isInitialProviderEndpointUnreachable(
+    error: unknown,
+    operation: ConnectedAccountAttemptProviderOperation,
+    signal?: AbortSignal,
+): boolean {
+    if (
+        (operation.kind !== 'beginOAuth' && operation.kind !== 'beginDevice')
+        || signal?.aborted
+    ) {
+        return false;
+    }
+    const cause = readPluginFetchTransportFailure(error);
+    return cause !== null && cause.errorClass !== 'AbortError';
+}
+
 export class ConnectedAccountAttemptCleanupError extends Error {
     readonly code = 'connected_account_attempt_cleanup_pending';
     readonly attemptId: string;
@@ -548,7 +592,7 @@ export class ConnectedAccountAttemptCleanupError extends Error {
 export function createConnectedAccountAuthenticationAttemptOwner(params: Readonly<{
     createAttemptId(): string;
     createAccountId(): string;
-    createSavedSecretResourceId?(): string;
+    createSavedSecretResourceId?(): MaybePromise<string>;
     readSelectedSecrets?(selections: NonNullable<ConnectedAccountManualInput['selectedSecrets']>, signal?: AbortSignal): Promise<Readonly<Record<string, string>>>;
     now(): number;
     /** The Home's advertised web app (`capabilities.server.webappUrl`), whose relay a mode without its own callback uses. */
@@ -560,6 +604,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         settlementPhase: 'notPrepared' | 'prepared' | 'cleanupPending' | 'settled';
     }>): void;
     accounts: Readonly<{
+        listProfiles?(service: PluginContributionRef): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
         findByProviderIdentity?(input: Readonly<{
             service: PluginContributionRef;
             providerIdentity: NonNullable<QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity']>;
@@ -608,6 +653,13 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         configurationState: 'unconfigured' | 'configured';
     }>): MaybePromise<void>;
     oauth: ConnectedAccountOAuthTransactionOwner;
+    beginInstalledOAuth?(input: Readonly<{
+        admission: ActiveStoredAttempt['admission'];
+        ref: PluginConnectedAccountRef;
+        configuration: NonNullable<ActiveStoredAttempt['configuration']>;
+        expectedCredentialRevision: string | null;
+        expectedConfigurationRevision: string | null;
+    }>): Promise<InstalledOAuthAttempt | null>;
     attemptAddresses?: ConnectedAccountAttemptAddressOwner;
     deviceTransactions?: ConnectedAccountDeviceTransactionOwner;
     lateEvidence?: Readonly<{
@@ -618,11 +670,13 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         }>): Promise<ProviderResult>;
     }>;
     settlement: Readonly<{
-        settle(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult>;
-        reconcile?(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult>;
+        settle(request: ConnectedAccountAttemptSettlementRequest, configuration?: ActiveStoredAttempt['configuration']): Promise<ConnectedAccountAttemptSettlementResult>;
+        reconcile?(request: ConnectedAccountAttemptSettlementRequest, configuration?: ActiveStoredAttempt['configuration']): Promise<ConnectedAccountAttemptSettlementResult>;
     }>;
 }>): Readonly<{
-    selectResumableAttempts(attempts: readonly PendingConnectedAccountAttemptTransaction[]): Promise<readonly PendingConnectedAccountAttemptTransaction[]>;
+    selectResumableAttempts(attempts: readonly PendingConnectedAccountAttemptTransaction[]): Promise<
+        Extract<ConnectedAccountDaemonControlResponse, { status: 'pendingAttempts' }>['attempts']
+    >;
     ensureRestored(input: Readonly<{
         attemptId: string;
         record?: ConnectedAccountAttemptTransactionRecord;
@@ -644,6 +698,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     }>): Promise<AttemptResponse>;
     resolveConfigurationControlTarget(input: Readonly<{
         attemptId: string;
+        record?: ConnectedAccountAttemptTransactionRecord;
     }>): Promise<Readonly<{
         target: Extract<
             PluginConnectedAccountRuntimeConfiguration['target'],
@@ -725,7 +780,10 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             return;
         }
         attempt.active = false;
-        if ('admission' in attempt) attempt.providerStart?.settle(terminalResponse);
+        if ('admission' in attempt) {
+            attempt.installedOAuth?.close();
+            attempt.providerStart?.settle(terminalResponse);
+        }
         const cleanupAttempt: CleanupPendingStoredAttempt = {
             id: attempt.id,
             active: false,
@@ -1771,7 +1829,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         await continueCleanupAttempt(cleanupAttempt);
     }
 
-    function abandonRestoration(attempt: RestoringStoredAttempt): void {
+    function discardLocalAttempt(attempt: ActiveStoredAttempt | RestoringStoredAttempt): void {
         if (attempts.get(attempt.id) === attempt) {
             attempts.delete(attempt.id);
         }
@@ -1864,7 +1922,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         try {
             settlement = await operation(attempt.completionObservation
                 ? { ...request, completionObservation: attempt.completionObservation }
-                : request);
+                : request, attempt.configuration);
         } catch (error) {
             const ownershipFailure = attemptOwnershipFailure(attempt);
             if (ownershipFailure) return ownershipFailure;
@@ -2023,49 +2081,72 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             await destroyAttempt(attempt, response);
             return response;
         }
-        if (!attempt.account && attempt.admission.descriptor.kind === 'manual'
-            && attempt.admission.descriptor.credentialOrigin === 'native_import'
-            && result.providerIdentity?.accountId && params.accounts.findByProviderIdentity) {
-            const existing = await params.accounts.findByProviderIdentity({
-                service: attempt.admission.service,
-                providerIdentity: result.providerIdentity,
-                stagedCredentials: attempt.credentials.snapshot(),
-            });
-            const ownershipFailure = attemptOwnershipFailure(attempt);
-            if (ownershipFailure) return ownershipFailure;
-            if (existing) {
-                if (isQualifiedConnectedAccountProfileActiveV4(existing, params.now())) {
-                    attempt.phase = 'connected';
-                    const response: AttemptResponse = { status: 'connected', attemptId: attempt.id, account: existing.ref };
-                    attempt.lastResponse = response;
-                    await destroyAttempt(attempt, response);
-                    return response;
+        const { descriptor, service, modeId } = attempt.admission;
+        const identity = result.providerIdentity;
+        const nativeImport = descriptor.kind === 'manual' && descriptor.credentialOrigin === 'native_import';
+        // The tuple must identify a person within a namespace. A workspace token can only prove the workspace.
+        // Post-authentication choices can identify different destinations even for the same provider identity.
+        const matchVerifiedIdentity = result.accountId === undefined && Boolean(identity?.organizationId)
+            && identity?.accountId !== identity?.organizationId
+            && ((descriptor.kind === 'oauthAuthorizationCode' && !descriptor.postAuthenticationFieldIds?.length)
+                || (descriptor.kind === 'manual' && descriptor.credentialOrigin === 'authentication'));
+        if (!attempt.account && identity?.accountId && (nativeImport || matchVerifiedIdentity)) {
+            try {
+                const existing = nativeImport
+                    ? await params.accounts.findByProviderIdentity?.({
+                        service, providerIdentity: identity, stagedCredentials: attempt.credentials.snapshot(),
+                    })
+                    : listConnectedAccountProfilesMatchingProviderIdentity(
+                        await params.accounts.listProfiles?.(service) ?? [], service, identity,
+                    ).find(candidate => candidate.authenticationModeId === modeId);
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) return ownershipFailure;
+                if (existing) {
+                    if (nativeImport && isQualifiedConnectedAccountProfileActiveV4(existing, params.now())) {
+                        attempt.phase = 'connected';
+                        const response: AttemptResponse = { status: 'connected', attemptId: attempt.id, account: existing.ref };
+                        attempt.lastResponse = response;
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    const target = await prepareReconnectTarget(existing.ref);
+                    const afterTarget = attemptOwnershipFailure(attempt);
+                    if (afterTarget) return afterTarget;
+                    if (!target || target.modeId !== attempt.admission.modeId) {
+                        const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
+                            code: target ? 'connected_account_authentication_mode_mismatch' : 'connected_account_credential_changed' };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    if (matchVerifiedIdentity && !sameProviderAccount(target.expectedProviderIdentity, identity)) {
+                        const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
+                            code: 'connected_account_credential_changed' };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    const configuration = await admitTargetConfiguration(target, attempt.admission);
+                    const afterConfiguration = attemptOwnershipFailure(attempt);
+                    if (afterConfiguration) return afterConfiguration;
+                    if (configuration.status !== 'ready') {
+                        const response: AttemptResponse = configuration.status === 'configurationRequired'
+                            ? { status: 'configurationRequired', target: configuration.target, missingFieldIds: configuration.missingFieldIds }
+                            : { status: configuration.status, attemptId: attempt.id, code: configuration.code };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    attempt.intent = target.intent;
+                    attempt.account = target.account;
+                    attempt.expectedProviderIdentity = target.expectedProviderIdentity;
+                    attempt.expectedCredentialRevision = target.expectedCredentialRevision;
+                    attempt.expectedCredentialConfigurationRevision = target.expectedCredentialConfigurationRevision;
+                    attempt.configuration = configuration;
                 }
-                const target = await prepareReconnectTarget(existing.ref);
-                const afterTarget = attemptOwnershipFailure(attempt);
-                if (afterTarget) return afterTarget;
-                if (!target || target.modeId !== attempt.admission.modeId) {
-                    const response: AttemptResponse = { status: 'conflict', attemptId: attempt.id,
-                        code: target ? 'connected_account_authentication_mode_mismatch' : 'connected_account_credential_changed' };
-                    await destroyAttempt(attempt, response);
-                    return response;
-                }
-                const configuration = await admitTargetConfiguration(target, attempt.admission);
-                const afterConfiguration = attemptOwnershipFailure(attempt);
-                if (afterConfiguration) return afterConfiguration;
-                if (configuration.status !== 'ready') {
-                    const response: AttemptResponse = configuration.status === 'configurationRequired'
-                        ? { status: 'configurationRequired', target: configuration.target, missingFieldIds: configuration.missingFieldIds }
-                        : { status: configuration.status, attemptId: attempt.id, code: configuration.code };
-                    await destroyAttempt(attempt, response);
-                    return response;
-                }
-                attempt.intent = target.intent;
-                attempt.account = target.account;
-                attempt.expectedProviderIdentity = target.expectedProviderIdentity;
-                attempt.expectedCredentialRevision = target.expectedCredentialRevision;
-                attempt.expectedCredentialConfigurationRevision = target.expectedCredentialConfigurationRevision;
-                attempt.configuration = configuration;
+            } catch (error) {
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) return ownershipFailure;
+                const response = internalAttemptFailure(error, attempt.id, 'connected_account.attempt.match_account');
+                await destroyAttempt(attempt, response);
+                return response;
             }
         }
         let accountId: string;
@@ -2106,11 +2187,17 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         const secretFields = listConnectedAccountSecretCredentialKeysV1(attempt.admission.descriptor);
         const secretResources: Record<string, Readonly<{ resourceId: string; displayName: string }>> = {};
         const secretRefs: Record<string, SharedSavedSecretReferenceSelectionV1> = {};
+        const createsSeveral = [...secretFields].filter(([key, fieldId]) =>
+            Object.hasOwn(stagedCredentials, key) && !attempt.manualSubmission?.selectedSecrets?.[fieldId]).length > 1;
         for (const [key, fieldId] of secretFields) {
             if (!Object.hasOwn(stagedCredentials, key)) continue;
             const selected = attempt.manualSubmission?.selectedSecrets?.[fieldId];
             if (selected) { secretRefs[key] = selected; continue; }
-            if (!params.createSavedSecretResourceId) {
+            let resourceId: string | undefined;
+            try { resourceId = await params.createSavedSecretResourceId?.(); } catch { /* Report the existing persistence refusal. */ }
+            const ownershipFailure = attemptOwnershipFailure(attempt);
+            if (ownershipFailure) return ownershipFailure;
+            if (!resourceId) {
                 const response: AttemptResponse = { status: 'unavailable', attemptId: attempt.id,
                     code: 'connected_account_credential_persistence_unavailable' };
                 await destroyAttempt(attempt, response);
@@ -2119,8 +2206,8 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             const field = attempt.admission.descriptor.kind === 'manual'
                 ? attempt.admission.descriptor.fields.find(field => field.id === fieldId) : undefined;
             const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
-            secretResources[key] = { resourceId: params.createSavedSecretResourceId(),
-                displayName: (attempt.manualSubmission?.savedSecretName ?? title ?? key).slice(0, 100) };
+            secretResources[key] = { resourceId,
+                displayName: nameNewConnectedAccountSecretV1({ name: attempt.manualSubmission?.savedSecretName, fieldTitle: title ?? key, createsSeveral }) };
         }
         attempt.completionObservation = completionObservation;
         const accessMode = result.accessMode
@@ -2615,10 +2702,16 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 ...(signal ? { signal } : {}),
             });
         } catch (error) {
-            // An effect may have run, so the outcome stays unknown; the provider's cause still travels.
-            const code = 'connected_account_provider_operation_interrupted';
-            const { diagnostic } = projectConnectedAccountFailure(error, { code: { outcome: code }, phase: 'connected_account.provider' });
-            result = { status: 'outcomeUnknown', diagnostic: diagnostic ?? { code, severity: 'error' } };
+            if (isInitialProviderEndpointUnreachable(error, operation, signal)) {
+                const code = 'provider_endpoint_unreachable';
+                console.warn(code);
+                result = { status: 'unavailable', diagnostic: { code, severity: 'error' } };
+            } else {
+                // An effect may have run, so the outcome stays unknown; the provider's cause still travels.
+                const code = 'connected_account_provider_operation_interrupted';
+                const { diagnostic } = projectConnectedAccountFailure(error, { code: { outcome: code }, phase: 'connected_account.provider' });
+                result = { status: 'outcomeUnknown', diagnostic: diagnostic ?? { code, severity: 'error' } };
+            }
         }
         return await handleProviderResult(
             attempt,
@@ -2688,6 +2781,43 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         if (operationAdmissionFailure) return operationAdmissionFailure;
         const beforeTransaction = attemptOwnershipFailure(attempt);
         if (beforeTransaction) return beforeTransaction;
+        if (params.beginInstalledOAuth) {
+            let installed: InstalledOAuthAttempt | null;
+            try {
+                installed = await params.beginInstalledOAuth({
+                    admission: attempt.admission,
+                    ref: attempt.account ?? { service: attempt.admission.service, accountId: params.createAccountId() },
+                    configuration: attempt.configuration!,
+                    expectedCredentialRevision: attempt.expectedCredentialRevision,
+                    expectedConfigurationRevision: attempt.expectedCredentialConfigurationRevision,
+                });
+            } catch (error) {
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) return ownershipFailure;
+                const response: AttemptResponse = { status: 'unavailable', attemptId: attempt.id,
+                    ...projectConnectedAccountFailure(error, {
+                        code: { fallback: 'broker_operation_unavailable' }, phase: 'connected_account.attempt.start',
+                    }) };
+                await destroyAttempt(attempt, response);
+                return response;
+            }
+            if (installed) {
+                const ownershipFailure = attemptOwnershipFailure(attempt);
+                if (ownershipFailure) { installed.close(); return ownershipFailure; }
+                attempt.installedOAuth = installed;
+                attempt.oauthExpiresAtMs = attempt.addressExpiresAtMs
+                    ?? resolveConnectedAccountAttemptTransactionExpiry({ now: params.now() });
+                const response: AttemptResponse = {
+                    status: 'awaitingOAuth', attemptId: attempt.id,
+                    authorizationUrl: installed.authorizationUrl, callbackUrl: installed.callbackUrl,
+                    brokerEntryDigest: installed.entryDigest, expiresAtMs: attempt.oauthExpiresAtMs,
+                };
+                attempt.phase = 'awaitingOAuth';
+                attempt.lastResponse = response;
+                scheduleExpiryReclaim();
+                return response;
+            }
+        }
         let transaction: StoredAttempt['oauthTransaction'];
         // A provider-fixed callback needs no Home read.
         const homeWebappUrl = attempt.admission.descriptor.callbackUrl ? undefined : await params.readHomeWebappUrl?.();
@@ -2831,7 +2961,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             if (ownershipFailure) {
                 return { response: ownershipFailure };
             }
-            abandonRestoration(restoration);
+            discardLocalAttempt(restoration);
             return {
                 response: {
                     status: 'unavailable',
@@ -2859,7 +2989,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         }
         finishDurableOperation();
         if (!transaction) {
-            abandonRestoration(restoration);
+            discardLocalAttempt(restoration);
             return { response: unavailable(attemptId) };
         }
         restoration.oauthTransaction = transaction;
@@ -3172,18 +3302,49 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     const owner: ReturnType<typeof createConnectedAccountAuthenticationAttemptOwner> = Object.freeze({
         async selectResumableAttempts(pending) {
             const candidates = await Promise.all(pending.map(async candidate => {
-                if (attempts.has(candidate.attemptId)) return candidate;
-                if (candidate.kind === 'oauth' && candidate.phase === 'configurationRequired') {
-                    const transaction = await params.oauth.read?.(candidate.attemptId);
-                    return transaction?.snapshot.configurationFields ? candidate : null;
+                const local = attempts.get(candidate.attemptId);
+                if (local && 'admission' in local) {
+                    return local.account ? { ...candidate, reconnectAccountId: local.account.accountId } : candidate;
                 }
-                return hasRestorableTransaction(candidate) ? candidate : null;
+                if (!local && candidate.kind === 'oauth' && candidate.phase === 'configurationRequired') {
+                    const transaction = await params.oauth.read?.(candidate.attemptId);
+                    if (!transaction?.snapshot.configurationFields) return null;
+                    const account = transaction.snapshot.account;
+                    return account ? { ...candidate, reconnectAccountId: account.accountId } : candidate;
+                }
+                if (!local && !hasRestorableTransaction(candidate)) return null;
+                if (candidate.intent !== 'reconnect') return candidate;
+
+                // Only the attempt owner can read the saved target from the sealed transaction.
+                // Keep an unreadable target available to explicitly addressed recovery.
+                try {
+                    const { attemptId, kind } = candidate;
+                    let account: PluginConnectedAccountRef | null | undefined;
+                    if (kind === 'device') {
+                        account = (await params.deviceTransactions?.read(attemptId))?.account;
+                    } else if (kind === 'oauth') {
+                        account = (await params.oauth.read?.(attemptId))?.snapshot.account;
+                    } else {
+                        const record = await params.attemptAddresses?.read(attemptId);
+                        if (record?.kind === 'manual') {
+                            account = (await params.attemptAddresses?.readManualDraft?.(record))?.account;
+                        }
+                    }
+                    return account ? { ...candidate, reconnectAccountId: account.accountId } : candidate;
+                } catch {
+                    return candidate;
+                }
             }));
             return candidates.filter(candidate => candidate !== null);
         },
         async ensureRestored(input) {
             input.signal?.throwIfAborted();
-            if (readAttempt(input.attemptId) || terminalResponses.has(input.attemptId)) return null;
+            const local = readAttempt(input.attemptId);
+            // Another tab can finish OAuth on Home while this tab still has the
+            // pre-exchange attempt. Use the same decoder as a fresh tab.
+            const staleOAuth = local?.phase === 'awaitingOAuth'
+                && input.record?.kind === 'oauth' && input.record.scope.phase === 'configurationRequired' ? local : null;
+            if ((local && !staleOAuth) || terminalResponses.has(input.attemptId)) return null;
             let record: ConnectedAccountAttemptTransactionRecord | null;
             try {
                 record = input.record ?? await params.attemptAddresses?.read(input.attemptId) ?? null;
@@ -3239,7 +3400,12 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 return response.status === 'awaitingManual' || response.status === 'configurationRequired' ? null : response;
             }
             if (record.kind === 'oauth') {
-                const restored = await restoreOAuthAttempt(input.attemptId, record);
+                // Drop only the tab's projection. The addressed transaction
+                // holds the earned credentials and must survive the handoff.
+                if (staleOAuth) discardLocalAttempt(staleOAuth);
+                const restoring = restoreOAuthAttempt(input.attemptId, record);
+                void staleOAuth?.admission.runtimeCustody?.release().catch(() => undefined);
+                const restored = await restoring;
                 return 'response' in restored ? restored.response : null;
             }
             const response = await owner.resumeDevice({ attemptId: input.attemptId, record, restoreOnly: true });
@@ -3405,7 +3571,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 finishDurableOperation();
                 const ownershipFailure = attemptOwnershipFailure(restoration);
                 if (ownershipFailure) return ownershipFailure;
-                abandonRestoration(restoration);
+                discardLocalAttempt(restoration);
                 return {
                     status: 'unavailable',
                     attemptId: input.attemptId,
@@ -3433,7 +3599,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             }
             finishDurableOperation();
             if (!snapshot) {
-                abandonRestoration(restoration);
+                discardLocalAttempt(restoration);
                 return unavailable(input.attemptId);
             }
             restoration.createdAtMs = snapshot.createdAtMs;
@@ -3923,6 +4089,37 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             if (operationAdmissionFailure) return operationAdmissionFailure;
             const beforeCompletionEffect = attemptOwnershipFailure(attempt);
             if (beforeCompletionEffect) return beforeCompletionEffect;
+            if (attempt.installedOAuth) {
+                const installed = attempt.installedOAuth;
+                const { completion } = input;
+                if (!('code' in completion) || completion.state !== installed.entryDigest
+                    || completion.callbackUrl !== installed.callbackUrl || completion.iss !== undefined) {
+                    attempt.phase = 'awaitingOAuth';
+                    return { status: 'rejected', attemptId: attempt.id, code: 'connected_account_oauth_completion_invalid' };
+                }
+                let account: PluginConnectedAccountRef;
+                try {
+                    account = await installed.complete(formatBrokerOAuthAppReturnV1(
+                        installed.callbackUrl, completion.state, completion.code));
+                } catch (error) {
+                    const ownershipFailure = attemptOwnershipFailure(attempt);
+                    if (ownershipFailure) return ownershipFailure;
+                    const failure = projectConnectedAccountFailure(error, {
+                        code: { fallback: 'broker_operation_unavailable' }, phase: 'connected_account.attempt.complete',
+                    });
+                    if (failure.code === 'connected_account_oauth_denied') {
+                        const response: AttemptResponse = { status: 'rejected', attemptId: attempt.id, ...failure };
+                        await destroyAttempt(attempt, response);
+                        return response;
+                    }
+                    attempt.phase = 'awaitingOAuth';
+                    return { status: 'unavailable', attemptId: attempt.id, ...failure };
+                }
+                attempt.phase = 'connected';
+                const response: AttemptResponse = { status: 'connected', attemptId: attempt.id, account };
+                await destroyAttempt(attempt, response);
+                return response;
+            }
             // RFC 9207: compare the returned issuer exactly before consuming the
             // callback or sending its code to the authorization server.
             if ((input.completion.iss !== undefined && input.completion.iss !== attempt.oauthIssuer)
@@ -4261,6 +4458,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             terminalResponses.clear();
             for (const attempt of attempts.values()) {
                 if ('admission' in attempt) {
+                    attempt.installedOAuth?.close();
                     const retired = attemptOwnershipFailure(attempt);
                     if (retired) attempt.providerStart?.settle(retired);
                 }

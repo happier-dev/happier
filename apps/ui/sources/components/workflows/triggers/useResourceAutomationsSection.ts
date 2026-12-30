@@ -4,7 +4,7 @@ import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deploymen
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationsSectionProps } from '@happier-dev/plugin-ui/components';
-import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { readWorkflowTriggerSubjectProjectV1, type WorkflowTriggerListRequestV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
@@ -18,7 +18,7 @@ import { useMachineShareController } from '@/components/sharing/machines/useMach
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
-import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
+import { presentProjectSourceReadIssue } from '@/components/projects/sources/projectSourceIssue';
 import { useActiveServerAccountScope, useMachineListForServer } from '@/sync/domains/state/storage';
 import { listWorkflowTriggerSets, type addWorkflowTrigger, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -216,8 +216,13 @@ function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
 /**
  * A preview reads the selected attachment page. Only previews that name what runs need Workflow titles and, for an
  * automation holding its own steps, the Session's sets that its Automations page reads too.
+ * An exact total needs all attachment pages while the preview is presented.
  */
-export function useResourceAutomationPreview(subject: AutomationSubjectV1, readTitles = true) {
+export function useResourceAutomationPreview(subject: AutomationSubjectV1, options: Readonly<{
+    readTitles?: boolean;
+    readAllPages?: boolean;
+}> = {}) {
+    const { readTitles = true, readAllPages = false } = options;
     const { read, accountLifetime, demanded } = useResourceAutomationSelection({ subject });
     const titles = useTriggerThenOptions({ libraryEnabled: false, accountLifetime,
         ...(demanded && readTitles ? { sets: read.sets, attachedPage: read.attachedPage } : {}) });
@@ -227,7 +232,16 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
         accountLifetime, { demanded });
     const selectedRows = useSelectedAutomationRows(namesOwnSteps ? sessionRead.sets : read.sets, read.attachedPage,
         accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
-    return { selectedRows, status: read.status };
+    const loadMore = demanded && read.status === 'ready' && read.attachedPage?.nextCursor ? read.loadMore : undefined;
+    const loadNextRequiredPage = readAllPages ? loadMore : undefined;
+    React.useEffect(() => {
+        loadNextRequiredPage?.();
+    }, [loadNextRequiredPage]);
+    return {
+        selectedRows, status: read.status, isComplete: read.attachedPage?.nextCursor === null,
+        ...(demanded && read.status === 'failed' && read.retryable !== false ? { retry: read.retry } : {}),
+        ...(loadMore ? { loadMore } : {}),
+    };
 }
 
 const EMPTY_MACHINE_IDS: readonly string[] = [];
@@ -382,9 +396,12 @@ function useWorkflowLinkController(input: Readonly<{
     }, [subject]);
 
     const workflow = linkDraft ? parseWorkflowDefinitionRefV1(linkDraft.workflow) : null;
-    // Only the plugin Event link needs to discover the Workflow's place. The catalog Machine configures its watcher.
-    const pluginEventPlaceLifetime = demanded && project === undefined && subject?.kind === 'plugin'
-        && (input.catalogDemanded || linkDraft?.trigger.kind === 'pluginEvent') ? binding ?? null : null;
+    // The catalog Machine configures the watcher. Executable Events may need a separate Workflow project.
+    const needsEventProject = project === undefined && linkDraft?.trigger.kind === 'pluginEvent'
+        && linkDraft.lifetimeSession === undefined && readWorkflowTriggerSubjectProjectV1(linkDraft.trigger) === undefined;
+    const pluginEventPlaceLifetime = demanded && project === undefined
+        && (needsEventProject || (input.catalogDemanded && whenOptions.some(option => option.relation === 'event')))
+        ? binding ?? null : null;
     const placementMachines = useMachineListForServer(pluginEventPlaceLifetime?.scope.serverId ?? '');
     const { recentMachinePaths, workflowProjectTargetsByDefinitionId } = useWorkflowEditorAccountMemory(pluginEventPlaceLifetime, { workspaceRefs: false });
     const needsAudience = workflow?.kind === 'artifact' && subject !== null;
@@ -439,7 +456,7 @@ function useWorkflowLinkController(input: Readonly<{
         if (environmentFailure) return { ...presentDocumentShareFailure(environmentFailure.code), retryable: environmentFailure.retryable };
         if (!databaseSource.issue || databaseSource.audience !== undefined || !binding) return undefined;
         const homeName = getServerProfileById(binding.scope.serverId)?.name ?? binding.scope.serverId;
-        const issue = presentProjectSourceIssue(databaseSource.issue, homeName);
+        const issue = presentProjectSourceReadIssue(databaseSource.issue, homeName);
         return { code: databaseSource.issue, message: issue?.description ?? issue?.title
             ?? describeWorkflowOperationProblem('source_unavailable').message, retryable: databaseSource.status === 'offline' };
     }, [environment.snapshot.failure, databaseSource.issue, databaseSource.audience, databaseSource.status, binding]);
@@ -477,8 +494,7 @@ function useWorkflowLinkController(input: Readonly<{
         try {
             if (!linkDraft) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
             let executionProject: ReturnType<typeof resolveWorkflowTriggerAddProject> = project;
-            if (executionProject === undefined && linkDraft.lifetimeSession === undefined && linkDraft.trigger.kind === 'pluginEvent'
-                && linkDraft.trigger.subject?.kind === 'plugin') {
+            if (needsEventProject) {
                 const sets = await listWorkflowTriggerSets({ workflow: linkDraft.workflow }, { accountLifetime: binding });
                 if (!isCurrent()) return { ...scopeChanged(), shared: sharing.shared };
                 const set = accountWorkflowTriggerSets(sets)[0] ?? null;
@@ -500,7 +516,7 @@ function useWorkflowLinkController(input: Readonly<{
             return { ok: false, phase: 'link', shared: sharing.shared, error };
         }
     }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, catalogMachineId, binding,
-        placementMachines, pluginEventPlaceLifetime, recentMachinePaths, workflowProjectTargetsByDefinitionId]);
+        needsEventProject, placementMachines, pluginEventPlaceLifetime, recentMachinePaths, workflowProjectTargetsByDefinitionId]);
     const missingAudience = workflow && (!needsAudience || audience?.length === 0) ? NO_SHARED_AUDIENCE : review.missingAudience;
     const audienceNames = machineSubject ? machineSharing.audienceNames : undefined;
     const link = React.useMemo<ResourceAutomationsSectionRead['link']>(() => ({ setOpen: input.setOpen, whenOptions, whenStatus, draft: linkDraft, setDraft,

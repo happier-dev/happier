@@ -151,17 +151,13 @@ export function resolveSessionPersonalAttentionV1(
   // return an unfollowed Session to personal attention, but it must not make
   // unrelated operational, discussion, unread, or manual facts actionable.
   if (!input.tracked) {
-    return onceReason ? {
-      needsAttention: true, reasons: [onceReason], primary: onceReason,
+    const reason = onceReason ?? (input.reminderDue ? 'reminder_due' : null);
+    if (!reason) return QUIET_SESSION_PERSONAL_ATTENTION_V1;
+    const projection: SessionPersonalAttentionProjectionV1 = {
+      needsAttention: true, reasons: [reason], primary: reason,
       presentation: input.contentAvailable ? 'full' : 'status_only',
-    } : input.reminderDue
-      ? {
-          needsAttention: true,
-          reasons: ['reminder_due'],
-          primary: 'reminder_due',
-          presentation: input.contentAvailable ? 'full' : 'status_only',
-        }
-      : QUIET_SESSION_PERSONAL_ATTENTION_V1;
+    };
+    return input.reminderDue ? addSessionPersonalAttentionReasonV1(projection, 'reminder_due') : projection;
   }
 
   const canAct = input.capabilities.canSubmitAgentInput || input.responsible;

@@ -1,3 +1,5 @@
+import { readCliProcessArgs } from '@/cli/processArgs';
+import { parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
 import { logger } from '@/ui/logger';
 import { warn } from '@happier-dev/cli-common/output';
 export {
@@ -25,7 +27,16 @@ import {
   waitForDaemonRunningWithinBudget,
 } from '@/daemon/waitForDaemonRunningWithinBudget';
 
-export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
+let pendingStart: Promise<void> | null = null;
+let shownConflict = '';
+
+/** One command asks early in the background and again before it needs the daemon: both wait for the same start. */
+export function ensureDaemonRunningForSessionCommand(): Promise<void> {
+  pendingStart ??= startDaemonForSessionCommand().finally(() => { pendingStart = null; });
+  return pendingStart;
+}
+
+async function startDaemonForSessionCommand(): Promise<void> {
   const ownership = await evaluateCurrentDaemonOwner();
   if (ownership.kind === 'compatible' && ownership.owner.status === 'running') {
     return;
@@ -35,6 +46,9 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
       intent: 'session-autostart',
       owner: ownership.owner,
     });
+    const text = [message.title, ...message.lines].join('\n');
+    if (text === shownConflict) return;
+    shownConflict = text;
     console.log(warn(message.title));
     for (const line of message.lines) {
       console.log(`  ${line}`);
@@ -55,10 +69,17 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   };
   const isAnyStartInProgress = async () => await readStatus() === 'starting';
   // Sign-in may have started the daemon already. A second start would only find it and end.
-  const daemonProcess = await isAnyStartInProgress() ? null : await spawnDetachedDaemonStartSync();
+  const alreadyStarting = await isAnyStartInProgress();
+  const daemonProcess = alreadyStarting ? null : await spawnDetachedDaemonStartSync();
   if (daemonProcess) {
     logger.debug('Starting Happier background service...');
     daemonProcess.unref();
+  }
+  if (alreadyStarting || daemonProcess) {
+    const { shouldShowAgentStartupProgress } = await import('@/terminal/lent/lender');
+    if (shouldShowAgentStartupProgress(parseRuntimeContextPrefixArgs(readCliProcessArgs()).args)) {
+      process.stderr.write('Waiting for the Happier background service…\n');
+    }
   }
   const isStillStarting = async () => (daemonProcess !== null && hasObservableDaemonStartProcessRunning(daemonProcess))
     || await isAnyStartInProgress();

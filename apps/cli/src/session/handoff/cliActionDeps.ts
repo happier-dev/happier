@@ -2,10 +2,12 @@ import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import type { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -83,7 +85,8 @@ export function createCliSessionHandoffActionDeps(
       if (!handoffChoosesDestination && destinationIntent === undefined) {
         return { type: 'not_required' as const };
       }
-      if (!params.credentials || !targetPath?.trim() || !serverId?.trim() || !operationId.trim()) {
+      const targetFolder = readWorkspacePathSpellingV1(targetPath);
+      if (!params.credentials || !targetFolder || !serverId?.trim() || !operationId.trim()) {
         return { type: 'error' as const, result: { ok: false, errorCode: 'invalid_input', error: 'invalid_input' } };
       }
       const mirrors = activatesExactMirror
@@ -113,7 +116,7 @@ export function createCliSessionHandoffActionDeps(
             serverId: serverId.trim(),
             machineId: targetMachineId,
             operationId: operationId.trim(),
-            targetPath: targetPath.trim(),
+            targetPath: targetFolder,
             ...(mirrors ? { activatesExactMirror: true } : {}),
             ...(destinationIntent ? { destinationIntent } : {}),
             ...(replaceRelationshipId ? { replaceRelationshipId } : {}),
@@ -212,11 +215,21 @@ export function createCliSessionHandoffActionDeps(
         return { ok: false, errorCode: source.errorCode, error: source.error };
       }
       const sourceMachineId = source.sourceMachineId;
+      const controller = handoff?.admission.controllerMachineId
+        ? readExternalActionHandoffControllerV1(handoff.admission)
+        : undefined;
+      if (controller && (!handoff?.admission.recap || !context?.continueHandoffRecap
+        || handoff.admission.sourceMachineId !== sourceMachineId || handoff.admission.targetMachineId !== targetMachineId
+        || handoff.root.binding.machineId !== controller.machineId || handoff.root.binding.installationId !== controller.installationId
+        || params.externalActionMachineInstallationId !== controller.installationId
+        || params.machineActionDirectTargetTransport?.machineId !== controller.machineId)) {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+      }
       // Workspace endpoints bind to the admitted Home identity (as destination
       // preflight does); the local profile label is only the fallback.
       const accountServerId = context?.serverIdentityId?.trim() || serverId;
       return await callMachineAction({
-        machineId: sourceMachineId,
+        machineId: controller?.machineId ?? sourceMachineId,
         method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3,
         context,
         authority: context?.authority,

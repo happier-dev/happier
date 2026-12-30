@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
-    it('says to save again in the Canvas schedule and its details when the kept Role changed', async () => {
+    it('says to save again in the Canvas schedule and its details when the kept Role or Workflow is older', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
@@ -77,13 +77,88 @@ describe('trigger Runs on', () => {
         const detail = screen.findHostByTestId('role-schedule-sentence-trigger:saved:timer-detail-step-io');
         expect(detail?.findAll(node => node.children.includes(warning)).length ?? 0).toBeGreaterThan(0);
         // Both places show the same line, with the save that brings the new Role in.
-        for (const testID of ['role-schedule-trigger-role-changed', 'role-schedule-trigger:saved:timer-role-changed']) {
+        const places = ['role-schedule-trigger-saved-older', 'role-schedule-trigger:saved:timer-saved-older'];
+        for (const testID of places) {
             expect(screen.findHostByTestId(testID)).not.toBeNull();
             expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
         }
 
         await screen.update(render({ ...set, armedRolesOutdated: undefined }));
         expect(screen.getTextContent()).not.toContain(warning);
+        // Its start still holds the Workflow as it was: the reopened schedule says so in the same two places.
+        const older = t('workflows.triggers.custody.olderVersion');
+        for (const testID of places) {
+            const line = screen.findHostByTestId(testID);
+            expect(line?.findAll(node => node.children.includes(older)).length ?? 0).toBeGreaterThan(0);
+            expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
+        }
+        await screen.update(render({ ...set, armedRolesOutdated: undefined, armedWorkflowOutdated: undefined }));
+        // Up to date again, but saved before the start kept the person's choices, so only that is left to say.
+        for (const testID of places) {
+            const line = screen.findHostByTestId(testID);
+            expect(line?.findAll(node => node.children.includes(older)).length).toBe(0);
+            expect(line?.findAll(node => node.children.includes(t('workflows.triggers.custody.legacyTeamWorkSettings'))).length).toBeGreaterThan(0);
+        }
+    });
+    describe('the choices a schedule on a lent computer was saved with', () => {
+        const settingsLine = 'kept-trigger-saved-older';
+        async function renderKeptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean }>) {
+            if (!home) throw new Error('Expected a bound Home');
+            const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
+                custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready',
+            } });
+            storage.getState().applyMachines([shared], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+            const project = { machineId: shared.id, directory: '/repo' };
+            const now = Date.now();
+            const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: 6, enabled: true, health: 'available',
+                project, placements: [project], ...(options.roleChanged ? { armedRolesOutdated: true } : {}),
+                context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {},
+                    holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
+                    ...(options.savedAt === undefined ? {} : { savedWorkSettings: { savedAt: options.savedAt, privateSettings: {} } }) } },
+                triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', createdAt: now, updatedAt: now,
+                    nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
+                    schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
+            });
+            return renderScreen(<WorkflowTriggerSection testIDPrefix="kept" presentation="sentence"
+                set={set} draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready"
+                onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />);
+        }
+        const words = (screen: Awaited<ReturnType<typeof renderKeptSchedule>>, testID: string) =>
+            screen.findHostByTestId(testID)?.findAll(node => typeof node.type === 'string')
+                .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join('');
+
+        it('names their day, with the year only when it is another one', async () => {
+            const year = new Date().getFullYear();
+            const thisYear = await renderKeptSchedule({ savedAt: new Date(year, 0, 2, 12).getTime() });
+            expect(words(thisYear, settingsLine)).toContain('January');
+            expect(words(thisYear, settingsLine)).not.toContain(String(year));
+            const earlier = await renderKeptSchedule({ savedAt: new Date(year - 1, 0, 2, 12).getTime() });
+            expect(words(earlier, settingsLine)).toContain(String(year - 1));
+        });
+        it('keeps the day and Update in place when updating fails, and says why beneath', async () => {
+            const screen = await renderKeptSchedule({ savedAt: new Date(new Date().getFullYear(), 0, 2, 12).getTime() });
+            const before = words(screen, settingsLine);
+            expect(before).toContain(t('workflows.triggers.custody.updateWorkSettings'));
+            expect(screen.findHostByTestId(`${settingsLine}-problem`)).toBeNull();
+            // This Home serves no Workflow, so the save is refused.
+            await screen.pressByTestIdAsync(`${settingsLine}-action`);
+            await vi.waitFor(() => expect(words(screen, `${settingsLine}-problem`)).toBeTruthy());
+            expect(words(screen, settingsLine)).toBe(before);
+        });
+        it('offers one Save, by that name, while a Role is older too', async () => {
+            const screen = await renderKeptSchedule({ savedAt: Date.now(), roleChanged: true });
+            const shown = words(screen, settingsLine);
+            expect(shown).toContain(t('workflows.triggers.custody.roleChanged'));
+            expect(shown).toContain(t('common.save'));
+            expect(shown).not.toContain(t('workflows.triggers.custody.updateWorkSettings'));
+        });
+        it('says for a schedule saved earlier that later Team choices need another save', async () => {
+            const screen = await renderKeptSchedule({});
+            expect(words(screen, settingsLine)).toContain(t('workflows.triggers.custody.legacyTeamWorkSettings'));
+            // The sentence asks to save again, so the button says Save.
+            expect(words(screen, settingsLine)).toContain(t('common.save'));
+        });
     });
     it('offers Happier Cloud beside Machine for a supported source schedule', async () => {
         const target = { machineId: 'studio', directory: '/repo' };
@@ -120,6 +195,83 @@ describe('trigger Runs on', () => {
         for (const line of goesAlong) expect(shown.includes(line)).toBe(accessClass !== 'restricted');
         expect(shown.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(accessClass === 'restricted');
     });
+    it.each(['field', 'value'] as const)('says that a replaced computer starts nothing until another one is chosen (%s)', async presentation => {
+        if (!home) throw new Error('Expected a bound Home');
+        const row = (machineId: string) => <TriggerRunsOnRow testID="replaced-runs-on" presentation={presentation}
+            target={{ machineId, directory: '/repo' }} onChange={vi.fn()} description="Where this trigger runs" />;
+        storage.getState().applyMachines([{ ...machines[0]!, replacedByMachineId: 'linux', replacedAt: Date.now() }, machines[1]!], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const screen = await renderScreen(row('studio'));
+        expect(screen.getTextContent()).toContain(t('workflows.triggers.row.computerReplaced'));
+        await screen.update(row('linux'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.computerReplaced'));
+    });
+    it('warns before saving Copy once to a known other-person computer', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: 'source-computer' }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
+
+        expect(screen.getTextContent()).toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
+    it('does not show the Copy once warning outside a known schedule save', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: 'source-computer' }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-non-schedule-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" />);
+
+        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
+    it('does not warn when Copy once already opens the selected computer\'s folder', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const receiver = createMachineFixture({ id: 'other-persons-computer', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([receiver], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const target: NonNullable<React.ComponentProps<typeof TriggerRunsOnRow>['target']> = {
+            machineId: receiver.id,
+            directory: '/repo',
+            sessionPlacement: {
+                kind: 'machine', target: { serverId: home.home.id, machineId: receiver.id },
+                projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: home.home.id, machineId: receiver.id }, directory: '/source/repo' },
+            },
+        };
+        const screen = await renderScreen(<TriggerRunsOnRow testID="copy-once-local-runs-on" target={target}
+            onChange={vi.fn()} description="Where this trigger runs" copyOnceScheduleWarning />);
+
+        expect(screen.getTextContent()).not.toContain(t('workflows.problem.projectFilesCopyUnavailable'));
+    });
     it('says when the copy kept on another person\'s Machine is older than the Workflow, until the trigger is off', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const shared = createMachineFixture({ id: 'studio', access: {
@@ -132,7 +284,7 @@ describe('trigger Runs on', () => {
                 return null;
             }
             await (await renderScreen(<Probe />)).unmount();
-            return custody.current ? custody.current.description || custody.current.roleChange?.notice : null;
+            return custody.current ? custody.current.description || custody.current.savedOlder?.notice : null;
         };
         expect(await read('studio', { outdated: true })).toBe(t('workflows.triggers.custody.olderVersion'));
         expect(await read('studio', {})).toBeNull();

@@ -355,7 +355,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
             test.failAudit();
             if (action === 'revoke') {
                 const revoked = await test.revoke(exposure);
-                expect(revoked.json().reasonCode).toBe('audit_sink_unavailable');
+                expect(revoked.json().ok).toBe(true);
             } else {
                 await new Promise((resolve) => setTimeout(resolve, Math.max(0, exposure.expiresAt - Date.now())));
             }
@@ -571,7 +571,7 @@ describe("preview native HTTP transport", () => {
             response: { writeHead(_code, _message, value) { headers = value; }, write(chunk) { bytes.push(chunk); }, end() {}, destroy() {} },
         });
         expect(headers["x-happier-collector-state"]).toBe("collector_available");
-        expect(Buffer.concat(bytes).toString()).toContain('src="/__happier/collector-loader.js?');
+        expect(Buffer.concat(bytes).toString()).toContain(`src="${externalProtocol}://${host}/__happier/collector-loader.js?`);
     });
 
     it("forwards the configured public https protocol to the upstream service on the preview HTTP route", async () => {
@@ -625,7 +625,7 @@ describe("preview native HTTP transport", () => {
             requests += 1;
             response.setHeader('Content-Type', 'text/html');
             response.setHeader('Content-Security-Policy', "script-src 'self'");
-            response.end('<html><head></head><body><button id="button">Click</button></body></html>');
+            response.end('<html><head><base href="https://assets.example.test/app/"></head><body><button id="button">Click</button></body></html>');
         });
         const config = { browserSessionId: 'bs', viewId: 'v', navigationGeneration: 1,
             collector: { collectorId: 'c', nonce: 'pane_nonce', version: '1.0.0' }, webPostMessageTargetOrigin: 'https://app.example.test' };
@@ -649,21 +649,25 @@ describe("preview native HTTP transport", () => {
             if (!script || !('attrs' in script)) throw new Error('cooperative loader missing');
             const src = script.attrs.find((attr) => attr.name === 'src')?.value;
             if (!src) throw new Error('loader src missing');
-            // The loader shares the origin of the document it is injected into, so it carries no scheme of its own.
-            expect(src).toMatch(/^\/__happier\/collector-loader\.js\?/);
-            const loaderUrl = new URL(src, 'https://preview.example.test');
+            const base = head.childNodes.find(node => 'tagName' in node && node.tagName === 'base');
+            if (!base || !('attrs' in base)) throw new Error('document base missing');
+            const baseHref = base.attrs.find(attr => attr.name === 'href')?.value;
+            const loaderUrl = new URL(src, baseHref);
+            expect(loaderUrl.origin).toBe('http://preview.example.test');
+            expect(loaderUrl.pathname).toBe('/__happier/collector-loader.js');
             const loader = await app.inject({ method: 'GET', url: loaderUrl.pathname + loaderUrl.search, headers });
             expect(loader.statusCode).toBe(200);
             expect(loader.headers['content-type']).toContain('javascript');
             expect(requests).toBe(1);
-            const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click' });
+            const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click',
+                getClientRects: () => [{ width: 80, height: 24 }] });
             let clicks = 0;
             button.addEventListener('click', () => { clicks += 1; });
             const parent = { postMessage: (data: string) => messages.push(JSON.parse(data)) };
             const messages: Array<Record<string, unknown>> = [];
             let stopped = false;
             const guest = Object.assign(new EventTarget(), { parent, stop() { stopped = true; }, location: { href: 'http://preview.example.test/' },
-                localStorage: { length: 0 }, sessionStorage: { length: 0 } });
+                localStorage: { length: 0 }, sessionStorage: { length: 0 }, getComputedStyle: () => ({ visibility: 'visible' }) });
             runInNewContext(loader.body, { window: guest, document: { title: 'Preview', readyState,
                 documentElement: { nodeType: 1 }, querySelectorAll: (selector: string) => selector === '#button' ? [button] : [] },
                 console: { log() {}, info() {}, warn() {}, error() {}, debug() {} }, performance: { getEntriesByType: () => [] }, Event });
@@ -1043,7 +1047,7 @@ describe("preview native HTTP transport", () => {
                 return;
             }
             const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-            socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n`);
+            socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: vite-hmr\r\nSet-Cookie: sid=renewed; Path=/; HttpOnly\r\n\r\n`);
             socket.on("data", () => socket.end(Buffer.from([0x81, 2, 0x6f, 0x6b])));
         });
         for (let reconnect = 0; reconnect < 2; reconnect += 1) {
@@ -1063,6 +1067,7 @@ describe("preview native HTTP transport", () => {
             const received = Buffer.concat(output);
             expect(received.toString()).toContain("101 Switching Protocols");
             expect(received.toString().toLowerCase()).toContain("sec-websocket-protocol: vite-hmr");
+            expect(received.toString()).toContain("set-cookie: sid=renewed; Path=/; SameSite=Lax; HttpOnly\r\n");
             expect(received.subarray(-4)).toEqual(Buffer.from([0x81, 2, 0x6f, 0x6b]));
         }
     });

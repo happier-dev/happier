@@ -27,7 +27,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, WorkflowSessionAuthoringSelectionSchema, WorkflowStepSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -97,7 +97,9 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { classifyWorkflowAbort, createWorkflowCoordinator } from './coordinator';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import type { WorkflowActionExecutor } from './coordinator';
-import { createCoordinatorWorkspaceResolver, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { placeWorkflowPoolRunV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { RUN_REPOSITORY } from './runRepository.testkit';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -328,7 +330,7 @@ function enrolledRunCredentials(runId: string) {
 }
 
 describe('workflow Session step executor', () => {
-  it.each(['preset clone', 'authored repository', 'selected Sync', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
+  it.each(['preset clone', 'authored repository', 'selected Sync', 'selected Copy once', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
     const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
     const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
     const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
@@ -389,7 +391,8 @@ describe('workflow Session step executor', () => {
     const placement = { kind: 'preset' as const, homeId: 'server-1', presetId: 'private-preset',
       ...(scenario === 'preset clone' ? {} : scenario === 'authored repository'
         ? { projectFiles: { ...projectFiles, branch: 'feature/authored' } }
-        : { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } }) };
+        : { projectFiles: scenario === 'selected Sync' ? { kind: 'sync' as const, mode: 'keep_synced' as const }
+          : { kind: 'copy_once' as const } }) };
     const project = { machineId: 'machine-1', directory: '~', sessionPlacement: { ...placement,
       ...(scenario === 'authored repository' ? {} : {
         projectFilesSource: { target: { machineId: 'source', serverId: 'server-1' }, directory: sourceDirectory },
@@ -477,8 +480,12 @@ describe('workflow Session step executor', () => {
       } });
     } else {
       expect(opens).toHaveLength(2);
-      expect(opens[1]?.materialization).toMatchObject({ kind: 'sync',
-        workspaceAction: { kind: 'create_relationship', mode: 'keep_synced' } });
+      expect(opens[0]).toMatchObject({ machineId: 'source', source: { kind: 'folder', path: sourceDirectory },
+        materialization: { kind: 'attach' } });
+      expect(opens[1]).toMatchObject({ machineId: 'machine-1', materialization: { kind: 'sync',
+        targetPath: accepted.workspaceTarget.project.directory,
+        workspaceAction: scenario === 'selected Sync' ? { kind: 'create_relationship', mode: 'keep_synced' }
+          : { kind: 'copy_once' } } });
     }
     const materializationCalls = opens.length;
     await fs.writeFile(guestFile, 'guest edits');
@@ -992,6 +999,53 @@ describe('workflow Session step executor', () => {
       return { status: 200, data: { sessions: [response.data.session] } };
     });
   });
+  it.each(['preset', 'pool'] as const)('starts a Session step with the admitted %s workspace', async selectionKind => {
+    installSessionCreationTransport();
+    const directory = await fs.mkdtemp(join(tmpdir(), 'workflow-session-placement-'));
+    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+    const target = { serverId: 'server-1', machineId: 'machine-1' };
+    const placement = { kind: 'preset', homeId: target.serverId, presetId: 'existing',
+      projectFiles: { kind: 'git_clone' } } as const;
+    const projectTarget = selectionKind === 'preset' ? { machineId: target.machineId, directory: '~', sessionPlacement: placement }
+      : placeWorkflowPoolRunV1(target, { projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source } });
+    const step = WorkflowStepSchema.parse({ kind: 'step', id: 'create', inputMode: 'none',
+      document: { text: '', references: [], attachments: [] } });
+    const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget, executionTargetKind: 'session', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [step] }),
+      inspectLocation: createGitWorkflowWorkspaceTestDependencies().inspectLocation,
+      ...(selectionKind === 'preset' ? { presetClaim: {}, env: { HOME: directory, USERPROFILE: directory } }
+        : { prepareWorkflowStartRepository: async () => directory }),
+    });
+    if (!prepared.ok) throw new Error(`Workspace admission failed: ${prepared.code}`);
+    const { workspaceTarget } = prepared;
+    const credentials = { token: 'token', encryption: null } as const;
+    const sessionStartup = vi.fn<WorkflowSessionStartup>().mockResolvedValue({ sessionId: 'new-session' });
+    const machineAdmissionTransport = async () => { throw new Error('A launch-only step cannot enqueue input'); };
+    const runId = 'repository-placement-run';
+    const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId: target.machineId, machineAdmissionTransport,
+      createFreshConversation: createProductionFreshWorkflowSessionConversation({ ...target, credentials,
+        workDepth: 0, originRunId: runId, sessionPlacement: workspaceTarget.sessionPlacement, projectFiles: workspaceTarget.projectFiles,
+        machineAdmissionTransport, sessionStartup }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => null });
+    const result = await execute({ runId, invocationRecordId: 'repository-placement-invocation', step,
+      invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+        invocationPath: { blockId: step.id, scope: [] }, attempt: '0', logicalInvocationRecordId: 'repository-placement-invocation' },
+      input: { text: '', references: [], attachments: [], values: [] },
+      execution: { conversation: { kind: 'fresh' }, agentTarget: {
+        kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        connectedServices: { v: 2, bindingsByServiceId: {} } }, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: workspaceTarget.project, beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('No input expected'); }, onSessionReady: async () => {},
+    });
+    expect(result).toMatchObject({ kind: 'completed' });
+    const launch = sessionStartup.mock.calls[0]?.[0];
+    expect(launch?.request.directory).toBe(directory);
+    expect(launch?.actionAdmission?.projectFiles).toEqual({ kind: 'none' });
+    expect(launch?.actionAdmission?.sessionPlacement).toEqual(selectionKind === 'preset' ? placement : { kind: 'machine', target });
+  });
+
   it.each([
     { code: 'outside_root', source: 'unknown', failureReason: 'permission_denied' },
     { code: 'agent_startup_rpc_rejected', source: 'usage_limit', failureReason: 'usage_limit' },
@@ -1277,6 +1331,8 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed detach', approvalProfileId: null, review: 'approve' },
     { name: 'reviewed change', approvalProfileId: 'builtin:full-trust', review: 'approve' },
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
+    { name: 'inline Workflow start already approved the Session profile', approvalProfileId: STORED_APPROVAL_PROFILE.id,
+      review: 'none', inlineStart: true },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
     { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
     { name: 'No folder Workflow birth uses a managed directory', approvalProfileId: undefined, review: 'none',
@@ -1455,6 +1511,7 @@ describe('workflow Session step executor', () => {
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settings,
       rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
       ...(artifactProfiles ? { approvalProfileCatalog: [] } : {}),
+      ...('inlineStart' in testCase ? { approvalProfileCatalog: [STORED_APPROVAL_PROFILE] } : {}),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     if (artifactProfiles) {
       const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
@@ -1534,6 +1591,48 @@ describe('workflow Session step executor', () => {
       });
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId,
       workDepth: 0, originRunId: 'run-profile', machineAdmissionTransport: vi.fn(), action, sessionStartup: startup });
+    if ('inlineStart' in testCase) {
+      const accountId = 'account-1';
+      const runId = 'run-profile';
+      const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+          identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [{ kind: 'step', id: 'launch', inputMode: 'none',
+          document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' }, approvalProfileId } }],
+      };
+      const admitted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: workspace },
+          authorization: { principal: { kind: 'host' } },
+          origin: { kind: 'direct', originSessionId: 'origin-session', startApprovedBy: { accountId },
+            actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:read_only' },
+            actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },
+              persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } },
+      });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const executeStep = createProductionWorkflowSessionStepExecutor({
+        credentials, machineId, createFreshConversation: create,
+        machineAdmissionTransport: async () => { throw new Error('Inputless Session must not enqueue'); },
+        resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+        resolveExistingSessionConversation: async () => null,
+      });
+      const coordinator = createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), action,
+        executeStep, resolveWorkspace: async () => ({ ok: true, workspace }) });
+      const abort = new AbortController();
+      const running = coordinator.run({ ...admitted.snapshot, runId, originSessionId: 'origin-session', signal: abort.signal });
+      try {
+        expect(await Promise.race([running, published])).toMatchObject({ state: 'succeeded' });
+        expect(artifacts.size).toBe(0);
+        expect(launches).toMatchObject([{ approvalProfileId }]);
+      } finally {
+        abort.abort();
+        await running.catch(() => undefined);
+      }
+      return;
+    }
     const originOffers: unknown[] = [];
     let executeRunStorage: ReturnType<typeof createWorkflowRunStorageTestkit>['execute'] | undefined;
     let readWebhookProgress: (() => unknown) | undefined;
@@ -1842,7 +1941,11 @@ describe('workflow Session step executor', () => {
             });
           }
 
-          const signedRound = await replayExecutor.execute('review.new_round', { runId }, {
+          const agentRoundId = agentRound.ok ? readRecord(readRecord(agentRound.result).run).id : undefined;
+          if (typeof agentRoundId !== 'string') throw new Error('Review round did not identify its admitted Run');
+          stores.get(agentRoundId)!.requestControl('cancelled');
+
+          const signedRound = await replayExecutor.execute('review.new_round', { runId: agentRoundId }, {
             ...signedPerson('cli', 'review.new_round', 'signed-cli-new-round'),
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
               'review.new_round': ['cli'], 'workflow.run.start': ['cli'],
@@ -2642,7 +2745,7 @@ describe('workflow Session step executor', () => {
     { incomingAt: 300, savedClear: true },
     // A cold computer: what comes back through the Home, however new, never changes the sealed step.
     { incomingAt: 100, savedClear: false, enrolled: true }, { incomingAt: 100, savedClear: true, enrolled: true },
-  ])('resolves existing Session controls by predecessor timestamps (%j)', async ({ incomingAt, savedClear, enrolled = false }) => {
+  ])('resolves existing Session models by predecessor timestamps and forwards the authored turn ceiling (%j)', async ({ incomingAt, savedClear, enrolled = false }) => {
     const credentials = enrolled ? enrolledRunCredentials('run') : { token: 'token', encryption: null };
     const retained = incomingAt !== null && incomingAt < 200 && !enrolled;
     const admitted: unknown[] = [];
@@ -2678,7 +2781,7 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     });
     expect(outcome).toEqual({ kind: 'completed', result: 'done' });
-    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : retained ? 'read-only' : 'default',
+    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : 'default',
       modelSelectionInput: expect.objectContaining({ modelId: incomingAt === null || (savedClear && retained)
         ? null : retained ? 'saved-model' : 'incoming-model' }),
       ...(incomingAt === null ? {} : { modelSelectionUpdatedAt: retained ? 200 : incomingAt }),
@@ -3913,11 +4016,23 @@ describe('workflow Session step executor', () => {
     { kind: 'fresh', retainedPermission: null },
     { kind: 'existing_session', retainedPermission: 'read-only' },
     { kind: 'existing_session', retainedPermission: null },
-  ] as const)('preserves inherited permission at real Session input admission (%j)', async ({ kind, retainedPermission }) => {
+    { kind: 'existing_session', retainedPermission: 'yolo', authoredPermission: 'read-only' },
+    { kind: 'existing_session', retainedPermission: 'read-only', authoredPermission: 'yolo' },
+  ] as const)('carries the turn ceiling at real Session input admission (%j)', async (scenario) => {
+    const { kind, retainedPermission } = scenario;
+    const authoredPermission = 'authoredPermission' in scenario ? scenario.authoredPermission : undefined;
+    const escalates = authoredPermission === 'yolo';
     installSessionCreationTransport();
     const read = readiness.get.getMockImplementation()!;
-    readiness.get.mockImplementation(async (url: string) => url.endsWith('/reply-capability')
-      ? { status: 200, data: { v: 1, protocolVersions: [1] } } : read(url));
+    readiness.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (retainedPermission && url.endsWith('/v2/sessions/session-1')) return { status: 200, data: {
+        session: createSessionRecordFixture({ id: 'session-1', active: true, encryptionMode: 'plain', machineId: 'machine-1',
+          metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-session',
+            permissionMode: retainedPermission, permissionModeUpdatedAt: 200 }) }),
+      } };
+      return read(url);
+    });
     const credentials = { token: 'token', encryption: null };
     const machineAdmissionTransport = vi.fn(async (_request: Parameters<Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['machineAdmissionTransport']>[0]) => ({
       status: 'rejected' as const, code: 'session_input_permission_ceiling_rejected' as const,
@@ -3930,7 +4045,7 @@ describe('workflow Session step executor', () => {
       }),
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => ({ sessionId: 'session-1', machineId: 'machine-1', directory: '/repo',
-        runtimeSnapshot: { permissionMode: retainedPermission ? { value: retainedPermission, updatedAt: 0 } : null,
+        runtimeSnapshot: { permissionMode: retainedPermission ? { value: retainedPermission, updatedAt: 200 } : null,
           modelSelection: null, teamModelSelection: null },
       }),
     });
@@ -3940,18 +4055,24 @@ describe('workflow Session step executor', () => {
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
       input: { text: 'work', references: [], attachments: [], values: [] },
       execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        permissionMode: authoredPermission,
         conversation: kind === 'fresh' ? { kind } : { kind, sessionId: 'session-1', machineId: 'machine-1' } },
       executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
+      authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' }, beforeInputAdmission: async () => {}, onInputAccepted: vi.fn(),
     })).resolves.toEqual({ kind: 'failed', code: 'session_input_permission_ceiling_rejected' });
+    if (escalates) {
+      expect(machineAdmissionTransport).not.toHaveBeenCalled();
+      return;
+    }
+    const permission = authoredPermission ?? retainedPermission;
     const request = machineAdmissionTransport.mock.calls[0]?.[0];
     expect(request?.content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: {
-      permission: retainedPermission ? { requestedPermissionCeiling: retainedPermission } : {},
+      permission: permission ? { requestedPermissionCeiling: permission } : {},
     } } } });
     if (request?.content.t !== 'plain') throw new Error('Expected plain Session input');
     const admission = readRecord(readRecord(request.content.v).meta).happierInputRequestV1;
-    if (!retainedPermission) {
+    if (!permission) {
       expect(readRecord(admission).permission).not.toHaveProperty('requestedPermissionCeiling');
     }
   });
@@ -4140,6 +4261,7 @@ describe('workflow Session step executor', () => {
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-2' }, execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } as never)).resolves.toMatchObject({ result: 'new-session' });
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-3' }, execution: { conversation: { kind: 'from_step', producer: { blockId: 'prior', scope: { kind: 'current' } } } } } as never)).resolves.toMatchObject({ result: 'producer-session' });
     await expect(execute({ ...base, invocation: { ...base.invocation, logicalInvocationRecordId: 'inv-4' }, execution: { conversation: { kind: 'existing_session', sessionId: 'existing-session', machineId: 'machine-1' } } } as never)).resolves.toMatchObject({ result: 'existing-session' });
+    expect(createFreshConversation).toHaveBeenCalledTimes(1);
     expect(createFreshConversation).toHaveBeenCalledWith(expect.objectContaining({
       creationKey: 'workflow:run-1:inv-2',
       workspace: { machineId: 'machine-1', directory: '/repo/subdir', checkoutRootPath: '/repo' },
@@ -4220,12 +4342,85 @@ describe('workflow Session step executor', () => {
     expect(resolveExistingSessionConversation).not.toHaveBeenCalled();
   });
 
+  it.each(['inherited', 'memory-on', 'step-on', 'reporting', 'explicit', 'missing', 'profile', 'account', 'role'] as const)(
+    'starts a held Workflow Step with the requester’s admitted choices (%s)', async scenario => {
+      const launches = installSessionCreationTransport();
+      const engine = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model' };
+      const originSessionId = 'c111111111111111111111111';
+      const originSessionPath = `/v2/sessions/${originSessionId}`;
+      if (scenario === 'reporting') {
+        const read = readiness.get.getMockImplementation()!;
+        readiness.get.mockImplementation(async (url: string) => url.endsWith(originSessionPath)
+          ? { status: 404, data: {} } : read(url));
+      }
+      const credentials = persistence.bindHeldWorkflowRun({ token: 'token', encryption: null }, { runId: 'run-1', birth: {
+        runDataKey: 'unused', dataEncryptionKey: 'unused',
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+        roles: { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] },
+        ...(scenario === 'explicit' || scenario === 'missing' ? {} : { originSelection: {
+          ...engine, memoryEnabled: scenario === 'memory-on' || scenario === 'reporting', roleIds: scenario === 'role' ? ['private-role'] : [],
+          ...(scenario === 'profile' ? { profileId: 'private-preset' } : {}),
+          ...(scenario === 'account' ? { connectedServices: { v: 2 as const, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'private' },
+          } } } : {}),
+        } }),
+      } });
+      const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+      const host = createCredentialedWorkflowMaterializationHostV1({ credentials, serverId: 'server-1',
+        heldRunMachineTransport: { machineId: workspace.machineId, invoke: (method, request) => readiness.callMachineRpc({ method, request }) },
+        callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null });
+      const materialization = host({ ...workspace, roleSelection: async () => { throw new Error('unexpected origin read'); } });
+      if (scenario === 'profile' || scenario === 'account' || scenario === 'role') {
+        await expect(materialization).rejects.toMatchObject({ code: scenario === 'account' ? 'connected_account_not_lendable'
+          : scenario === 'role' ? 'role_target_unavailable' : 'target_unavailable' });
+        return;
+      }
+      const { roleSelection, effects } = await materialization;
+      const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { version: 1, defaults: scenario === 'explicit' ? { agentTarget } : { roleId: 'builder' },
+          blocks: [{ kind: 'step', id: 'work', ...(scenario === 'step-on' ? { execution: { memoryEnabled: true } } : {}),
+            document: { text: 'Reply READY.', references: [], attachments: [] } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: workspace }, origin: { kind: 'direct', originSessionId },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, holdsOnlyRunKey: true, roleSelection, effects });
+      if (scenario === 'missing') {
+        expect(accepted).toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'engine_unavailable' } });
+        return;
+      }
+      expect(accepted.ok, JSON.stringify(accepted)).toBe(true);
+      if (!accepted.ok) return;
+      const selected = resolveWorkflowAcceptedStepSelectionV1(accepted.snapshot.materializedLeaves[0]!);
+      const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+        machineId: workspace.machineId, workDepth: 0, originRunId: 'run-1', originSessionId, machineAdmissionTransport: vi.fn() });
+      await expect(create({ selection: selected.selection, ...(selected.role ? { frozenRole: selected.role } : {}),
+        ...(scenario === 'reporting' ? { origin: { kind: 'direct', originSessionId,
+          actionPolicy: { surface: 'agent', authority: 'account_automation' } } } : {}),
+        workspace, creationKey: 'workflow:run-1:held-leaf' })).resolves.toMatchObject({ sessionId: 'new-session' });
+      expect(launches).toMatchObject([{ backendTarget: { backendId: 'codex' },
+        ...(scenario === 'inherited' || scenario === 'reporting' ? { modelSelection: { ref: engine } } : {}) }]);
+      if (scenario === 'reporting') {
+        expect(launches[0]).toMatchObject({
+          originKind: 'run_step', originRunId: 'run-1', originSessionId, manager: { sessionId: originSessionId },
+        });
+      }
+      if (scenario === 'explicit') expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBeUndefined();
+      else {
+        const memoryEnabled = scenario !== 'inherited';
+        expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBe(memoryEnabled);
+        expect(spawnedSessionBirthMetadata.get('new-session')).toMatchObject({ work: { memoryEnabled } });
+      }
+      if (scenario === 'inherited') expect(readSessionRolesV1(spawnedSessionBirthMetadata.get('new-session'))?.sessionRoles.builder.engine).toEqual(engine);
+    });
+
   it.each([
-    { miswired: false, pending: false, teamModel: false },
-    { miswired: false, pending: true, teamModel: false },
-    { miswired: true, pending: false, teamModel: false },
-    { miswired: false, pending: false, teamModel: true },
-  ])('spawns a literal-engine Workflow leaf on its origin Session non-default Connected profile (miswired=$miswired, pending=$pending, teamModel=$teamModel)', async ({ miswired, pending, teamModel }) => {
+    { miswired: false, pending: false, teamModel: false, inherit: false },
+    { miswired: false, pending: true, teamModel: false, inherit: false },
+    { miswired: true, pending: false, teamModel: false, inherit: false },
+    { miswired: false, pending: false, teamModel: true, inherit: false },
+    { miswired: false, pending: false, teamModel: false, inherit: true },
+  ])('spawns a Workflow leaf with the origin Session’s Connected profile and chosen engine unless overridden (miswired=$miswired, pending=$pending, teamModel=$teamModel, inherit=$inherit)', async ({ miswired, pending, teamModel, inherit }) => {
     const launches = installSessionCreationTransport();
     const originSessionId = 'c111111111111111111111111';
     const credentials = { token: 'token', encryption: null };
@@ -4245,9 +4440,9 @@ describe('workflow Session step executor', () => {
           workspace: { machineId: 'machine-1', path: '/repo' },
           nativeSession: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } },
           connectedServices: { connectedServices },
-          ...(pending ? { runtime: {
+          ...(pending || inherit ? { runtime: {
             modelSelectionIntentV1: { v: 1, selection: { agentTargetKey: 'agent:happier.agent.codex/codex',
-              providerConnectionId: null, modelId: 'origin-pending-model' }, updatedAt: 2 },
+              providerConnectionId: null, modelId: pending ? 'origin-pending-model' : 'origin-applied-model' }, updatedAt: 2 },
             sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 1, currentModelId: 'origin-applied-model', availableModels: [],
               activeSelectionV1: createSessionActiveModelSelection({ selection: { agentTargetKey: 'agent:happier.agent.codex/codex',
                 providerConnectionId: null, modelId: 'origin-applied-model' }, source: 'runtime_readback',
@@ -4264,7 +4459,7 @@ describe('workflow Session step executor', () => {
     const teamBinding = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team-a', resourceId: 'resource-a',
       expectedResourceRevision: 2, deliveryMode: 'brokered' as const,
       providerModelSelection: { agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId } };
-    const definition = { version: 1 as const, defaults: { agentTarget,
+    const definition = { version: 1 as const, defaults: inherit ? { roleId: 'builder' } : { agentTarget,
       ...(teamModel ? { modelSelection: null, teamCredentialBindings: [teamBinding] } : { modelSelection }),
       sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } },
       blocks: [{ kind: 'step' as const, id: 'work', document: { text: 'Reply READY.', references: [], attachments: [] } }] };
@@ -4285,8 +4480,17 @@ describe('workflow Session step executor', () => {
     await expect(create({ selection: resolveWorkflowAcceptedStepSelectionV1(leaf).selection,
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       creationKey: 'workflow:run-1:connected-leaf' })).resolves.toMatchObject({ sessionId: 'new-session' });
+    if (inherit) {
+      const engine = { agentTargetKey: modelSelection.ref.agentTargetKey, modelId: 'origin-applied-model' };
+      expect(launches).toMatchObject([{ backendTarget: { backendId: 'codex' }, connectedServices, modelSelection: { ref: engine } }]);
+      expect(readSessionRolesV1(spawnedSessionBirthMetadata.get('new-session'))?.sessionRoles.builder.engine).toEqual(engine);
+      return;
+    }
     // Only a Run that the Session's own Agent started may wake that Session.
-    expect(launches[0]?.manager).toEqual({ sessionId: originSessionId, ...(teamModel ? {} : { policy: { preset: 'quiet' } }) });
+    expect(launches[0]).toMatchObject({ originKind: 'run_step', originRunId: 'run-1', originSessionId });
+    const manager = launches[0]?.manager;
+    expect(manager?.sessionId).toBe(originSessionId);
+    expect(manager?.policy).toEqual(teamModel ? undefined : { preset: 'quiet' });
     expect(launches).toMatchObject([{ originSessionId,
       ...(teamModel ? { teamCredentialBindings: [teamBinding] } : { modelSelection, connectedServices }),
       sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } } }]);

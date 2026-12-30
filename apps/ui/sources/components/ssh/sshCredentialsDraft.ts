@@ -32,11 +32,14 @@ export function applyConfiguredSshHostSuggestionToDraft(
     suggestion: SshConfiguredHostSuggestion,
 ): SshCredentialsDraft {
     const alias = suggestion.alias.trim();
-    const hostname = suggestion.hostname.trim();
+    const host = alias || suggestion.hostname.trim();
+    const previousHost = draft.host.trim();
     return {
         ...draft,
-        host: alias || hostname,
-        ...(suggestion.username ? { username: suggestion.username } : {}),
-        ...(suggestion.port ? { port: String(suggestion.port) } : {}),
+        host,
+        // Explicit user and port overrides belong to the previous host.
+        ...(previousHost && previousHost !== host ? { username: '', port: '' } : {}),
+        // OpenSSH reads the user, port and everything else of a config alias itself. A known host has only its port.
+        ...(suggestion.source === 'known-hosts' && suggestion.port ? { port: String(suggestion.port) } : {}),
     };
 }

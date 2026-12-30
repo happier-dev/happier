@@ -263,18 +263,29 @@ describe('fetchAndApplyAutomations', () => {
                     display: { name: 'Nightly release review', description: 'Review the release branch every night' },
                 } } },
         });
-        listAutomationDefinitionsMock.mockResolvedValue({ automations: [privateSummary], nextCursor: null });
+        const unreadable = AutomationDefinitionListItemSchema.parse({
+            ...privateSummary, id: 'unreadable-workflow',
+            executionRecipe: { ...privateSummary.executionRecipe, workflow: { t: 'encrypted', c: 'unreadable' } },
+        });
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [unreadable, privateSummary], nextCursor: null });
         const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
 
         await fetchAndApplyAutomations({ credentials, requestContext, applyAutomations });
 
-        expect(applyAutomations).toHaveBeenCalledWith([expect.objectContaining({
-            id: 'private-workflow', name: 'Nightly release review',
-            description: 'Review the release branch every night',
-        })], null);
+        expect(applyAutomations).toHaveBeenCalledWith([
+            expect.objectContaining({ id: 'unreadable-workflow', detail: {
+                kind: 'unavailable', code: 'automation_stored_content_unavailable', templateVersion: 3,
+            } }),
+            expect.objectContaining({ id: 'private-workflow', name: 'Nightly release review',
+                description: 'Review the release branch every night' }),
+        ], null);
         expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
             .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
         expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
+
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [], nextCursor: null });
+        await fetchAndApplyAutomations({ credentials, requestContext, applyAutomations });
+        expect(applyAutomations).toHaveBeenLastCalledWith([], null);
     });
 
     it('opens list displays from the held Account observation: repeated syncs add no currentness reads', async () => {

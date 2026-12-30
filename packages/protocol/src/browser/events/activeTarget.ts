@@ -15,7 +15,7 @@ export type BrowserActiveTargetV1 = z.infer<typeof BrowserActiveTargetV1Schema>;
 export function readBrowserActiveTargetLabel(
   element: Readonly<{
     tagName: string;
-    textContent: string | null;
+    innerText?: string;
     isContentEditable?: boolean;
     getAttribute(name: string): string | null;
   }>,
@@ -25,7 +25,7 @@ export function readBrowserActiveTargetLabel(
   const editable = /^(INPUT|TEXTAREA|SELECT)$/iu.test(element.tagName) || element.isContentEditable
     || element.getAttribute('contenteditable') === '' || element.getAttribute('contenteditable') === 'true';
   const label = String(element.getAttribute('aria-label') || element.getAttribute('alt') || element.getAttribute('title')
-    || (!editable && (locatorLabel || element.textContent)) || '').replace(/\s+/gu, ' ').trim().slice(0, maxLength);
+    || (!editable && (locatorLabel || element.innerText)) || '').replace(/\s+/gu, ' ').trim().slice(0, maxLength);
   return label || undefined;
 }
 

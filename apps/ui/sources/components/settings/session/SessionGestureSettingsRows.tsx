@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { useMobileBottomChromePresenter } from '@/components/navigation/mobile/chrome/useMobileBottomChromePresenter';
+import { useDeviceType } from '@/utils/platform/responsive';
+
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -17,6 +20,8 @@ type Source = 'recent' | 'list';
  * and agents change it through the declaration-backed settings Actions.
  */
 export function SessionGestureSettingsRows(): React.ReactElement {
+    const deviceType = useDeviceType();
+    const customPresenter = useMobileBottomChromePresenter(deviceType) === 'happier';
     const [sideways, setSideways] = useSettingMutable('sessionCockpitSwipeNavigationEnabled');
     const [always, setAlways] = useSettingMutable('sessionCockpitSwipeAlwaysSessionsEnabled');
     const [dragUp, setDragUp] = useSettingMutable('sessionSwitcherDragUpEnabled');
@@ -34,7 +39,7 @@ export function SessionGestureSettingsRows(): React.ReactElement {
         id: string,
         value: boolean,
         onChange: (next: boolean) => void,
-        subtitle: string,
+        subtitle: string | undefined,
         disabled = false,
     ) => (
         <SettingAnchor setting={setting}>
@@ -60,25 +65,29 @@ export function SessionGestureSettingsRows(): React.ReactElement {
     return (
         <>
             {switchRow(settings.swipeSideways, 'swipeSideways', sidewaysOn, setSideways,
-                t(alwaysOn ? 'phoneNav.settings.swipeSidewaysAlwaysDescription' : 'phoneNav.settings.swipeSidewaysScrollsDescription'))}
-            {switchRow(settings.alwaysSwipe, 'alwaysSwipe', alwaysOn, setAlways,
-                t(alwaysOn ? 'phoneNav.settings.alwaysSwipeOnDescription' : 'phoneNav.settings.alwaysSwipeOffDescription'),
-                !sidewaysOn)}
-            {switchRow(settings.dragUp, 'dragUp', dragUp !== false, setDragUp, t('phoneNav.settings.dragUpDescription'))}
-            <SettingAnchor setting={settings.dragUpSource}>
-                <SegmentedChoiceItem<Source>
-                    title={t(settings.dragUpSource.titleKey)}
-                    subtitle={t(dragUpSource === 'list'
-                        ? 'phoneNav.settings.dragUpSourceListDescription'
-                        : 'phoneNav.settings.dragUpSourceRecentDescription')}
-                    subtitleLines={0}
-                    testIDPrefix="settings-session-dragUpSource"
-                    options={sourceOptions('recent')}
-                    value={dragUpSource === 'list' ? 'list' : 'recent'}
-                    disabled={dragUp === false && flick === false}
-                    onChange={setDragUpSource}
-                />
-            </SettingAnchor>
+                customPresenter ? t(alwaysOn
+                    ? 'phoneNav.settings.swipeSidewaysAlwaysDescription'
+                    : 'phoneNav.settings.swipeSidewaysScrollsDescription') : undefined)}
+            {customPresenter && <>
+                {switchRow(settings.alwaysSwipe, 'alwaysSwipe', alwaysOn, setAlways,
+                    t(alwaysOn ? 'phoneNav.settings.alwaysSwipeOnDescription' : 'phoneNav.settings.alwaysSwipeOffDescription'),
+                    !sidewaysOn)}
+                {switchRow(settings.dragUp, 'dragUp', dragUp !== false, setDragUp, t('phoneNav.settings.dragUpDescription'))}
+                <SettingAnchor setting={settings.dragUpSource}>
+                    <SegmentedChoiceItem<Source>
+                        title={t(settings.dragUpSource.titleKey)}
+                        subtitle={t(dragUpSource === 'list'
+                            ? 'phoneNav.settings.dragUpSourceListDescription'
+                            : 'phoneNav.settings.dragUpSourceRecentDescription')}
+                        subtitleLines={0}
+                        testIDPrefix="settings-session-dragUpSource"
+                        options={sourceOptions('recent')}
+                        value={dragUpSource === 'list' ? 'list' : 'recent'}
+                        disabled={dragUp === false && flick === false}
+                        onChange={setDragUpSource}
+                    />
+                </SettingAnchor>
+            </>}
             <SettingAnchor setting={settings.swipeSource}>
                 <SegmentedChoiceItem<Source>
                     title={t(settings.swipeSource.titleKey)}
@@ -93,8 +102,8 @@ export function SessionGestureSettingsRows(): React.ReactElement {
                     onChange={setSwipeSource}
                 />
             </SettingAnchor>
-            {switchRow(settings.flick, 'flick', flick !== false, setFlick, t('phoneNav.settings.flickDescription'))}
-            {switchRow(settings.holdToDock, 'holdToDock', hold !== false, setHold, t('phoneNav.settings.holdToDockDescription'))}
+            {customPresenter && switchRow(settings.flick, 'flick', flick !== false, setFlick, t('phoneNav.settings.flickDescription'))}
+            {customPresenter && switchRow(settings.holdToDock, 'holdToDock', hold !== false, setHold, t('phoneNav.settings.holdToDockDescription'))}
             {switchRow(settings.pullAllTabs, 'pullAllTabs', pull !== false, setPull, t('phoneNav.settings.pullAllTabsDescription'))}
         </>
     );

@@ -60,13 +60,14 @@ it('reveals opening and keyboard selections while leaving manual scroll, hover, 
     }
 });
 
-it('delivers search-owned active options to the DOM while arrows preserve focus and filtering never leaves a missing descendant', async () => {
+it('keeps search focus and activates only a visible option, with the retained preview still available', async () => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
+    const picked: string[] = [];
     const sections = [{ id: 'builtins', title: 'Built in', entries: [
-        { id: 'alpha', title: 'Alpha', icon: 'chart-bar' as const, onPick: () => {} },
-        { id: 'beta', title: 'Beta', icon: 'chat-circle' as const, onPick: () => {} },
+        { id: 'alpha', title: 'Alpha', icon: 'chart-bar' as const, onPick: () => { picked.push('alpha'); } },
+        { id: 'beta', title: 'Beta', icon: 'chat-circle' as const, onPick: () => { picked.push('beta'); } },
     ] }];
     try {
         await act(async () => root.render(<>
@@ -84,15 +85,15 @@ it('delivers search-owned active options to the DOM while arrows preserve focus 
         expect(otherSearch.getAttribute('aria-controls')).not.toBe(list!.id);
         expect(document.getElementById(otherSearch.getAttribute('aria-controls')!)?.getAttribute('role')).toBe('listbox');
         search.focus();
-        const arrow = async (key: string) => act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
-        await arrow('ArrowDown');
+        const pressKey = async (key: string) => act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+        await pressKey('ArrowDown');
         const alphaId = search.getAttribute('aria-activedescendant')!;
         const alpha = document.getElementById(alphaId)!;
         expect(alpha.getAttribute('role')).toBe('option');
         expect(alpha.getAttribute('aria-label')).toContain('Alpha');
         expect(alpha.getAttribute('aria-selected')).toBe('true');
         expect(document.activeElement).toBe(search);
-        await arrow('ArrowDown');
+        await pressKey('ArrowDown');
         const betaId = search.getAttribute('aria-activedescendant')!;
         expect(betaId).not.toBe(alphaId);
         expect(document.getElementById(betaId)?.getAttribute('aria-label')).toContain('Beta');
@@ -102,9 +103,19 @@ it('delivers search-owned active options to the DOM while arrows preserve focus 
         await act(async () => { valueSetter.call(search, 'Alpha'); search.dispatchEvent(new Event('input', { bubbles: true })); });
         expect(document.getElementById(betaId)).toBeNull();
         expect(search.hasAttribute('aria-activedescendant')).toBe(false);
-        await arrow('ArrowDown');
+        await pressKey('Enter');
+        expect(picked).toEqual([]);
+
+        const previewAdd = container.querySelector<HTMLElement>('[data-testid="add.detail.submit"]')!;
+        await act(async () => previewAdd.click());
+        expect(picked).toEqual(['beta']);
+
+        search.focus();
+        await pressKey('ArrowDown');
         expect(search.getAttribute('aria-activedescendant')).toBe(alphaId);
         expect(document.activeElement).toBe(search);
+        await pressKey('Enter');
+        expect(picked).toEqual(['beta', 'alpha']);
     } finally {
         await act(async () => root.unmount());
         container.remove();

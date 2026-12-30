@@ -471,6 +471,7 @@ export function applyWidgetAreaLayoutIntentV1(
         : {}),
     };
   }
+  let resolveTopLevelIndex: ((remaining: readonly WidgetLayoutItemV1[]) => number) | undefined;
   if (
     (operation.kind === 'add' || operation.kind === 'move') &&
     layout.surface.owner.kind === 'project' &&
@@ -483,26 +484,18 @@ export function applyWidgetAreaLayoutIntentV1(
           findWidgetLayoutItemV1(layout.items, operation.instanceId)?.area)
         : undefined) ??
       'main';
-    const candidates = layout.items.filter(
-      (item) =>
-        operation.kind !== 'move' ||
-        getWidgetLayoutItemIdV1(item) !== operation.instanceId,
-    );
-    const positions = candidates.flatMap((item, at) =>
-      (item.area ?? 'main') === area ? [at] : [],
-    );
-    const ordinal = Math.min(
-      operation.toIndex ?? positions.length,
-      positions.length,
-    );
-    const toIndex =
-      positions[ordinal] ??
-      (positions.length
-        ? positions[positions.length - 1]! + 1
-        : candidates.length);
-    operation = { ...operation, area, toIndex };
+    const requestedIndex = operation.toIndex;
+    resolveTopLevelIndex = remaining => {
+      const positions = remaining.flatMap((item, at) =>
+        (item.area ?? 'main') === area ? [at] : [],
+      );
+      const ordinal = Math.min(requestedIndex ?? positions.length, positions.length);
+      return positions[ordinal] ??
+        (positions.length ? positions[positions.length - 1]! + 1 : remaining.length);
+    };
+    operation = { ...operation, area };
   }
-  const items = applyWidgetLayoutItemIntentV1(layout.items, operation);
+  const items = applyWidgetLayoutItemIntentV1(layout.items, operation, resolveTopLevelIndex);
   return items === layout.items ? layout : { ...layout, items };
 }
 export type WidgetSurfaceArtifactPortV1 = Readonly<{
@@ -1078,18 +1071,13 @@ export function createWidgetAreaLayoutArtifactPortV1(
           ? 'artifact_access_forbidden'
           : 'widget_area_layout_owner_required',
       );
-    const layout = row ? readWidgetSurfaceArtifactV1(row) : null;
-    if (
-      row &&
-      (!layout || !sameStrictJsonValue(layout.surface, storedSurface(surface)))
-    )
-      throw new WidgetAreaMutationErrorV1('invalid_widget_area_record');
-    return row;
-  };
-  const rowSummary = (row: HomeHubArtifactV1) => {
+    if (!row) return null;
     const layout = readWidgetSurfaceArtifactV1(row);
-    if (!layout)
+    if (!layout || !sameStrictJsonValue(layout.surface, storedSurface(surface)))
       throw new WidgetAreaMutationErrorV1('invalid_widget_area_record');
+    return { row, layout };
+  };
+  const rowSummary = (row: HomeHubArtifactV1, layout: WidgetAreaLayoutV1) => {
     return summarize(
       layout.surface,
       layout.name ?? 'Overview',
@@ -1155,9 +1143,9 @@ export function createWidgetAreaLayoutArtifactPortV1(
               entries.set(item.artifactId, { ...summarize(header.surface, header.title, header.sortKey ?? 'a0', revision), isEdited: admitted });
               return;
             }
-            const row = await fetch(header.surface, signal);
+            const preset = await fetch(header.surface, signal);
             // A concurrently removed personal copy returns to the host preset projection.
-            if (row) entries.set(item.artifactId, rowSummary(row));
+            if (preset) entries.set(item.artifactId, rowSummary(preset.row, preset.layout));
           } else
             entries.set(
               item.artifactId,
@@ -1204,16 +1192,15 @@ export function createWidgetAreaLayoutArtifactPortV1(
         body: JSON.stringify(layout),
         signal,
       });
+      const stored = readWidgetSurfaceArtifactV1(acknowledged);
       if (
         acknowledged.ownerAccountId !== scope.accountId ||
-        !sameStrictJsonValue(
-          readWidgetSurfaceArtifactV1(acknowledged),
-          layout,
-        ) ||
+        !stored ||
+        !sameStrictJsonValue(stored, layout) ||
         acknowledged.header.sortKey !== sortKey
       )
         throw new WidgetAreaMutationErrorV1('version_mismatch');
-      return rowSummary(acknowledged);
+      return rowSummary(acknowledged, stored);
     }
     const result = await transport.update({
       artifactId,
@@ -1252,8 +1239,7 @@ export function createWidgetAreaLayoutArtifactPortV1(
           'widget_area_layout_already_exists',
         );
       const name = z.string().check(z.trim(), z.minLength(1)).parse(input.name);
-      const row = await fetch(surface, signal);
-      if (row)
+      if (await fetch(surface, signal))
         throw new WidgetAreaMutationErrorV1(
           'widget_area_layout_already_exists',
         );
@@ -1287,13 +1273,12 @@ export function createWidgetAreaLayoutArtifactPortV1(
       signal?: AbortSignal,
     ) {
       const surface = target(input.surface);
-      const row = await fetch(surface, signal, true);
+      const current = await fetch(surface, signal, true);
+      const row = current?.row ?? null;
       expectRevision(row, input.expectedRevision);
       if (!row && !presetFor(surface))
         throw new WidgetAreaMutationErrorV1('widget_area_not_found');
-      const layout = row
-        ? readWidgetSurfaceArtifactV1(row)!
-        : missingAreaLayout(surface, presetFor(surface));
+      const layout = current?.layout ?? missingAreaLayout(surface, presetFor(surface));
       return save(
         surface,
         row,
@@ -1312,7 +1297,7 @@ export function createWidgetAreaLayoutArtifactPortV1(
     async delete(input: LayoutMutationV1, signal?: AbortSignal) {
       requireOwner();
       const surface = target(input.surface);
-      const row = await fetch(surface, signal);
+      const row = (await fetch(surface, signal))?.row ?? null;
       if (await isDeleteProtected(surface, signal))
         throw new WidgetAreaMutationErrorV1(
           'widget_area_layout_default_protected',
@@ -1335,7 +1320,8 @@ export function createWidgetAreaLayoutArtifactPortV1(
       requireOwner();
       const surface = target(input.surface);
       const position = AnchoredListPositionV1Schema.parse(input.position);
-      const row = await fetch(surface, signal);
+      const current = await fetch(surface, signal);
+      const row = current?.row ?? null;
       expectRevision(row, input.expectedRevision);
       if (!row && !presetFor(surface))
         throw new WidgetAreaMutationErrorV1('widget_area_not_found');
@@ -1347,10 +1333,8 @@ export function createWidgetAreaLayoutArtifactPortV1(
         throw new WidgetAreaMutationErrorV1(
           'widget_area_layout_anchor_changed',
         );
-      const layout = row
-        ? readWidgetSurfaceArtifactV1(row)!
-        : missingAreaLayout(surface, presetFor(surface));
-      if (sameStrictJsonValue(ids, moved) && row) return rowSummary(row);
+      const layout = current?.layout ?? missingAreaLayout(surface, presetFor(surface));
+      if (sameStrictJsonValue(ids, moved) && row) return rowSummary(row, layout);
       const at = moved.indexOf(artifactId);
       const before = entries.find(
         (entry) => entry.artifactId === moved[at - 1],

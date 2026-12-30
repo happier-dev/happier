@@ -1,7 +1,10 @@
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { OpenCodePreflightModel } from '../../preflight/models.js';
+
+export type OpenCodeBackgroundShellToolResult = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>,
+  'kind' | 'toolCallId' | 'output' | 'isError'>;
 
 export type OpenCodeModelCatalogSnapshot = Readonly<{
   observedAt: number;
@@ -41,6 +44,8 @@ export type OpenCodeSessionOpenRequest =
       }>;
     }>;
 
+export type OpenCodeTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
+
 export type OpenCodeRuntimeTurnOperations = Readonly<{
   readPermissionIntentChangeRefusal(intent: AgentPermissionIntent | null): PluginDiagnosticData | undefined;
   beginTurnLifecycle(turnId: string): void;
@@ -59,14 +64,18 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   }>>;
   waitForTurnCompletion(): Promise<void>;
   subscribeRuntimeEvents(handler: (message: OpenCodeRuntimeEvent) => void): () => void;
-  cancelTurn(): Promise<void>;
+  cancelTurn(reason?: OpenCodeTurnCancelReason): Promise<void>;
   compactContext(request: Readonly<AgentSessionCompactRequest>, signal?: AbortSignal): Promise<void>;
   listSkills(input?: Readonly<{ directory?: string | null }>): Promise<unknown>;
+  readRecoveredBackgroundShellResults?(): readonly OpenCodeBackgroundShellToolResult[];
   readSessionIdentity(): Readonly<{ sessionId: string | null }>;
   readModelCatalog(): OpenCodeModelCatalogSnapshot;
   readModeCatalog(): OpenCodeModeCatalogSnapshot;
   isHappierAuthoredProviderUserMessageId(messageId: string): boolean;
-  updateSessionRuntimeConfig(update: Readonly<Record<string, unknown>>): Promise<'applied' | 'deferred' | void>;
+  updateSessionRuntimeConfig(
+    update: Readonly<Record<string, unknown>>,
+    onUnavailableSavedModel?: (fallback: NonNullable<AgentSessionRuntime['unavailableSavedModel']>) => void,
+  ): Promise<'applied' | 'deferred' | void>;
   handleProviderEvent(event: unknown): Promise<void>;
   resetOrDisposeRuntime(): Promise<void>;
 }>;

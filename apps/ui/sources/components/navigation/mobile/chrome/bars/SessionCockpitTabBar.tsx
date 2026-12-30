@@ -1,4 +1,5 @@
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
+import { readSessionViewerRemainingNativeRequestCount } from '@/sync/domains/session/readState/sessionViewer';
 import * as React from 'react';
 import { listPendingPermissionRequests } from '@/utils/sessions/sessionUtils';
 import { View } from 'react-native';
@@ -6,9 +7,12 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import { storage, useSessionProjectScmStatus, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSessionListRowSelector, useSessionProjectScmStatus, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
+import { useSessionWaitingAnswerIds, withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
@@ -73,6 +77,7 @@ function SessionCockpitTabBarPreview(props: Readonly<{
     preferences: NavigationPlacementPreferences;
     activeSurface: SessionMobileSurface;
     slotCount: number;
+    names: DetailPhonePreviewMetrics['names'];
     alwaysSwipe: boolean;
     metrics: TabBarMetrics;
 }>) {
@@ -97,27 +102,38 @@ function SessionCockpitTabBarPreview(props: Readonly<{
 /** Catalog admission and presentation facts shared by both phone bar presenters. */
 type SessionCockpitTabFacts = Readonly<{ serverId: string | null; agentId: string; pendingPermissionCount: number }>;
 
+type PendingPermissionRef = Readonly<{ id: string; turnId?: string }>;
+
 /**
  * The three Session facts the cockpit tabs show. A message arriving in the Session moves its seq, updatedAt and
  * activity time, none of which the tabs show, so the bar subscribes to these facts rather than the whole Session.
  */
 function useSessionCockpitTabFacts(sessionId: string, serverId?: string | null): SessionCockpitTabFacts {
+    const { machineAway } = useSessionMachineAway(sessionId, serverId);
     const select = React.useMemo(() => {
         let source: Session | null | undefined;
-        let facts: SessionCockpitTabFacts = { serverId: null, agentId: '', pendingPermissionCount: 0 };
-        return (session: Session | null): SessionCockpitTabFacts => {
+        let facts = { serverId: null as string | null, agentId: '', pendingPermissions: '[]', homeCount: undefined as number | undefined };
+        return (session: Session | null) => {
             if (session === source) return facts;
             source = session;
+            const homeCount = readSessionViewerRemainingNativeRequestCount(session, 'all');
+            const asking = homeCount === undefined ? withRequestsHeldByAwayMachine(session, machineAway) : null;
             facts = {
                 serverId: session?.serverId ?? null,
                 // A session whose Agent cannot be named has no brand for this tab (see below).
                 agentId: (session ? readSessionPresentationAgentId(session) : null) ?? '',
-                pendingPermissionCount: session ? listPendingPermissionRequests(session).length : 0,
+                homeCount,
+                pendingPermissions: JSON.stringify(asking ? listPendingPermissionRequests(asking).map(({ id, turnId }) => ({ id, turnId })) : []),
             };
             return facts;
         };
-    }, []);
-    return useSessionSelector(sessionId, serverId, useShallow(select));
+    }, [machineAway]);
+    const { pendingPermissions, homeCount, ...facts } = useSessionSelector(sessionId, serverId, useShallow(select));
+    const rowCount = useSessionListRowSelector(homeCount === undefined ? serverId : null, sessionId, row =>
+        readSessionViewerRemainingNativeRequestCount(row, 'all'));
+    const requests = React.useMemo(() => JSON.parse(pendingPermissions) as readonly PendingPermissionRef[], [pendingPermissions]);
+    const answeredIds = useSessionWaitingAnswerIds(sessionId, requests);
+    return { ...facts, pendingPermissionCount: homeCount ?? rowCount ?? withoutAnswered(requests, answeredIds).length };
 }
 
 export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBarProps,
@@ -127,7 +143,7 @@ export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBar
         () => normalizeSessionAddress(sessionServerId, props.sessionId),
         [props.sessionId, sessionServerId],
     );
-    const tabFacts = useSessionCockpitTabFacts(props.sessionId, props.serverId);
+    const tabFacts = useSessionCockpitTabFacts(props.sessionId, sessionServerId ?? props.serverId);
     const pendingNavigationAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId ?? tabFacts.serverId, props.sessionId),
         [props.serverId, props.sessionId, tabFacts.serverId],
@@ -233,7 +249,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
         };
     }), [catalog, collaborationTarget, tabForEntry]);
     const placement = useDetailPhonePlacement(phoneItems, 'sessionTabBar', 'session');
-    const customize = ({ metrics, slotCount }: DetailPhonePreviewMetrics) => {
+    const customize = ({ metrics, slotCount, names }: DetailPhonePreviewMetrics) => {
         const previewTabs = catalog.map(tabForEntry).map(tab => tab.id === 'chat'
             ? { ...tab, icon: { render: ({ size, tintColor }: Readonly<{ size: number; tintColor: string }>) =>
                 <AgentIcon agentId={hasBundledAgent ? agentId : null} size={size} color={tintColor} /> } }
@@ -246,7 +262,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
             phoneCatalog: catalog,
             phonePageTabs: true,
             renderPhonePreview: (next: NavigationPlacementPreferences) => <SessionCockpitTabBarPreview
-                catalog={catalog} tabs={previewTabs} preferences={next} metrics={metrics}
+                catalog={catalog} tabs={previewTabs} preferences={next} metrics={metrics} names={names}
                 activeSurface={props.activeSurface} slotCount={slotCount ?? Number.POSITIVE_INFINITY} alwaysSwipe={alwaysSwipe} />,
         } as const;
         if (props.onCustomize) props.onCustomize(resolveSessionNavigationCustomizerProps(customization));
@@ -263,7 +279,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
     const tabs = React.useMemo(() => presentation.shown.map(tabForEntry), [presentation.shown, tabForEntry]);
     return { catalog, tabForEntry, visibility, tabs, menu: presentation.menu,
         pageTabs: placement.pageTabs, barScrolls, pendingNavigationAddress, openMore: presentation.openMore,
-        onTabLongPress: presentation.onTabLongPress };
+        onNamesMeasure: presentation.onNamesMeasure, onTabLongPress: presentation.onTabLongPress };
 }
 
 /**
@@ -289,7 +305,7 @@ function SessionPhoneTopPageStrip(props: React.ComponentProps<typeof SessionPhon
 export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps) => {
     // The waiting pill is narrower than one tab: while it shows, the tabs have one slot less.
     const [waitingPillShown, setWaitingPillShown] = React.useState(false);
-    const { tabs, menu, barScrolls, pendingNavigationAddress, onTabLongPress } = useSessionCockpitBarPresentation(props, false, waitingPillShown ? 1 : 0);
+    const { tabs, menu, barScrolls, pendingNavigationAddress, onNamesMeasure, onTabLongPress } = useSessionCockpitBarPresentation(props, false, waitingPillShown ? 1 : 0);
     // The band's actions are built HERE because a tab is the only element in the band a screen
     // reader can focus, and an action only reaches the rotor through the element that owns it.
     // They are the switcher's non-gesture path: step either way, or open it for tapping.
@@ -318,6 +334,7 @@ export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps
             tabs={tabs}
             tabTestIdPrefix="session-cockpit-tab-"
             layout={barScrolls ? 'scroll' : 'fit'}
+            onNamesMeasure={onNamesMeasure}
             onSurfacePress={props.onSurfacePress}
             onTabLongPress={holdOwnedBySwitcher ? undefined : onTabLongPress}
             bandAccessibilityActions={bandAccessibilityActions}

@@ -38,6 +38,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       declaration: {
         title: { key: 'plugins.openai.text.openaiApiKey', fallback: 'OpenAI API key' },
         ui: { iconResourceId: 'service-mark', shortName: 'OpenAI', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
+        capabilities: ['keyCheckedAtFirstUse'],
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'api-key',

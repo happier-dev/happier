@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from 'zustand/vanilla';
+import { makeLocalPetCatalogKey } from '@/sync/domains/pets/normalizeLocalPetSources';
 import type { LocalPetSourceMetadata } from "@/sync/domains/pets/localPetSourceTypes";
 import type { StoreGet, StoreSet } from "./_shared";
 
@@ -164,11 +165,13 @@ describe("createPetsDomain", () => {
         expect(state.localPetSourcesBySourceKey).toEqual({});
         expect(typeof state.upsertLocalPetSources).toBe("function");
 
-        state.upsertLocalPetSources?.([localMetadata("managed:blink")]);
+        const blink = localMetadata("managed:blink");
+        const blinkKey = makeLocalPetCatalogKey(blink);
+        state.upsertLocalPetSources?.([blink]);
         const nextState = getState() as LocalPetsDomainForTest;
 
-        expect(Object.keys(nextState.localPetSourcesBySourceKey ?? {})).toEqual(["managed:blink"]);
-        expect(nextState.localPetSourcesBySourceKey?.["managed:blink"]).toEqual(expect.objectContaining({
+        expect(Object.keys(nextState.localPetSourcesBySourceKey ?? {})).toEqual([blinkKey]);
+        expect(nextState.localPetSourcesBySourceKey?.[blinkKey]).toEqual(expect.objectContaining({
             sourceKey: "managed:blink",
             displayName: "Blink local",
             mediaType: "image/webp",
@@ -179,7 +182,7 @@ describe("createPetsDomain", () => {
                 machineId: "machine-pets",
             },
         }));
-        expect(nextState.localPetSourcesBySourceKey?.["managed:blink"]).toEqual(expect.not.objectContaining({
+        expect(nextState.localPetSourcesBySourceKey?.[blinkKey]).toEqual(expect.not.objectContaining({
             dataBase64: expect.anything(),
             bytes: expect.anything(),
             spritesheetBytes: expect.anything(),
@@ -204,9 +207,16 @@ describe("createPetsDomain", () => {
         expect(loaded.mismatched).toBeUndefined();
         expect(JSON.stringify(loaded)).not.toContain('/private/');
 
-        getState().upsertLocalPetSources([current]);
+        const refreshed = { ...current, sourceKey: predecessor.sourceKey };
+        const otherHome = { ...refreshed, daemonTarget: { ...refreshed.daemonTarget, serverId: 'other-home' } };
+        getState().upsertLocalPetSources([current, otherHome, refreshed]);
         const saved = JSON.parse(persistedStore.get('local-pet-sources-v1') ?? '{}');
-        expect(saved).toEqual({ predecessor, former: { ...current, sourceKey: 'former' }, current });
+        expect(saved).toEqual({
+            predecessor: refreshed,
+            former: { ...current, sourceKey: 'former' },
+            [makeLocalPetCatalogKey(current)]: current,
+            [makeLocalPetCatalogKey(otherHome)]: otherHome,
+        });
         const reloaded = await createState();
         expect(reloaded.getState().localPetSourcesBySourceKey).toEqual(saved);
     });
@@ -220,16 +230,17 @@ describe("createPetsDomain", () => {
         }>;
         const state = getState() as LocalPetsDomainForTest;
 
-        state.upsertLocalPetSources?.([
-            localMetadata("managed:blink"),
-            localMetadata("managed:milo"),
-        ]);
-        expect(Object.keys((getState() as LocalPetsDomainForTest).localPetSourcesBySourceKey ?? {})).toEqual(["managed:blink", "managed:milo"]);
+        const blink = localMetadata("managed:blink");
+        const milo = localMetadata("managed:milo");
+        const blinkKey = makeLocalPetCatalogKey(blink);
+        const miloKey = makeLocalPetCatalogKey(milo);
+        state.upsertLocalPetSources?.([blink, milo]);
+        expect(Object.keys((getState() as LocalPetsDomainForTest).localPetSourcesBySourceKey ?? {})).toEqual([blinkKey, miloKey]);
         expect(typeof state.removeLocalPetSource).toBe("function");
 
-        state.removeLocalPetSource?.("managed:blink");
+        state.removeLocalPetSource?.(blinkKey);
 
-        expect(Object.keys((getState() as LocalPetsDomainForTest).localPetSourcesBySourceKey ?? {})).toEqual(["managed:milo"]);
+        expect(Object.keys((getState() as LocalPetsDomainForTest).localPetSourcesBySourceKey ?? {})).toEqual([miloKey]);
     });
 
     it("hydrates local pet source metadata from device persistence", async () => {
@@ -257,10 +268,12 @@ describe("createPetsDomain", () => {
         }>;
         const state = getState() as LocalPetsDomainForTest;
 
-        state.upsertLocalPetSources?.([localMetadata("managed:blink")]);
-        expect(Object.keys(loadLocalPetSourcesBySourceKey())).toEqual(["managed:blink"]);
+        const blink = localMetadata("managed:blink");
+        const blinkKey = makeLocalPetCatalogKey(blink);
+        state.upsertLocalPetSources?.([blink]);
+        expect(Object.keys(loadLocalPetSourcesBySourceKey())).toEqual([blinkKey]);
 
-        state.removeLocalPetSource?.("managed:blink");
+        state.removeLocalPetSource?.(blinkKey);
         expect(loadLocalPetSourcesBySourceKey()).toEqual({});
     });
 });

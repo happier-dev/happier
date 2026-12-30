@@ -162,9 +162,7 @@ async function scanGitlabScope(
         },
       };
     }
-    if (continuationViewerUserId !== null) {
-      viewerUserId = continuationViewerUserId;
-    }
+    viewerUserId = continuationViewerUserId;
   }
   if (viewerUserId === undefined) {
     const viewer = await readGitlabViewerIdentity({
@@ -240,7 +238,12 @@ async function scanGitlabScope(
     return { kind: 'failed', failure: projectGitlabSourceFailure(settlement.failure) };
   }
 
+  const completed = input.scan.completed;
   const observations: TriageSourceScanObservationV1[] = settlement.entries
+    .filter(({ identity, snapshot }) => {
+      if (!completed?.kindIds.includes(identity.kindId) || snapshot.state.completionReason !== 'completed') return true;
+      return snapshot.completedAtMs !== undefined && snapshot.completedAtMs >= completed.sinceMs;
+    })
     .map(projectGitlabPresentObservation);
 
   if (!hasOpenGitlabLane(frontier)) {

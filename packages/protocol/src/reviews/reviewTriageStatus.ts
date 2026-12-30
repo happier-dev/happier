@@ -44,7 +44,9 @@ export function readReviewFindingFixCommitV1(
     return null;
   };
   let resolving: ReviewCommentV1['transitions'][number] | undefined;
-  for (const transition of comment.transitions) if (transition.toState === 'resolved') resolving = transition;
+  for (const transition of comment.transitions) {
+    if (transition.toState === 'resolved' && transition.fromState !== 'resolved') resolving = transition;
+  }
   return commitOf(resolving?.evidence) ?? commitOf(comment.evidence);
 }
 

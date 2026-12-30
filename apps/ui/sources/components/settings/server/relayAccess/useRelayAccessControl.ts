@@ -19,7 +19,7 @@ import {
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
+import { useHomeRuntimeTaskCancellation, useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createUiHomeRuntimeActionClient } from '@/sync/ops/actions/homeRuntimeActionClient';
 
@@ -101,6 +101,7 @@ export type RelayAccessControl = Readonly<{
     cancelTask: (taskId: string) => Promise<void>;
     activeTaskSnapshot: SystemTaskRunState | null;
     actionSnapshot: SystemTaskRunState | null;
+    settledAction: Readonly<{ taskId: string; configuredSnapshot: RelayAccessTaskSnapshot | null }> | null;
     configure: (payload: Readonly<{ config: RelayAccessConfig }>) => Promise<string | null>;
     disable: () => Promise<string | null>;
     isBusy: boolean;
@@ -114,6 +115,7 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
     const runner = options.runner ?? getDefaultSystemTaskRunner();
     const mountedAction = useLocalRuntimeActionExecution(options.actionScope ?? options.remoteHost?.scope, { runner });
     const runtimeAction = React.useMemo(() => createUiHomeRuntimeActionClient(runner, mountedAction.execute), [runner, mountedAction.execute]);
+    const cancelRuntimeTask = useHomeRuntimeTaskCancellation(runner, mountedAction);
     const target = options.target ?? { kind: 'local' as const };
     const upstreamUrl = React.useMemo(() => {
         const value = typeof options.upstreamUrl === 'string' ? options.upstreamUrl.trim() : '';
@@ -132,6 +134,8 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
 
     const statusSnapshot = useSystemTaskSnapshot(runner, statusTaskId);
     const actionSnapshot = useSystemTaskSnapshot(runner, actionTaskId);
+    const actionResult = actionSnapshot?.result ?? null;
+    const actionRelaySnapshot = React.useMemo(() => readRelayAccessSnapshot(actionResult), [actionResult]);
 
     const startTask = React.useCallback(async (kind: 'relay.access.status.v1' | RelayAccessActionKind, params?: Readonly<{
         config?: RelayAccessConfig;
@@ -266,19 +270,18 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
             }
         }
 
-        const inlineSnapshot = readRelayAccessSnapshot(actionSnapshot.result);
-        if (inlineSnapshot) {
-            setLastSnapshot(inlineSnapshot);
-            const failure = readRelayAccessFailure(inlineSnapshot);
+        if (actionRelaySnapshot) {
+            setLastSnapshot(actionRelaySnapshot);
+            const failure = readRelayAccessFailure(actionRelaySnapshot);
             setLastErrorMessage(failure?.message ?? null);
             if (failure?.retryable === false) return;
         }
         void refreshStatus().catch(() => {});
-    }, [actionSnapshot, refreshStatus]);
+    }, [actionRelaySnapshot, actionSnapshot, refreshStatus]);
 
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
-        const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
-        return snapshot ?? null;
+        if (actionSnapshot && !actionSnapshot.result) return actionSnapshot;
+        return statusSnapshot && !statusSnapshot.result ? statusSnapshot : null;
     }, [actionSnapshot, statusSnapshot]);
 
     const isBusy = !mountedAction.ready || mountedAction.approval.approvalPending || (activeTaskSnapshot != null && activeTaskSnapshot.result == null);
@@ -289,18 +292,20 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
         approval: mountedAction.approval,
         cancelTask: React.useCallback(async (taskId: string) => {
             try {
-                if (!mountedAction.requiresAction) return await mountedAction.runSignedOutDraft(() => runner.cancel(taskId));
-                const outcome = await runtimeAction('relay.runtime.task.cancel', { taskId });
-                if (!('status' in outcome) || outcome.status === 'unavailable' || outcome.status === 'outcome_unknown') {
-                    throw new Error('reason' in outcome ? outcome.reason : t('errors.operationFailed'));
-                }
+                await cancelRuntimeTask(taskId);
             } catch (error) {
                 setLastErrorMessage(readSystemTaskStartErrorMessage(error) ?? t('errors.operationFailed'));
                 throw error;
             }
-        }, [mountedAction.requiresAction, mountedAction.runSignedOutDraft, runner, runtimeAction]),
+        }, [cancelRuntimeTask]),
         activeTaskSnapshot,
         actionSnapshot,
+        settledAction: actionSnapshot?.result ? {
+            taskId: actionSnapshot.taskId,
+            configuredSnapshot: actionRelaySnapshot?.configured && actionRelaySnapshot.status.state !== 'error'
+                ? actionRelaySnapshot
+                : null,
+        } : null,
         configure: React.useCallback(async (payload: Readonly<{ config: RelayAccessConfig }>) => {
             return await runAction('relay.access.configure.v1', payload);
         }, [runAction]),

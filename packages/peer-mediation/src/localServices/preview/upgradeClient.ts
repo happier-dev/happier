@@ -1,20 +1,15 @@
 import type { LocalServicePreviewWebSocketClient } from "./websocketAdapter.js";
-import { writeLocalServicePreviewDownstream } from "./downstream.js";
+import {
+    onLocalServicePreviewDownstreamClose,
+    writeLocalServicePreviewDownstream,
+    type LocalServicePreviewWritableDownstream,
+} from "./downstream.js";
 
 const textEncoder = new TextEncoder();
 
-type UpgradeSocketEvent = "close" | "drain" | "error";
-
-export type LocalServicePreviewUpgradeSocket = {
-    write?: (chunk: Uint8Array) => unknown;
+export type LocalServicePreviewUpgradeSocket = LocalServicePreviewWritableDownstream & {
     end?: () => unknown;
     destroy?: (error?: Error) => unknown;
-    once?: (event: UpgradeSocketEvent, listener: () => void) => unknown;
-    on?: (event: UpgradeSocketEvent, listener: () => void) => unknown;
-    off?: (event: UpgradeSocketEvent, listener: () => void) => unknown;
-    removeListener?: (event: UpgradeSocketEvent, listener: () => void) => unknown;
-    destroyed?: boolean;
-    writableEnded?: boolean;
     [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
 };
 
@@ -38,6 +33,7 @@ export function createLocalServicePreviewUpgradeClient(
 ): LocalServicePreviewWebSocketClient {
     return {
         read: () => socketChunks(socket),
+        onClose: (listener) => onLocalServicePreviewDownstreamClose(socket, listener),
         write(chunk) {
             return writeLocalServicePreviewDownstream(socket, chunk);
         },

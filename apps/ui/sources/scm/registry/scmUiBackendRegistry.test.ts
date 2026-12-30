@@ -102,6 +102,11 @@ describe('scmUiBackendRegistry', () => {
         });
     });
 
+    it('offers one Sapling view, because Pending and Combined read the same working copy', () => {
+        const snapshot = { repo: { backendId: 'sapling' }, capabilities: { supportedDiffAreas: ['pending', 'both'] } } as unknown as ScmWorkingSnapshot;
+        expect(scmUiBackendRegistry.getPlugin('sapling').diffModeConfig(snapshot)).toEqual({ defaultMode: 'pending', availableModes: ['pending'] });
+    });
+
     it('fails closed for sapling remote actions when capabilities are unavailable', () => {
         const saplingPlugin = scmUiBackendRegistry.getPlugin('sapling');
         const snapshot: ScmWorkingSnapshot = {

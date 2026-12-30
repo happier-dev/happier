@@ -8,7 +8,7 @@ import type {
     SimulatorDeviceResourceV1,
 } from '@happier-dev/protocol/devices/simulator/v1';
 
-const availableResource: SimulatorDeviceResourceV1 = {
+const availableResource = {
     v: 1,
     simulatorId: 'sim_1',
     platform: 'ios',
@@ -28,7 +28,7 @@ const availableResource: SimulatorDeviceResourceV1 = {
             setScale: false,
         },
     },
-};
+} satisfies SimulatorDeviceResourceV1;
 
 const activeLease: MachineLiveStreamControlLeaseV1 = {
     v: 1,
@@ -292,6 +292,24 @@ describe('simulator preview selectors', () => {
             canSetQuality: true,
             canSetFps: true,
             canSetScale: true,
+        });
+    });
+
+    it('offers Take Control when the other viewer’s lease has expired', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const view = (nowMs: number) => selectSimulatorPreviewViewModel({
+            resources: [availableResource],
+            selectedSimulatorId: 'sim_1',
+            viewerId: 'viewer_2',
+            nowMs,
+            previewStatesBySimulatorId: { sim_1: { phase: 'connected', lastFrame: null, activeLease } },
+            playerStatesBySimulatorId: {},
+        });
+
+        expect(view(activeLease.expiresAtMs - 1).lease.state).toBe('held-by-other');
+        expect(view(activeLease.expiresAtMs)).toMatchObject({
+            lease: { state: 'available' },
+            controls: { canWatch: true, canControl: false },
         });
     });
 

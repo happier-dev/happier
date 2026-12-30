@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 import type { AgentId } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { CODEX_BACKEND_MODES, type CodexBackendMode } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import {
@@ -70,6 +72,7 @@ const StoredLocalAgentResumeRecordV1Schema = lazyZodSchema(() => z.strictObject(
 
     // What to resume: the Agent's own conversation id, in its catalog's terms.
     vendorResumeId: lazyZodSchema(() => NonBlankOpaqueIdentifierSchema.check(z.maxLength(512))),
+    codexBackendMode: z.optional(z.enum(CODEX_BACKEND_MODES)),
 
     /**
      * Transcript head at this Agent's departure — the boundary its own
@@ -102,6 +105,7 @@ export type LocalAgentNativeResumeRecordV1 = Readonly<{
     identity: AgentNativeResumeIdentityV1;
     departureSeqInclusive: number;
     auth?: LocalAgentNativeResumeAuth;
+    codexBackendMode?: CodexBackendMode;
 }>;
 
 export function createLocalSessionHandoffMetadataStore(params: Readonly<{
@@ -173,6 +177,8 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
             const record = await readAgentNativeResumeRecordFile(key, options?.requireConclusiveAbsence === true);
             if (!record) return null;
             return {
+                ...(record.codexBackendMode && areSameAgentRoutingIdentity(key.agentId, 'codex')
+                    ? { codexBackendMode: record.codexBackendMode } : {}),
                 identity: { v: 1, vendorResumeId: record.vendorResumeId },
                 departureSeqInclusive: record.departureSeqInclusive,
                 ...(record.auth ? { auth: record.auth } : {}),
@@ -193,6 +199,7 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
             identity: AgentNativeResumeIdentityV1 | null;
             departureSeqInclusive: number;
             auth?: LocalAgentNativeResumeAuth;
+            codexBackendMode?: CodexBackendMode;
         }>): Promise<void> {
             const happierSessionId = input.happierSessionId.trim();
             if (!happierSessionId) return;
@@ -210,6 +217,7 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
                 vendorResumeId: input.identity.vendorResumeId,
                 departureSeqInclusive: input.departureSeqInclusive,
                 auth: input.auth,
+                codexBackendMode: input.codexBackendMode,
             });
             if (!candidate.success) return;
 

@@ -10,6 +10,8 @@ export type CreateDeferredMountOptions = Readonly<{
     waitForLaunchUsable?: boolean;
     /** Optional synchronous gate checked on render; when false, the deferred subtree stays unloaded and unmounted. */
     isEnabled?: () => boolean;
+    /** A required subtree reports import failure to its nearest error boundary. */
+    required?: boolean;
 }>;
 
 type DeferredMountCache<TProps> = {
@@ -20,12 +22,16 @@ function useDeferredMountComponent<TProps extends object>(
     load: () => Promise<React.ComponentType<TProps>>,
     enabled: boolean,
     cache: DeferredMountCache<TProps>,
+    required: boolean,
 ): React.ComponentType<TProps> | null {
     const [Loaded, setLoaded] = React.useState<React.ComponentType<TProps> | null>(() => (enabled ? cache.current : null));
+
+    const [failure, setFailure] = React.useState<{ cause: unknown } | null>(null);
 
     React.useEffect(() => {
         if (!enabled) {
             setLoaded(null);
+            setFailure(null);
             return;
         }
         if (Loaded !== null) return;
@@ -39,14 +45,19 @@ function useDeferredMountComponent<TProps extends object>(
                 cache.current = Component;
                 if (mounted) setLoaded(() => Component);
             },
-            () => {
+            (cause: unknown) => {
+                if (mounted && required) setFailure({ cause });
                 // Leave cache unset on failure so a subsequent mount can retry.
             },
         );
         return () => {
             mounted = false;
         };
-    }, [Loaded, cache, enabled, load]);
+    }, [Loaded, cache, enabled, load, required]);
+
+    if (enabled && failure) {
+        throw failure.cause instanceof Error ? failure.cause : new Error('Failed to load required view', { cause: failure.cause });
+    }
 
     return enabled ? Loaded : null;
 }
@@ -62,20 +73,21 @@ export function createDeferredMount<TProps extends object = Record<never, never>
 ): React.MemoExoticComponent<(props: TProps) => React.ReactElement | null> {
     const waitForLaunchUsable = options?.waitForLaunchUsable ?? true;
     const isEnabled = options?.isEnabled;
+    const required = options?.required ?? false;
     const cache: DeferredMountCache<TProps> = { current: null };
 
     if (waitForLaunchUsable) {
         return React.memo(function DeferredLaunchUsableMount(props: TProps): React.ReactElement | null {
             const launchUsable = useLaunchUsable();
             const enabled = launchUsable && (isEnabled ? isEnabled() : true);
-            const Loaded = useDeferredMountComponent(load, enabled, cache);
+            const Loaded = useDeferredMountComponent(load, enabled, cache, required);
             return Loaded ? <Loaded {...props} /> : null;
         });
     }
 
     return React.memo(function DeferredImmediateMount(props: TProps): React.ReactElement | null {
         const enabled = isEnabled ? isEnabled() : true;
-        const Loaded = useDeferredMountComponent(load, enabled, cache);
+        const Loaded = useDeferredMountComponent(load, enabled, cache, required);
         return Loaded ? <Loaded {...props} /> : null;
     });
 }

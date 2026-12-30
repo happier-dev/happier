@@ -26,6 +26,11 @@ export type VoiceVisualFeatureHost = Readonly<{
     accountScopesEqual(a: AccountScope | null, b: AccountScope): boolean;
     createBrowserViewId(): string;
     hasConcealedBrowserDraft?(selection: VoiceVisualSelection): boolean;
+    browserPictures?: Readonly<{
+        readNavigation(selection: VoiceVisualSelection): number | undefined;
+        readDraft(selection: VoiceVisualSelection): VoiceVisualBrowserPictureDraft | null;
+        subscribe(listener: () => void): () => void;
+    }>;
     /** @deprecated Browser tool bindings are read from the Action catalog. */
     readBrowserAction?(actionId: string): Readonly<{
         id: VoiceVisualBrowserActionId;
@@ -58,6 +63,8 @@ export type VoiceVisualBrowserPickerInput = Readonly<{
     machineId: string;
     processingDestination: string;
     imageDestination?: string;
+    /** False for a share whose recipient may only look. */
+    allowUse?: boolean;
     /** Browser's mounted managed views for the supplied Account and Machine. */
     listViews(): readonly BrowserView[];
     readView(key: string): BrowserView | null;
@@ -123,7 +130,7 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
 
 export type VoiceVisualMountedBrowserPicker = VoiceVisualBrowserPicker & Readonly<{ cancelDisclosure(): void }>;
 
-type RefusalCode = 'target_unavailable' | 'access_denied' | 'share_use_required' | 'invalid_tool_call' | 'tool_cancelled';
+type RefusalCode = 'target_unavailable' | 'access_denied' | 'share_use_required' | 'observation_required' | 'invalid_tool_call' | 'tool_cancelled';
 export type VoiceVisualRefusal = Readonly<{ ok: false; errorCode: RefusalCode; error: RefusalCode }>;
 
 export type VoiceVisualComputerShare = Readonly<{
@@ -140,6 +147,8 @@ export type VoiceVisualHeldPicture = Readonly<{
     image: ImageMarksImageV1;
     uri?: string;
     geometry?: ComputerCaptureGeometryV1;
+    /** This still was requested or selected by the person. */
+    chosen?: true;
 }>;
 type PictureMarks = Readonly<{
     picture: VoiceVisualHeldPicture;
@@ -151,6 +160,21 @@ export type VoiceVisualPictureMarksController = Readonly<{
     read(): PictureMarks | null;
     subscribe(listener: () => void): () => void;
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
+}>;
+
+export type VoiceVisualBrowserPictureDraft = Readonly<{
+    source: ImageMarksImageV1 & Readonly<{ uri: string }>;
+    document: ImageMarksDocumentV1;
+}>;
+export type VoiceVisualBrowserPicture = VoiceVisualHeldPicture & Readonly<{ uri: string }>;
+type BrowserPictureMarks = PictureMarks & { picture: VoiceVisualBrowserPicture };
+export type VoiceVisualBrowserPictures = Readonly<{
+    present(picture: VoiceVisualBrowserPicture, navigationGeneration: number): boolean;
+    readGuidance(draft: VoiceVisualBrowserPictureDraft | null): BrowserPictureMarks | null;
+    subscribe(listener: () => void): () => void;
+    /** Leave Voice's marks for the live page, also when a draft covers them. */
+    dismiss(): void;
+    editGuidance(picture: VoiceVisualBrowserPicture, marks: ImageMarksDocumentV1['marks']): void;
 }>;
 
 export type VoiceVisualComputerBinding = VoiceVisualComputerShare & Readonly<{
@@ -168,28 +192,15 @@ type ComputerVoiceActionDispatch = (input: Readonly<Record<string, unknown>>, sc
     account: AccountScope; machineId: string; signal: AbortSignal;
 }>) => Promise<ActionExecuteResult>;
 
-export type VoiceVisualCapture = Readonly<{ kind: 'image' | 'recording' }>;
-export type VoiceVisualHandoffDestination = Readonly<{ serverId: string; sessionId: string }>;
-export type VoiceVisualDraftReceipt = Readonly<{ destination: VoiceVisualHandoffDestination; attachmentIds: readonly string[] }>;
-type HandoffRefusal = Readonly<{ ok: false; errorCode: string }>;
-type CaptureReview<Media> = Readonly<{ capture: Media; signal: AbortSignal }>;
-type DraftAttached = Readonly<{ ok: true; receipt: VoiceVisualDraftReceipt }>;
-export type VoiceVisualHandoffHost<Media, AttachRefusal> = Readonly<{
-    attach(capture: Media, destination: VoiceVisualHandoffDestination, signal: AbortSignal): Promise<DraftAttached | AttachRefusal>;
-}>;
-export type VoiceVisualHandoff<Media, AttachRefusal> = Readonly<{
-    offer(capture: Media, sourceSignal: AbortSignal): CaptureReview<Media> | null;
-    dismiss(review: CaptureReview<Media>): void;
-    attach(review: CaptureReview<Media>, destination: VoiceVisualHandoffDestination): Promise<DraftAttached | AttachRefusal | VoiceVisualRefusal>;
-}>;
-
 export type VoiceMediaImagePart = Readonly<{
     kind: 'image';
     mimeType: `image/${string}`;
     /** Pixels prepared for disclosure by the source, including any redaction. */
     bytes: Uint8Array;
     marks?: ImageMarksDocumentV1;
-    /** The Computer capture these pixels come from, so input can address this picture. */
+    /** Marks Voice already placed on this same held capture. */
+    voiceMarks?: ImageMarksDocumentV1;
+    /** The held capture these pixels come from, so actions can address this picture. */
     captureId?: string;
 }>;
 type ImagePart = VoiceMediaImagePart;
@@ -329,6 +340,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     available: true;
     readVoiceBrowserPicker(input: VoiceVisualBrowserPickerInput): VoiceVisualBrowserPicker | null;
     readVoiceVisualSelection(attemptId: string | null): VoiceVisualSelection | null;
+    readBrowserPictures(scope: AccountScope, target: Pick<BrowserTarget, 'browserSessionId' | 'viewId'>): VoiceVisualBrowserPictures | null;
     clearVoiceVisualTarget(selection: VoiceVisualSelection): void;
     executeBrowserAction<Result extends { ok: boolean }>(
         call: VoiceVisualBrowserCall,
@@ -346,25 +358,30 @@ export type VoiceVisualFeatureModule = Readonly<{
     createVoicePictureMarks(selectionSignal: AbortSignal): VoiceVisualPictureMarksController;
     reviewComputerShare(proposal: VoiceVisualComputerShare, input: Readonly<{
         sourceId: string; accountLifetime: AccountLifetime; signal: AbortSignal;
+        allowUse?: boolean;
+        onShared?(binding: VoiceVisualComputerBinding): void;
     }>): ComputerShareReview;
+    /** Disclose and change the access of this exact running See share. */
+    reviewUseOfShare(selection: VoiceVisualSelection | VoiceVisualComputerBinding): Readonly<{
+        title?: string;
+        destination: string;
+        share(): Promise<VoiceVisualSelection | VoiceVisualComputerBinding | null>;
+    }> | null;
     readComputerShare(): VoiceVisualComputerBinding | null;
     /** Any change of what is shared: a Computer source, a Browser tab, or nothing. */
     subscribeShare(listener: () => void): () => void;
     executeComputerAction(actionId: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>> | null,
         scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal,
-        heldShare?: VoiceVisualComputerBinding | null, refreshPicture?: boolean): Promise<ActionExecuteResult>;
+        heldShare?: VoiceVisualComputerBinding | null, refreshPicture?: boolean | 'automatic'): Promise<ActionExecuteResult>;
     executeComputerAnnotation(request: MediaAnnotationActionRequestV1):
         MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1;
     presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult;
-    createVisualHandoff<Media extends VoiceVisualCapture, AttachRefusal extends HandoffRefusal>(
-        host: VoiceVisualHandoffHost<Media, AttachRefusal>,
-        reviewSignal?: AbortSignal,
-    ): VoiceVisualHandoff<Media, AttachRefusal>;
     prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;
     createVoiceWatch(
         publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, surfaceSignal?: AbortSignal,
     ): Readonly<{
-        start<K extends VoiceVisualWatchKind>(source: VoiceVisualWatchSource<K>): void;
+        start<K extends VoiceVisualWatchKind>(source: VoiceVisualWatchSource<K>, ready?: (code: string | null) => void): void;
+        isActive(): boolean;
         stop(): void;
     }>;
     createRunWatchSource(signal: AbortSignal, waitForTerminal: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): VoiceVisualWatchSource<'run'>;

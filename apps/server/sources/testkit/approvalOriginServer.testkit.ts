@@ -7,7 +7,7 @@ import type { Fastify } from '@/app/api/types';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { auth } from '@/app/auth/auth';
-import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness } from './lightSqliteHarness';
 

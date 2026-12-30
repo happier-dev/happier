@@ -129,6 +129,18 @@ describe('useMarkdownSlashMenu', () => {
         }
     });
 
+    it('lets editor keys through when the query has no matches', async () => {
+        const controller = createMockController();
+        const hook = await renderHook(() => useMarkdownSlashMenu(controller));
+        const trigger = makeTriggerState({ query: 'zzzzzz', from: 1, to: 8 });
+        await act(async () => controller.fireTrigger(trigger));
+
+        expect(hook.getCurrent().open).toBe(false);
+        for (const key of ['Enter', 'Tab', 'ArrowDown', 'ArrowUp', 'Escape'] as const) {
+            expect(controller.fireKeyDown({ key, trigger })).toBe(false);
+        }
+    });
+
     it('moves the highlighted slash command with ArrowDown and ArrowUp from editor key events', async () => {
         const controller = createMockController();
         const hook = await renderHook(() => useMarkdownSlashMenu(controller));

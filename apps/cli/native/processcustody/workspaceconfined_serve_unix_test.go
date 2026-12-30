@@ -595,6 +595,52 @@ func TestWorkspaceConfinedServeMaxBodyBytesAligned(t *testing.T) {
 	}
 }
 
+func TestWorkspaceConfinedServeReadsRangesBeyondWholeFileBound(t *testing.T) {
+	root := t.TempDir()
+	const end = serveMaxBodyBytes + 1
+	file, err := os.Create(filepath.Join(root, "large.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte{0x81, 0x82}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{0xFE}, end); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := startTestServe(t, root)
+	defer func() { _ = srv.closeAndWait() }()
+
+	srv.send(map[string]any{"id": "whole", "op": "readFile", "relativePath": "large.bin"}, nil)
+	if f, body := srv.readFrame(); decodeResultMap(t, f.Result)["status"] != "too_large" || len(body) != 0 {
+		t.Fatalf("expected clean whole-file refusal, got %+v and %d bytes", f, len(body))
+	}
+	for _, tt := range []struct {
+		name   string
+		offset int
+		length int
+		status string
+		want   []byte
+	}{
+		{"first", 0, 2, "range", []byte{0x81, 0x82}},
+		{"last", end - 1, 3, "range", []byte{0, 0xFE}},
+		{"eof", end + 1, 2, "range", nil},
+		{"oversized", 0, serveMaxBodyBytes + 1, "too_large", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv.send(map[string]any{"id": tt.name, "op": "readFile", "relativePath": "large.bin",
+				"range": map[string]int{"offset": tt.offset, "length": tt.length}}, nil)
+			f, body := srv.readFrame()
+			if f.ID != tt.name || decodeResultMap(t, f.Result)["status"] != tt.status || !bytes.Equal(body, tt.want) {
+				t.Fatalf("expected %s with %x, got %+v and %d bytes", tt.status, tt.want, f, len(body))
+			}
+		})
+	}
+}
+
 func TestWorkspaceConfinedServeStreamPipeBufferCapsNonBlocking(t *testing.T) {
 	// 1. Direct unit test: per-pipe cap, aggregate cap, non-blocking push, backing-array reset, and zero counter drift.
 	var total atomic.Int64

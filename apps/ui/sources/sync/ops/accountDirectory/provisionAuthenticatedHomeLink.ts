@@ -1,6 +1,7 @@
 import type { AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { publishAccountServiceHomeLink } from '@happier-dev/cli-common/accountService';
 import {
+    AccountDirectoryRequestError,
     deleteHomeDirectoryLink,
     isAccountDirectoryRelinkConflict,
     putHomeDirectoryLink,
@@ -12,6 +13,8 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
+import { parseToken } from '@/utils/auth/parseToken';
 
 export type AuthenticatedHomeLinkProvisionResult =
     | Readonly<{ kind: 'linked'; homeServerIdentityId: string }>
@@ -39,12 +42,24 @@ export type ProvisionAuthenticatedHomeLinkInput = Readonly<{
 }>;
 
 class HomeLinkTransportUnavailableError extends Error {}
+/** The Home itself refused its stored sign-in, as opposed to the Account Service refusing its own. */
+class HomeLinkCredentialsRefusedError extends Error {}
 
-type HomeLinkUnavailableReason = Extract<AuthenticatedHomeLinkProvisionResult, { kind: 'unavailable' }>['reason'];
+type HomeLinkUnavailableResult = Extract<AuthenticatedHomeLinkProvisionResult, { kind: 'unavailable' }>;
+
+function toHomeLinkUnavailableResult(error: unknown): HomeLinkUnavailableResult | undefined {
+    if (error instanceof HomeLinkCredentialsRefusedError || error instanceof HomeCarrierAuthenticationRefusal) {
+        return { kind: 'unavailable', reason: 'home_credentials_unavailable' };
+    }
+    if (error instanceof HomeLinkTransportUnavailableError) {
+        return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    }
+    return undefined;
+}
 
 export type AuthenticatedHomeLinkRevocationResult =
     | Readonly<{ kind: 'unlinked'; homeServerIdentityId: string }>
-    | Readonly<{ kind: 'unavailable'; reason: HomeLinkUnavailableReason }>
+    | Readonly<{ kind: 'unavailable'; reason: HomeLinkUnavailableResult['reason'] }>
     | Readonly<{ kind: 'failed'; error?: unknown }>;
 
 /**
@@ -87,7 +102,9 @@ export async function revokeAuthenticatedHomeLink(input: Readonly<{
     const resolvedTransport = await resolveHomeEnrollmentTransport(linked.descriptor, {
         verification: { kind: 'authenticated', token: credential.token },
     });
-    if (!resolvedTransport.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    if (!resolvedTransport.ok) {
+        return toHomeLinkUnavailableResult(resolvedTransport.cause) ?? { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    }
     try {
         if (input.shouldCancel?.() === true) return { kind: 'failed' };
         await deleteHomeDirectoryLink(resolvedTransport.transport, issuerServerIdentityId, { credentials: credential });
@@ -104,9 +121,8 @@ export async function revokeAuthenticatedHomeLink(input: Readonly<{
  * Resolves the captured stable identity through the canonical profile registry, composes the
  * canonical descriptor, and provisions Home trust first (authenticated with that Home's own
  * full credential through the canonical Home transport), then publishes the Home into the
- * Account Service directory. Both PUTs are idempotent; a partial failure is retried only by
- * repeating this explicit linking action, never by ordinary Directory refresh or rollback
- * machinery. Every lookup is bound to the
+ * Account Service directory. Recipient enrollment and label preparation finish before either PUT.
+ * The same explicit Add can repeat either write. Every lookup is bound to the
  * captured identity — focus is never consulted, and missing profile, credentials, or an
  * approved transport fail closed without publishing an untrusted directory row. Pure-Iroh
  * descriptors acquire the shared verified Lane06 origin through HomeEnrollmentTransport.
@@ -144,6 +160,8 @@ export async function provisionAuthenticatedHomeLink(
     const selectedIssuerIdentity = input.session.serviceKey.slice(
         input.session.serviceKey.lastIndexOf('\u0000') + 1,
     );
+    let encryptionMode: Awaited<ReturnType<AccountDirectorySession['readAccountSummary']>>['encryptionMode'];
+    let publishPreparedHome: Awaited<ReturnType<AccountDirectorySession['prepareHomeLink']>> | undefined;
     const result = await publishAccountServiceHomeLink({
         home: directoryHome,
         issuerServerIdentityId,
@@ -159,14 +177,26 @@ export async function provisionAuthenticatedHomeLink(
             readAccountServiceCredential: async (identity) =>
                 identity === selectedIssuerIdentity ? input.session : null,
             readAccountSubject: async (session) => {
-                const { accountId, encryptionMode } = await session.readAccountSummary();
-                return { accountId, encryptionMode };
+                const account = await session.readAccountSummary();
+                encryptionMode = account.encryptionMode;
+                return account;
             },
             publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => {
+                const useServiceHome = homeServerIdentityId === issuerServerIdentityId && parseToken(credential.token) !== issuerSubjectId;
+                publishPreparedHome = await input.session.prepareHomeLink({
+                    ...directoryHome,
+                    account: { accountId: issuerSubjectId, encryptionMode },
+                    useServiceHome,
+                    isCurrent: () => !shouldCancel(),
+                });
+                if (useServiceHome) return;
                 const resolvedTransport = await resolveHomeEnrollmentTransport(descriptor, {
                     verification: { kind: 'authenticated', token: credential.token },
                 });
-                if (!resolvedTransport.ok) throw new HomeLinkTransportUnavailableError();
+                if (!resolvedTransport.ok) {
+                    if (resolvedTransport.cause instanceof HomeCarrierAuthenticationRefusal) throw resolvedTransport.cause;
+                    throw new HomeLinkTransportUnavailableError();
+                }
                 try {
                     if (shouldCancel()) throw new Error('Account Service credential custody superseded');
                     await putHomeDirectoryLink(
@@ -179,16 +209,19 @@ export async function provisionAuthenticatedHomeLink(
                         },
                         { credentials: credential, relink },
                     );
+                } catch (error) {
+                    if (error instanceof AccountDirectoryRequestError && error.code === 'invalid_token') {
+                        throw new HomeLinkCredentialsRefusedError();
+                    }
+                    throw error;
                 } finally {
                     await resolvedTransport.transport.close().catch(() => {});
                 }
             },
-            publishHomeToAccountService: async ({ home, credential: session }) => {
-                await session.putHome({
-                    homeServerIdentityId: home.homeServerIdentityId,
-                    label: home.label,
-                    connectionDescriptor: home.connectionDescriptor,
-                });
+            publishHomeToAccountService: async () => {
+                if (!publishPreparedHome) throw new Error('Account Service Home is not prepared');
+                if (shouldCancel()) throw new Error('Account Service credential custody superseded');
+                await publishPreparedHome();
             },
         },
     });
@@ -199,9 +232,8 @@ export async function provisionAuthenticatedHomeLink(
             ? { kind: 'unavailable', reason: 'home_credentials_unavailable' }
             : { kind: 'failed' };
     }
-    if (result.error instanceof HomeLinkTransportUnavailableError) {
-        return { kind: 'unavailable', reason: 'home_transport_unavailable' };
-    }
+    const unavailable = toHomeLinkUnavailableResult(result.error);
+    if (unavailable) return unavailable;
     if (input.relink !== true && isAccountDirectoryRelinkConflict(result.error)) {
         return { kind: 'relink_required', homeServerIdentityId };
     }

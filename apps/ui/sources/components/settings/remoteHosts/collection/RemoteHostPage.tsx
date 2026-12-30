@@ -24,7 +24,7 @@ import type { RemoteHost } from '@/sync/domains/remoteHosts/remoteHostModel';
 import { RemoteHostEditorSections, useRemoteHostEditor } from '../RemoteHostForm';
 import { getRemoteHostLocalOverrides, useRemoteHostsCollection } from './remoteHostsCollectionController';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { RemoteHostInterruptedSetups, RemoteHostTunnelRows } from './RemoteHostsCollection';
+import { RemoteHostInterruptedSetups, RemoteHostTunnelRows, renderRemoteHostCatalogState } from './RemoteHostsCollection';
 import { REMOTE_HOSTS_ROOT, remoteHostHref } from './remoteHostsRoutes';
 
 /** What a host can be used for from this device; the rest of its operations maintain Happier there. */
@@ -40,7 +40,9 @@ const DESTRUCTIVE_ACTION_IDS = new Set(['personalHome.erase']);
 export const RemoteHostPage = React.memo(function RemoteHostPage(props: Readonly<{ hostId: string | null }>) {
     const collection = useRemoteHostsCollection();
     const host = props.hostId ? collection.hosts.find((entry) => entry.id === props.hostId) ?? null : null;
-    if (props.hostId && !host && !collection.catalogComplete) return null;
+    if (props.hostId && !host && !collection.catalogComplete) {
+        return renderRemoteHostCatalogState(collection, 'settings.remoteHosts.host.catalog');
+    }
     if (props.hostId && !host) {
         return (
             <ItemList>
@@ -66,6 +68,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
     const localOverrides = React.useMemo(() => (host ? getRemoteHostLocalOverrides(host.id) : null), [host]);
     const editor = useRemoteHostEditor({
         remoteHost: host,
+        catalogRevision: collection.catalogRevision,
         localOverrides,
         secretMaterialAllowed: collection.secretMaterialAllowed,
     });
@@ -95,7 +98,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
             const receipt = await collection.saveHost({ ...payload, accountDirty: editor.accountDirty });
             if (!receipt.ok || receipt.localOverrides === 'retired') return false;
             const localOverridesSaved = receipt.localOverrides === 'saved';
-            editor.markSaved({ localOverridesSaved, remoteHost: receipt.host });
+            editor.markSaved({ localOverridesSaved, account: editor.accountDirty ? receipt : undefined });
             if (isNew && localOverridesSaved) setPendingHref(remoteHostHref(payload.remoteHost.id));
             return localOverridesSaved;
         } finally { setSaving(false); }

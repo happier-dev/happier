@@ -5,6 +5,7 @@ import type {
     TeamCredentialResourceSummaryV1,
 } from '@happier-dev/protocol/teams';
 
+import type { LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
     useTeamCredentialResourceCatalog,
@@ -14,6 +15,7 @@ import {
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useLockedTeamLabel } from '../useLockedTeamLabel';
 import { orderTeamCredentialResources } from './teamCredentialPresentation';
 import { useOpenedTeamCredentialDisplayNames } from './teamCredentialPrivateLabels';
 
@@ -24,6 +26,8 @@ type TeamCredentialsProjection = Readonly<{
     rows: readonly (TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1)[];
     /** Opened only from already-loaded recipient projections, keyed by resource id. */
     displayNames: Readonly<Record<string, string | null>>;
+    /** Why this Account can't open a row's name. */
+    lockedName: (resource: Pick<TeamCredentialResourceCatalogEntryV1, 'displayName'>) => LockedArtifactPresentation | null;
     recipientPending: boolean;
     error: HomeDomainFailure | null;
     settled: boolean;
@@ -78,6 +82,8 @@ export function useTeamCredentialsProjection(
         resources: loadedRows,
         enabled: featureEnabled,
     });
+    const lockedLabel = useLockedTeamLabel(context.scope, loadedRows.map(resource => resource.displayName));
+    const lockedName: TeamCredentialsProjection['lockedName'] = resource => lockedLabel(resource.displayName);
     const rows = React.useMemo(() => {
         const query = search?.trim().toLocaleLowerCase() ?? '';
         const isOpened = (resourceId: string) => Object.prototype.hasOwnProperty.call(displayNames, resourceId);
@@ -99,5 +105,5 @@ export function useTeamCredentialsProjection(
         await Promise.all([projection.retry(), ...(needsRecipientCatalog ? [catalog.reload()] : [])]);
     };
     return { featureEnabled, projection, hasRows: loadedRows.length > 0,
-        rows, displayNames, recipientPending, error, settled, totalCount, retry };
+        rows, displayNames, lockedName, recipientPending, error, settled, totalCount, retry };
 }

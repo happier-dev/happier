@@ -181,6 +181,38 @@ describe('Claude external transcript continuity evidence', () => {
         })]);
     });
 
+    it.each([undefined, 'terminal'] as const)('correlates Code Mode in a budgeted older page (%s)', async (projection) => {
+        const fixture = await createTranscript(0, 0);
+        const row = (type: 'assistant' | 'user', uuid: string, parentUuid: string | null, block: Record<string, unknown>) =>
+            ({ type, uuid, parentUuid, message: { role: type, content: [block] } });
+        const rows = [
+            row('assistant', 'script', null, { type: 'tool_use', id: 'repl_outer', name: 'REPL', input: { code: 'await tools.Read({});' } }),
+            row('assistant', 'discarded', 'script', { type: 'tool_use', id: 'repl_wrong', name: 'REPL', input: { code: 'return 0;' } }),
+            row('assistant', 'child', 'script', { type: 'tool_use', id: 'toolu_cc_inner', name: 'Read', input: {} }),
+            row('assistant', 'explicit', 'child', { type: 'tool_use', id: 'repl_explicit', parent_tool_use_id: 'explicit-parent', name: 'Read', input: {} }),
+            row('user', 'result', 'explicit', { type: 'tool_result', tool_use_id: 'repl_outer', content: 'done' }),
+            row('assistant', 'later', 'result', { type: 'tool_use', id: 'repl_later', name: 'Read', input: {} }),
+        ];
+        await writeFile(fixture.transcriptPath, rows.map(value => JSON.stringify(value) + '\n').join(''));
+
+        const page = await pageClaudeExternalSessionTranscript({
+            source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            direction: 'older', projection, maxBytes: 64 * 1024, maxItems: 20,
+            resultBudget: { fits: candidate => Buffer.byteLength(JSON.stringify(candidate)) <= 64 * 1024 },
+        });
+
+        expect(page.items.map(item => item.raw.content)).toMatchObject([
+            { data: { name: 'Script', callId: 'repl_outer' } },
+            { data: { callId: 'toolu_cc_inner', sidechainId: 'repl_outer' } },
+            { data: { callId: 'repl_explicit', sidechainId: 'explicit-parent' } },
+            { data: { callId: 'repl_outer', output: { output: 'done' } } },
+            { data: { callId: 'repl_later' } },
+        ]);
+        expect(page.items.at(-1)?.raw.content).toEqual(expect.objectContaining({
+            data: expect.not.objectContaining({ sidechainId: expect.anything() }),
+        }));
+    });
+
     it('keeps current-tail and small append work bounded independently of native history size', async () => {
         const fixture = await createTranscript(16_000, 1024);
         const cursor = await mintTailCursor(fixture);
@@ -343,6 +375,40 @@ describe('Claude external transcript continuity evidence', () => {
             await expect(pageClaudeExternalSessionTranscript(request))
                 .rejects.toMatchObject({ code: 'JSONL_RECORD_TOO_LARGE' });
         }
+    });
+
+    it.each(['older', 'newer'] as const)('defers a whole Claude row that fits on the next %s page', async (direction) => {
+        const fixture = await createTranscript(1, 0);
+        const cursor = await mintTailCursor(fixture);
+        const text = (value: string) => ({ type: 'text', text: value });
+        const readTool = (id: string) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: '/workspace/README.md' } });
+        const line = (uuid: string, ...content: Array<ReturnType<typeof text> | ReturnType<typeof readTool>>) =>
+            JSON.stringify({ type: 'assistant', uuid, message: { role: 'assistant', content } }) + '\n';
+        const earlier = line('earlier', text('Earlier'));
+        const middle = line('multi-part', text('First part'), readTool('toolu_read'));
+        const later = line('later', text('Later'));
+        const oversized = line('too-many-parts', text('One'), readTool('toolu_first'), readTool('toolu_second'));
+        await appendFile(fixture.transcriptPath, direction === 'older'
+            ? oversized + earlier + middle + later
+            : earlier + middle + later + oversized);
+        const request = { source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            maxBytes: 64 * 1024, maxItems: 2, resultBudget: { fits: () => true } };
+        const read = async (after?: string) => direction === 'older'
+            ? pageClaudeExternalSessionTranscript({ ...request, direction, ...(after ? { cursor: after } : {}) })
+            : readAfterClaudeExternalSessionTranscript({ ...request, cursor: after ?? cursor });
+        const messages = (page: Awaited<ReturnType<typeof read>>) => page.items.map(({ raw }) => raw.content);
+        const first = await read();
+        expect(first).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+        expect(messages(first)).toMatchObject([{ data: { message: direction === 'older' ? 'Later' : 'Earlier' } }]);
+        const second = await read(first.nextCursor!);
+        expect(messages(second)).toMatchObject([
+            { data: { message: 'First part' } }, { data: { name: 'Read', callId: 'toolu_read' } },
+        ]);
+        expect(second).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+        const third = await read(second.nextCursor!);
+        expect(messages(third)).toContainEqual(expect.objectContaining({
+            data: expect.objectContaining({ message: 'Claude emitted an unsupported content block.' }),
+        }));
     });
 
     it.each([false, true])('reports bounded continuation with result budgeting %s', async (withBudget) => {

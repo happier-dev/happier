@@ -9,7 +9,7 @@ import {
   MachineAcpInventoryRequestSchema,
   projectAcpCatalogForMachineInventory,
 } from './index.js';
-import { resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from './machineAgentInventory.js';
+import { findMachineAgentInventoryItemForTargetV1, resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from './machineAgentInventory.js';
 
 const agents = [{ agentId: 'antigravity', title: 'Antigravity' }, { agentId: 'acme/helper', title: 'Helper' }];
 const facts = {
@@ -27,7 +27,9 @@ describe('machine Agent execution prerequisites', () => {
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, installed: false })).toBe('install');
     expect(resolveMachineAgentAcquireIntentV1(installed)).toBe('update');
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4' })).toBeNull();
-    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.3-beta.1' })).toBeNull();
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4-alpha.1' })).toBe('update');
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4-beta.1' })).toBe('update');
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.5-beta.1' })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, latestVersion: '1.2.4-beta.1' })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, update: null })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: null })).toBeNull();
@@ -143,6 +145,29 @@ describe('machine Agent inventory projection', () => {
     expect(projectMachineAgentsDetectResponse({ agents: [], definitions,
       response: { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 2, data: { items } } } },
     })).toEqual({ items });
+  });
+
+  it('matches an external Agent independently of bundled rows with the same local id', () => {
+    const target = { kind: 'agent', identity: { pluginId: 'acme.agent', localId: 'codex' } } as const;
+    const bundled = { agentId: 'codex' };
+    const external = { agentId: 'acme.agent/codex' };
+    for (const items of [[bundled, external], [external, bundled]]) {
+      expect(findMachineAgentInventoryItemForTargetV1(items, target)).toBe(external);
+    }
+    expect(findMachineAgentInventoryItemForTargetV1([bundled], target)).toBeUndefined();
+    expect(findMachineAgentInventoryItemForTargetV1([bundled], {
+      ...target, identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    })).toBe(bundled);
+  });
+
+  it('matches configured inventory by both contribution and definition', () => {
+    const items = [
+      { agentId: 'happier.agent.custom-acp/custom-acp', definitionId: 'first' },
+      { agentId: 'custom-acp', definitionId: 'second' },
+    ];
+    expect(findMachineAgentInventoryItemForTargetV1(items, {
+      kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'second',
+    })).toBe(items[1]);
   });
 
   it('marks a failed definition read unavailable instead of withdrawing its known definition', () => {

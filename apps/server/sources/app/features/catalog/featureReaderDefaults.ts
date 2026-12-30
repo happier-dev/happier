@@ -60,7 +60,7 @@ export const FEATURE_READER_DEFAULTS = {
 
     artifactRevisionRetentionCount: {
         type: 'int', default: 10, bounds: { min: 0 }, ...POLICY,
-        description: 'Number of prior bodies retained for each ordinary Account Artifact.',
+        description: 'History limit for each ordinary Account Artifact. Keeps the newest versions and spaces out older ones.',
     },
     artifactDocumentLimitBytes: {
         type: 'int', bounds: { min: 0 }, ...POLICY,
@@ -208,14 +208,6 @@ export const FEATURE_READER_DEFAULTS = {
         ...AT_STARTUP,
         featureId: 'machines.transfer.serverRouted',
         description: 'Largest file a server-routed transfer carries, in bytes (capped at the protocol hard maximum).',
-    },
-    machinesTransferServerRoutedMaxActiveTransfersPerSocket: {
-        type: 'int',
-        default: 128,
-        bounds: { min: 1, max: 10_000 },
-        ...AT_STARTUP,
-        featureId: 'machines.transfer.serverRouted',
-        description: 'Most server-routed transfers one socket may run at once.',
     },
     machinesTunnelDirectPeerEnabled: { ...ON, ...AT_STARTUP },
     machinesTunnelServerRoutedEnabled: { ...ON, ...AT_STARTUP },
@@ -545,7 +537,6 @@ export const FEATURE_READER_DEFAULTS = {
     devicesEnabled: { ...ON, ...HOME },
     devicesSimulatorPreviewEnabled: { ...ON, ...HOME },
 
-    machinesLiveStreamDirectPeerEnabled: { ...ON, ...AT_STARTUP },
     machinesLiveStreamServerRoutedEnabled: {
         ...ON,
         ...AT_STARTUP,
@@ -837,6 +828,7 @@ export const FEATURE_READER_DEFAULTS = {
         default: 'server_sealed',
         bounds: { values: ['none', 'server_sealed'] },
         ...POLICY,
+        apply: 'restart',
         featureId: 'encryption.plaintextStorage',
         description: 'How plain accounts’ settings are stored at rest.',
     },
@@ -845,6 +837,7 @@ export const FEATURE_READER_DEFAULTS = {
         default: 'server_sealed',
         bounds: { values: ['none', 'server_sealed'] },
         ...POLICY,
+        apply: 'restart',
         featureId: 'encryption.plaintextStorage',
         description: 'How plain accounts’ credentials are stored at rest.',
     },
@@ -853,6 +846,7 @@ export const FEATURE_READER_DEFAULTS = {
         default: 'server_sealed',
         bounds: { values: ['none', 'server_sealed'] },
         ...POLICY,
+        apply: 'restart',
         featureId: 'encryption.plaintextStorage',
         description: 'How plain accounts’ artifacts are stored at rest.',
     },

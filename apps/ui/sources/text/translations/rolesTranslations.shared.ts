@@ -87,8 +87,6 @@ export type RolesTranslations = Readonly<{
         sendCopyFailed: string;
         saveFailed: string;
         loadFailed: string;
-        emptyDetailTitle: string;
-        emptyDetailBody: string;
     }>;
     delegation: Readonly<{
         approvalReviewer: string;
@@ -97,6 +95,7 @@ export type RolesTranslations = Readonly<{
         depthTitle: string;
         depthDescription: string;
         depthSetting: string;
+        depthUnlimited: string;
         depthSettingDescription: (params: Readonly<{ count: number }>) => string;
         ladderRoot: string;
         ladderRootDetail: string;
@@ -118,6 +117,7 @@ export type RolesTranslations = Readonly<{
         applyToReports: string;
         handsOffTitle: string;
         handsOffDescription: string;
+        handsOffSessionRestriction: string;
         saveFailed: string;
         sectionTitle: string;
         allRoles: string;
@@ -160,7 +160,8 @@ export type RolesTranslations = Readonly<{
 }>;
 
 
-export const rolesTranslationsEnglish = { en: {
+export function createRolesTranslationsEnglish(depthUnlimited: string) {
+    return { en: {
         rail: {
             chooseEngine: 'Choose an engine',
             unavailableRole: 'No longer available',
@@ -172,7 +173,7 @@ export const rolesTranslationsEnglish = { en: {
             footer: 'A role brings its own instructions, agent and model, and how it runs.',
             uses: ({ label }: { label: string }) => `Uses ${label}`,
             manage: 'Manage roles',
-            engineAppliesOnStart: 'Engine applies when starting this role',
+            engineAppliesOnStart: 'The agent applies when this role starts',
             defaultEngine: 'Default agent',
             activeAccessibilityLabel: 'Roles, a role is in use',
         },
@@ -204,7 +205,7 @@ export const rolesTranslationsEnglish = { en: {
             runsAsThisSession: 'Runs in the session',
             runsAsOrchestratorDescription: 'A coordinator is the session you switch it on in.',
             readOnly: 'Read-only',
-            engineChooseMigrated: 'No engine came over from 0.2. Choose one, or it follows your default agent.',
+            engineChooseMigrated: 'No agent came over from 0.2. Choose one, or it follows your default agent.',
             description: 'Who does each kind of work. Workflows and coordinators ask for a role; the role says how to run it.',
             count: ({ count }) => (count === 1 ? '1 role' : `${count} roles`),
             newRole: 'New role',
@@ -220,7 +221,7 @@ export const rolesTranslationsEnglish = { en: {
             usedBySessions: ({ count }) => (count === 1 ? 'used by 1 session' : `used by ${count} sessions`),
             usedByCrews: ({ count, names }) => (count === 1 ? `used by the crew ${names}` : `used by the crews ${names}`),
             migrated: 'from 0.2 sub-agents',
-            migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, its agent and model its engine.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, each agent and model the engine.`),
+            migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, and it kept its agent and model.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, and each kept its agent and model.`),
             nameTitle: 'Name',
             newRoleName: 'Untitled role',
             instructionsTitle: 'Instructions',
@@ -228,10 +229,10 @@ export const rolesTranslationsEnglish = { en: {
             resetToDefault: 'Reset to default',
             readOnlyNote: 'The original role is read-only. Customize your instructions here; Reset restores the original.',
             howItRunsTitle: 'How it runs',
-            engineTitle: 'Engine',
+            engineTitle: 'Agent',
             engineDescription: 'Agent, model and effort.',
             engineFollowsDefault: 'Follows your default agent.',
-            engineUnavailable: 'Unavailable here. Choose an engine.',
+            engineUnavailable: 'Unavailable here. Choose an agent.',
             runsAsTitle: 'Runs in',
             runsAsSession: 'Session',
             runsAsBackgroundRun: 'Background run',
@@ -246,14 +247,14 @@ export const rolesTranslationsEnglish = { en: {
             canDelegateToOtherRolesTitle: 'Can delegate to other roles',
             canDelegateToOtherRolesDescription: 'Includes available roles and how to start them in its instructions.',
             enabledTitle: 'Available',
-            enabledDescription: 'Offered in the Roles rail and to roles that delegate.',
+            enabledDescription: 'Shown when you choose a role, and offered to roles that delegate.',
             advancedTitle: 'Advanced',
             launchProfileTitle: 'Preset',
             launchProfileDescription: 'Env, permissions, machine',
             launchProfileNone: 'None',
             profileUnavailable: 'Preset unavailable',
             previewTitle: 'What agents read',
-            previewDescription: 'The block sent with each turn, exactly.',
+            previewDescription: 'The exact text sent with each message.',
             deleteRole: 'Delete role',
             bulkDeleteTitle: ({ count }: { count: number }) => `Delete ${count} selected roles?`,
             bulkDeleteConfirm: ({ count }: { count: number }) => `Delete ${count} roles`,
@@ -264,16 +265,15 @@ export const rolesTranslationsEnglish = { en: {
             sendCopyFailed: 'Couldn’t send a copy.',
             saveFailed: 'Couldn’t save the role.',
             loadFailed: 'Couldn’t load your roles.',
-            emptyDetailTitle: 'Choose a role',
-            emptyDetailBody: 'Pick a role to see its instructions and how it runs.',
         },
         delegation: {
             depthTitle: 'Work depth',
             approvalReviewer: 'Approval reviewer',
             approvalReviewerDescription: 'Review low-risk requests automatically, once only. Sensitive actions still need you. Applies in Default and Accept edits modes.',
             approvedByReviewer: 'Allowed once by Approval reviewer',
-            depthDescription: 'Sessions, background runs and workflows that agents start can start more. This limit stops runaway chains. Anything you start yourself is never limited.',
+            depthDescription: 'Sessions, background runs and workflows that agents start can start more. You can set a depth limit. Anything you start yourself is never limited.',
             depthSetting: 'How far agents can hand off work',
+            depthUnlimited,
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'One level. Past that, the agent is told to do the work itself.'
                 : `${count} levels. Past that, the agent is told to do the work itself.`),
@@ -308,6 +308,7 @@ export const rolesTranslationsEnglish = { en: {
             applyToReports: 'Apply roles to sessions under it',
             handsOffTitle: 'Hands-off',
             handsOffDescription: 'Plans and delegates; doesn’t edit files.',
+            handsOffSessionRestriction: 'This Session blocks file edits.',
             saveFailed: 'Couldn’t save this change.',
             sectionTitle: 'Roles',
             allRoles: 'All roles',
@@ -336,3 +337,4 @@ export const rolesTranslationsEnglish = { en: {
             shareAwaitingApproval: 'Publishing this preset is waiting for approval. Once it’s approved, choose Share… again.',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "en">;
+}

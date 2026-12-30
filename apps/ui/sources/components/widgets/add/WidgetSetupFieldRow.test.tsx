@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { resolveConfiguredWidgetInputs, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
+import { normalizeInputHintsText } from '@happier-dev/protocol/inputs';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -8,7 +10,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createInputTypePickerPort } from '@/components/sessions/actions/inputTypePickerPort';
-import { selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
+import { selectBuiltinWidgetCandidates, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { buildWidgetCandidateSetup, widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { describeWidgetSetupRow, setWidgetSetupBinding } from './widgetSetupModel';
@@ -19,6 +21,10 @@ import {
 } from '../../../../../../packages/plugin-sdk/examples/public-authoring/inputTypes';
 import { ANALYTICS_VIEW_WIDGET_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import {
+    PluginUiPresentationHostProviderInternal,
+    type PluginUiPresentationHost,
+} from '../../../../../../packages/plugin-ui/src/presentationHost/context';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WidgetSetupFieldRow, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
 import type { WidgetSetupField } from './widgetSetupModel';
@@ -55,17 +61,56 @@ const declared: ResolvedInputTypeV1 = {
 const review = { repositoryId: 'example/review-assistant' };
 
 describe('widget setup fields share the typed-field owners', () => {
+    it('puts a date-only Board draft error on Period while retaining the selected Data View', async () => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
+        ));
+        const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
+        if (view?.container !== 'widget' || !view.inputs) throw new Error('Missing Data View widget inputs');
+        const inputs = normalizeInputHintsText(view.inputs, text => typeof text === 'string' ? text : text.fallback);
+        const artifactId = '790f9072-e168-4417-895f-9dfe75644d66';
+        const options = [{ value: artifactId, label: 'Seat4 Period' }];
+        const draft = { bindings: {
+            artifactId: { kind: 'value' as const, value: artifactId },
+            range: { kind: 'value' as const, value: {
+                from: { date: '2026-12-20', time: '' }, to: { date: '2026-12-25', time: '' },
+            } },
+        } };
+        const instance = { v: 1 as const, id: 'seat4-chart', definition: { kind: 'installed' as const,
+            surface: { pluginId: manifest.id, localId: view.id } }, bindings: draft.bindings };
+        const resolve = (bindings: WidgetInputBindingsV1) =>
+            resolveConfiguredWidgetInputs({ instance: { ...instance, bindings },
+                descriptor: { inputs, inputSchema: view.inputSchema }, providedContext: {}, viewerValues: {} });
+        expect(resolve({ ...draft.bindings, range: { kind: 'value', value: { from: 1797721200000, to: 1798153200000 } } }).status).toBe('ready');
+        const resolution = resolve(draft.bindings);
+        expect(resolution).toEqual({ status: 'invalid', fields: [
+            { path: 'range', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
+        ] });
+        const rows = [inputs.fields.find(field => field.path === 'artifactId')!, inputs.fields.find(field => field.path === 'range')!];
+        const [artifactRow, rangeRow] = rows.map(field => describeWidgetSetupRow({ entry: { field }, draft, resolution, options }));
+        expect(artifactRow).toMatchObject({ kind: 'pinned', label: 'Seat4 Period' });
+        const screen = await renderScreen(<WidgetSetupFieldRow entry={{ field: rows[1]! }} row={rangeRow!}
+            plainValue={draft.bindings.range.value} options={[]} optionsStatus="ready" phone={false}
+            onChange={() => {}} testID="board.period" />);
+        try {
+            expect(screen.getTextContent()).toContain('widgetAdd.inputsInvalid');
+            expect(screen.getTextContent()).not.toContain('widgetAdd.invalidReason');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('edits the bundled Analytics View period and exact SQL bindings through the Board controls', async () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
         ));
         const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
-        const fields = view && 'inputs' in view ? view.inputs?.fields : undefined;
+        const inputs = view && 'inputs' in view ? view.inputs : undefined;
         // The catalog hands the row its texts in the App's language (widgetCatalog localizes them).
         const localize = createPluginLocalizedTextResolver({ projection: null });
-        const localized = (path: string) => fields?.filter(field => field.path === path).map(field => ({ ...field, title: localize(manifest.id, field.title) }))[0];
-        const range = localized('range');
-        const parameters = localized('parameters');
+        const fields = inputs ? normalizeInputHintsText(inputs, text => localize(manifest.id, text)).fields : [];
+        const range = fields.find(field => field.path === 'range');
+        const parameters = fields.find(field => field.path === 'parameters');
         if (!range || !parameters) throw new Error('The bundled Board View requires both override fields');
         const from = new Date(2026, 9, 3, 10, 15, 5, 120).getTime();
         const to = new Date(2026, 9, 7, 11, 0).getTime();
@@ -94,6 +139,45 @@ describe('widget setup fields share the typed-field owners', () => {
             expect(changeParameters).toHaveBeenLastCalledWith({ kind: 'clear' });
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('keeps the chosen hour and minute in a blank widget period until a day is picked', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 9, 3, 9, 0).getTime());
+        const changes = vi.fn();
+        const field = { path: 'range', title: 'Period', widget: 'date_range' as const };
+        function Period() {
+            const [plainValue, setPlainValue] = React.useState<React.ComponentProps<typeof WidgetSetupFieldRow>['plainValue']>();
+            return <WidgetSetupFieldRow entry={{ field }} row={{ kind: 'needed' }}
+                plainValue={plainValue} options={[]} optionsStatus="ready" phone={false}
+                onChange={change => {
+                    changes(change);
+                    if (change.kind === 'pin') setPlainValue(change.value);
+                }} testID="board.period" />;
+        }
+        try {
+            const screen = await renderScreen(<Period />);
+            try {
+                await screen.pressByTestIdAsync('board.period.control-from-time-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-time-hh-14');
+                await screen.pressByTestIdAsync('date-time-picker-time-mm-37');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: { from: { date: '', time: '14:37' } } });
+
+                await screen.pressByTestIdAsync('board.period.control-from-date-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-calendar-day-2026-10-6');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: { from: new Date(2026, 9, 6, 14, 37).getTime() } });
+
+                await screen.pressByTestIdAsync('board.period.control-to-date-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-calendar-day-2026-10-7');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: {
+                    from: new Date(2026, 9, 6, 14, 37).getTime(),
+                    to: new Date(2026, 9, 7, 0, 0).getTime(),
+                } });
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
         }
     });
 
@@ -183,7 +267,9 @@ describe('widget setup fields share the typed-field owners', () => {
         const render = (entry: WidgetSetupField, options: typeof choices = [], value?: string) =>
             <HappierInputPickerProvider port={port}>
                 <WidgetSetupFieldRow {...props} entry={entry} options={options} plainValue={value}
-                    row={value === undefined ? props.row : { kind: 'pinned', value, label: 'First long option' }} />
+                    row={value === undefined ? props.row : {
+                        kind: 'pinned', value: { value, label: 'First long option' }, label: 'First long option',
+                    }} />
             </HappierInputPickerProvider>;
         const text = { path: 'field', title: 'Field', widget: 'text', placeholder: 'Authored prompt' } as const;
         const quietInk = async () => {
@@ -271,9 +357,10 @@ describe('widget setup fields share the typed-field owners', () => {
         const candidate = {
             key: 'fixture', title: 'Fixture', pluginName: 'Fixture', sharedPluginName: false, icon: 'squares-four',
             homeDefault: 'available', target: 'app', definition,
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
             inputs: { fields: [{ path: 'period', title: 'Numeric calendar', widget, contextMode: 'follow', required: true }] },
             inputSchema: { type: 'object', required: ['period'], properties: { period: { type: schema } } },
-        } as const;
+        } satisfies WidgetCandidate;
         const setup = buildWidgetCandidateSetup({
             candidate, audience: 'personal',
             context: { slots: { period: { label: 'This page', value: { label: 'Last 30 days', value: operand } } } },
@@ -291,12 +378,12 @@ describe('widget setup fields share the typed-field owners', () => {
         };
         expect(setup.resolve(setup.initial).status).not.toBe('ready');
         const screen = await renderScreen(render());
-        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['This page', 'widgetAdd.invalidValue']);
+        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['This page', 'widgetAdd.inputsInvalid']);
         expect(screen.findByTestId('setup.invalidFollow.trigger')?.props.accessibilityLabel)
-            .toBe('Numeric calendar, This page widgetAdd.invalidValue');
+            .toBe('Numeric calendar, This page widgetAdd.inputsInvalid');
         await screen.pressByTestIdAsync('setup.invalidFollow.trigger');
         expect.soft(screen.findByType(DropdownMenu).props.items).toMatchObject([
-            { id: 'follow', checked: true, title: 'This page', subtitle: 'widgetAdd.invalidValue' },
+            { id: 'follow', checked: true, title: 'This page', subtitle: 'widgetAdd.inputsInvalid' },
             { id: 'own', checked: false },
         ]);
         act(() => { screen.findByType(DropdownMenu).props.onSelect('own'); });
@@ -319,14 +406,14 @@ describe('widget setup fields share the typed-field owners', () => {
         const own = setWidgetSetupBinding(setup.initial, 'period', { kind: 'pin', value: operand });
         expect(setup.resolve(own).status).not.toBe('ready');
         await screen.update(render(own));
-        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['widgetAdd.ownValue', 'widgetAdd.invalidValue']);
+        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['widgetAdd.ownValue', 'widgetAdd.inputsInvalid']);
         expect(screen.findByTestId('setup.invalidFollow.trigger')?.props.accessibilityLabel)
-            .toBe('Numeric calendar, widgetAdd.ownValue widgetAdd.invalidValue');
+            .toBe('Numeric calendar, widgetAdd.ownValue widgetAdd.inputsInvalid');
         expect(screen.findByTestId('setup.invalidFollow.input')?.props.value).toBe(ownDisplay);
         await screen.pressByTestIdAsync('setup.invalidFollow.trigger');
         expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'follow', checked: false }),
-            expect.objectContaining({ id: 'own', checked: true, title: 'widgetAdd.ownValue', subtitle: 'widgetAdd.invalidValue' }),
+            expect.objectContaining({ id: 'own', checked: true, title: 'widgetAdd.ownValue', subtitle: 'widgetAdd.inputsInvalid' }),
         ]));
     });
 
@@ -338,7 +425,7 @@ describe('widget setup fields share the typed-field owners', () => {
             row={{ kind: 'invalid', label: 'Release source', issue: { path: 'source', status: 'unavailable', reasonCode: 'widget_input_option_unavailable' } }}
             options={[]} optionsStatus="ready" plainValue={{ serverId: 'home', sessionId: 'retired-source' }}
             phone={false} onChange={onChange} testID="setup.invalid" />);
-        expect(screen.findByType(Item).props.subtitle).toContain('Release source');
+        expect(screen.findByType(Item).props.subtitle).toBe('Release source · widgetAdd.invalidReason');
         expect(onChange).not.toHaveBeenCalled();
         await screen.unmount();
     });
@@ -714,6 +801,69 @@ it('never reads a stored id as the name of a choice while its choices load', asy
     const sales = { value: viewId, label: 'Sales' };
     await screen.update(<WidgetSetupFieldRow {...props} row={{ kind: 'pinned', value: sales, label: 'Sales' }} options={[sales]} optionsStatus="ready" />);
     expect(screen.getTextContent()).toContain('Sales');
+});
+
+describe('a widget choice repair', () => {
+    function MountedChoices(props: { close: () => void; children: React.ReactNode }) {
+        return <>{props.children}</>;
+    }
+    const host: PluginUiPresentationHost = {
+        renderCodeBlock: () => null,
+        renderIcon: () => null,
+        renderMarkdown: () => null,
+        // Render the browser's floating surface in place, keeping its dismissal callback.
+        renderPopover: input => <MountedChoices close={input.onRequestClose}>
+            {input.content({ maxHeight: 240, requestClose: input.onRequestClose })}
+        </MountedChoices>,
+    };
+    const row = (optionsStatus: 'loading' | 'ready' | 'failed', focusRequest: number) => (
+        <PluginUiPresentationHostProviderInternal host={host}>
+            <WidgetSetupFieldRow
+                entry={{ field: { path: 'target', title: 'Target', widget: 'select', optionsSourceId: 'targets' } }}
+                row={{ kind: 'needed' }}
+                plainValue="removed"
+                options={optionsStatus === 'ready'
+                    ? [{ value: 'ready', label: 'Available target', description: 'The current target' }]
+                    : []}
+                optionsStatus={optionsStatus}
+                focusRequest={focusRequest}
+                phone={false}
+                onChange={() => {}}
+                testID="repair.target"
+            />
+        </PluginUiPresentationHostProviderInternal>
+    );
+
+    it('waits to open repair choices until the options arrive', async () => {
+        const screen = await renderScreen(row('loading', 1));
+        try {
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 1));
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('dismisses repair choices during refresh and opens again only on another request', async () => {
+        const screen = await renderScreen(row('ready', 1));
+        try {
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+            await screen.update(row('loading', 1));
+            // Exercise the callback used by Escape, across the portal boundary.
+            const choices = screen.findByType(MountedChoices);
+            await act(async () => { choices.props.close(); });
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('failed', 1));
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 1));
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 2));
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
 });
 
 describe('a sourced input with nothing to choose (DESIGN-1118-B M6)', () => {

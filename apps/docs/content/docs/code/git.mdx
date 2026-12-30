@@ -96,7 +96,7 @@ In **0.3 development**, publishing reuses an existing repository only when its v
 Current scope:
 
 - GitHub repository publishing is supported.
-- GitLab and Bitbucket repository creation are not currently supported from Happier.
+- In 0.3 development, Happier can also create repositories on GitLab, Bitbucket and Azure DevOps with a connected account. Released versions create them on GitHub only.
 - Publishing is explicit; Happier does not create a repository, remote, commit, or push without a user action.
 
 ## Commit-message suggestions in Projects
@@ -214,6 +214,8 @@ Depending on repository state and capabilities, Happier can show:
 - **Publish branch** when the current branch has no upstream yet
 - **Publish to GitHub** when the repository has no GitHub remote
 
+In development builds, Fetch progress stays visible after the action menu closes.
+
 ### Publish branch
 
 When the current branch has no upstream tracking branch, Happier shows **Publish** instead of a normal push action.
@@ -226,17 +228,17 @@ You can trigger this from the branch menu and, when relevant, from the remote-ac
 
 Happier keeps the remote workflow conservative:
 
-- pull uses fast-forward only
-- pull requires a clean worktree
+- pull defaults to fast-forward only
+- older Machines require a clean worktree before pulling
 - push is blocked when `HEAD` is detached
 - push is blocked while the local branch is behind upstream
 - push, pull, and revert are blocked while conflicts are present
 
-These rules are backend invariants. The UI explains the blocked state instead of offering an action that Git would reject or that could rewrite history.
+On Machines that support Git pull choices (0.3), a dirty pull first offers to keep your changes aside or let Git check for overlapping edits. Choose **Keep aside and pull** to let Happier stash your changes and restore them after the pull. Choose **Pull if nothing overlaps** to keep them in the worktree and let Git refuse overlapping changes. If a merge stops with conflicts, **Resolve** opens the changes review. **Ask Agent** sends the conflict paths to the Session’s agent and shows a reason if sending fails.
 
 ## Commit history
 
-The **History** sub-tab shows past commits for the current repository.
+The **History** sub-tab shows past commits for the current repository. In the 0.3 Git timeline, the upstream marker identifies the tracking branch’s commit. Commits whose upstream status the Machine cannot determine appear without a pushed or local label.
 
 Opening a commit creates a details tab that uses the same general diff-viewing model as Review:
 
@@ -370,7 +372,7 @@ Happier refuses an operation rather than attempting one that could lose work:
 
 - Initializing a repository and publishing to GitHub both require an explicit action from you.
 - Publish, push and pull are blocked when the repository state says the operation is unsafe.
-- Pull is **fast-forward only**, and pull and revert require a clean worktree.
+- Pull defaults to **fast-forward only**. Revert requires a clean worktree. On supported Git Machines, a dirty pull waits for your choice before stashing or letting Git check for overlap.
 - Push, pull and revert are blocked when `HEAD` is detached, and while conflicts are present.
 - Push is blocked when the local branch is behind its upstream.
 - Stale lock recovery removes only a validated `index.lock` inside the repository's own Git directory.
@@ -380,7 +382,7 @@ Happier refuses an operation rather than attempting one that could lose work:
 
 - Line-level staging works on text diffs; binary and conflict cases fall back to whole-file actions.
 - The commit-message generator needs daemon support for execution runs.
-- Publishing a repository is supported for GitHub. GitLab and Bitbucket repository publishing are not.
+- Released versions publish a repository to GitHub only. 0.3 development adds GitLab, Bitbucket and Azure DevOps.
 
 ## Sapling
 

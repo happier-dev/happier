@@ -11,7 +11,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { buildHomeConnectionDescriptorForProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
 
@@ -44,6 +44,7 @@ export const AddPhoneSettingsView = React.memo(function AddPhoneSettingsView() {
         : null;
     const targetProfileId = selectedHomeId ?? activeServerId;
     const isAuthenticated = auth.isAuthenticated;
+    const canChooseAnotherHome = enrollableHomes.some(({ profile }) => !areServerProfileIdentifiersEquivalent(profile.id, activeServerId));
 
     return (
         <ItemList>
@@ -61,7 +62,7 @@ export const AddPhoneSettingsView = React.memo(function AddPhoneSettingsView() {
                 </ItemGroup>
             ) : null}
 
-            {isAuthenticated && enrollableHomes.length > 1 ? (
+            {isAuthenticated && canChooseAnotherHome ? (
                 <ItemGroup
                     title={t('connect.addPhoneChooseHomeTitle')}
                     description={t('connect.addPhoneChooseHomeFooter')}

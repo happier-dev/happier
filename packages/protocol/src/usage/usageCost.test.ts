@@ -8,7 +8,7 @@ import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, Us
 import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
 import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import { projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
-import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
+import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, mergeUsagePricingPopulations, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
 import { createUsageModelCostEstimator, estimateUsageModelCost } from './usageCostProjection.js';
@@ -313,6 +313,38 @@ it('suspends pricing only when its host checkpoint is due', () => {
   expect(JSON.stringify(next.value)).toBe(JSON.stringify(first.value));
 });
 
+it('prices a one-shot projection in order across slices, including unpriced rows and a joined reply', () => {
+  const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+  const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { present: { inputUsdPerMillion: 1, outputUsdPerMillion: 0 } } };
+  const rows: NonNullable<UsageAnalyticsQueryResponse['contributions']> = ['present', 'absent', 'present'].map((modelId, index) => ({
+    id: String(index), observedAtMs: index, eventCount: index === 1 ? 2 : 1,
+    sessionId: 'session', turnId: null, agentId: null, modelId, machineId: null, projectKey: null,
+    workspaceId: null, source: null, tokens, tokenCategories: tokens, cost,
+  }));
+  const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 4, tokens, cost }, contributions: undefined };
+  let pulled = 0;
+  function* projectRows() {
+    for (const row of rows) {
+      pulled++;
+      yield { ...row };
+    }
+  }
+  const steps = repriceUsageAnalyticsResponseSteps(value, catalog, {}, 'auto', undefined, () => true, undefined, {
+    projectedRows: projectRows(),
+  });
+  const firstSlice = steps.next();
+  expect(firstSlice.done).toBe(false);
+  expect(pulled).toBe(1);
+  let next = steps.next();
+  while (!next.done) next = steps.next();
+  const expected = repriceUsageAnalyticsResponse({ ...value, contributions: rows }, catalog);
+  expect(JSON.stringify(next.value)).toBe(JSON.stringify(expected));
+  expect(next.value.contributions?.map(row => row.id)).toEqual(['0', '1', '2']);
+  expect(next.value.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', eventCount: 2 }));
+  expect(rows.every(row => row.cost === cost)).toBe(true);
+});
+
 it('builds requested rankings directly from the priced population without preliminary money rankings', () => {
   const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
   const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };
@@ -538,6 +570,37 @@ it('reads cache-savings operands only for ranked responses with insights', () =>
     expect(readMoney.mock.calls.filter(([, field]) => field === 'cacheSavingsUsd')).toHaveLength(count);
     expect(ordinaryReads).toBe(0);
   } finally { readMoney.mockRestore(); }
+});
+
+it('keeps an unknown cache read distinct from zero when repricing compact savings', () => {
+  const catalog = { ...bundledUsageModelPriceCatalog, models: {
+    priced: { inputUsdPerMillion: 7, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 2 },
+  } };
+  const hit = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 1_000_000, cacheWrite: 0, total: 2_000_000 };
+  const zero = { ...createEmptyUsageTokens(), cacheRead: 0 };
+  const unknown = { ...zero, cacheRead: null };
+  const cost = createEmptyUsageCost();
+  const request = UsageAnalyticsQueryRequestSchema.parse({ includeInsights: true });
+
+  for (const [tokens, expected] of [[[hit, zero], 5], [[hit, zero, unknown], undefined]] as const) {
+    const contributions = tokens.map((tokens, index) => ({
+      id: String(index), observedAtMs: 100 + index, eventCount: 1, tokens, cost,
+      tokenCategories: index === 0 ? hit : null, modelId: index === 0 ? 'priced' : 'unpriceable',
+      sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+    }));
+    const rich = repriceUsageAnalyticsResponse({ v: 1, contributions,
+      totals: { eventCount: contributions.length, tokens: hit, cost },
+      insights: { activeDays: 1, longestStreakDays: 1, sessionsUsed: 0, messagesUsed: 0, modelsTried: 2, favoriteModelChangeCount: 0 },
+    }, catalog);
+    const summary = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(projectUsageAnalyticsSummary(rich, request))));
+    const compact = repriceUsageAnalyticsResponse(summary, catalog);
+    const merged = priceUsagePricingPopulation(mergeUsagePricingPopulations(
+      contributions.map(row => buildUsagePricingPopulation([row]))), catalog, {}, 'auto');
+
+    expect(rich.insights?.cacheSavingsUsd).toBe(expected);
+    expect(compact.insights?.cacheSavingsUsd).toBe(expected);
+    expect(merged.cacheSavingsComplete ? merged.cacheSavingsUsd : undefined).toBe(expected);
+  }
 });
 
 it('reads grouped savings only for the Insights total, independent of priced rankings', () => {

@@ -72,7 +72,7 @@ describe('workspace sync protocol schemas', () => {
       alphaWorkspaceRefId: 'coincident-row', betaWorkspaceRefId: 'coincident-row', contentPolicy };
     const prepare = { v: 1, bootstrapOperationId: operation.operationId,
       owner: { kind: 'copy_once', operation }, targetWorkspaceRefId: 'coincident-row',
-      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace' };
     // The SOURCE row and logical TARGET row belong to independent Accounts.
     // This wire carries locators, not enough placement to equate the roots.
@@ -714,7 +714,7 @@ describe('workspace sync protocol schemas', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta' as const,
       policyDigest: 'a'.repeat(64),
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     };
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(relationshipPrepare)).toEqual(relationshipPrepare);
     const copyOnceOperation = {
@@ -742,7 +742,7 @@ describe('workspace sync protocol schemas', () => {
       ...relationshipPrepare,
       bootstrapOperationId: 'copy-op-1',
       owner: { kind: 'copy_once' as const, operation: copyOnceOperation },
-      createIfMissing: false,
+      createIfMissing: false, seedRequestKey: 'a'.repeat(64),
     }).targetBootstrap).toBeUndefined();
   });
 
@@ -754,7 +754,7 @@ describe('workspace sync protocol schemas', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta' as const,
       policyDigest: 'a'.repeat(64),
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     };
     for (const poison of [
       'rootPath', 'sourceRootPath', 'canonicalRoot', 'markerPath', 'credential', 'grant', 'bearer', 'route', 'unknownField',
@@ -772,7 +772,7 @@ describe('workspace sync protocol schemas', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta' as const,
       policyDigest: 'a'.repeat(64),
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     };
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse({ ...relationshipPrepare, v: 2 }).success).toBe(false);
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse({ ...relationshipPrepare, endpointRole: 'source' }).success).toBe(false);
@@ -847,7 +847,7 @@ describe('workspace sync protocol schemas', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta' as const,
       policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace' as const,
       targetReplacementApproval: {
         v: 1 as const,

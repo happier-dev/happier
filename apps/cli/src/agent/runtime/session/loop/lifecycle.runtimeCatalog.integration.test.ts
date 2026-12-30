@@ -1,4 +1,24 @@
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol';
+/// <reference types="vite/client" />
+import axios from 'axios';
+import { sanitizeSessionRuntimeIssueV1, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createConnectedServiceProviderActivityProofRecorder } from '@/daemon/connectedServices/recovery/providerActivityProofRecorder';
+import { verifyProviderActivityOutcome } from '@/daemon/connectedServices/recovery/verifyProviderActivityOutcome';
+import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
+import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
+import { readSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { continueSingleAccountUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
+import type { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { buildUsageLimitIssueFingerprint, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +38,14 @@ import {
 } from '@happier-dev/protocol';
 
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import {
+  createProviderCatalogFingerprintV1,
+  createProviderObservationAuthorizationFingerprintV1,
+  createProviderProbeRequestFingerprintV1,
+} from '@happier-dev/protocol/providers/securityFingerprintsV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { applySessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
@@ -54,8 +82,14 @@ import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/proto
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createHostScmCommandRunner } from '@/scm/runtime';
+import { runRepositoryCheckpointPhaseHere } from '@/scm/checkpoints/repositoryCheckpointPhase';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+
 import { createLifecycleParams, createMetadata, machineMetadata } from './lifecycle.testkit';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { buildRunScopedExecutionPermissionRequestId, createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
@@ -63,6 +97,7 @@ import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protoc
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
@@ -111,9 +146,10 @@ import { sessionMcpAuthorizationHeaders, sessionMcpTestTransport } from '@/mcp/r
 const RETIRED_AGENT_RUNTIME_DAEMON_BRIDGE_TOKEN_FILE_ENV_KEY =
   'HAPPIER_AGENT_RUNTIME_DAEMON_BRIDGE_TOKEN_FILE';
 
-const checkpointLifecycle = Object.freeze({});
+type CheckpointFactory = typeof import('@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle')['createRepositoryCheckpointPromptLifecycle'];
+const checkpointLifecycle = Object.freeze({ observeTurnEnd: () => undefined });
 
-const checkpointFactory = vi.hoisted(() => vi.fn(() => checkpointLifecycle));
+const checkpointFactory = vi.hoisted(() => vi.fn<(...input: Parameters<CheckpointFactory>) => typeof checkpointLifecycle | ReturnType<CheckpointFactory>>(() => checkpointLifecycle));
 
 let nextRuntimeEventSequence = 0;
 
@@ -453,7 +489,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
-    let run: Promise<void> | undefined;
+    let run: ReturnType<typeof runSessionLoopLifecycle> | undefined;
     try {
       run = runSessionLoopLifecycle(params);
       expect(renderFn).not.toHaveBeenCalled();
@@ -841,6 +877,8 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
 
   it('does not log a hostile startup cleanup rejection after startup fails', async () => {
     loggerDebugMock.mockClear();
+    const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
     const authorityFailure = new Error('required startup authority refresh failed');
     const hostileCleanupFailure = createRevokedTranscriptFailure(
       'private startup instructions must not enter cleanup logs',
@@ -864,9 +902,9 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
     await expect(runSessionLoopLifecycle(params)).rejects.toBe(authorityFailure);
 
     expect(loggerReceivedIdentity(hostileCleanupFailure)).toBe(false);
-    expect(loggerDebugMock).toHaveBeenCalledWith(
-      '[Test] Shared startup coordinator cleanup failed after startup rejection (non-fatal)',
-      { error: 'startup_coordinator_cleanup_failed' },
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      '[Test] Session teardown failed after startup failure',
+      { errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null, stackFrames: [] },
     );
   });
 
@@ -1850,6 +1888,69 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     } else {
       expect(transcriptMarkers).toEqual([cancelled ? 'turn_cancelled' : 'task_complete']);
     }
+  });
+
+  it.each([true, false])('publishes only with tool activity in a linked Session checkout (tools: %s)', async (hasToolActivity) => {
+    const { createRepositoryCheckpointPromptLifecycle } = await vi.importActual<{
+      createRepositoryCheckpointPromptLifecycle: CheckpointFactory;
+    }>('@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle');
+    const { rootPath, trackedPath } = createLocalScmRepositoryFixture({
+      executable: 'git', repoMode: '.git', prefix: 'native-turn-commit-',
+    });
+    const cwd = `${rootPath}-linked`;
+    onTestFinished(async () => {
+      await rm(cwd, { force: true, recursive: true });
+      await rm(rootPath, { force: true, recursive: true });
+    });
+    runScmExecutable(rootPath, 'git', ['worktree', 'add', '-b', 'session-checkout', cwd]);
+    const base = createLifecycleParams();
+    const turnId = 'turn-native-checkout-commit';
+    const runtimeEventListeners = new Set<RuntimeTurnMessageHandler>();
+    const emit = (event: AgentSessionRuntimeEventV1): void => {
+      for (const listener of runtimeEventListeners) listener(event);
+    };
+    const scmCommandRunner = createHostScmCommandRunner({ isCurrent: () => true });
+    const runtime: SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'] = {
+      ...base.runtime,
+      subscribeRuntimeEvents(listener) {
+        runtimeEventListeners.add(listener);
+        return () => { runtimeEventListeners.delete(listener); };
+      },
+      runScmCommand: scmCommandRunner,
+      runScmCheckpointPhase: (request, onCaptured) => runRepositoryCheckpointPhaseHere(request, { scmCommandRunner, onCaptured }),
+    };
+    await checkpointFactory.withImplementation(createRepositoryCheckpointPromptLifecycle, () =>
+      runWithScmAccountScope('native-turn-commit', () => runSessionLoopLifecycle({
+        ...base,
+        runtime,
+        hookRuntime: runtime,
+        runtimeDirectory: cwd,
+        deps: {
+          ...base.deps,
+          runPermissionModePromptLoopFn: async ({ checkpointLifecycle }) => {
+            await checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: turnId });
+            await checkpointLifecycle?.onTurnStarted?.({ messageId: turnId, turnId, sequence: 1 });
+            emit(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: base.session.sessionId, turnId, emittedAtMs: 1 }));
+            if (hasToolActivity) emit(canonicalRuntimeEvent({
+              kind: 'tool-call', sessionId: base.session.sessionId, turnId, emittedAtMs: 2,
+              toolCallId: 'native-turn-commit-tool', toolName: 'Bash', input: { command: 'git commit' },
+            }));
+            await writeFile(join(cwd, trackedPath), 'committed during the native turn\n');
+            runScmExecutable(cwd, 'git', ['add', '--', trackedPath]);
+            runScmExecutable(cwd, 'git', ['commit', '-m', 'Native turn checkout commit']);
+            if (hasToolActivity) emit(canonicalRuntimeEvent({
+              kind: 'tool-result', sessionId: base.session.sessionId, turnId, emittedAtMs: 3,
+              toolCallId: 'native-turn-commit-tool', isError: false, output: 'Native turn checkout commit',
+            }));
+            emit(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId: base.session.sessionId, turnId, emittedAtMs: 4 }));
+          },
+        },
+      })));
+    const completed = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
+      .map(([mutation]) => mutation).find(mutation => mutation.action === 'complete' && mutation.turnId === turnId);
+    expect(completed).toBeDefined();
+    expect(completed?.action === 'complete' ? completed.automationLifecycleFacts?.committed : undefined)
+      .toBe(hasToolActivity ? true : undefined);
   });
 
   it('publishes the accepted begin and completion when the daemon has no matching marker', async () => {
@@ -2855,7 +2956,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     const cancelRequests: string[] = [];
     const unavailable = createUnavailablePluginServices();
     // HTTPS/SSE is the vendor boundary. Activation, the native bridge and Abort RPC stay real.
-    const services = { ...unavailable, http: {
+    const services = { ...unavailable, connectedAccounts: {
+      ...unavailable.connectedAccounts,
+      getBinding: async () => null,
+      materialize: async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture' } }),
+    }, http: {
       ...unavailable.http,
       async request(request: Parameters<typeof unavailable.http.request>[0]) {
         const path = new URL(request.url).pathname;
@@ -4295,11 +4400,53 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false },
     { connected: false, acceptsFailure: false, recoveryUnavailable: false },
     { connected: false, acceptsFailure: true, recoveryUnavailable: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: true, signInRefusal: 'scoped' },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: true, signInRefusal: 'own' },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 429 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'own', structuredStatus: 401 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401, directShare: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'claude', shared: true } },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'codex', shared: true } },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'claude', shared: false } },
     // The refused account sits behind the model source, so the Agent can't name it.
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
-  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway }) => {
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true, deferredRestart: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    ...(['claude', 'codex'] as const).flatMap(singleAccount => (['plain', 'e2ee'] as const).map(encryptionMode =>
+      ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, encryptionMode }))),
+    ...(['claude', 'codex'] as const).map(singleAccount =>
+      ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, restoredCredit: true })),
+  ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit } =
+      { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
+        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, ...scenario };
+    const nativeAgent = nativeSignIn?.agent ?? singleAccount;
+    const serviceId = nativeAgent === 'claude' ? restoredCredit ? 'happier.agent.claude/anthropic' : 'happier.agent.claude/claude-subscription'
+      : nativeAgent === 'codex' ? restoredCredit ? 'happier.voice.openai/openai' : 'happier.agent.codex/openai-codex'
+        : 'happier.agent.antigravity/antigravity-account';
+    const sessionId = singleAccount ? 'c123456789012345678901234' : 'session-1';
+    let nowMs = Date.now();
+    const resetAtMs = nowMs + 120_000;
+    const apiKeySelection = { kind: 'profile', serviceId, profileId: 'selected-profile',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuv' } as const;
+    const apiKeySelectionsRaw = serializeConnectedServiceChildSelectionValues([apiKeySelection]) ?? '';
+    if (restoredCredit) {
+      vi.stubEnv(HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, apiKeySelectionsRaw);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+    }
+    if (structuredStatus) {
+      vi.stubEnv(HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues([{
+        kind: 'profile', serviceId: 'happier.agent.antigravity/antigravity-account',
+        profileId: 'selected-profile', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+      }]) ?? undefined);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+    }
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-host-recovery-'));
     recoveryBoundary.outboxRoot = outboxRoot;
     try {
@@ -4310,7 +4457,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       });
       try {
         const base = createLifecycleParams({
-          policyAgentId: 'happier.agent.antigravity/antigravity',
+          sessionId,
+          policyAgentId: nativeAgent ?? 'happier.agent.antigravity/antigravity',
           runPermissionModePromptLoopFn: runPermissionModePromptLoop,
         });
         Object.assign(base.session, { getProjectKey: () => null });
@@ -4318,18 +4466,253 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           (mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts },
         );
         queue.push({ text: 'Continue', localId: 'quota-input', userMessageSeq: 1 }, { permissionMode: 'default' });
+        const reportStarted = createDeferred();
+        const finishReport = createDeferred();
+        const daemonResponse = createDeferred<{ statusCode: number; body: string }>();
+        const deliveredWaitingInputs: string[] = [];
+        const lastWaitingInputDelivered = createDeferred();
+        const accountSubject = 'fixture-provider-account';
+        const encryptionKey = new Uint8Array(32).fill(1);
+        const ctx = { encryptionKey, encryptionVariant: 'legacy' as const };
+        const material = { type: 'legacy' as const, secret: encryptionKey };
+        const crypto = encryptionMode === 'e2ee'
+          ? { mode: encryptionMode, ctx } as const
+          : { mode: encryptionMode, ctx: null } as const;
+        const credentials = {
+          token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-owner' })).toString('base64url')}.sig`,
+          encryption: encryptionMode === 'e2ee' ? material : null,
+        };
+        const profileBinding = { machineId: 'test-machine', connectedServices: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'profile', profileId: 'selected-profile' },
+        } } };
+        const rawSession = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode });
+        const waitingInputs = [
+          { text: 'Question 3', localId: 'waiting-3', userMessageSeq: 2 },
+          { text: 'Question 4', localId: 'waiting-4', userMessageSeq: 3 },
+        ];
+        const pendingAtHome: typeof waitingInputs = [];
+        let waitingDeferredByHome = false;
+        const priorityAdmissions: string[] = [];
+        let homeWait: ReturnType<typeof projectUsageLimitWait>;
+        let wakePending: ((changed: boolean) => void) | undefined;
+        let pendingChanged = false;
+        let committedWaitCount = 0;
+        let latestInput = { localId: 'quota-input', text: 'Continue' };
+        const arrivedBeforeWait = new Date(nowMs - 1);
+        const arrival = new Map<string, Date>();
+        const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
+        const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
+          sessionRelationship: 'sharedEditor', verifiedPresentUser: true } as const;
+        const appReceipt = { v: 1, issuer: 'authenticatedMachine', verifiedPresentUser: true,
+          actorAccountId: 'session-owner', sessionRelationship: 'owner',
+          admittedTarget: { homeId: 'home', accountId: 'session-owner', sessionId,
+            machineId: 'machine', installationId: 'installation' } } as const;
+        const nextWaitingInputs = [
+          { text: 'Next question 1', localId: 'waiting-next-1', userMessageSeq: 6 },
+          { text: 'Next question 2', localId: 'waiting-next-2', userMessageSeq: 7 },
+        ];
+        const publishPendingChange = () => {
+          if (wakePending) wakePending(true);
+          else pendingChanged = true;
+        };
+        if (singleAccount) {
+          // Resolve Home's source with Vitest so its imports keep Home's alias scope.
+          const [loadHomeClaim] = Object.values(import.meta.glob<{
+            readPendingQuotaWait(wait: { armed: boolean; dueAtMs: number | null } | undefined,
+              issue: SessionRuntimeIssueV1 | null): Readonly<{ retryAfter: Date | null }> | null;
+            selectPendingProviderInvocation(input: {
+              rows: readonly { localId: string; position: number; messageRole: 'user'; createdAt: Date;
+                inputAdmissionReceipt: typeof presentReceipt | typeof appReceipt; requestedAction: { v: 1; kind: 'enqueue' } }[];
+              foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
+              explicitActionsOnly?: 'waiting_for_quota_reset'; quotaRetryAfter?: Date;
+            }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
+          }>('../../../../../../../apps/server/sources/app/session/pending/selectPendingProviderInvocation.ts'));
+          const { readPendingQuotaWait, selectPendingProviderInvocation } = await loadHomeClaim();
+          // Simulate the Home boundary for ordinary Pending claims. The runner must
+          // wait for the real daemon reply before it can even attempt one.
+          Object.assign(base.session, {
+            ...(restoredCredit ? {
+              waitForMetadataUpdate: (signal?: AbortSignal) => {
+                if (signal?.aborted) return Promise.resolve(false);
+                if (pendingChanged) {
+                  pendingChanged = false;
+                  return Promise.resolve(true);
+                }
+                return new Promise<boolean>(resolve => {
+                  const abort = () => settle(false);
+                  const settle = (changed: boolean) => {
+                    signal?.removeEventListener('abort', abort);
+                    if (wakePending === settle) wakePending = undefined;
+                    resolve(changed);
+                  };
+                  signal?.addEventListener('abort', abort, { once: true });
+                  wakePending = settle;
+                });
+              },
+            } : {}),
+            materializeNextPendingMessageSafely: async (): Promise<MaterializeNextPendingResult> => {
+              const quotaWait = readPendingQuotaWait(
+                homeWait && { armed: homeWait.status === 'armed', dueAtMs: homeWait.dueAtMs },
+                SessionRuntimeIssueV1Schema.safeParse(rawSession.lastRuntimeIssue).data ?? null,
+              );
+              const selection = selectPendingProviderInvocation({
+                rows: pendingAtHome.map((input, position) => ({ ...input, position, messageRole: 'user',
+                  createdAt: arrival.get(input.localId) ?? arrivedBeforeWait,
+                  inputAdmissionReceipt: input.localId === 'after-credit' ? appReceipt : presentReceipt,
+                  requestedAction: { v: 1, kind: 'enqueue' },
+                })),
+                foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
+                explicitActionsOnly: quotaWait ? 'waiting_for_quota_reset' : undefined,
+                quotaRetryAfter: quotaWait?.retryAfter ?? undefined,
+              });
+              if ('deferredReason' in selection) {
+                if (selection.deferredReason === 'no_pending') return { type: 'no_pending' };
+                if (selection.deferredReason !== 'waiting_for_quota_reset') {
+                  throw new Error(`Unexpected Pending deferral: ${selection.deferredReason}`);
+                }
+                waitingDeferredByHome = true;
+                return { type: 'deferred', reason: 'waiting_for_quota_reset' };
+              }
+              const [next] = pendingAtHome.splice(pendingAtHome.findIndex(input => input.localId === selection.localId), 1);
+              if (!next) throw new Error('Pending selected a missing input');
+              queue.pushIsolate(next, { permissionMode: 'default' });
+              return { type: 'materialized', localId: next.localId, seq: next.userMessageSeq, content: next.text };
+            },
+          });
+          const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+          const readLatestInput = () => createTurnInputFixture({
+            localId: latestInput.localId,
+            content: sealSessionStoredContent({ ...crypto, payload: { role: 'user', content: { type: 'text', text: latestInput.text } } }),
+            inputAdmissionReceipt: presentReceipt,
+          });
+          const readProjectAccount = vi.mocked(axios.get).getMockImplementation()!;
+          vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') return await readCurrentness();
+            if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: rawSession } };
+            if (path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: {
+              pending: pendingAtHome.map(({ localId }) => ({ localId, status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } })),
+            } };
+            if (path.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
+              isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+            });
+            return (rawSession.latestTurnId && answerLatestTurnInputsRead(url, sessionId, rawSession.latestTurnId, [readLatestInput()]))
+              || await readProjectAccount(url, config);
+          });
+          const readHomeFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+            Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_single_account' } } }),
+          );
+          onTestFinished(() => { readHomeFeatures.mockRestore(); });
+        }
+        const scheduler: RuntimeAuthRecoveryScheduler | undefined = singleAccount ? createRuntimeAuthRecoverySchedulerForDaemon({
+          activeServerDir: outboxRoot,
+          nowMs: () => nowMs,
+          recover: async () => ({ status: 'not_applicable' }),
+          continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+            intent, ...context, credentials, machineId: 'test-machine', scheduler: scheduler!, nowMs: () => nowMs,
+            readAccount: async () => ({ providerAccountId: accountSubject, credentialRevision: null }),
+            readActiveBinding: () => undefined,
+            machineAdmissionTransport: async request => {
+              expect(request).toMatchObject({ sessionId, targetMachineId: 'test-machine', requestedAction: { v: 1, kind: 'send_now' } });
+              expect(request.content.t).toBe(encryptionMode === 'e2ee' ? 'encrypted' : 'plain');
+              const content = openSessionStoredContent({ ...crypto, content: request.content }) as { meta: unknown; content: { text: string } };
+              expect(readSessionInputRequest(content.meta, 'stored')).toMatchObject({
+                actionRequestAttributionV1: { requester: { accountId: 'session-guest' }, requestRef: latestInput.localId },
+              });
+              priorityAdmissions.push(request.localId);
+              // The Home materializes an explicit send_now while ordinary Pending is held.
+              queue.pushIsolate({ localId: request.localId, text: content.content.text, userMessageSeq: 4 }, { permissionMode: 'default' });
+              return { status: 'accepted', localId: request.localId };
+            },
+          }),
+        }) : undefined;
+        const daemon = scheduler ? createDaemonControlApp({
+          getChildren: () => [], machineId: 'test-machine', controlToken: 'test-token',
+          stopSession: async () => ({ status: 'not_found' }),
+          spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+          requestShutdown: () => {}, onHappySessionWebhook: () => {},
+          runtimeAuthRecoveryScheduler: scheduler,
+          ...(restoredCredit ? {
+            handleConnectedServiceTurnLifecycle: async input => {
+              if (input.event === 'assistant_message_end' && input.terminalStatus === 'completed') {
+                expect(input.providerAnswered).toBe(true);
+                const outcome = await verifyProviderActivityOutcome({
+                  target: { agentId: singleAccount!, runtimeIdentityKey: 'fixture-api-key-runner',
+                    connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: apiKeySelectionsRaw },
+                    connectedServiceSelections: [apiKeySelection] },
+                  reportedSelectionsEnvRaw: input.connectedServiceSelectionsEnvRaw,
+                  event: input.event, providerAnswered: input.providerAnswered,
+                });
+                if (outcome.status !== 'verified') throw new Error(`Account proof unavailable: ${JSON.stringify(outcome)}`);
+                await createConnectedServiceProviderActivityProofRecorder({ runtimeAuthRecovery: scheduler })({
+                  sessionId, providerAnswered: input.providerAnswered, providerOutcomeTargets: outcome.targets, observedAtMs: nowMs,
+                });
+                await scheduler.drainPendingVisibleEvents(async ({ recoveryIntent }) => {
+                  homeWait = projectUsageLimitWait(buildRuntimeAuthUsageLimitRecoveryProjection(recoveryIntent));
+                }, sessionId);
+                publishPendingChange();
+              }
+              return { status: 'continue' as const, turnCustody: { status: 'recorded' as const,
+                activeTurnId: input.event === 'task_started' ? input.turnId ?? null : null } };
+            },
+          } : {}),
+          handleConnectedServiceRuntimeAuthFailure: async () => ({
+            status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' },
+          }),
+          commitRuntimeAuthUsageLimitWait: async intent => {
+            reportStarted.resolve();
+            await finishReport.promise;
+            const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
+            const metadata = { ...profileBinding, sessionUsageLimitRecoveryV1: recovery };
+            rawSession.metadata = encryptionMode === 'e2ee' ? encryptSessionPayload({ ctx, payload: metadata }) : JSON.stringify(metadata);
+            homeWait = projectUsageLimitWait(recovery);
+            committedWaitCount += 1;
+          },
+        }) : undefined;
         let failedTurnAccepted = false;
         vi.mocked(base.session.enqueueSessionTurnMutation!).mockImplementation(async (mutation) => {
           if (mutation.action === 'fail') {
             await Promise.resolve();
             if (!acceptsFailure) throw new Error('Synthetic terminal persistence rejection');
             failedTurnAccepted = true;
+            rawSession.latestTurnId = mutation.turnId;
+            rawSession.latestTurnStatus = 'failed';
+            rawSession.lastRuntimeIssue = nativeSignIn ? projectRuntimeIssueForServer(mutation.issue) : mutation.issue;
+            nowMs = Math.max(nowMs, mutation.issue.occurredAt);
           }
         });
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         // The native Agent SDK session is the provider boundary; host composition stays real.
         const provider: AgentSessionRuntime = {
           async send(request) {
+            const inputId = request.inputIds[0]!;
+            if (restoredCredit && inputId !== 'quota-input') deliveredWaitingInputs.push(...request.inputIds);
+            if (waiting && (restoredCredit ? !refuse.has(inputId) : inputId !== 'quota-input')) {
+              if (!restoredCredit) deliveredWaitingInputs.push(...request.inputIds);
+              for (const event of [
+                { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
+                { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
+                ...(restoredCredit ? [{ kind: 'usage-observed', source: 'fixture', scope: 'turn_delta',
+                  turnId: request.delivery.turnId, observationId: `usage-${inputId}`,
+                  tokens: { input: 3, output: 12, reasoning: null, cacheRead: 0, cacheWrite: 0, total: 15 },
+                }] : []),
+                { kind: 'turn-complete', turnId: request.delivery.turnId },
+              ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId, emittedAtMs: restoredCredit ? nowMs : 1 }));
+              if (!restoredCredit && request.inputIds.some(id => priorityAdmissions.includes(id))) {
+                homeWait = projectUsageLimitWait(null);
+              }
+              if (request.inputIds.includes('waiting-4')) lastWaitingInputDelivered.resolve();
+              return { status: 'admitted' };
+            }
+            if (inputId === 'more-questions') {
+              latestInput = { localId: inputId, text: 'More questions' };
+              pendingAtHome.push(...nextWaitingInputs);
+            } else if (inputId === nextWaitingInputs[0]!.localId) {
+              latestInput = nextWaitingInputs[0]!;
+            } else if (singleAccount) pendingAtHome.push(...waitingInputs);
+            else if (waiting) {
+              for (const input of waitingInputs) queue.pushIsolate(input, { permissionMode: 'default' });
+            }
             for (const event of [
               { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
               { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
@@ -4339,25 +4722,37 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   code: 'unclassified_provider_error', phase: 'turn', failureReason: 'unclassified_provider_error',
                   httpStatus: 400, providerErrorCode: 'invalid_request_error',
                 } },
-              } : {
+              } : directShare || nativeSignIn ? {
+                code: 'provider_endpoint_auth_required', severity: 'error',
+                details: { v: 1, source: 'auth_error', failureCause: {
+                  phase: 'turn', failureReason: 'authentication_required', httpStatus: 401,
+                } },
+              } : structuredStatus ? createPublicAcpDiagnostic('acp_prompt_failure', undefined, {
+                failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: structuredStatus },
+              }) : {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
-                details: { v: 1, source: 'usage_limit', ...(unnamed ? {} : { runtimeAuthClassification: {
-                  kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.antigravity/antigravity-account',
-                  profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
+                details: { v: 1, source: 'usage_limit', ...(restoredCredit ? { failureCause: {
+                  phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error',
+                } } : {}), ...(unnamed ? {} : { runtimeAuthClassification: {
+                  kind: signInRefusal ? 'auth_expired' : 'usage_limit',
+                  limitCategory: signInRefusal ? 'auth_invalid' : 'usage_limit', serviceId,
+                  profileId: connected || signInRefusal || singleAccount ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
                   ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
                   ...(recoveryUnavailable ? { connectedServiceRecovery: 'unavailable' } : {}),
-                  source: 'stable_provider_message', resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', rateLimits: null,
+                  source: singleAccount ? 'structured_provider_error' : 'stable_provider_message',
+                  ...(singleAccount ? { sourceProviderAccountId: accountSubject } : {}),
+                  resetsAtMs: singleAccount && !restoredCredit ? resetAtMs : null, retryAfterMs: null, quotaScope: 'account', rateLimits: null,
                 } }) },
               } },
-              { kind: 'runtime-ended', cause: 'providerEnded', retryable: false },
-            ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: 'session-1', emittedAtMs: 1 }));
+              ...(!waiting ? [{ kind: 'runtime-ended', cause: 'providerEnded', retryable: false }] : []),
+            ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId, emittedAtMs: restoredCredit ? nowMs : 1 }));
             return { status: 'admitted' };
           },
           watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
           dispose() {},
         };
         const runtime = openAgentRuntime(
-          provider, 'session-1', undefined, undefined, undefined, undefined, undefined,
+          provider, sessionId, undefined, undefined, undefined, undefined, undefined,
           {
             context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
             cwd: '/workspace', connectedAccounts: [],
@@ -4370,46 +4765,364 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.some(([, value]) => value.type === 'turn_failed')).toBe(true);
           expect(failedTurnAccepted).toBe(true);
           const mutation = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
-            .map(([value]) => value).find((value) => value.action === 'fail');
+            .map(([value]) => value).findLast((value) => value.action === 'fail');
           if (!mutation || mutation.action !== 'fail') throw new Error('Missing accepted failure issue');
           expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
             runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
           } });
           reports.push(body);
+          if (daemon) {
+            const response = await daemon.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+              headers: { 'x-happier-daemon-token': 'test-token', 'content-type': 'application/json' },
+              payload: JSON.stringify(body) });
+            daemonResponse.resolve(response);
+            return response.json();
+          }
+          reportStarted.resolve();
+          if (waiting) await finishReport.promise;
+          if (deferredRestart) return { ok: true, result: { status: 'switch_attempted', result: {
+            status: 'generation_apply_failed', errorCode: 'restart_disallowed_by_execution_policy',
+          } } };
           return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'happier.agent.antigravity/antigravity-account' } };
         });
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
-        const run = runSessionLoopLifecycle({
-          ...base, runtime, hookRuntime: runtime,
-          ...(gateway ? { readActiveModelSelection: () => ({
+        const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
+        if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
+        const runLifecycle = () => runSessionLoopLifecycle({
+          ...base, runtime, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
+            kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
+            deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
+          }) }) : runtime,
+          ...(restoredCredit ? { opts: { ...base.opts, startedBy: 'daemon' as const } }
+            : foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
+          ...(nativeSignIn ? { readActiveModelSelection: () => ({
+            source: 'native', agentTargetKey: 'backend:' + nativeSignIn.agent, modelId: 'default',
+          }) } : {}),
+          // An installed ACP Agent may declare a single direct model account.
+          ...(structuredStatus && catalogTemplate ? { agentCatalogEntry: {
+            ...catalogTemplate,
+            connectedAccountServiceIds: ['happier.agent.antigravity/antigravity-account'],
+          } } : {}),
+          ...(signInRefusal === 'scoped' ? { scopedRequester: true } : {}),
+          ...(gateway ? { isActiveModelAccountPooled: () => true, readActiveModelSelection: () => ({
             source: 'connected_account' as const, agentTargetKey: 'happier.agent.claude/claude', modelId: 'fixture-model',
             purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' },
             endpointTemplateId: 'api',
           }) } : {}),
           permissionModeState: { ...base.permissionModeState, messageQueue: queue },
-          deps: { ...base.deps, registerRunnerTerminationHandlersFn: (registration) => {
-            const handlers = registerRunnerTerminationHandlers({
-              process: registration.process, exit: registration.exit, onTerminate: registration.onTerminate,
-              processLifecycleOwnership: 'caller',
-            });
-            terminate = handlers.requestTermination;
-            return handlers;
-          } },
+          deps: { ...base.deps,
+            ...(restoredCredit && daemon ? {
+              notifyDaemonConnectedServiceTurnLifecycleFn: async input => {
+                const response = await daemon.inject({ method: 'POST', url: '/connected-service-turn-lifecycle',
+                  headers: { 'x-happier-daemon-token': 'test-token', 'content-type': 'application/json' }, payload: JSON.stringify(input) });
+                expect(response.statusCode).toBe(200);
+                return response.json().result;
+              },
+            } : {}),
+            registerRunnerTerminationHandlersFn: (registration) => {
+              const handlers = registerRunnerTerminationHandlers({
+                process: registration.process, exit: registration.exit, onTerminate: registration.onTerminate,
+                processLifecycleOwnership: 'caller',
+              });
+              terminate = handlers.requestTermination;
+              return handlers;
+            },
+          },
         });
-        try { await run; } finally { terminate?.({ kind: 'killSession' }); await run; }
+        let launchEnvironment: NodeJS.ProcessEnv | undefined;
+        if (nativeSignIn) {
+          const service = nativeSignIn.agent === 'claude'
+            ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+            : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+          const launch = await resolveSpawnChildEnvironment({
+            options: {
+              directory: outboxRoot,
+              connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceId]: nativeSignIn.shared ? {
+                  source: 'team_resource', resourceId: 'shared-resource', deliveryMode: 'direct',
+                  disclosedMember: { service, accountId: 'lender-account' },
+                } : { source: 'connected', selection: 'profile', profileId: 'own-account' },
+              } },
+            },
+            profileEnvironmentVariables: {},
+            daemonSpawnHooks: null,
+            processEnv: {},
+            logDebug: () => {},
+            logInfo: () => {},
+            logWarn: () => {},
+          });
+          if (!launch.ok) throw new Error(launch.errorMessage);
+          launchEnvironment = launch.extraEnvForChild;
+        }
+        const run = launchEnvironment
+          ? runInHostedSessionScope({ environment: launchEnvironment }, runLifecycle)
+          : runLifecycle();
+        try {
+          if (!waiting) {
+            await run;
+          } else {
+            if (connected || gateway || singleAccount || foreground) {
+              await Promise.race([
+                reportStarted.promise,
+                daemonResponse.promise.then(response => {
+                  throw new Error(`Daemon replied before committing the wait: ${response.statusCode} ${response.body}`);
+                }),
+              ]);
+              // Give the idle loop a chance to claim the queued inputs while the daemon
+              // transport is still waiting for its recovery decision.
+              await new Promise<void>(resolve => setImmediate(resolve));
+              expect(deliveredWaitingInputs).toEqual([]);
+              expect(singleAccount ? pendingAtHome : Array.from(queue.readDispatchableMessages()))
+                .toMatchObject(waitingInputs);
+              if (scheduler) {
+                expect(reports).toEqual([expect.objectContaining({ inputLocalId: 'quota-input' })]);
+                expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({
+                  status: 'waiting', ...(!restoredCredit ? { nextRetryAtMs: resetAtMs } : {}),
+                  inputContinuations: [expect.objectContaining({ inputKey: expect.stringContaining('quota-input') })],
+                })]);
+                finishReport.resolve();
+                expect((await daemonResponse.promise).statusCode).toBe(200);
+                if (restoredCredit) {
+                  expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
+                  expect(SessionRuntimeIssueV1Schema.parse(rawSession.lastRuntimeIssue)).toMatchObject({
+                    source: 'usage_limit', occurredAt: nowMs,
+                    usageLimit: { quotaScope: 'account', resetAtMs: null, connectedService: { groupId: null, profileId: 'selected-profile' } },
+                  });
+                }
+                await vi.waitFor(() => expect(waitingDeferredByHome).toBe(true));
+                expect(deliveredWaitingInputs).toEqual([]);
+                if (restoredCredit) {
+                  expect(rawSession.lastRuntimeIssue).toMatchObject({
+                    usageLimit: { recoveryDecision: 'manual_intervention', resetAtMs: null },
+                  });
+                  expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
+                  const sendNew = (text: string, localId: string, userMessageSeq: number) => {
+                    arrival.set(localId, new Date(++nowMs));
+                    pendingAtHome.push({ text, localId, userMessageSeq });
+                    publishPendingChange();
+                  };
+                  sendNew('Credit is available again', 'after-credit', 4);
+                  const firstDrain = ['waiting-3', 'waiting-4', 'after-credit'];
+                  await vi.waitFor(() => expect(deliveredWaitingInputs).toEqual(firstDrain));
+                  expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'recovered', nextRetryAtMs: null });
+                  expect(homeWait).toEqual({ status: 'cleared', dueAtMs: null });
+
+                  sendNew('More questions', 'more-questions', 5);
+                  await vi.waitFor(() => expect(committedWaitCount).toBe(2));
+                  expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
+                  sendNew('Try again', 'credit-retry', 8);
+                  await vi.waitFor(() => expect(committedWaitCount).toBe(3));
+                  expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
+                  const beforeResume = [...firstDrain, 'more-questions', 'waiting-next-1'];
+                  expect(deliveredWaitingInputs).toEqual(beforeResume);
+                  const stillWaiting = [nextWaitingInputs[1]!, { text: 'Try again', localId: 'credit-retry', userMessageSeq: 8 }];
+                  expect(pendingAtHome).toEqual(stillWaiting);
+                  const wait = scheduler.readForSession(sessionId)[0];
+                  expect(wait).toMatchObject({ status: 'waiting', nextRetryAtMs: null, profileId: 'selected-profile', groupId: null });
+                  await expect(checkRuntimeAuthUsageLimitRecovery({
+                    scheduler, sessionId, attemptId: wait!.attemptId!, reportResumeWhenInputAdmitted: true,
+                  })).resolves.toEqual({ ok: true, status: 'resumed' });
+                  expect(priorityAdmissions).toHaveLength(1);
+                  await vi.waitFor(() => expect(deliveredWaitingInputs).toEqual([
+                    ...beforeResume, priorityAdmissions[0], ...stillWaiting.map(input => input.localId),
+                  ]));
+                  expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'recovered', nextRetryAtMs: null });
+                  return;
+                }
+                nowMs = resetAtMs;
+                await scheduler.wake({ sessionId, reason: 'timer' });
+                expect(scheduler.readForSession(sessionId)[0]).toMatchObject({
+                  status: 'resumed_awaiting_proof', inputContinuations: [{ localId: expect.stringMatching(/^connected-service-continuation:/) }],
+                });
+                expect(priorityAdmissions).toHaveLength(1);
+              }
+            } else {
+              await lastWaitingInputDelivered.promise;
+            }
+            finishReport.resolve();
+            if (deferredRestart) {
+              // The old runner is still alive after the daemon reports that restart was deferred.
+              await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+              expect(deliveredWaitingInputs).toEqual([]);
+              expect(Array.from(queue.readDispatchableMessages())).toMatchObject(waitingInputs);
+            } else {
+              await lastWaitingInputDelivered.promise;
+              expect(deliveredWaitingInputs).toEqual([...priorityAdmissions, ...waitingInputs.map(input => input.localId)]);
+            }
+          }
+        } finally {
+          finishReport.resolve();
+          terminate?.({ kind: 'killSession' });
+          await run;
+          scheduler?.dispose();
+          await daemon?.close();
+        }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
-        expect(reports).toEqual(wrappedBilling && !gateway ? [] : unnamed ? [expect.objectContaining({
-          sessionId: 'session-1', modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) },
-        })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
-          serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
+        if (nativeSignIn) {
+          const issue = sanitizeSessionRuntimeIssueV1(JSON.parse(JSON.stringify(rawSession.lastRuntimeIssue)));
+          expect(issue).toMatchObject({ source: 'auth_error', code: 'provider_endpoint_auth_required' });
+          const sharedReaderIssue = projectSessionRuntimeIssueForRecipientV1(issue, false);
+          if (nativeSignIn.shared) {
+            expect(sharedReaderIssue?.teamCredential).toEqual({
+              v: 1, resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
+            });
+            expect(JSON.stringify(sharedReaderIssue)).not.toContain('lender-account');
+            expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
+              type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+            });
+          } else {
+            expect(sharedReaderIssue?.teamCredential).toBeUndefined();
+          }
+          return;
+        }
+        if (directShare) {
+          expect(rawSession.lastRuntimeIssue).toMatchObject({ source: 'auth_error', teamCredential: {
+            resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
+          } });
+          expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
+            type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+          });
+          return;
+        }
+        // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
+        const expectNamedReport = acceptsFailure && (structuredStatus
+          ? structuredStatus === 401 && signInRefusal === 'scoped'
+          : !recoveryUnavailable || signInRefusal === 'scoped');
+        expect(reports).toEqual(unnamed ? [expect.objectContaining({
+          sessionId, modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) },
+        })] : expectNamedReport ? [expect.objectContaining({ sessionId, classification: expect.objectContaining({
+          kind: signInRefusal ? 'auth_expired' : 'usage_limit',
+          serviceId, profileId: connected || signInRefusal || singleAccount ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
           ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
+          ...(structuredStatus ? { expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
         }) })] : []);
       } finally { await lease.release(); }
     } finally {
       recoveryNotify.mockReset(); recoveryBoundary.outboxRoot = '';
       await rm(outboxRoot, { recursive: true, force: true });
     }
+  });
+
+  it('keeps the active provider refusal when the connection has catalog evidence from another account', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-refusal-'));
+    Object.defineProperty(configuration, 'happyHomeDir', { configurable: true, value: happyHomeDir });
+    onTestFinished(async () => {
+      Reflect.deleteProperty(configuration, 'happyHomeDir');
+      await rm(happyHomeDir, { recursive: true, force: true });
+    });
+
+    const base = createLifecycleParams({ policyAgentId: 'opencode', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_router');
+    const modelId = 'vendor/current-model';
+    const endpointUrl = 'https://router.example/v1';
+    const store = createProviderRuntimeStateStore({ happyHomeDir, machineId: base.machineId });
+    const catalogFingerprint = createProviderCatalogFingerprintV1({
+      probeRequestFingerprints: [createProviderProbeRequestFingerprintV1({
+        method: 'GET', endpointUrl, path: '/v1/models', parser: 'openai-models', publicHeaders: {},
+      })],
+    });
+    const observationAuthorizationFingerprint = createProviderObservationAuthorizationFingerprintV1({
+      accountSettingsScopeKey: 'account-a', selectedSecretBindingId: null, selectedSecretRecordFingerprint: null, credential: null,
+    });
+    await store.update(state => ({ ...state, catalogs: [{
+      key: { machineId: base.machineId, connectionId, catalogFingerprint, observationAuthorizationFingerprint },
+      sourceEndpointUrl: endpointUrl,
+      state: { catalogObservationId: 'observation-a', snapshot: {
+        models: [{ id: 'vendor/previous-model', name: 'Previous model' }], observedAt: 10, stale: false,
+      }, staleProbeModels: [] },
+      lastAccessedAt: 11,
+    }] }));
+    const currentBinding = applySessionProviderBindingMetadataV1({ ...createMetadata(), machineId: base.machineId }, {
+      v: 1, connectionId, contributionKey: null, connectionRevision: 2,
+      model: { id: modelId, name: 'Current model' }, protocol: 'openai-chat', materialization: 'spawnEnv',
+      compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding-b',
+      runtimeBindingBasis: {
+        v: 1, agentTargetKey: 'backend:opencode', connectionId, contributionKey: null,
+        deployment: { kind: 'external' },
+        endpoint: { endpointTemplateId: 'chat', normalizedUrl: endpointUrl, protocol: 'openai-chat', publicHeaders: {} },
+        runtimeCredentialTransport: null,
+        prepared: { v: 1, materialization: 'spawnEnv' },
+        adapterVersion: 1,
+        credentialAuthorization: {
+          connectionSecurityFingerprint: 'connection-b', grantFingerprint: 'grant-b',
+          selectedSecretBindingId: null, selectedSecretRecordFingerprint: null,
+        },
+        agentSupport: {
+          acceptsProtocols: ['openai-chat'], required: {},
+          credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+          materialization: 'spawnEnv', applyPolicy: 'live', supportsFreeformModelIds: true,
+        },
+      },
+      displaySnapshot: { providerName: 'Router', connectionName: 'Account B Router', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+    });
+    vi.mocked(base.session.getMetadataSnapshot).mockReturnValue(currentBinding);
+    Object.assign(base.session, { getProjectKey: () => null });
+    base.permissionModeState.messageQueue.push({ text: 'Continue', localId: 'provider-refusal', userMessageSeq: 1 }, { permissionMode: 'default' });
+
+    const failureCause = {
+      phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400,
+      providerErrorMessage: 'vendor/current-model is not a valid model ID',
+    } as const;
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const provider: AgentSessionRuntime = {
+      async send(request) {
+        const turnId = request.delivery.turnId;
+        for (const event of [
+          { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
+          { kind: 'turn-start', turnId, startedBy: 'host' },
+          { kind: 'turn-failed', turnId, diagnostic: {
+            code: 'opencode_provider_session_error', severity: 'error',
+            details: { v: 1, source: 'agent_session_error', failureCause },
+          } },
+          { kind: 'runtime-ended', cause: 'providerEnded', retryable: false },
+        ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: base.session.sessionId, emittedAtMs: 1 }));
+        return { status: 'admitted' };
+      },
+      watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+      dispose() {},
+    };
+    const runtime = openAgentRuntime(
+      provider, base.session.sessionId, undefined, undefined, undefined, undefined, undefined,
+      {
+        context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+        cwd: '/workspace', connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }),
+    );
+    const lease = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({
+        contributes: getResolvedContributionRegistry(), pluginIds: [],
+      }),
+    });
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    try {
+      await runSessionLoopLifecycle({
+        ...base, runtime, hookRuntime: runtime,
+        deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({
+            ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined,
+          });
+          return termination;
+        } },
+      });
+    } finally {
+      termination?.requestTermination({ kind: 'killSession' });
+      await lease.release();
+    }
+
+    expect(base.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+      'opencode',
+      { type: 'message', message: `Test Agent turn failed: ${failureCause.providerErrorMessage}` },
+      expect.objectContaining({ meta: expect.objectContaining({
+        runtimeIssueHasNativeReason: true,
+        runtimeIssueV1: expect.objectContaining({
+          failureCause,
+        }),
+      }) }),
+    );
   });
 
   it('flushes streamed assistant text before publishing a turn-failed marker', async () => {
@@ -5221,7 +5934,7 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
       token: 'test-token', serverUrl: 'https://api.test.invalid', sessionId: 'session-1',
       getSocket: () => socket, requestReconnect: () => undefined, flushOnReady: false,
     });
-    let runPromise: Promise<void> | null = null;
+    let runPromise: ReturnType<typeof runSessionLoopLifecycle> | null = null;
     try {
       await outbox.setSessionSyncPendingInputServerContract({
         mode: 'session_sync_v2_pending_input_v1', runtimeActivity: 'v2', pendingInput: 'v1',

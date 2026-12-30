@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 
+import { SessionWorkUsedInHead } from '@/components/sessions/stayInCharge/SessionWorkUsedInHead';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
 import { SessionHeaderIconWithCount } from '@/components/sessions/actions/SessionHeaderIconWithCount';
@@ -41,7 +42,7 @@ import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfac
 import { createPluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { normalizePluginSurfacePlatform } from '@/components/plugins/surfaces/pluginSurfaceContext';
 
-import type { SessionBlockedSurfaceState } from '../sessionBlockedSurfaceState';
+import { isSessionWithheldFromViewer, type SessionBlockedSurfaceState } from '../sessionBlockedSurfaceState';
 import { resolveSessionViewBadges } from './resolveSessionViewBadges';
 import { resolveSessionViewHeaderActionItems } from './resolveSessionViewHeaderActionItems';
 import type { SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
@@ -100,7 +101,12 @@ export type SessionViewHeaderLiveStatusSource = Readonly<{
 export function resolveSessionViewHeaderLiveStatus(
     session: Session,
     managedWakeProjection: ResolveSessionViewHeaderPropsInput['managedWakeProjection'],
-): Readonly<{ botFace: SessionBotFaceFacts | null; botActivity: BotActivity | undefined; isConnected: boolean }> {
+): Readonly<{
+    botFace: SessionBotFaceFacts | null;
+    botActivity: BotActivity | undefined;
+    isConnected: boolean;
+    turnRetry: ReturnType<typeof getSessionStatus>['turnRetry'];
+}> {
     const nowMs = Date.now();
     const botFace = readSessionBotFaceFacts(session, session.serverId ?? null);
     const status = getSessionStatus(session, nowMs, { managedWakeProjection });
@@ -108,6 +114,7 @@ export function resolveSessionViewHeaderLiveStatus(
         botFace,
         botActivity: botFace ? readBotActivity(session, nowMs, status) : undefined,
         isConnected: status.isConnected,
+        turnRetry: status.turnRetry,
     };
 }
 
@@ -134,7 +141,6 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     mobileTerminalTabAvailable?: boolean;
     /** Browser is a destination of this Session on this device (desktop/web with Browser enabled). */
     browserMenuEntryAvailable?: boolean;
-    sessionAutomationsEnabledCount: number;
     sessionExecutionRunsSupported: boolean;
     showAutomations: boolean;
     shouldShowSubagentsButton: boolean;
@@ -144,6 +150,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     navigateWithBlurOnWeb: (action: () => void) => void;
     handleHeaderExtraItemSelect: NonNullable<React.ComponentProps<typeof SessionHeaderActionMenu>['onSelectExtraItem']>;
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
+    /** Shows Work, for the job's amount in the head. */
+    openWork?: () => void;
     collaborationHeader?: Readonly<{
         target: SessionAddress;
     }>;
@@ -191,10 +199,34 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
         preferenceExists: boolean;
         visible: boolean;
         itemCount: number;
-        placement: SessionCompanionPlacement;
+        placement?: SessionCompanionPlacement;
         isPhone: boolean;
     }>;
 }>;
+
+const CompanionHeaderPlacementContext = React.createContext<SessionCompanionPlacement>({ kind: 'mobile_control' });
+export const SessionCompanionHeaderPlacementProvider = CompanionHeaderPlacementContext.Provider;
+
+type CompanionHeaderAction = NonNullable<ResolveSessionViewHeaderPropsInput['companionHeaderAction']>;
+
+function resolveCompanionMenuProps(action: CompanionHeaderAction | undefined, placement?: SessionCompanionPlacement) {
+    return {
+        companionHeaderActionPlacement: action
+            ? resolveSessionCompanionHeaderPlacement({ ...action, headerActionsFolded: true })
+            : null,
+        companionHeaderIntent: action && placement
+            ? resolveSessionCompanionHeaderIntent({ ...action, placement })
+            : null,
+    };
+}
+
+function SessionHeaderMenuBesideCompanion(props: React.ComponentProps<typeof SessionHeaderActionMenu> & Readonly<{
+    companion: CompanionHeaderAction;
+}>) {
+    const { companion, ...menuProps } = props;
+    const placement = React.useContext(CompanionHeaderPlacementContext);
+    return <SessionHeaderActionMenu {...menuProps} {...resolveCompanionMenuProps(companion, placement)} />;
+}
 
 const executeHeaderAction = createFrontDoorActionExecute();
 
@@ -210,7 +242,7 @@ const LOADING_HEADER_PROPS: SessionViewHeaderProps = {
 export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPropsInput): SessionViewHeaderProps {
     // Explicit denial outranks hydration progress and the deleted shell: a revoked Session is not
     // missing, and its cached title is no longer ours to display. The same holds until the Team's sign-in.
-    if (input.blockedSurface === 'access_denied' || input.blockedSurface === 'team_sign_in_required') {
+    if (isSessionWithheldFromViewer(input.blockedSurface)) {
         return {
             title: t(input.blockedSurface === 'access_denied' ? 'session.access.removedTitle' : 'teams.entry.ssoRequiredTitle'),
             subtitle: undefined,
@@ -246,7 +278,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         ownerMetadata,
         input.currentMachineId,
     );
-    const badgeLabel = input.sessionAutomationsEnabledCount > 99 ? '99+' : String(input.sessionAutomationsEnabledCount);
     const title = getSessionName(session);
     const fallbackSubtitle = ownerMetadata?.path
         ? formatSessionPath(ownerMetadata.path, ownerMetadata.homeDir)
@@ -285,9 +316,12 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
     const avatarId = getSessionAvatarId(session);
-    const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
+    const { botFace, botActivity, isConnected, turnRetry } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
-    const cloudOffline = (externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected);
+    // A Home-hosted turn can read its vendor independently of the Session's control connection.
+    const cloudOffline = session.runtimePlacement?.kind === 'home'
+        ? turnRetry?.reason === 'server_error' || turnRetry?.reason === 'connection_failed'
+        : externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected;
     const cloudAcceptsInputInVendor = externalRuntime?.externalAgent.state === 'waiting'
         || (session.lastRuntimeIssue?.agentTurnId === session.latestTurnId
             && session.lastRuntimeIssue?.failureCause?.providerErrorCode === 'approval_context_unavailable');
@@ -369,19 +403,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             channel: 'internal',
         }),
     });
-    const preferredCompanionPlacement = input.companionHeaderAction
-        ? resolveSessionCompanionHeaderPlacement({
-            ...input.companionHeaderAction,
-            // Companion always lives in ⋯ here (below); the header's own measured fit folds the rest.
-            headerActionsFolded: true,
-        })
-        : null;
-    // Board, Companion and plugin actions keep their scope and invocation but live in ⋯: the header
-    // carries only what is about this Session's state (calm-shell `cshead.H1`).
-    const companionHeaderActionPlacement = preferredCompanionPlacement === null ? null : 'overflow';
-    const companionHeaderIntent = input.companionHeaderAction
-        ? resolveSessionCompanionHeaderIntent(input.companionHeaderAction)
-        : null;
     if (input.boardHeaderAction) {
         resolvedHeaderMenuExtraItems.push({
             id: SESSION_BOARD_HEADER_MENU_ACTION_ID,
@@ -413,6 +434,24 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         executeHeaderAction(actionId, params, {
             ...headerActionScope, surface: 'ui', actionCaller: { kind: 'host' },
         }));
+    const companion = input.companionHeaderAction;
+    const menuProps: React.ComponentProps<typeof SessionHeaderActionMenu> = {
+        sessionId: input.sessionId,
+        session: session,
+        extraItems: resolvedHeaderMenuExtraItems.length > 0 ? resolvedHeaderMenuExtraItems : undefined,
+        onSelectExtraItem: input.handleHeaderExtraItemSelect,
+        pluginUiProjection: input.pluginUiProjection,
+        pluginUiScopedLaunchFacts: input.pluginUiScopedLaunchFacts,
+        pluginUiScopeIsCurrent: input.pluginUiScopeIsCurrent,
+        actionAccountLifetime: input.actionAccountLifetime,
+        onOpenPluginSurface: input.onOpenPluginSurface,
+        pluginHeaderActions: pluginHeaderActions,
+        pluginHeaderActionPlacement: pluginHeaderActionPlacement,
+        collaborationHeader: input.collaborationHeader,
+        destinationsInMenu: destinationsInMenu,
+        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} />
+            : input.openWork && session.owner === undefined ? <SessionWorkUsedInHead onOpenWork={input.openWork} /> : null,
+    };
     const next: SessionViewHeaderProps = {
         title,
         titleAccessory: roleId ? <SessionHeaderRoleChip
@@ -468,25 +507,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
                     </SessionHeaderActionButton>
                 ) : null}
                 {/* Follow (a quiet chip) and the one ⋯ with every rare entry. */}
-                <SessionHeaderActionMenu
-                    sessionId={input.sessionId}
-                    session={session}
-                    extraItems={resolvedHeaderMenuExtraItems.length > 0 ? resolvedHeaderMenuExtraItems : undefined}
-                    onSelectExtraItem={input.handleHeaderExtraItemSelect}
-                    pluginUiProjection={input.pluginUiProjection}
-                    pluginUiScopedLaunchFacts={input.pluginUiScopedLaunchFacts}
-                    pluginUiScopeIsCurrent={input.pluginUiScopeIsCurrent}
-                    actionAccountLifetime={input.actionAccountLifetime}
-                    onOpenPluginSurface={input.onOpenPluginSurface}
-                    pluginHeaderActions={pluginHeaderActions}
-                    pluginHeaderActionPlacement={pluginHeaderActionPlacement}
-                    companionHeaderActionPlacement={companionHeaderActionPlacement}
-                    companionHeaderIntent={companionHeaderIntent}
-                    collaborationHeader={input.collaborationHeader}
-                    destinationsInMenu={destinationsInMenu}
-                    // Session details live in the rail's Info tab; without a visible rail the header keeps (i), before ⋯.
-                    beforeMenu={destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null}
-                />
+                {companion && !companion.placement
+                    ? <SessionHeaderMenuBesideCompanion {...menuProps} companion={companion} />
+                    : <SessionHeaderActionMenu {...menuProps} {...resolveCompanionMenuProps(companion, companion?.placement)} />}
             </SessionHeaderActionsRow>
         ),
         badges: resolvedBadges,

@@ -59,8 +59,11 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
     /** The sentence of a caller that knows more than the code, such as the connection's name. */ message?: string) {
     super(message ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
+      : code === 'provider_catalog_unavailable' && phase !== 'resource_catalog'
+      ? 'Couldn’t list models on this machine.'
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
         || code === 'share_again_required' || code === 'share_record_unavailable'
+        || code === 'provider_model_not_found'
       ? describeProviderRefusalV1(createProviderErrorV1(code))
       : `The Team credential could not be used (${code}). Choose an available credential for this Session.`));
     // The runner may fail before its webhook. Its existing stderr cause record
@@ -79,4 +82,17 @@ export function projectTeamCredentialLaunchFailure(error: unknown, phase: TeamCr
   if (error instanceof Error && error.name === 'AbortError') throw error;
   return error instanceof SessionTeamCredentialLaunchUnavailableError ? error
     : new SessionTeamCredentialLaunchUnavailableError(readTeamCredentialLaunchFailureCode(error) ?? fallback, phase, error);
+}
+
+/** A Direct grant was explicitly withdrawn before this input could have an effect. */
+export function createDirectCredentialWithdrawalError(scope: 'team' | 'personal') {
+  const code = 'session_team_credential_binding_rejected';
+  const failureCause = {
+    code, phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'access_removed', retryable: false,
+    actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
+      httpStatus: null, nativeErrorReason: scope },
+  } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
+  return Object.assign(new Error(scope === 'team' ? 'Team credential access was removed.' : 'Access withdrawn'), {
+    code, failureCause, details: { v: 1 as const, source: 'team_credential' as const },
+  });
 }

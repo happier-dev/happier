@@ -30,7 +30,7 @@ export type E2bResource = ProtocolSchemaOutput<typeof E2bResourceSchema>;
 export type E2bOperation = ProtocolSchemaOutput<typeof E2bOperationSchema>;
 const schemas = { launch: E2bLaunchSchema, resource: E2bResourceSchema, nativeOperation: E2bOperationSchema };
 // E2B answers a repeated create under the same key with the same sandbox, so an interrupted acquire can go on.
-export const ROLE_SCHEMAS = defineMachineProvisionerSchemas({ ...schemas, continueAcquire: true });
+export const ROLE_SCHEMAS = defineMachineProvisionerSchemas({ ...schemas, continueAcquire: true, homeComputeOwnership: true });
 export const RECONCILIATION = defineMachineProvisionerReconciliationSchemas(schemas);
 export const prepareStoredSchemas = () => prepareMachineProvisionerStoredSchemas(schemas);
 export const CONTRIBUTION = { pluginId: 'happier.machine.e2b', localId: 'e2b' } as const;

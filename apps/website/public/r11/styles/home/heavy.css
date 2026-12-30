@@ -1,0 +1,18 @@
+/* Home, ten agents and one cold laptop: the cat lies on the computer that does the work. */
+.sc--heavy { --wall: #3a4a6b; --spot: rgba(255, 255, 255, .06); --frame: #cdbf9f; --desk: #7a5236; --desk-2: #966a48; }
+:root[data-theme="light"] .sc--heavy { --wall: #bfd3e4; --spot: rgba(255, 255, 255, .5); --frame: #fffaf0; --desk: #c08a5a; --desk-2: #d6a473; }
+.sc--heavy .hhv { --k: 1; position: relative; height: calc(560px * var(--k)); margin-top: 44px; overflow: hidden; background: linear-gradient(var(--wall) 84%, var(--desk) 84%); } .sc--heavy { padding-bottom: 104px; } .sc--heavy .hhv i { font-style: normal; }
+.sc--heavy .hhv__w { position: absolute; left: 50%; bottom: 0; width: 0; height: 560px; transform: scale(var(--k)) translateX(calc(var(--cam, 0) * 1px)); transform-origin: 0 100%; }
+.sc--heavy .hhv__v { position: absolute; left: -1300px; bottom: 0; width: 2600px; height: 560px; overflow: visible; }
+.sc--heavy .hhv__p { position: absolute; transform-origin: 50% 100%; } .sc--heavy .hhv__p > svg { display: block; width: 100%; overflow: visible; }
+.sc--heavy .hhv__cat { z-index: 4; will-change: transform; } .sc--heavy .hhv-go, .sc--heavy .hhv__cat[data-go] .hhv-nap { display: none; } .sc--heavy .hhv__cat[data-go] .hhv-go { display: inline; }
+.sc--heavy .hhv-look, .sc--heavy [data-look] .hhv-shut { display: none; } .sc--heavy [data-look] .hhv-look { display: inline; } .sc--heavy .hhv-nap__h { transform-box: fill-box; transform-origin: 60% 100%; transition: transform .18s; } .sc--heavy [data-look] .hhv-nap__h { transform: translateY(-16px) rotate(-6deg); }
+.sc--heavy .hhv-tail { transform-origin: 34px 72px; } .sc--heavy .hhv-leg { transform-box: fill-box; transform-origin: 50% 0; } .sc--heavy .jt-fan { transform-origin: 0 0; }
+.sc--heavy .hhv__heat { z-index: 5; opacity: 0; transition: opacity .3s; } .sc--heavy .hhv__heat[data-on] { opacity: .95; } .sc--heavy .hhv__heat path { stroke-dasharray: 20 14; animation: hhv-heat 1.1s linear infinite; animation-delay: calc(var(--i) * -.3s); } @keyframes hhv-heat { to { stroke-dashoffset: -68; } }
+.sc--heavy :is(.jt-lid, .jt-u, .jt-sw, .jt-o) { display: none; } .sc--heavy [data-away] :is(.jt-lid, .jt-u) { display: inline; } .sc--heavy [data-away] .jt-eye { display: none; } .sc--heavy .hhv__w:not([data-away]) :is(.jt-sw, .jt-o) { display: inline; }
+.sc--heavy .hhv__q { position: absolute; z-index: 6; left: 0; bottom: 0; margin: 0; padding: 6px 14px 8px; border-radius: 16px 16px 16px 4px; font-size: calc(17px / var(--k)); font-weight: 500; line-height: 1.2; color: #22191b; background: #fff; opacity: 0; transition: opacity .2s; } .sc--heavy .hhv__q[data-on] { opacity: 1; }
+.sc--heavy .hhv__say { display: grid; justify-items: center; gap: 14px; margin-top: 28px; padding: 0 20px; text-align: center; } .sc--heavy .hhv__say p { margin: 0; font-size: 17px; }
+.sc--heavy .hhv__say div { display: flex; gap: 6px; } .sc--heavy .hhv__say button { min-height: 44px; padding: 0 18px; border-radius: 22px; font-size: 16px; font-weight: 500; background: var(--fill); color: var(--fg); transition: background .2s; } .sc--heavy .hhv__say button[aria-pressed="true"] { background: var(--btn, var(--fg)); color: var(--on-btn, var(--bg)); }
+@media (min-width: 820px) and (max-width: 1500px) { .sc--heavy .hhv { --k: .86; } } @media (min-width: 820px) and (max-width: 1300px) { .sc--heavy .hhv { --k: .8; } }
+@media (max-width: 819px) { .sc--heavy .hhv { --k: .7; } .sc--heavy .hhv__say button { padding: 0 13px; font-size: 15px; } }
+@media (prefers-reduced-motion: reduce) { .sc--heavy .hhv__heat path { animation: none; } }

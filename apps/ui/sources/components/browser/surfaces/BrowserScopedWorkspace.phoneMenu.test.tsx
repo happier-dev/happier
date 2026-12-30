@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/presentation/retainedPresentationSlots';
 import { clearBrowserRuntimeControlRegistryForTests } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { BrowserScopedWorkspace } from './BrowserScopedWorkspace';
+import { BrowserSurfaceHost } from './BrowserSurfaceHost';
 import {
   createBrowserLaunchpadDetailsTab,
   createBrowserViewDetailsTab,
@@ -110,6 +111,49 @@ function PhoneBrowser(
   );
 }
 
+it('pauses a parked page while preserving the Browser view and restoring target access', async () => {
+    const pane: { current?: AppPaneScopeApi } = {};
+    const store = createRetainedPresentationSlotsStore();
+    const screen = await renderScreen(
+        <AppPaneProvider>
+            <RetainedPresentationSlotsProvider store={store}>
+                <PhoneBrowser pane={pane} />
+            </RetainedPresentationSlotsProvider>
+        </AppPaneProvider>,
+    );
+    try {
+        const page = createBrowserViewDetailsTab({
+            browserSessionId: 'phone-browser',
+            viewId: 'phone-view',
+            machineId: 'machine-1',
+            target: {
+                kind: 'localServicePreview',
+                targetId: 'preview-1',
+                sessionId: 'session-1',
+                machineId: 'machine-1',
+                display: { title: 'Preview' },
+            },
+        });
+        await act(async () => { pane.current!.openDetailsTab(page, { intent: 'pinned' }); });
+        const pageHost = () => screen.findAll((node) =>
+            node.type === BrowserSurfaceHost && node.props.surfaceKey?.startsWith('phone-browser:phone-view:'))[0]!;
+        const visited = pageHost();
+        expect(visited.props.active).toBe(true);
+        expect(visited.props.targetSwitcher).toBeTruthy();
+
+        await act(async () => { pane.current!.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' }); });
+        expect(pageHost()).toBe(visited);
+        expect(pageHost().props.active).toBe(false);
+        expect(pageHost().props.targetSwitcher).toBeNull();
+
+        await act(async () => { pane.current!.setActiveDetailsTab(page.key); });
+        expect(pageHost()).toBe(visited);
+        expect(pageHost().props.targetSwitcher).toBeTruthy();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 function menuItemIds(
   screen: Awaited<ReturnType<typeof renderScreen>>,
 ): string[] {
@@ -172,11 +216,11 @@ describe('the phone Browser offers Pin and Close on every path (DESIGN-ACCEPT-14
         const ids = menuItemIds(screen);
         expect(ids).toContain('details-tab-pin');
         expect(ids).toContain('details-tab-close');
-        await act(async () =>
+        await act(async () => {
           pane.current!.pinDetailsTab(
             pane.current!.scopeState!.details.tabs[0]!.key,
-          ),
-        );
+          );
+        });
         await flushHookEffects({ cycles: 10 });
         expect(menuItemIds(screen)).toContain('details-tab-unpin');
         // Closing the last page leaves the Browser for the chat, as a phone Details pane does; it never strands the

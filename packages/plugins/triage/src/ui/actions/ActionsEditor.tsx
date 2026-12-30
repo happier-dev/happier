@@ -203,6 +203,10 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
       'plugins.triage.surface.actions.field.promptMissing',
       'Prompt no longer in your library',
     ),
+    sessionOnlyPromptLabel: translate(
+      'plugins.triage.surface.actions.field.promptRequiresSession',
+      'Requires an existing Session',
+    ),
   }), [held, invocations, translate]);
   const promptAllowsArgs = held !== null && (
     invocations.invocations.find((invocation) => invocation.id === held)?.allowArgs === true
@@ -490,6 +494,7 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 presentation="field"
                 label={translate('plugins.triage.surface.actions.field.appliesTo', 'Offer it on')}
                 multiple
+                disabled={draft.target.kind === 'reviewStart'}
                 options={options(TRIAGE_EDITOR_SUBJECTS_V1, SUBJECT_LABELS, translate)}
                 value={[...draft.appliesTo]}
                 onChange={(value) => { setDraft(withTriageAppliesToV1(draft, stringList(value))); }}
@@ -499,6 +504,7 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               <Select
                 presentation="field"
                 label={translate('plugins.triage.surface.actions.field.workspaceMode', 'It needs')}
+                disabled={draft.target.kind === 'reviewStart'}
                 options={options(TRIAGE_EDITOR_WORKSPACE_MODES_V1, WORKSPACE_LABELS, translate)}
                 value={draft.workspaceMode}
                 onChange={(value) => {

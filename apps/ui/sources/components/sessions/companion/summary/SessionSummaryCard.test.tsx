@@ -108,7 +108,10 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         const screen = await renderWithSessionTranscriptSource(
             <AppPaneProvider>
                 <SessionSummaryCard
-                    model={model({ needsYou: { request, moreCount: 1 } })}
+                    model={model({ needsYou: { request, moreCount: 1 }, rows: [
+                        { kind: 'approvals', count: 1, destination: 'approvals' },
+                    ] })}
+                    destinations={{ approvals: () => undefined }}
                     density="compact"
                     session={createSessionFixture({ active: true, presence: 'online', serverId: 'home-a' })}
                     serverId="home-a"
@@ -127,6 +130,8 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(screen.findByTestId('session-companion-summary-allow')).toBeNull();
         expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(false);
         expect(screen.findByTestId('session-companion-summary-ask-more-waiting')).not.toBeNull();
+        expect(screen.findByTestId('session-companion-summary-ask-more-waiting')?.props.onPress).toBeUndefined();
+        expect(screen.findByTestId('session-companion-summary-row-approvals')?.props.onPress).toEqual(expect.any(Function));
         await act(async () => { screen.findByTestId('ask-user-question.option:0:0')?.props.onPress(); });
         await act(async () => { screen.findByTestId('ask-user-question.submit')?.props.onPress(); });
         expect(answerUserAction).toHaveBeenCalledWith({ id: 'question', requestCreatedAt: request.createdAt, answers: { 'Which direction?': ['Keep'] } });
@@ -282,9 +287,9 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(openWorkTab).toHaveBeenCalledOnce();
     });
 
-    it('mirrors every directional disclosure caret in RTL', async () => {
+    it.each([false, true])('uses the disclosure caret for RTL=%s', async (isRTL) => {
         const previousIsRTL = I18nManager.isRTL;
-        (I18nManager as { isRTL: boolean }).isRTL = true;
+        (I18nManager as { isRTL: boolean }).isRTL = isRTL;
         try {
             const screen = await renderScreen(
                 <SessionSummaryCard
@@ -300,11 +305,8 @@ describe('SessionSummaryCard (the Companion hero)', () => {
                 />,
             );
 
-            const carets = screen.findAllByProps({ name: 'caret-right' });
-            expect(carets.length).toBeGreaterThan(0);
-            for (const caret of carets) {
-                expect(caret.props.mirrored).toBe(true);
-            }
+            expect(screen.findAllByProps({ name: isRTL ? 'caret-left' : 'caret-right' }).length).toBeGreaterThan(0);
+            expect(screen.findAllByProps({ name: isRTL ? 'caret-right' : 'caret-left' })).toHaveLength(0);
         } finally {
             (I18nManager as { isRTL: boolean }).isRTL = previousIsRTL;
         }

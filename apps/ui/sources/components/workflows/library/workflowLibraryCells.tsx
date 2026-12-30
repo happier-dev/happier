@@ -28,14 +28,10 @@ import {
 import { WorkflowSentencePreview } from '../sentence/WorkflowSentencePreview';
 import { formatNextScheduledRun, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
 import { resolveTriggerEventGroup } from '../triggers/triggerEventGroups';
-import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
-import {
-  isAccountWorkflowOff,
-  isAccountWorkflowReviewRequired,
-} from './AccountWorkflowRowAnchor';
 import type { WorkflowLibraryRow } from './useWorkflowLibraryView';
+import type { WorkflowLibraryRecordRowState } from './workflowLibraryCollection';
 import {
-  readWorkflowLibraryActiveRunState,
+  describeWorkflowLastTestStop,
   projectWorkflowRunStrip,
   WORKFLOW_RUN_STRIP_LENGTH,
   type WorkflowRunStrip,
@@ -49,7 +45,7 @@ export type WorkflowLibraryItem = Exclude<
 >;
 
 /** The one state word a row says (scene 8): needs you speaks in amber; off and unavailable stay quiet; healthy says nothing. */
-export type WorkflowLibraryRowState = 'needsYou' | 'running' | 'queued' | 'off' | 'unavailable' | null;
+export type WorkflowLibraryRowState = WorkflowLibraryRecordRowState;
 
 export function readWorkflowLibraryStateWord(state: WorkflowLibraryRowState): string | null {
   switch (state) {
@@ -63,11 +59,10 @@ export function readWorkflowLibraryStateWord(state: WorkflowLibraryRowState): st
 }
 
 /**
- * A Library item's trigger sentence. While a Run waits to start, the item says that state without a competing
- * trigger occurrence line ("Missed on …").
+ * While a Run waits to start, hide the occurrence line unless it tells the person future starts are off.
  */
 export function readWorkflowLibraryLineTrigger(facts: WorkflowLibraryRowFacts): string | null {
-  return facts.state === 'queued' ? null : facts.triggerLine;
+  return facts.state === 'queued' && !facts.triggerSetOff ? null : facts.triggerLine;
 }
 
 /**
@@ -79,12 +74,15 @@ export type WorkflowLibraryRowFacts = Readonly<{
   agents: readonly PluginContributionIdentityV1[];
   /** The trigger sentence ("Every day at 02:00"); null where the row has none to say (a plugin workflow). */
   triggerLine: string | null;
+  triggerSetOff: boolean;
   stepCount: number | null;
   /** The authored step labels for the static Sentence view. */
   steps: readonly string[];
   lastRunAt: number | null;
-  /** Null where no run history is read for the row (Account workflows report only their last run). */
+  /** Null where no Run is known for the row. Account workflows report only their last Run. */
   strip: WorkflowRunStrip | null;
+  /** Why a test or a suite did not pass last time; null for every other row. */
+  testStop: string | null;
   state: WorkflowLibraryRowState;
   needsYouRunId: string | null;
   /** The Run behind `queued`: what its computer does says more than that it waits. */
@@ -113,30 +111,27 @@ export function readWorkflowLibraryRowFacts(
   if (isAccountItem(row)) {
     const inline = row.accountTrigger.context?.inlineDefinition;
     const lastRun = row.lastRunSummary?.lastRun ?? null;
-    const reviewRequired = isAccountWorkflowReviewRequired(row);
-    const needsYou =
-      reviewRequired ||
-      lastRun?.attentionRequired === true ||
-      lastRun?.invocationAttentionRequired === true;
+    const lastRunNeedsYou = lastRun?.invocationAttentionRequired === true;
     return {
       triggers: row.accountTrigger.triggers,
       agents: inline ? workflowDefinitionPreviewAgentsV1(inline) : EMPTY_AGENTS,
-      triggerLine: row.accountTrigger.triggers.length === 0 ? null : row.triggerSummary,
+      triggerLine: row.accountTrigger.triggers.length > 0 || (row.triggerSetOff && row.state !== 'off') ? row.triggerSummary : null,
+      triggerSetOff: row.triggerSetOff,
       stepCount: inline ? countWorkflowStepsV1(inline.blocks) : null,
       steps: inline
         ? workflowDefinitionPreviewStepsV1(inline.blocks)
         : EMPTY_STEPS,
       lastRunAt: readStartedAt(lastRun?.startedAt),
-      strip: null,
-      state: isWorkflowTriggerSourceGone(row.accountTrigger)
-        ? 'unavailable'
-        : needsYou
-          ? 'needsYou'
-          : readWorkflowLibraryActiveRunState(lastRun === null ? undefined : { recent: [{ ...lastRun, runId: lastRun.id }] })
-            ?? (isAccountWorkflowOff(row) ? 'off' : null),
-      needsYouRunId: reviewRequired
+      strip: lastRun === null ? null : projectWorkflowRunStrip({
+        recent: [{ ...lastRun, runId: lastRun.id }],
+        needsYouCount: lastRunNeedsYou ? 1 : 0,
+        needsYouRunId: lastRunNeedsYou ? lastRun.id : null,
+      }),
+      testStop: null,
+      state: row.state,
+      needsYouRunId: row.reviewRequired
         ? null
-        : needsYou
+        : lastRunNeedsYou
           ? (lastRun?.id ?? null)
           : null,
       queuedRunId: lastRun?.state === 'queued' ? lastRun.id : null,
@@ -145,13 +140,15 @@ export function readWorkflowLibraryRowFacts(
   if (row.group === 'fromPlugins') {
     const blocks = row.plugin.definition.blocks;
     return {
-      triggers: [],
+      triggers: row.triggers ?? [],
       agents: workflowDefinitionPreviewAgentsV1(row.plugin.definition),
       triggerLine: null,
+      triggerSetOff: false,
       stepCount: countWorkflowStepsV1(blocks),
       steps: workflowDefinitionPreviewStepsV1(blocks),
       lastRunAt: null,
       strip: null,
+      testStop: null,
       state: null,
       needsYouRunId: null,
       queuedRunId: null,
@@ -167,16 +164,13 @@ export function readWorkflowLibraryRowFacts(
         ? definition.triggers
         : [],
     triggerLine: row.triggerSummary,
+    triggerSetOff: false,
     stepCount: available ? definition.stepCount : null,
     steps: available ? (definition.previewSteps ?? EMPTY_STEPS) : EMPTY_STEPS,
     lastRunAt: readStartedAt(summary?.lastRun?.startedAt),
     strip: summary === undefined ? null : projectWorkflowRunStrip(summary),
-    state: !available
-      ? 'unavailable'
-      : summary?.needsYouRunId
-        ? 'needsYou'
-        : readWorkflowLibraryActiveRunState(summary)
-          ?? (definition.triggers.length > 0 && definition.triggers.every((trigger) => trigger.enabled === false) ? 'off' : null),
+    testStop: summary === undefined ? null : describeWorkflowLastTestStop(summary.recent),
+    state: row.state,
     needsYouRunId: summary?.needsYouRunId ?? null,
     queuedRunId: summary?.recent.find(run => run.state === 'queued')?.runId ?? null,
   };
@@ -205,10 +199,16 @@ export function readWorkflowLineThree(
  * Account set can be off with its triggers on); "Runs when it happens" while an event trigger is on; "No next run" for a
  * schedule with none. Only a saved definition carries the scheduler's time, so only it can say a schedule has none.
  */
-function readWorkflowNextRunPhrase(row: WorkflowLibraryItem, facts: WorkflowLibraryRowFacts, nowMs: number): string | null {
+function readWorkflowNextRunPhrase(
+  row: WorkflowLibraryItem,
+  facts: WorkflowLibraryRowFacts,
+  nowMs: number,
+  surface: 'lines' | 'table' = 'lines',
+): string | null {
+  if (facts.triggerSetOff) return t('automations.list.noNextRun');
   const nextRunAt = isAccountItem(row) || row.group === 'fromPlugins' ? undefined : row.definition.nextRunAt;
   if (nextRunAt != null) return formatNextScheduledRun(nextRunAt, true, nowMs);
-  if (facts.triggers.length === 0) return null;
+  if (surface === 'table' || facts.triggers.length === 0) return null;
   if (facts.state === 'off') return t('automations.list.noNextRun');
   if (facts.triggers.some((trigger) => trigger.kind !== 'schedule' && trigger.enabled !== false)) {
     return t('workflows.destination.runsWhenItHappens');
@@ -221,12 +221,12 @@ function readWorkflowNextRunPhrase(row: WorkflowLibraryItem, facts: WorkflowLibr
  * each with its default: the marks, the trigger and the run strip show, the rest are opt-in (Next run, owner 11-19).
  */
 export const WORKFLOW_ROW_DETAILS = Object.freeze([
-  { id: 'icons', defaultOn: true },
+  { id: 'icons', defaultOn: true, card: true },
   { id: 'trigger', defaultOn: true },
   { id: 'steps', defaultOn: false },
   { id: 'lastRun', defaultOn: false },
   { id: 'nextRun', defaultOn: false },
-  { id: 'recentRuns', defaultOn: true },
+  { id: 'recentRuns', defaultOn: true, card: true },
 ] as const);
 export type WorkflowRowDetailId = (typeof WORKFLOW_ROW_DETAILS)[number]['id'];
 export type WorkflowRowDetails = Readonly<Record<WorkflowRowDetailId, boolean>>;
@@ -261,6 +261,14 @@ export function workflowRowDetailChoices(
     ...WORKFLOW_ROW_DETAILS.map(detail => ({ id: detail.id, title: workflowRowDetailTitle(detail.id), on: resolved[detail.id] })),
     ...pluginDetails.map(detail => ({ id: detail.id, title: detail.title, on: stored?.[detail.id] === true })),
   ];
+}
+
+export function workflowCardDetailChoices(
+  stored: Readonly<Record<string, boolean>> | undefined,
+): readonly RowDetailChoice[] {
+  return WORKFLOW_ROW_DETAILS.flatMap(detail => 'card' in detail
+    ? [{ id: detail.id, title: workflowRowDetailTitle(detail.id), on: stored?.[detail.id] ?? detail.defaultOn }]
+    : []);
 }
 
 /**
@@ -307,8 +315,7 @@ export function readWorkflowLibraryRowMarks(
   facts: WorkflowLibraryRowFacts,
   row: WorkflowLibraryItem,
 ): readonly WorkflowMark[] {
-  // A plugin workflow's start is not in its list facts: it draws no start mark rather than claiming "Manual".
-  return readWorkflowStartMarks(facts.triggers, facts.agents, row.group !== 'fromPlugins');
+  return readWorkflowStartMarks(facts.triggers, facts.agents, row.group !== 'fromPlugins' || row.triggers !== undefined);
 }
 
 /** The state word in its one place (a table's State cell, a card's top right, a phone row's line 2 lead). */
@@ -318,6 +325,8 @@ export const WorkflowLibraryStateWord = React.memo(
       state: WorkflowLibraryRowState;
       needsYouRunId: string | null;
       queuedRunId?: string | null;
+      /** How many lines a wait that names its computer may take. */
+      lines?: number;
       onOpenRun?: (runId: string) => void;
       testID?: string;
     }>,
@@ -328,7 +337,7 @@ export const WorkflowLibraryStateWord = React.memo(
     const word = readWorkflowLibraryStateWord(props.state);
     if (word === null) return null;
     if (props.state === 'queued') {
-      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={computerStart ?? word} labelVariant="phrase" labelNumberOfLines={1}
+      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={computerStart ?? word} labelVariant="phrase" labelNumberOfLines={props.lines ?? 1}
         leading={<WorkflowRunStateMark presentation={describeWorkflowRunState('queued')} size={ICON_SIZE.xs} />} />;
     }
     if (props.state === 'needsYou') {
@@ -374,8 +383,8 @@ function formatLastRun(at: number | null, nowMs = Date.now()): string | null {
 }
 
 /**
- * The table's columns for "Your workflows" (scene 8 table): Uses, Trigger, Steps, Last run, the run strip and State.
- * Next run is the opt-in column (owner 11-19) the caller adds. Column visibility is the Columns menu's
+ * The table's columns for "Your workflows" (scene 8 table). Next run is opt-in (owner 11-19).
+ * Column visibility is the Columns menu's
  * (`collectionColumnPreferencesV1`); this only declares and draws.
  */
 export function buildWorkflowLibraryFields(
@@ -428,6 +437,14 @@ export function buildWorkflowLibraryFields(
       },
     },
     {
+      key: 'nextRun',
+      title: t('automations.detail.overview.nextRunTitle'),
+      minWidth: 112,
+      priority: 0,
+      defaultHidden: true,
+      render: (row) => readWorkflowNextRunPhrase(row, readFacts(row), Date.now(), 'table'),
+    },
+    {
       key: 'recentRuns',
       title: t('workflows.destination.columns.recentRuns', {
         count: WORKFLOW_RUN_STRIP_LENGTH,
@@ -446,7 +463,9 @@ export function buildWorkflowLibraryFields(
     {
       key: 'state',
       title: t('workflows.destination.columns.state'),
-      minWidth: 96,
+      // A wait names its computer: two lines hold it, and it stands on one where there is room.
+      minWidth: 152,
+      maxWidth: 224,
       priority: 7,
       align: 'end',
       control: true,
@@ -457,6 +476,7 @@ export function buildWorkflowLibraryFields(
             state={facts.state}
             needsYouRunId={facts.needsYouRunId}
             queuedRunId={facts.queuedRunId}
+            lines={2}
             onOpenRun={openRun}
             testID={`workflows-home:row:${row.key}:${facts.state === 'needsYou' ? 'needsYou' : 'state'}`}
           />
@@ -506,7 +526,7 @@ export function buildWorkflowLibraryCard(
     },
     facts: (row) => {
       const facts = readFacts(row);
-      const lastRun = formatLastRun(facts.lastRunAt);
+      const lastRun = (details.recentRuns ? facts.testStop : null) ?? formatLastRun(facts.lastRunAt);
       return (
         <View style={styles.cardFoot}>
           {details.icons ? (

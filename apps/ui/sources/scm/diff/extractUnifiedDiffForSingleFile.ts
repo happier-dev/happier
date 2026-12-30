@@ -19,9 +19,21 @@ function containsDiffHeaderForPath(headerLine: string, normalizedPath: string): 
     // - diff --git a/src/a.txt b/src/a.txt
     // - diff --git "a/src/a.txt" "b/src/a.txt"
     // - diff --git a/src/a.txt\tb/src/a.txt
-    const aNeedle = `a/${path}`;
-    const bNeedle = `b/${path}`;
-    return headerLine.includes(aNeedle) || headerLine.includes(bNeedle);
+    return diffHeaderNames(headerLine, path);
+}
+
+/** Whether a header line names this whole path, with or without `a/` or `b/`: `src/a.tsx` doesn't name `src/a.ts`. */
+export function diffHeaderNames(headerLine: string, path: string, options?: Readonly<{ suffix?: boolean }>): boolean {
+    return [path, `a/${path}`, `b/${path}`].some((name) => headerNamesWhole(headerLine, name, options));
+}
+
+function headerNamesWhole(headerLine: string, path: string, options?: Readonly<{ suffix?: boolean }>): boolean {
+    const before = options?.suffix ? /[\s"/]/ : /[\s"]/;
+    for (let start = headerLine.indexOf(path); start !== -1; start = headerLine.indexOf(path, start + 1)) {
+        const end = start + path.length;
+        if ((start === 0 || before.test(headerLine[start - 1]!)) && (end === headerLine.length || /[\s"]/.test(headerLine[end]!))) return true;
+    }
+    return false;
 }
 
 const DIFF_HEADER_PREFIX = 'diff --git ';

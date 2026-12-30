@@ -10,6 +10,7 @@ type ScrollToOptions = Readonly<{
 
 type ScrollToCapable = Readonly<{
     scrollTo: (options: ScrollToOptions) => void;
+    getScrollableNode?: () => unknown;
 }>;
 
 export type ScrollViewWheelScrollHandlers = Readonly<{
@@ -50,9 +51,14 @@ export function useScrollViewWheelScrollTo(
             event?.preventDefault?.();
         }
         event?.stopPropagation?.();
-        const nextScrollY = Math.max(0, scrollYRef.current + deltaY);
+        const scrollView = scrollRef.current;
+        const node = scrollView?.getScrollableNode?.();
+        const scrollTop = node && typeof node === 'object' && 'scrollTop' in node && typeof node.scrollTop === 'number'
+            ? node.scrollTop
+            : scrollYRef.current;
+        const nextScrollY = Math.max(0, scrollTop + deltaY);
         scrollYRef.current = nextScrollY;
-        scrollRef.current?.scrollTo({ y: nextScrollY, animated: false });
+        scrollView?.scrollTo({ y: nextScrollY, animated: false });
     }, [enabled, onWheelOption, scrollRef]);
 
     return { onScroll, onWheel };

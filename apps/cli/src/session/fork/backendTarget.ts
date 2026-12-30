@@ -5,18 +5,13 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AgentExecutionTargetV1, BackendTargetRefV1, BackendTargetRefV2 } from '@happier-dev/protocol';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { isInvalidNestedLegacyCustomAcpPlaceholder, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import {
-  resolveAgentExecutionTargetFromSessionMetadata,
-  resolveAgentIdFromSessionMetadata,
-} from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
-import { isConcreteLegacyConfiguredBackendId } from '@/session/backendTargets/compat/legacyConfiguredBackend';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 
 export type SessionForkBackendTargetResolution =
   | Readonly<{
@@ -66,17 +61,10 @@ export async function resolveSessionForkBackendTarget(
     };
   }
 
-  const metadataConfiguredBackend = readAcpConfiguredBackendV1FromMetadata(params.parentMetadata);
-  const flavorConfiguredBackendId = readLegacyConfiguredAcpBackendId(params.parentMetadata.flavor);
-  const candidateConfiguredBackendId = metadataConfiguredBackend?.backendId ?? flavorConfiguredBackendId ?? null;
-
-  if (candidateConfiguredBackendId) {
-    if (!isConcreteLegacyConfiguredBackendId(candidateConfiguredBackendId)) {
-      return {
-        ok: false,
-        errorMessage: 'Session metadata missing configured backend flavor',
-      };
-    }
+  const linkedSession = linkedSessionResolution.ok ? linkedSessionResolution.linkedSession : null;
+  const storedTarget = resolveBackendTargetFromSessionMetadata(params.parentMetadata, linkedSession);
+  if (storedTarget?.sourceKind === 'configured') {
+    const candidateConfiguredBackendId = storedTarget.backendId;
     const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
     const accountSettings = await resolveAvailableAccountSettings({ credentials: params.credentials });
     let accountSnapshot = getActiveAccountSettingsSnapshot();
@@ -130,18 +118,7 @@ export async function resolveSessionForkBackendTarget(
     return { ok: false, errorMessage: 'Session metadata missing configured backend flavor' };
   }
 
-  if (
-    typeof params.parentMetadata.flavor === 'string'
-    && isInvalidNestedLegacyCustomAcpPlaceholder(params.parentMetadata.flavor)
-  ) {
-    return {
-      ok: false,
-      errorMessage: 'Session metadata missing agent flavor',
-    };
-  }
-
-  const linkedSession = linkedSessionResolution.ok ? linkedSessionResolution.linkedSession : null;
-  const agentRaw = resolveAgentIdFromSessionMetadata(params.parentMetadata, linkedSession);
+  const agentRaw = storedTarget?.backendId;
   if (!agentRaw || !isCatalogAgentId(agentRaw)) {
     return {
       ok: false,

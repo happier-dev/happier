@@ -1158,7 +1158,7 @@ describe('createPluginExternalSessionsAdapter', () => {
       remoteSessionId: string;
       direction: 'older' | 'newer';
       maxBytes: number;
-      maxItems: number;
+      maxItems?: number;
       signal?: AbortSignal;
     }>) => {
       expect(candidateSource).toMatchObject({ projectId: 'project-newer' });
@@ -1267,6 +1267,7 @@ describe('createPluginExternalSessionsAdapter', () => {
     expect(Object.keys(first.items[0]!).sort()).toEqual([
       'capabilities',
       'ref',
+      'takeover',
       'title',
       'updatedAtMs',
     ]);
@@ -1862,7 +1863,7 @@ describe('createPluginExternalSessionsAdapter', () => {
     expect(calls.filter((call) => call.startsWith('deferred:'))).toHaveLength(emptyContinuationPages + 1);
     const finalPage = await adapter.authorService.list({ cursor: requireListCursor(page), limit: 1 });
     expect(finalPage.items.map((item) => item.ref.remoteSessionId)).toEqual(['ready-older']);
-    expect(finalPage.nextCursor).toBeUndefined();
+    expect(finalPage.nextCursor).toBeNull();
     expect(calls.filter((call) => call.startsWith('ready:'))).toHaveLength(1);
   });
 
@@ -1891,7 +1892,7 @@ describe('createPluginExternalSessionsAdapter', () => {
     }
 
     expect(page.items.map((item) => item.ref.remoteSessionId)).toEqual(['after-empty-pages']);
-    expect(page.nextCursor).toBeUndefined();
+    expect(page.nextCursor).toBeNull();
     expect(listCandidates).toHaveBeenCalledTimes(emptyContinuationPages + 1);
   });
 
@@ -2413,7 +2414,7 @@ describe('createPluginExternalSessionsAdapter', () => {
   });
 
   it('preserves the SDK caller transcript page budget', async () => {
-    const pageTranscript = vi.fn(async ({ maxItems }: Readonly<{ maxItems: number }>) => ({
+    const pageTranscript = vi.fn(async ({ maxItems = 0 }: Readonly<{ maxItems?: number }>) => ({
       items: Array.from({ length: maxItems }, (_, index) => ({
         id: `m${index}`,
         createdAtMs: index,

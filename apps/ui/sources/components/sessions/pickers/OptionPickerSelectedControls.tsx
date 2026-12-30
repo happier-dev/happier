@@ -116,7 +116,8 @@ export function OptionPickerSelectedControls() {
                     { ordinal }) === 'list';
                 return (
                     <OptionPickerBandRow key={option.id} testID={`${idBase}:${option.id}`} label={option.name}
-                        detail={secondary} note={note}
+                        detail={secondary} note={note ?? (ordinal && highlightedValue === null && !control.disabled
+                            ? <Text style={styles.description}>{t('common.default')}</Text> : undefined)}
                         {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
                         style={themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)}>
                         {groups.map(group => {

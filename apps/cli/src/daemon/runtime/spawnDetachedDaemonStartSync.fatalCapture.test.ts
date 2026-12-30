@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/\n')
+      : actual.readFile(...args),
+  };
+});
 
 // Use the CLI harness's 30-second test budget for both the containing test and
 // the Windows child-exit observation, rather than expect.poll's shorter default.
@@ -21,14 +31,18 @@ describe('detached daemon fatal capture', () => {
     vi.resetModules();
   });
 
-  it('returns the detached launch while its child is still running', async () => {
+  it('keeps the detached child in Happier home when the launch directory is removed', async () => {
     await withTempDir('daemon-live-launch-', async (root) => {
       const entrypoint = join(root, 'package-dist', 'index.mjs');
       const ready = join(root, 'ready');
       const release = join(root, 'release');
+      const launchDirectory = join(root, 'launch-project');
+      const workingDirectory = join(root, 'controller-cwd');
       await mkdir(join(root, 'package-dist'), { recursive: true });
+      await mkdir(launchDirectory);
       await writeFile(entrypoint, `
         import { existsSync, writeFileSync } from 'node:fs';
+        writeFileSync(${JSON.stringify(workingDirectory)}, process.cwd());
         writeFileSync(${JSON.stringify(ready)}, String(process.pid));
         const timer = setInterval(() => {
           if (existsSync(${JSON.stringify(release)})) clearInterval(timer);
@@ -40,7 +54,7 @@ describe('detached daemon fatal capture', () => {
       vi.resetModules();
       const { spawnDetachedDaemonStartSync } = await import('./spawnDetachedDaemonStartSync');
       let launched = false;
-      const launch = spawnDetachedDaemonStartSync({ cwd: root, env: {
+      const launch = spawnDetachedDaemonStartSync({ cwd: launchDirectory, env: {
         ...process.env, HAPPIER_HOME_DIR: root, DBUS_SESSION_BUS_ADDRESS: '',
       } }).then(child => {
         launched = true;
@@ -52,6 +66,8 @@ describe('detached daemon fatal capture', () => {
         const pid = Number(await readFile(ready, 'utf8'));
         await expect.poll(() => launched).toBe(true);
         expect(isPidPresent(pid)).toBe(true);
+        await rm(launchDirectory, { recursive: true });
+        expect(await readFile(workingDirectory, 'utf8')).toBe(root);
       } finally {
         await writeFile(release, 'release');
         const child = await launch;

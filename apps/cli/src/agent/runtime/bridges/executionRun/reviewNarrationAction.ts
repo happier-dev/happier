@@ -1,8 +1,6 @@
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { ReviewFollowUpV1Schema } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
-import { resolveEffectiveReviewFindingFollowUps } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { projectReviewFindingsOverlay } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 import { readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewWalkthroughRequest, ReviewFindingsOverlayReview, ScmDiffSummaryReviewProvenance, SessionInputAdmissionResultV1, ReviewFindingsV2, ReviewPublicationEvidence } from '@happier-dev/protocol';
@@ -15,7 +13,7 @@ import { readWorktreeChangeFingerprint, type WorktreeChangeFingerprintResult } f
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { prepareReviewWalkthroughTurn } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { presentReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
-import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
+import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { buildExecutionRunProfileStartParams, runWithScmExecutionRunAccountScope } from './profileStart';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
@@ -48,24 +46,8 @@ type Host = Readonly<{
   failNarration: (runId: string, inputId: string | undefined, code: string, message: string) => Promise<void>;
 }>;
 
-function failure(errorCode: string, error: string): ExecutionRunActionResult { return { ok: false, errorCode, error }; }
-
-/** Retain host publication receipts while applying full-identity finding follow-ups. */
-function readEffectiveReviewFindings(run: ExecutionRunState, runs: ReadonlyMap<string, ExecutionRunState>): ReviewFindingsV2 | null {
-  const payload = readRetainedReviewFindings(run);
-  if (!payload) return null;
-  const runRef = { runId: run.runId, callId: run.callId, backendId: run.backendId };
-  const followUps = [...runs.values()].filter(candidate => candidate.sessionId === run.sessionId)
-    .sort((a, b) => (a.finishedAtMs ?? a.startedAtMs) - (b.finishedAtMs ?? b.startedAtMs))
-    .flatMap(candidate => {
-      const parsed = candidate.structuredMeta?.kind === 'review_follow_up.v1'
-        ? ReviewFollowUpV1Schema.safeParse(candidate.structuredMeta.payload) : null;
-      return parsed?.success ? [parsed.data] : [];
-    });
-  const findings = resolveEffectiveReviewFindingFollowUps({ runRef,
-    initialFindings: payload.findings, followUps }).findings;
-  return { ...payload, findings: [...findings] };
-}
+/** A refusal before any narrator started or received input. */
+function failure(errorCode: string, error: string): ExecutionRunActionResult { return { ok: false, errorCode, error, effectAttempted: false }; }
 
 /** The retained Run registry supplies findings, including full-identity follow-up state. */
 function readReview(run: ExecutionRunState, runs: ReadonlyMap<string, ExecutionRunState>): ReviewFindingsOverlayReview
@@ -272,8 +254,9 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
     intentInput: { cwd: host.cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'] },
     reviewNarration: { phase: 'writing', provenance: basis },
   }); } catch (error) {
-    return failure(readExecutionRunStartRunCreation(readScmDiffSummaryIntent(error).details) === 'noRunCreated' ? 'admission_failed' : 'admission_unknown',
-      'The narrator admission did not confirm a created Run.');
+    const message = 'The narrator admission did not confirm a created Run.';
+    return readExecutionRunStartRunCreation(readScmDiffSummaryIntent(error).details) === 'noRunCreated'
+      ? failure('admission_failed', message) : { ok: false, errorCode: 'admission_unknown', error: message };
   }
   const collect = async (): Promise<void> => {
     const controller = host.controllers.get(started.runId);

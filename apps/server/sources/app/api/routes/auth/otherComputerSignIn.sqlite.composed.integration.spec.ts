@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { io as ioClient } from "socket.io-client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
@@ -17,18 +17,26 @@ import {
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
     type QualifiedConnectedAccountGroupV4,
 } from "@happier-dev/protocol";
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 } from "@happier-dev/protocol/teams";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
+import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, CUSTOMER_REFERRAL_CLAIM_PATH } from "@happier-dev/protocol/plans/accountPlanV1";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
 import { isPresentUserLiveApprovalOriginCaller } from "@/app/api/socket/rpc/liveApprovalOrigin";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { eventRouter } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { registerPluginPermissionGrantRoutes } from "@/app/plugins/permissions/routes";
+import { accountRoutes } from "../account/accountRoutes";
+import { homeDomainActionPathForMethod } from "../actions/homeDomainActionRoute";
 import { artifactsRoutes } from "../artifacts/artifactsRoutes";
 import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "../connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -176,6 +184,75 @@ describe("a sign-in made for another person's computer", () => {
             expect.soft((await call(terminal, method, url, payload)).body, url).not.toEqual({ error: "present_user_required" });
         }
         expect(await db.machine.count({ where: { accountId: person.accountId, signInId: (await auth.verifyToken(made))?.signIn?.id } })).toBe(0);
+    });
+
+    it("changes nothing lasting on the Account or its other Machines", async () => {
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://api.happier.dev");
+        const polar = vi.fn<typeof fetch>(async () => new Response("{}", { status: 500 }));
+        const hosted = createAuthenticatedTestApp({ authentication: "real" });
+        try {
+            machinesRoutes(hosted); accountRoutes(hosted);
+            billingRoutes(hosted, { fetchImpl: polar, env: {
+                POLAR_ACCESS_TOKEN: "polar_oat_fixture", POLAR_WEBHOOK_SECRET: "whsec_fixture", HAPPIER_FEATURE_PLANS__ENABLED: "true",
+                HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
+                    teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: randomUUID(), seatPrices: [] } }),
+            } });
+            const person = await createPerson();
+            const { accountId } = person;
+            const made = await make(person.app, "studio");
+            const terminal = await auth.createToken(accountId, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "{}", active: true } });
+            const team = await db.team.create({ data: { name: "Studio", memberships: { create: { accountId, role: "owner" } } } });
+            const issuerServerIdentityId = `srv_${"d".repeat(32)}`;
+            const link = { issuerServerIdentityId, issuerSubjectId: randomUUID(), issuerSigningKeyId: "key", issuerSigningPublicKey: new Uint8Array(32) };
+            await db.accountDirectoryLink.create({ data: { accountId, ...link } });
+            const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
+            const lasting = async () => ({
+                maintenance: (await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).maintenancePolicyV1,
+                links: await db.accountDirectoryLink.count({ where: { accountId } }),
+                terms: await db.accountLegalAcceptance.count({ where: { accountId } }),
+                teamCancellations: await db.teamBillingCancellation.count({ where: { teamId: team.id } }),
+            });
+            const before = await lasting();
+            // What the person's own App and CLI get; a paid route gets past the guard and ends at the unavailable payment provider or without an offer.
+            const routes = [
+                ["/v1/machines/maintenance/set", "POST", { machineId: machine.id, window: null,
+                    grants: { reboot: "automatic", osUpdates: "ask", happierUpdates: "off" } }, 200],
+                ["/v1/machines/always-on/enrollment/set", "POST", { machineId: machine.id, enabled: true, termsAcceptance }, 200],
+                [`/v1/machines/${machine.id}/installation-data-key`, "PUT", { installationDataEncryptionKey: "unusable" }, 400],
+                [`/v1/machines/${machine.id}/content-key/transition`, "POST", {}, 400],
+                [`/v1/account/directory-links/${issuerServerIdentityId}`, "DELETE", { v: 1 }, 200],
+                ["/v1/account/legal/terms-acceptance", "POST", { context: "cloud_machine", termsAcceptance }, 200],
+                ["/v1/account/encryption/released-content", "POST", { artifacts: [], todos: [] }, 200],
+                [homeDomainActionPathForMethod(ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, "POST"), "POST", { addOn: "managedServers", units: 1, termsAcceptance }, 409],
+                [CUSTOMER_REFERRAL_CLAIM_PATH, "POST", { referralCode: "unknown" }, 503],
+                ["/v1/billing/portal", "POST", undefined, 503],
+                [BILLING_PLAN_CHANGE_PATH_V1, "POST", { offerId: "plus" }, 404],
+                [BILLING_PLAN_CANCEL_PATH_V1, "POST", { subscriptionId: "sub" }, 503],
+                ["/v1/billing/checkout", "POST", { product: "plan:plus:month" }, 404],
+                [`/v1/teams/${team.id}/billing/portal`, "POST", undefined, 502],
+                [`/v1/teams/${team.id}/billing/checkout`, "POST", {}, 409],
+                [homeDomainActionPathForMethod(TEAM_BILLING_CANCEL_ACTION_ID_V1, "POST"), "POST", { v: 1, teamId: team.id }, 200],
+                [homeDomainActionPathForMethod(TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, "POST"), "POST",
+                    { v: 1, teamId: team.id, requestId: "unknown", decision: "reject" }, 404],
+            ] as const;
+            const send = async (token: string, [url, method, payload]: (typeof routes)[number]) => {
+                const response = await hosted.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
+                return { url, status: response.statusCode, body: response.json() };
+            };
+            for (const route of routes) {
+                expect.soft(await send(made, route)).toEqual({ url: route[0], status: 403, body: { error: "present_user_required" } });
+            }
+            expect.soft(await lasting()).toEqual(before);
+            expect.soft(polar).not.toHaveBeenCalled();
+            for (const own of [person.app, terminal]) for (const route of routes) {
+                expect.soft(await send(own, route)).toMatchObject({ url: route[0], status: route[3] });
+            }
+            expect(await lasting()).toMatchObject({ maintenance: { grants: { reboot: "automatic" } }, links: 0, teamCancellations: 1 });
+        } finally {
+            await hosted.close();
+            vi.unstubAllEnvs();
+        }
     });
 
     it("writes the person's Inbox entry and finds the devices of their App", async () => {

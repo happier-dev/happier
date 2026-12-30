@@ -12,7 +12,7 @@ import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPU
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -51,6 +51,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createContributedDeploymentTargetForHost } from './targets/contributedDeploymentTargetForHost';
 import { createOwnServerDeploymentExecutor } from './targets/ownServer/ownServerDeploymentExecutor';
@@ -336,7 +337,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             async assertCurrent() {},
             resolveRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
             readPreviewTemplate: async () => ({
-                environment: template.environment,
+                environment: requireLiveDeploymentEnvironmentForHost(template.environment),
                 content: template.content,
                 targetLinks: template.targetLinks.map(r => r.targetLink),
             }),
@@ -862,13 +863,13 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             : operation === 'rollback' ? 'deployments.rollback' : 'deployments.promote';
         const { waitForPlatformDeploymentReceiptForHost } = await import('./pendingDeploy');
         const { createStablePluginEventsBroker } = await import('@/plugins/runtime/invocation/services/events');
-        const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+        const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
         const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
         const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
         const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
         const vercel = await import('../../../../packages/plugins/deploy-vercel/src/index');
 
-        const installation = readOrCreateInstallationIdentitySync();
+        const installation = await readOrCreateInstallationIdentity();
         const normalizedVercel = normalizePluginManifestV2(vercel.manifest);
         const projectedRegistry = createResolvedContributionRegistry(
             projectLoadedPluginContributes({
@@ -923,7 +924,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         });
         const targetLinkRow = { targetLink: link, content: providerContent };
         const baseReceipt = createDeploymentReceiptDetailV1();
-        let currentReceipt: typeof baseReceipt = {
+        const initialReceipt = {
             ...baseReceipt,
             deployment: {
                 ...baseReceipt.deployment,
@@ -956,13 +957,14 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     providerEnvironment: providerContent.providerEnvironment,
                     observation: { v: 1, state: 'queued', observedAtMs: 1 },
                 },
-            } as never,
-        };
+            },
+        } satisfies DeploymentReceiptDetailV1;
+        let currentReceipt: DeploymentReceiptDetailV1 = initialReceipt;
 
         const priorReceipt = {
-            ...currentReceipt,
-            deployment: { ...currentReceipt.deployment, id: 'prior-deployment', state: 'succeeded' as const },
-            content: { ...currentReceipt.content, platform: { ...currentReceipt.content.platform!,
+            ...initialReceipt,
+            deployment: { ...initialReceipt.deployment, id: 'prior-deployment', state: 'succeeded' as const },
+            content: { ...initialReceipt.content, platform: { ...initialReceipt.content.platform,
                 observation: { v: 1 as const, state: 'succeeded' as const, providerDeploymentId: 'dpl_prior', observedAtMs: 1 } } },
         };
         const events = createStablePluginEventsBroker();
@@ -1008,7 +1010,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     ...currentReceipt,
                     deployment: { ...currentReceipt.deployment, state: req.state, revision: nextRev,
                         ...(req.state === 'succeeded' ? { settledAtMs: 30 } : {}) },
-                    content: req.content as never,
+                    content: DeploymentContentV1Schema.parse(req.content),
                 };
                 return {
                     ok: true as const,
@@ -1234,7 +1236,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 await Promise.race([envGate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
                 inFlight -= 1;
                 return {
-                    environment: createdEnv.environment,
+                    environment: requireLiveDeploymentEnvironmentForHost(createdEnv.environment),
                     content: createdEnv.content,
                     targetLinks: createdEnv.targetLinks.map(row => row.targetLink),
                 };
@@ -1512,7 +1514,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             const proof = mounted.registry.currentDomainEdgeObservation;
             if (!proof) throw new Error('Expected currentDomainEdgeObservation');
             const publish = (status: 'up' | 'down', observedAt: number) => proof.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check, environment, targetLink, domain: domains[0]!, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt - 5, status),

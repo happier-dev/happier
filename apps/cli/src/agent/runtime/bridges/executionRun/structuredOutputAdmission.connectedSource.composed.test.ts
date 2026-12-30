@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
 import { join } from 'node:path';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createCliActionInventoryDeps } from '@/session/actions/cliActionDeps/createCliActionInventoryDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
@@ -46,12 +51,14 @@ it('admits the selected source model using the same observed descriptor as the n
         resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Selected source' } : null,
       });
       let structuredOutput: 'supported' | 'unknown' | 'unsupported' = 'supported';
+      let nativeRefreshFailed = false;
       const catalogs = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
         acquireRuntimeLease: async () => ({ ...fixture.lease, registry }), featureGate: { isEnabled: () => true },
         getAccountSettingsSnapshot: () => fixture.snapshot,
         resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
         // Installed native source invocation is the external process boundary.
         invokeConnectedAccountNativeModels: async () => ({ ok: true, result: { agentId: fixture.agentId,
+          ...(nativeRefreshFailed ? { refreshError: true } : {}),
           source: 'dynamic', availableModels: [{ id: 'muse-spark-1.3-contributor', name: 'Muse Spark 1.3 Contributor',
             capabilities: { structuredOutput } }], supportsFreeform: false } }),
         modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected catalog mutation'); } });
@@ -97,6 +104,28 @@ it('admits the selected source model using the same observed descriptor as the n
         rows: group.rows.map(row => ({ ...row, compatibility: { ...row.compatibility,
           result: { status: 'incompatible' as const, reasons: ['no_compatible_protocol' as const] } } })) })) }, fixture.agentTargetKey))
         .toEqual({ availableModels: [], supportsFreeform: false });
+
+      const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+        callMachineAction: async input => {
+          expect(input.method).toBe(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+          return catalogs.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(input.request));
+        },
+      });
+      const actions = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+      const list = (bypassCache: boolean) => actions.execute('agents.models.list', {
+        machineId: fixture.machineId, agentId: fixture.agentId, probe: { connectedServices, bypassCache },
+      }, { surface: 'cli', authority: 'present_user' });
+      await expect(list(false)).resolves.toMatchObject({ ok: true, result: { items: [{ id: modelId }] } });
+      await expect(readNativeOfferedModel({ ...native, modelId: 'unlisted' })).resolves.toBeUndefined();
+
+      nativeRefreshFailed = true;
+      await expect.soft(list(true)).resolves.toMatchObject({ ok: true, result: {
+        items: [{ id: modelId }], probeObservation: { refreshError: true },
+      } });
+      await expect(readNativeOfferedModel(native)).resolves.toMatchObject({ id: modelId });
+      await expect.soft(readNativeOfferedModel({ ...native, modelId: 'unlisted' })).rejects.toMatchObject({
+        code: 'model_catalog_unavailable', details: { reason: 'catalog_refresh_failed', modelId: 'unlisted' },
+      });
     } finally { await fixture.cleanup(); }
   });
 });

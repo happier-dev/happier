@@ -120,6 +120,7 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
       onHappySessionWebhook: async () => {},
       requestShutdown: () => {},
       resolveRequesterSessionRuntimeContext: async () => requesterRuntime as never,
+      releaseRequesterSessionRuntimeContext: async () => {},
       processEnv: {},
     });
 

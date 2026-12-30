@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { tmpdir } from 'node:os';
@@ -38,6 +38,15 @@ describe('workspace file content search through the registered daemon owner', ()
         handler = (request, context) => registered(request, { signal: lifetime.signal, ...context });
     });
     afterEach(async () => { lifetime.abort(); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); });
+
+    it.skipIf(process.platform === 'win32')('searches the folder whose name ends in a space, not its sibling', async () => {
+        for (const name of ['project ', 'project']) {
+            await mkdir(join(root, name));
+            await writeFile(join(root, name, 'a.txt'), `needle in [${name}]`);
+        }
+        expect(await handler({ rootPath: join(root, 'project '), query: 'needle' }))
+            .toMatchObject({ ok: true, files: [{ path: 'a.txt', matches: [{ text: 'needle in [project ]' }] }] });
+    });
 
     it('refuses an arbitrary member root before native search and preserves the typed search envelope', async () => {
         await writeFile(join(root, 'private.txt'), 'needle');
@@ -143,6 +152,17 @@ describe('workspace file content search through the registered daemon owner', ()
         expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: false, code: 'ripgrep_failed' });
     });
 
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers no matches as incomplete when one file cannot be read', async () => {
+        await writeFile(join(root, 'readable.txt'), 'hay\n');
+        const unreadable = join(root, 'private.txt');
+        await writeFile(unreadable, 'hay\n');
+        await chmod(unreadable, 0o000);
+        try {
+            expect(await handler({ rootPath: root, query: 'needle' }))
+                .toEqual({ ok: true, files: [], hasMore: false, coverage: 'partial', binaryFilesSkipped: true });
+        } finally { await chmod(unreadable, 0o600); }
+    });
+
     it('finds literal metacharacters by default, case insensitively, with UTF-16 positions and CRLF context', async () => {
         await writeFile(join(root, 'a.txt'), 'before\r\né😀 A.B A.B\r\nafter\r\n');
         const result = await handler({ rootPath: root, query: 'a.b', contextLines: 2 });
@@ -192,6 +212,22 @@ describe('workspace file content search through the registered daemon owner', ()
         expect(includedLargeFiles[0].matches).toHaveLength(1);
         expect(includedLargeFiles[0].matches[0].text).toBe(pageText.trimEnd());
         expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
+    });
+
+    it('keeps other results when repeated previews exceed the reply budget', async () => {
+        const shortLine = 'needle '.repeat(68).trimEnd();
+        const longLine = 'x'.repeat(2 * 1024 * 1024);
+        await writeFile(join(root, 'dense.txt'), [shortLine, shortLine, longLine, shortLine, shortLine, ''].join('\n'));
+        await writeFile(join(root, 'ordinary.txt'), 'needle\n');
+
+        const control = await handler({ rootPath: root, query: 'needle', contextLines: 0 });
+        expect(control).toMatchObject({ ok: true, coverage: 'complete',
+            files: expect.arrayContaining([{ path: 'ordinary.txt', matches: expect.any(Array) }]) });
+
+        const result = DaemonWorkspaceFileSearchResponseSchema.parse(await handler({ rootPath: root, query: 'needle', contextLines: 2 }));
+        expect(result).toMatchObject({ ok: true, coverage: 'partial', hasMore: false,
+            files: [{ path: 'ordinary.txt', matches: [{ text: 'needle' }] }] });
+        expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
     });
 
     it('budgets a thousand matching files with serialization proportional to the returned page', async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { derivePluginCollectionIdentityTagV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   SessionPullRequestBindingResultV1Schema,
@@ -54,8 +55,8 @@ describe('registered Session PR URL attach', () => {
       }
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? viewer
-        : path === '/repos/acme/widgets/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : path === '/repositories/77/issues/comments' ? []
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
@@ -199,7 +200,7 @@ describe('registered Session PR URL attach', () => {
       // Setup reads repository/viewer; test reads viewer/comment access. The
       // admitted endpoint and audience each need only their own native read.
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repos/acme/widgets/issues/comments',
+        '/repos/acme/widgets', '/repositories/77/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(completions).toEqual([{ v: 1, session: { serverId: 'srv_plugin_testkit', sessionId: 'session-1' } }]);
@@ -216,7 +217,7 @@ describe('registered Session PR URL attach', () => {
       expect((await state.get(result.bindingId))?.value.payload).toMatchObject({ enabled: false, target: {
         kind: 'session', sessionId: 'session-1', pullRequestLink: { repository: 'acme/widgets', number: 12 },
       } });
-      expect(requests.some(request => new URL(request.url).pathname === '/repos/acme/widgets/issues/12')).toBe(true);
+      expect(requests.some(request => new URL(request.url).pathname === '/repositories/77/issues/12')).toBe(true);
       expect(requests.every(request => request.method === undefined || request.method === 'GET')).toBe(true);
       await expect(core.invokeAction('session-pull-request-binding-v1', { ...input, expectedRepositoryId: '88' }, {
         surface: 'mcp', services,
@@ -331,7 +332,7 @@ describe('registered Session PR URL attach', () => {
       expect(materializedAccounts.length).toBeGreaterThan(0);
       for (const account of materializedAccounts) expect(account).toEqual(rejoinCredential);
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repos/acme/widgets/issues/comments',
+        '/repos/acme/widgets', '/repositories/77/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(await state.get(String(connectionId))).toEqual(retainedConnection);
@@ -397,7 +398,7 @@ describe('registered Session PR URL attach', () => {
         && input !== null && typeof input === 'object' && !('cursor' in input))).toHaveLength(1);
       expect(execute.mock.calls.filter(([id]) => id === 'session.status.get')).toHaveLength(1);
       expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets')).toHaveLength(1);
-      expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets/issues/13')).toHaveLength(1);
+      expect(requests.filter(request => new URL(request.url).pathname === '/repositories/77/issues/13')).toHaveLength(1);
       expect(peerCompletions).toHaveLength(beforeBulkCompletion + 1);
       expectLinkedPullRequests(await core.invokeAction('session-pull-request-binding-v1', {
         kind: 'attach', sessionId: 'session-1', credentialRef: rejoinCredential,
@@ -553,8 +554,8 @@ describe('registered Session PR URL attach', () => {
       const path = new URL(request.url).pathname;
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : path === '/repositories/77/issues/comments' ? []
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
@@ -659,15 +660,17 @@ describe('registered Session PR URL attach', () => {
    * One invoking Account: the host hands each requester its own Account storage and its own
    * Connected Accounts owner, so this fixture is built once per requester.
    */
-  async function createRequesterPrAttach(requester: Readonly<{ ownAccountId: string; selectedDefaultAccountId: string }>) {
+  async function createRequesterPrAttach(requester: Readonly<{
+    ownAccountId: string; selectedDefaultAccountId: string; accountIdentityMaterial?: AccountScopedContentCryptoMaterial;
+  }>) {
     const selectedDefaults: unknown[] = [];
     const materializedAccounts: unknown[] = [];
     const http = createPluginHttpFixture({ request: async (request) => {
       const path = new URL(request.url).pathname;
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : path === '/repositories/77/issues/comments' ? []
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
@@ -694,7 +697,7 @@ describe('registered Session PR URL attach', () => {
       // The Connected Account owner is the external secret boundary; it serves only the requester's own Accounts.
       } as unknown as PluginServices['connectedAccounts'] },
     });
-    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const state = new MemoryCollection<Record<string, JsonValue>>({ accountIdentityMaterial: requester.accountIdentityMaterial });
     const deliveries = new MemoryCollection<Record<string, JsonValue>>();
     await state.put({ id: CHANNEL_STATE_FIXED_ROW_ID.connectionIdentityKey,
       [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.connectionIdentityKey, v: 1,
@@ -741,12 +744,54 @@ describe('registered Session PR URL attach', () => {
       },
     });
     const services = { targetedContributions: channelsOperationOnlyTargetedContributionsFixture(core, CHANNELS_PROVIDER_POINT_REF, [GITHUB_PLUGIN.manifest]) };
-    const attach = (input: Record<string, JsonValue>) => core.invokeAction('session-pull-request-binding-v1', {
-      kind: 'attach', sessionId: 'session-1', pullRequest: { repository: 'acme/widgets', number: 31 }, ...input,
-    }, { surface: 'mcp', services }).then(result => ({ result }), (error: unknown) => ({ error }));
-    return { selectedDefaults, materializedAccounts, state, attach,
+    const invoke = (input: Record<string, JsonValue>) => core.invokeAction('session-pull-request-binding-v1', {
+      sessionId: 'session-1', ...input,
+    }, { surface: 'mcp', services });
+    const attach = (input: Record<string, JsonValue>) => invoke({
+      kind: 'attach', pullRequest: { repository: 'acme/widgets', number: 31 }, ...input,
+    }).then(result => ({ result }), (error: unknown) => ({ error }));
+    return { selectedDefaults, materializedAccounts, state, attach, invoke,
       dispose: async () => { await core.dispose(); await provider.dispose(); } };
   }
+
+  it.each(['plain', 'e2ee'] as const)('retains and unlinks one PR binding in a %s Account', async (accountEncryptionMode) => {
+    const material = accountEncryptionMode === 'e2ee'
+      ? { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(8) }
+      : null;
+    const requester = await createRequesterPrAttach({
+      ownAccountId: '99', selectedDefaultAccountId: '99', ...(material && { accountIdentityMaterial: material }),
+    });
+    try {
+      const input = { credentialRef: githubAccount('99') };
+      const outcome = await requester.attach(input);
+      if ('error' in outcome) throw outcome.error;
+      const link = SessionPullRequestBindingResultV1Schema.parse(outcome.result);
+      if (link.kind !== 'attached') throw new Error('Expected the Session PR link');
+      const repeat = await requester.attach(input);
+      expect(repeat).toMatchObject({ result: { kind: 'attached', bindingId: link.bindingId } });
+      const stored = [...requester.state.rows.values()].filter(row =>
+        !row.deleted && row.value[CHANNEL_STATE_FIELD.recordKind] === CHANNEL_STATE_RECORD_KIND.binding);
+      expect(stored.map(row => row.rowId)).toEqual([link.bindingId]);
+      const row = stored[0]!;
+      const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
+      const { endpoint } = binding;
+      const identity = {
+        pluginId: PLUGIN_MANIFEST.id, collectionId: CHANNEL_STATE_COLLECTION.id, field: CHANNEL_STATE_FIELD.id,
+        components: [binding.connectionId, endpoint.kind, endpoint.audience, endpoint.id, endpoint.parentId ?? '',
+          'session-1', 'acme/widgets', '31', ''],
+      };
+      expect(row.rowId).toBe(`binding-pr-${derivePluginCollectionIdentityTagV1({ ...identity, accountEncryptionMode, material })}`);
+      if (material !== null) {
+        expect(row.rowId).not.toBe(`binding-pr-${derivePluginCollectionIdentityTagV1({
+          ...identity, accountEncryptionMode: 'plain', material: null,
+        })}`);
+      }
+      expectLinkedPullRequests(await requester.invoke({ kind: 'list' }), [31]);
+      expect(await requester.invoke({ kind: 'unlink', bindingId: link.bindingId, expectedRevision: row.revision }))
+        .toEqual({ kind: 'removed' });
+      expectLinkedPullRequests(await requester.invoke({ kind: 'list' }), []);
+    } finally { await requester.dispose(); }
+  });
 
   it('attaches a Session-scoped PR trigger through the credential of the Session’s existing PR link', async () => {
     const requester = await createRequesterPrAttach({ ownAccountId: '99', selectedDefaultAccountId: '55' });

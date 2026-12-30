@@ -176,6 +176,34 @@ describe('workflow trigger draft', () => {
         expect(restoreWorkflowTriggerSnapshot(triggerSet(8, []), { ...snapshot, priority: 'normal', maxActiveRuns: null }))
             .toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
     });
+    it('saves which tests of a suite the triggers run with the first trigger, on a saved set and back to all', async () => {
+        const workflow = '11111111-1111-4111-8111-111111111111';
+        const testSelection = { kind: 'exact' as const, tests: [{ blockId: 'checkout' }] };
+        const target = { kind: 'workflow', ref: workflow, testSelection } as const;
+        const identify = (clientId: string, triggerId?: ReturnType<typeof AutomationTriggerIdSchema.parse>) => ({ clientId, triggerId });
+        const chosen = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'setContext', context: { testSelection } });
+        const snapshot = WorkflowDraftTriggerSnapshotV1Schema.parse(captureWorkflowTriggerSnapshot(null, chosen, identify));
+        const restored = restoreWorkflowTriggerSnapshot(null, snapshot);
+        expect(restored).toEqual(chosen);
+
+        const created = recordingWriter();
+        const nightly = { ...schedule('0 2 * * *'), enabled: true };
+        const withAdds = ['nightly', 'weekly'].reduce((draft, clientId) =>
+            editWorkflowTriggerDraft(draft, { kind: 'add', clientId, trigger: nightly }), restored);
+        await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set: null, draft: withAdds,
+            writer: { ...created.writer, add: async (request, clientId) => created.writer.add(WorkflowTriggerAddRequestV1Schema.parse(request), clientId) } });
+        expect(created.calls).toEqual([['add', { target, project: PROJECT, trigger: nightly }], ['add', { workflow, project: PROJECT, trigger: nightly }]]);
+
+        // Reopened: nothing to save, and Undo of "all" brings the choice back.
+        const saved = { ...triggerSet(8, []), target };
+        expect(restoreWorkflowTriggerSnapshot(saved, snapshot)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
+        const all = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'setContext', context: { testSelection: { kind: 'all' } } });
+        expect(restoreWorkflowTriggerSnapshot(saved, captureWorkflowTriggerSnapshot(saved, all, identify))).toEqual(all);
+        const existing = recordingWriter();
+        await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set: saved, draft: all,
+            writer: { ...existing.writer, update: async request => existing.writer.update(WorkflowTriggerUpdateRequestV1Schema.parse(request)) } });
+        expect(existing.calls).toEqual([['update', { automationId: 'set-1', expectedRevision: 8, patch: { target: { kind: 'workflow', ref: workflow } } }]]);
+    });
     it('keeps implicit Runs on implicit when restoring an untouched unsaved trigger snapshot', () => {
         const snapshot = captureWorkflowTriggerSnapshot(null, EMPTY_WORKFLOW_TRIGGER_DRAFT,
             (clientId, triggerId) => ({ clientId, triggerId }));

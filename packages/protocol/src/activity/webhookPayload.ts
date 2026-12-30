@@ -1,9 +1,11 @@
+import { NotificationsNotifyMeDataViewV1Schema, type NotificationsNotifyMeOpenV1 } from '../account/notifications/notifyMeV1.js';
 import { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 export { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { SessionGuardStateV1Schema, SessionGuardMemoryObservationV1Schema } from '../machines/guard/sessionGuardStateV1.js';
 import { TerminalGuardStateV1Schema } from '../machines/guard/terminalGuardStateV1.js';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '../push/pushNotificationActions.js';
@@ -57,6 +59,33 @@ export const MachineVitalsPushRoutingDataV1Schema = lazyZodSchema(() => z.strict
   }
 })));
 export type MachineVitalsPushRoutingDataV1 = z.infer<typeof MachineVitalsPushRoutingDataV1Schema>;
+
+const MACHINE_VITALS_NOTIFICATION_ID_PREFIX = 'machine-vitals:';
+
+export function machineVitalsNotificationIdV1(notice: MachineVitalsNotificationV1): string {
+  return MACHINE_VITALS_NOTIFICATION_ID_PREFIX + JSON.stringify([
+    notice.machineId, notice.kind, notice.kind === 'disk_nearly_full' ? notice.volumeId : null,
+  ]);
+}
+
+export function readMachineVitalsPushVolumeIdV1(data: Pick<MachineVitalsPushRoutingDataV1, 'kind' | 'machineId'>,
+  details: Readonly<Record<string, unknown>> = data): string | null {
+  if (data.kind !== 'disk_nearly_full') return null;
+  const notice = MachineVitalsNotificationV1Schema.safeParse(details.machineVitals);
+  if (notice.success && notice.data.kind === data.kind && notice.data.machineId === data.machineId
+    && notice.data.phase === details.phase) return notice.data.volumeId;
+  const { notificationId } = details;
+  if (typeof notificationId !== 'string' || !notificationId.startsWith(MACHINE_VITALS_NOTIFICATION_ID_PREFIX)) return null;
+
+  let parts: unknown;
+  try {
+    parts = JSON.parse(notificationId.slice(MACHINE_VITALS_NOTIFICATION_ID_PREFIX.length));
+  } catch {
+    return null;
+  }
+  return Array.isArray(parts) && parts.length === 3 && parts[0] === data.machineId && parts[1] === data.kind
+    && typeof parts[2] === 'string' && parts[2].length > 0 ? parts[2] : null;
+}
 
 const guardWarningCommon = {
   topic: z.literal('guard_stop_warning'), machineId: z.string().check(z.minLength(1)),
@@ -222,6 +251,10 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   updateKind: WorkflowRunUpdateKindV1Schema,
   reason: z.optional(WorkflowRunUpdateReasonV1Schema),
+  review: z.optional(z.strictObject({
+    invocationId: WorkflowInvocationRecordIdSchema,
+    attempt: WorkflowDecimalV1Schema,
+  })),
 }));
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
 /**
@@ -275,6 +308,7 @@ const ActivityWebhookOrdinaryPayloadV1Schema = lazyZodSchema(() => z.object({
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     requestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     runId: z.optional(WorkflowRunIdV1Schema),
+    dataView: z.optional(NotificationsNotifyMeDataViewV1Schema),
   }),
 }));
 
@@ -329,9 +363,10 @@ export function buildActivityWebhookPayload(params: Readonly<{
     runId: string;
     updateKind: WorkflowRunUpdateKindV1;
     reason?: WorkflowRunUpdateReasonV1;
+    review?: WorkflowRunUpdateNotificationV1['review'];
   }> | null;
   metadata?: Readonly<Record<string, unknown>> | undefined;
-  notificationOpen?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;
+  notificationOpen?: NotificationsNotifyMeOpenV1;
   follow?: SessionFollowUpdateNotificationV1['follow'] | RunFollowUpdateNotificationV1['follow'] | DiscussionFollowUpdateNotificationV1['follow'];
 }>): ActivityWebhookPayloadV1 {
   const common = {
@@ -381,6 +416,8 @@ export function buildActivityWebhookPayload(params: Readonly<{
         ? { sessionId: params.notificationOpen.sessionId } : {}),
       ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'workflow_run'
         ? { runId: params.notificationOpen.runId } : {}),
+      ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'data_view'
+        ? { dataView: { artifactId: params.notificationOpen.artifactId, revision: params.notificationOpen.revision } } : {}),
     },
   });
 }

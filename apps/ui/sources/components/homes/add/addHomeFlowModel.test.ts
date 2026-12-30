@@ -22,11 +22,6 @@ describe('Add Home flow model', () => {
             .toEqual([{ id: 'other_service', state: 'ready' }, { id: 'direct', state: 'ready' }]);
     });
 
-    it('prefills a Home address handed over from service selection', () => {
-        const address = 'https://home.example.test';
-        expect(transitionAddHomePane({ pane: 'other_service' }, { kind: 'connect_as_home', address })).toEqual({ pane: 'direct', initialAddress: address });
-    });
-
     it('prefills the address the person connected with when going back from Home sign-in', () => {
         const profile = {
             id: 'home', name: 'Home', serverUrl: 'https://kept.example.test',

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import type { MachineAgentIsolationPolicyV1, MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { applyManagedMachineEnrollmentPolicies } from './enrollmentPolicy.js';
 import { applyManagedMachineEnrollmentIsolation, type ManagedEnrollmentIsolationRequest } from './enrollmentIsolation.js';
 
 it.each(['conflict', 'plan_changed'] as const)('retains %s facts without native plan contents', async kind => {
@@ -62,4 +64,28 @@ it('retains the typed Tailscale refusal when enrolment Apply fails after a ready
                 plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } }
             : { kind: 'failed', code: 'unavailable', status: { kind: 'unavailable', code } },
     })).rejects.toMatchObject({ code: 'unavailable', failureCause: { phase: 'machines.agentIsolation.set', errorCode: code } });
+});
+
+it('finishes isolation on Retry and leaves an administrator choice its person saved meanwhile', async () => {
+    const machine = ManagedMachineFullV1Schema.parse({
+        id: 'managed', homeId: 'home', custodianAccountId: 'owner', enrolledMachineId: 'guest',
+        launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
+        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget',
+            adminAccessAtCreation: 'preauthorized' },
+        allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    const requests: string[] = [];
+    await applyManagedMachineEnrollmentPolicies({ machine, resumeCreation: true,
+        // The guest Action transport is the system boundary. The guest answers a stored choice with a conflict.
+        dispatch: async request => {
+            requests.push(request.actionId);
+            if (request.actionId === 'machines.setup.adminAccess.set') return { ok: true,
+                result: { status: 'conflict', policy: { version: 1, mode: 'none' }, metadataVersion: 7 } };
+            if (request.actionId === 'machines.agentIsolation.preview') return { ok: true, result: { kind: 'ready',
+                policy: { enabled: false }, metadataVersion: 7, status: { kind: 'disabled' },
+                plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'review' } } };
+            return { ok: true, result: { kind: 'accepted', metadataVersion: 8, operationId: 'change', status: { kind: 'applying', phase: 'account' } } };
+        } });
+    expect(requests).toEqual(['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set']);
 });

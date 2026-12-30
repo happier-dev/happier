@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readlinkSync } from 'node:fs';
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -7,8 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
 import {
+    installVersionedPayload,
     promoteVersionedPayload,
     readDefaultManagedReleaseChannel,
+    resolveDesiredShimTargets,
+    resolveInstalledFirstPartyComponentPaths,
     writeDefaultManagedReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { reloadConfiguration } from '@/configuration';
@@ -27,6 +30,64 @@ async function createStagedPayload(rootDir: string, versionId: string, contents:
 describe('happier self release-channel', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it.each([['hard-linked', link], ['copied', copyFile]])('counts a %s Windows launcher as part of its managed release channel', async (_kind, publishShim) => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-self-windows-shims-'));
+        const platform = process.platform;
+        const output = captureConsoleJsonOutput();
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+            const managedBinDir = join(homeDir, 'bin');
+            const unmanagedBinDir = join(homeDir, 'other');
+            vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+            vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', homeDir);
+            vi.stubEnv('PATH', [managedBinDir, unmanagedBinDir].join(delimiter));
+            vi.stubEnv('PATHEXT', '.exe');
+            reloadConfiguration();
+            await installVersionedPayload({
+                componentId: 'happier-cli', processEnv: process.env, channel: 'publicdev', versionId: '2.0.0-dev.1',
+                payloadRoot: await createStagedPayload(homeDir, '2.0.0-dev.1', 'dev-binary'),
+            });
+            const defaultShim = join(managedBinDir, 'happier.exe');
+            const targets = await resolveDesiredShimTargets({ componentId: 'happier-cli', channel: 'publicdev' });
+            expect(targets.map(({ shimPath }) => shimPath)).toEqual([defaultShim, join(managedBinDir, 'hdev.exe')]);
+            for (const { shimPath, binaryPath } of targets) {
+                await rm(shimPath);
+                await publishShim(binaryPath, shimPath);
+            }
+            await mkdir(unmanagedBinDir);
+            const otherShim = join(unmanagedBinDir, 'happier.exe');
+            await writeFile(otherShim, 'standalone');
+
+            await handleSelfCliCommand({
+                args: ['self', 'release-channel', 'list', '--json'],
+                rawArgv: ['happier', 'self', 'release-channel', 'list', '--json'],
+                terminalRuntime: null,
+            });
+            expect(output.json().otherInstallations).toEqual([
+                expect.objectContaining({ path: otherShim, source: 'pathBinary' }),
+            ]);
+            output.logs.length = 0;
+            const { currentPath } = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel: 'publicdev' });
+            await rm(currentPath);
+            await handleSelfCliCommand({
+                args: ['self', 'release-channel', 'status', '--json'],
+                rawArgv: ['happier', 'self', 'release-channel', 'status', '--json'],
+                terminalRuntime: null,
+            });
+            expect(output.json()).toMatchObject({
+                defaultReleaseChannel: 'dev',
+                happierShimMatchesDefaultReleaseChannel: true,
+                managedReleaseChannels: [expect.objectContaining({ label: 'dev', onPath: true, version: '2.0.0-dev.1' })],
+            });
+        } finally {
+            Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+            output.restore();
+            await rm(homeDir, { recursive: true, force: true });
+        }
     });
 
     it('switches the default managed release-channel and repoints the happier shim to the selected install', async () => {

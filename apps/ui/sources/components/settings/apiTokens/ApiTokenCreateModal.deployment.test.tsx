@@ -50,9 +50,12 @@ it('creates only the selected Environment deployment grant while allowing its sa
     expect(screen.findByTestId('api-token-grant-actions')).toBeNull();
     expect(screen.findByTestId('api-token-grant-targets')).toBeNull();
     await screen.pressByTestIdAsync('api-token-grant-deploy-approval:ask');
-    await (await footer()).pressByTestIdAsync('settings-api-tokens-create-submit');
+    // A real press hands its event to the button's action.
+    const submit = (await footer()).findByTestId('settings-api-tokens-create-submit')!;
+    await React.act(async () => { await submit.props.onPress({ nativeEvent: {} }); });
     await waitForTestEvent(controller.subscribe, () => { expect(controller.getState().reveal?.token).toBeTruthy(); });
     const request = requests.find(row => row.path.endsWith('/create'));
+    expect(Date.parse(String(request?.body.expiresAt))).toBeGreaterThan(Date.now());
     expect(request?.body.grant).toEqual({ ...API_TOKEN_FULL_GRANT_V1,
         actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
         targets: { sessions: [], machines: [], environments: ['env-staging'] },

@@ -15,13 +15,14 @@ import {
   restorePersonalHomeBackupWithLease,
   type PersonalHomeRestoreFinalizationResult,
   type PersonalHomeRestoreHooks,
+  type PersonalHomeRestoreRecoveryResult,
   type PersonalHomeRestoreResult,
 } from './restore.js';
 
 export type PersonalHomeRestorePoint = Readonly<{
   backup: Readonly<{ path: string; manifest: PersonalHomeBackupManifestV1 }>;
   restore(hooks: PersonalHomeRestoreHooks): Promise<PersonalHomeRestoreResult>;
-  recover(): Promise<Readonly<{ outcome: 'rolled_back' | 'recovery_required'; restartedHome: boolean; error?: string }>>;
+  recover(): Promise<PersonalHomeRestoreRecoveryResult>;
   finalize(): Promise<PersonalHomeRestoreFinalizationResult>;
   dispose(): Promise<void>;
 }>;
@@ -59,6 +60,7 @@ function createPersonalHomeRestorePointHandle(params: Readonly<{
       stopHome: async () => undefined,
       startHome: async () => undefined,
       healthCheck: async () => true,
+      readDataCountsFromDatabase: params.readDataCountsFromDatabase,
       recoverConfiguration: params.recoverConfiguration,
     }),
     finalize: () => finalizePersonalHomeRestoreWithLease({

@@ -6,7 +6,7 @@ import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { useAppList, useStarterList, useStoreRegistryItems } from './storeRegistryLists';
 import { usePluginCatalog, type PluginCatalogState } from '@/components/settings/plugins/model/usePluginCatalog';
-import type { PluginMarketplaceCatalogEntry } from '@/components/settings/plugins/readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingKey, pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '@/components/settings/plugins/readPluginMarketplaceCatalog';
 import { getResolvedAgentCatalogEntries, type ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBuiltInAgentForRegistryId } from '@/agents/registry/resolveBuiltInAgentForRegistryId';
 import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
@@ -185,13 +185,13 @@ function usePluginList(input: StoreListInput, demand: StoreDemand): PluginList {
     const catalog = usePluginCatalog({ enabled: demand.presented, browse: true,
         query: { text: input.query, sourceId: null, sourceIds: input.sourceIds } });
     return { items: catalog.discoverEntries, loading: catalog.loadingDiscover, stale: catalog.discoverStale,
-        hasNextPage: catalog.discoverNextCursor !== null, nextPage: catalog.loadMoreDiscover,
+        hasNextPage: catalog.discoverHasNextPage, nextPage: catalog.loadMoreDiscover,
         refresh: catalog.refreshDiscover, sources: catalog.discoverSources,
         sourceStatuses: catalog.discoverSourceStatuses, sourceFailures: catalog.discoverSourceFailures,
         error: catalog.discoverError };
 }
 function pluginSummary(item: PluginMarketplaceCatalogEntry): StoreItemSummary<PluginMarketplaceCatalogEntry> {
-    return { key: JSON.stringify(['plugin', item.sourceId, item.itemId]), ref: item,
+    return { key: pluginMarketplaceListingKey(pluginMarketplaceListingPointer(item)), ref: item,
         title: item.title, description: item.description };
 }
 

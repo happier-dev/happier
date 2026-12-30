@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { addAbortSignal, type Readable } from 'node:stream';
-import { finished } from 'node:stream/promises';
-import { once } from 'node:events';
+import { addAbortSignal, Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import { verifyNpmRegistrySignatures } from './signatures';
 import type { DownloadedNpmArtifactCandidate, NpmRegistrySigningKey, ResolvedNpmArtifact } from './types';
@@ -39,24 +38,27 @@ export async function downloadResolvedNpmArtifact(params: Readonly<{
     throw new Error(`Npm artifact exceeds the configured size limit (${params.maxBytes} bytes)`);
   }
 
-  await mkdir(dirname(params.destinationPath), { recursive: true });
-  const file = await open(params.destinationPath, 'wx').catch((error: unknown) => {
-    response.body.destroy();
-    throw error;
-  });
-  const output = file.createWriteStream();
+  const file = await mkdir(dirname(params.destinationPath), { recursive: true })
+    .then(() => open(params.destinationPath, 'wx'))
+    .catch((error: unknown) => {
+      response.body.destroy();
+      throw error;
+    });
   const archiveSha256 = createHash('sha256');
   let byteLength = 0;
-  try {
-    for await (const value of response.body) {
-      const chunk = typeof value === 'string' ? Buffer.from(value) : Buffer.from(value);
+  const countAndHash = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
       byteLength += chunk.byteLength;
-      if (params.maxBytes != null && byteLength > params.maxBytes) throw new Error(`Npm artifact exceeds the configured size limit (${params.maxBytes} bytes)`);
+      if (params.maxBytes != null && byteLength > params.maxBytes) {
+        callback(new Error(`Npm artifact exceeds the configured size limit (${params.maxBytes} bytes)`));
+        return;
+      }
       archiveSha256.update(chunk);
-      if (!output.write(chunk)) await once(output, 'drain');
-    }
-    output.end();
-    await finished(output);
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(response.body, countAndHash, file.createWriteStream(), { signal: params.signal });
     params.signal?.throwIfAborted();
     const archiveDigestSha256 = `sha256:${archiveSha256.digest('hex')}` as const;
     const registrySignature = verifyNpmRegistrySignatures({
@@ -82,9 +84,6 @@ export async function downloadResolvedNpmArtifact(params: Readonly<{
           : { status: 'absent' },
     };
   } catch (error) {
-    response.body.destroy();
-    output.destroy();
-    await finished(output).catch(() => undefined);
     await rm(params.destinationPath, { force: true }).catch(() => undefined);
     params.signal?.throwIfAborted();
     throw error;

@@ -1,6 +1,7 @@
 import type { Metadata } from '@/api/types';
 import {
-  normalizeHerdrCoreTerminalIdentity,
+  normalizeHerdrTerminalIdentity,
+  readZellijTerminalIdentity,
   readAgentManagerTerminalIdentity,
 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { formatTmuxSessionIdentifier, parseTmuxSessionIdentifier } from '@/integrations/tmux';
@@ -25,7 +26,7 @@ export type TerminalAttachPlan =
       type: 'windows_console_host';
       pid: number;
     }
-  | { type: 'zellij'; sessionName: string; paneId?: string }
+  | { type: 'zellij'; sessionName: string; paneId?: string; socketDir?: string }
   | { type: 'herdr'; sessionName: string; socketPath: string; terminalId: string }
   | { type: 'herdr_core'; sessionName: string; socketPath: string; terminalId: string }
   | {
@@ -41,11 +42,6 @@ export type TerminalAttachPlan =
        * commands (e.g. isolated tmux server selected via TMUX_TMPDIR).
        */
       shouldUnsetTmuxEnv: boolean;
-      /**
-       * True when we should run `tmux attach-session ...` after selecting the window.
-       * When already inside a shared tmux server, selecting the window is sufficient.
-       */
-      shouldAttach: boolean;
     };
 
 export function createTerminalAttachPlan(params: {
@@ -111,10 +107,9 @@ export function createTerminalAttachPlan(params: {
   }
 
   if (params.terminal.mode === 'zellij') {
-    const sessionName = params.terminal.zellij?.sessionName?.trim();
-    if (!sessionName) return { type: 'not-attachable', reason: 'Session does not include a Zellij session name.' };
-    const paneId = params.terminal.zellij?.paneId?.trim();
-    return { type: 'zellij', sessionName, ...(paneId ? { paneId } : {}) };
+    const identity = readZellijTerminalIdentity(params.terminal.zellij);
+    return identity ? { type: 'zellij', ...identity }
+      : { type: 'not-attachable', reason: 'Session does not include a Zellij session name.' };
   }
 
   if (params.terminal.mode === 'agent_manager') {
@@ -129,21 +124,16 @@ export function createTerminalAttachPlan(params: {
       attachSessionArgs: [inOwningServer ? 'switch-client' : 'attach-session', '-t', target],
       tmuxCommandEnv: {},
       shouldUnsetTmuxEnv: !inOwningServer,
-      shouldAttach: true,
     };
   }
   if (params.terminal.mode === 'herdr') {
-    const sessionName = params.terminal.herdr?.sessionName?.trim();
-    const socketPath = params.terminal.herdr?.socketPath?.trim();
-    const terminalId = params.terminal.herdr?.terminalId?.trim();
-    if (!sessionName || !socketPath || !terminalId) {
-      return { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
-    }
-    return { type: 'herdr', sessionName, socketPath, terminalId };
+    const identity = normalizeHerdrTerminalIdentity(params.terminal.herdr);
+    return identity ? { type: 'herdr', ...identity }
+      : { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
   }
 
   if (params.terminal.mode === 'herdr_core') {
-    const identity = normalizeHerdrCoreTerminalIdentity(params.terminal.herdrCore);
+    const identity = normalizeHerdrTerminalIdentity(params.terminal.herdrCore);
     if (!identity) {
       return { type: 'not-attachable', reason: 'Session does not include a complete herdr-core terminal identity.' };
     }
@@ -176,14 +166,6 @@ export function createTerminalAttachPlan(params: {
   const resolvedTarget = formatTmuxSessionIdentifier(parsed, { exactSession: true });
 
   let shouldUnsetTmuxEnv = hasTmpDir;
-  let shouldAttach = !params.insideTmux || shouldUnsetTmuxEnv;
-
-  // If the session was started in an isolated tmux server (TMUX_TMPDIR),
-  // we historically forced `tmux attach-session` even when already inside tmux.
-  //
-  // However, when the current process is already inside that *same* isolated server
-  // (TMUX socket path matches), selecting the window is sufficient and avoids
-  // unnecessary/interactive attach behavior.
   if (params.insideTmux && hasTmpDir && typeof params.currentTmuxSocketPath === 'string' && params.currentTmuxSocketPath.trim().length > 0) {
     const processUid = typeof process.getuid === 'function' ? process.getuid() : null;
     const uid = typeof params.currentUid === 'number' ? params.currentUid : processUid;
@@ -191,21 +173,22 @@ export function createTerminalAttachPlan(params: {
       const expectedSocketPath = join(tmpDir as string, `tmux-${uid}`, 'default');
       if (params.currentTmuxSocketPath === expectedSocketPath) {
         shouldUnsetTmuxEnv = false;
-        shouldAttach = false;
         // No need to force TMUX_TMPDIR for tmux commands; they can use the current tmux server via $TMUX.
         for (const k of Object.keys(tmuxCommandEnv)) delete tmuxCommandEnv[k];
       }
     }
   }
 
+  const inOwningServer = params.insideTmux && !shouldUnsetTmuxEnv;
   return {
     type: 'tmux',
     sessionName: parsed.session,
     target: resolvedTarget,
-    shouldAttach,
     shouldUnsetTmuxEnv,
     tmuxCommandEnv,
     selectWindowArgs: ['select-window', '-t', resolvedTarget],
-    attachSessionArgs: ['attach-session', '-t', formatTmuxSessionIdentifier({ session: parsed.session }, { exactSession: true })],
+    attachSessionArgs: inOwningServer
+      ? ['switch-client', '-t', resolvedTarget]
+      : ['attach-session', '-t', formatTmuxSessionIdentifier({ session: parsed.session }, { exactSession: true })],
   };
 }

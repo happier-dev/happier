@@ -82,12 +82,14 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   executionRunInputFiles?: PublicAcpComposerDependencies['inputFiles'];
   models?: AgentSessionHostServices['models'];
   modes?: AgentSessionHostServices['modes'];
+  publishWorkStatus?: AgentSessionHostServices['publishWorkStatus'];
   transcripts?: PublicAcpComposerDependencies['transcripts'];
   resolveMemberTranscriptFilesystem?: PublicAcpComposerDependencies['resolveMemberTranscriptFilesystem'];
   planWorkState?: () => NonNullable<PublicAcpComposerDependencies['planWorkState']>;
   titleSession?: PublicAcpComposerDependencies['titleSession'];
   resumeHistorySession?: AcpReplayHistorySessionClient;
   sidechainSession?: AcpReplaySidechainSessionClient;
+  sendAgentSessionMediaCommitted?: PublicAcpComposerDependencies['sendAgentSessionMediaCommitted'];
   transformAgentChildLaunchEnvironment?: (
     environment: Readonly<Record<string, string>>,
   ) => Readonly<Record<string, string>>;
@@ -126,11 +128,14 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     ...(scope === 'execution_run' && params.executionRunInputFiles ? { inputFiles: params.executionRunInputFiles } : {}),
     models: scope === 'session' ? params.models ?? UNBOUND_MODELS : UNBOUND_MODELS,
     modes: scope === 'session' ? params.modes ?? UNBOUND_MODES : UNBOUND_MODES,
+    ...(scope === 'session' && params.publishWorkStatus ? { publishWorkStatus: params.publishWorkStatus } : {}),
     ...(scope === 'session' && params.transcripts ? { transcripts: params.transcripts } : {}),
     ...(params.resolveMemberTranscriptFilesystem ? { resolveMemberTranscriptFilesystem: params.resolveMemberTranscriptFilesystem } : {}),
     ...(scope === 'session' && params.planWorkState ? { planWorkState: params.planWorkState() } : {}),
     ...(scope === 'session' && params.titleSession ? { titleSession: params.titleSession } : {}),
     ...(scope === 'session' && params.sidechainSession ? { sidechainSession: params.sidechainSession } : {}),
+    sendAgentSessionMediaCommitted: params.sendAgentSessionMediaCommitted
+      ?? (scope === 'session' ? params.sidechainSession?.sendAgentSessionMediaCommitted?.bind(params.sidechainSession) : undefined),
     ...(scope === 'session' && params.resumeHistorySession
       ? { resumeHistorySession: params.resumeHistorySession }
       : {}),

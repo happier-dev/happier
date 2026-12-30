@@ -2,6 +2,8 @@ import { workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLa
 import { describe, expect, it, vi } from 'vitest';
 
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
+import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionProvenanceV1 } from '../../artifacts/artifactBinaryV1.js';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '../../workflows/workflowDefinitionV1.js';
 import { prepareArtifactHeaderForBodyV1 } from '../../artifacts/artifactHeaderRestorationV1.js';
@@ -11,8 +13,9 @@ import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
 import { WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowRunListRequestV1Schema, WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 } from '../../workflows/actionsV1.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
+import { ActionDefinitionSummaryV1Schema } from '../actionDefinitionV1.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
-import { WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import type { ActionExecutorDeps } from './types.js';
 import { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { workflowDefinitionAgentCaller } from '../../workflows/workflowDefinition.testkit.js';
@@ -33,6 +36,321 @@ it('classifies schema-invalid definition bodies as unreadable history in get and
 const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
   defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
   blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+});
+
+describe('Workflow definition Save validation', () => {
+  const producer = { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] },
+    result: { kind: 'text' } } as const;
+  const cleanup = { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } } as const;
+  const fingerprint = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } as const;
+  const positional = { version: 1, defaults: {}, blocks: [producer, { ...cleanup, runWhen: 'always' }],
+    observationFingerprint: fingerprint };
+  const grouped = { ...positional, blocks: [{ kind: 'group', id: 'checks', body: [producer], always: [cleanup] }],
+    observationFingerprint: { ...fingerprint, producer: { ...fingerprint.producer, blockId: 'checks' }, path: ['check'] } };
+  const metadata = { title: 'Checks' };
+  const refusal = { ok: false, errorCode: 'invalid_input', details: { issues: [{
+    code: 'legacy_run_when_requires_manual_migration', path: '/blocks/1/runWhen', blockId: 'cleanup',
+  }] } };
+
+  function harness(readReadingActionDefinition?: Parameters<typeof createWorkflowDefinitionActions>[0]['readReadingActionDefinition']) {
+    let row: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+    const unused = (): never => { throw new Error('unexpected_effect'); };
+    const definitions = createWorkflowDefinitionActions({
+      encodeListCursor: unused,
+      readReadingActionDefinition,
+      artifactStore: {
+        read: async () => row,
+        list: unused,
+        create: async ({ artifactId, header, body }) => {
+          row = { artifactId, header, body, ownerAccountId: 'account', access: 'owner',
+            revision: { headerVersion: 1, bodyVersion: 1 } };
+        },
+        update: async ({ header, body, expectedRevision }) => {
+          const revision = { headerVersion: expectedRevision.headerVersion + 1, bodyVersion: expectedRevision.bodyVersion + 1 };
+          row = { ...row!, header, body, revision };
+          return { ok: true, revision };
+        },
+        delete: unused,
+      },
+    });
+    const execute = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: { execute: unused } });
+    return { execute, stored: () => row };
+  }
+
+  it('refuses create before writing an Artifact and saves explicit Group cleanup', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const create = (candidate: unknown) => execute({
+      actionId: 'workflow.definition.create', input: { definitionId, metadata, definition: candidate }, context,
+    });
+    expect(await create(positional)).toMatchObject(refusal);
+    expect(stored()).toBeNull();
+
+    expect(await create(grouped)).toMatchObject({ definitionId });
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
+  });
+
+  it('stores authored Review options without the retired DeepSec answer', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const reviewer = { kind: 'engine', engineId: 'agent:happier.review.deepsec/deepsec' };
+    const candidate = {
+      version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+        scope: literal('repository'),
+        instructions: literal('Review the repository.'),
+        costConsent: literal(false),
+        reviewers: { kind: 'list', items: [literal({ ...reviewer, options: { confirmedCostWarning: false, concurrency: 3 } })] },
+        steps: literal([{ kind: 'review', instructions: 'Find defects.', reviewers: [{ ...reviewer, options: { confirmedCostWarning: true, limit: 12 } }] }]),
+      } }],
+    };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate }, context })).toMatchObject({ definitionId });
+    const body = stored()?.body;
+    expect(body).toEqual(expect.any(String));
+    expect(body).not.toContain('confirmedCostWarning');
+    expect(body).not.toContain('costConsent');
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ definition: { blocks: [{ input: {
+        reviewers: { items: [literal({ ...reviewer, options: { concurrency: 3 } })] },
+        steps: literal([{ kind: 'review', instructions: 'Find defects.', reviewers: [{ ...reviewer, options: { limit: 12 } }] }]),
+      } }] } });
+  });
+
+  it('refuses Save after switching an Agent result with a required downstream Action field to Text', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const agent = {
+      kind: 'step', id: 'check', document: { text: 'Write a summary', references: [], attachments: [] },
+      result: { kind: 'json', schema: { type: 'object', properties: { summary: { type: 'string' } },
+        required: ['summary'], additionalProperties: false } },
+    } as const;
+    const reference = { kind: 'result', producer: { blockId: agent.id, scope: { kind: 'current' } }, path: ['summary'] } as const;
+    const notify = { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: reference } } as const;
+    const candidate = { ...definition, blocks: [agent, notify] };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate }, context })).toMatchObject({ definitionId, revision });
+
+    const textAgent = { ...agent, result: { kind: 'text' } } as const;
+    const stale = { ...candidate, blocks: [textAgent, notify] };
+    expect(await execute({ actionId: 'workflow.definition.update',
+      input: { definitionId, metadata, definition: stale, expectedRevision: revision }, context })).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { issues: [
+        { code: 'missing_reference', path: '/blocks/1/input/message/path/0', blockId: 'notify', severity: 'error' },
+      ] },
+    });
+    expect(stored()?.revision).toEqual(revision);
+
+    const picture = { ...producer, id: 'picture' };
+    const imageInput = {
+      kind: 'result', producer: { blockId: picture.id, scope: { kind: 'current' } }, path: [], optional: true,
+    } as const;
+    const validResults = [
+      { block: textAgent, binding: { ...reference, optional: true } },
+      { block: textAgent, binding: { ...reference, path: [] } },
+      { block: { ...textAgent, decisionMode: { kind: 'yesno' } }, binding: { ...reference, path: ['value'] } },
+      { block: { ...textAgent, imageInputs: [imageInput] }, binding: { ...reference, path: ['value'] } },
+      { block: { kind: 'code', id: agent.id, code: 'return { summary: "Ready" };', input: [] }, binding: reference },
+    ];
+    for (const { block, binding } of validResults) {
+      expect(await execute({ actionId: 'workflow.definition.update', context, input: {
+        definitionId, metadata, expectedRevision: stored()!.revision,
+        definition: { ...candidate, blocks: [picture, block, { ...notify, input: { message: binding } }] },
+      } })).toMatchObject({ definitionId });
+    }
+  });
+
+  it('refuses private reading literals on create and update while saving a runtime binding', async () => {
+    const definition = ActionDefinitionSummaryV1Schema.parse({
+      id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+      description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+      surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+    });
+    let installed = true;
+    const { execute, stored } = harness(async id => installed && id === definition.id ? definition : undefined);
+    const context = { surface: 'ui' } as const;
+    const syntheticCredential = 'synthetic-workflow-private-reading-operand';
+    const action = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const source = { action, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window',
+      inputs: { connection: { password: syntheticCredential } } };
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const field = { kind: 'input', name: 'reading' };
+    const backtest = { kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+      input: { source: field, previewTo: literal(7_000_000_000), kind: literal('threshold'),
+        seasonality: literal('none'), direction: literal('above'), threshold: literal(25) } };
+    const candidate = (binding: unknown, defaultReading?: unknown) => ({ version: 1, defaults: {},
+      inputs: [{ name: 'reading', valueType: 'json', required: true,
+        ...(defaultReading === undefined ? {} : { default: defaultReading }) }],
+      blocks: [{ ...backtest, input: { ...backtest.input, source: binding } }] });
+    const create = (binding: unknown) => execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate(binding) }, context });
+    const refusal = { ok: false, errorCode: 'invalid_input',
+      details: { issues: [{ code: 'invalid_input', blockId: 'preview' }] } };
+    const refusedCreate = await create(literal(source));
+    expect(refusedCreate).toMatchObject(refusal);
+    const refusedDefault = await execute({ actionId: 'workflow.definition.create', context,
+      input: { definitionId, metadata, definition: candidate(field, source) },
+    });
+    expect(refusedDefault).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(JSON.stringify(refusedDefault)).not.toContain(syntheticCredential);
+    expect(JSON.stringify(refusedCreate)).not.toContain(syntheticCredential);
+    expect(stored()).toBeNull();
+
+    const publicSource = { ...source, inputs: { depot: 'east', connection: { connectionId: 'connection-1' } } };
+    installed = false;
+    expect(await create(literal(publicSource))).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(stored()).toBeNull();
+    installed = true;
+
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await create(literal(publicSource))).toMatchObject({ definitionId, revision });
+
+    const mixedSource = { kind: 'object', fields: { ...Object.fromEntries(
+      Object.entries(source).map(([key, value]) => [key, literal(value)])), subject: field } };
+    const refusedUpdate = await execute({ actionId: 'workflow.definition.update', context, input: {
+      definitionId, metadata, expectedRevision: revision, definition: candidate(mixedSource),
+    } });
+    expect(refusedUpdate).toMatchObject(refusal);
+    expect(JSON.stringify(refusedUpdate)).not.toContain(syntheticCredential);
+    expect(stored()?.revision).toEqual(revision);
+    expect(stored()?.body).not.toContain(syntheticCredential);
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ revision, definition: { blocks: [{ ...backtest, input: { ...backtest.input, source: literal(publicSource) } }] } });
+    installed = false;
+    expect(await execute({ actionId: 'workflow.definition.update', context, input: {
+      definitionId, metadata, expectedRevision: revision, definition: candidate(field),
+    } })).toMatchObject({ definition: { blocks: [backtest] } });
+  });
+
+  it.each(['nested object', 'mixed list', 'JSON text with a private literal', 'JSON text with a private operand',
+    'JSON text with public input', 'JSON text with only runtime input', 'JSON text with a private runtime field',
+    'JSON text with a shadowed private literal'] as const)('checks a selected reading written as %s on Save', async (variant) => {
+    const identity = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const action = ActionDefinitionSummaryV1Schema.parse({
+      id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+      description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+      surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+    });
+    const { execute, stored } = harness(async id => id === action.id ? action : undefined);
+    const runtimeInput = { kind: 'input', name: 'reading' };
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const secret = 'synthetic-private-reading-text-operand';
+    const privateInputs = { connection: { password: secret } };
+    const publicInputs = { depot: 'east', connection: { connectionId: 'connection-1' } };
+    const source = { action: identity, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window',
+      inputs: privateInputs };
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label: 'reading', ref });
+    const textBinding = (text: string, input: unknown) => ({
+      kind: 'text', document: { text, references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: 'reading', token }] }, input: [input],
+    });
+    const binding = {
+      'nested object': { kind: 'object', fields: { ...Object.fromEntries(Object.entries(source).map(([key, value]) => [key, literal(value)])),
+        inputs: { kind: 'object', fields: { connection: { kind: 'object', fields: { password: literal(secret) } } } } } },
+      'mixed list': { kind: 'list', items: [literal(source), runtimeInput] },
+      'JSON text with a private literal': textBinding(JSON.stringify({ ...source, subject: token }).replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a private operand': textBinding(JSON.stringify({ ...source, inputs: token }).replace(JSON.stringify(token), token), literal(privateInputs)),
+      'JSON text with public input': textBinding(JSON.stringify({ ...source, inputs: publicInputs, subject: token })
+        .replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with only runtime input': textBinding(JSON.stringify({ ...source, inputs: token }).replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a private runtime field': textBinding(JSON.stringify({ ...source, inputs: { connection: { password: token } } })
+        .replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a shadowed private literal': textBinding(JSON.stringify(source)
+        .replace(JSON.stringify(secret), `${JSON.stringify(secret)},"password":${token}`), runtimeInput),
+    }[variant];
+    const definition = { version: 1, defaults: {}, inputs: [{ name: 'reading', valueType: 'json', required: true }],
+      blocks: [{ kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+        input: { source: binding, previewTo: literal(7_000_000_000), kind: literal('threshold'),
+          seasonality: literal('none'), direction: literal('above'), threshold: literal(25) } }] };
+    const result = await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition }, context: { surface: 'ui' } });
+    if (variant === 'JSON text with public input' || variant === 'JSON text with only runtime input'
+      || variant === 'JSON text with a private runtime field' || variant === 'JSON text with a shadowed private literal') {
+      expect(result).toMatchObject({ definitionId });
+      const opened = await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context: { surface: 'ui' } });
+      expect(opened).toMatchObject({ definition: { blocks: [{ input: { source: { kind: 'text', input: [runtimeInput] } } }] } });
+      const body = stored()?.body;
+      expect(body).toEqual(expect.any(String));
+      expect(body).not.toContain(secret);
+      if (variant === 'JSON text with public input') expect(body).toContain('connection-1');
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(stored()).toBeNull();
+  });
+
+  it.each(['rename', 'update unrelated inputs', 'change reading operands'] as const)(
+    'handles %s with the saved reading source unavailable on the current Machine', async mode => {
+      const reading = ActionDefinitionSummaryV1Schema.parse({
+        id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+        description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+        surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+      });
+      let fallbackMachine = 'ready-machine';
+      const { execute, stored } = harness(async id =>
+        id === reading.id && fallbackMachine === 'ready-machine' ? reading : undefined);
+      const context = { surface: 'ui' } as const;
+      const literal = (value: unknown) => ({ kind: 'literal', value });
+      const source = { action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+        inputs: { depot: 'east' }, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window' };
+      const runtime = { kind: 'input', name: 'reading' };
+      const candidate = (binding: unknown, threshold = 25) => ({ version: 1, defaults: {},
+        inputs: [{ name: 'reading', valueType: 'json', required: true }],
+        blocks: [{ kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+          input: { source: binding, previewTo: literal(7_000_000_000), threshold: literal(threshold), kind: literal('threshold'),
+            seasonality: literal('none'), direction: literal('above') } }] });
+      const update = (binding: unknown, threshold = 25, expectedRevision = stored()!.revision) =>
+        execute({ actionId: 'workflow.definition.update', context,
+          input: { definitionId, metadata, definition: candidate(binding, threshold), expectedRevision } });
+
+      const initialRevision = { headerVersion: 1, bodyVersion: 1 };
+      expect(await execute({ actionId: 'workflow.definition.create', context,
+        input: { definitionId, metadata, definition: candidate(literal(source)) } }))
+        .toMatchObject({ definitionId, revision: initialRevision });
+      fallbackMachine = 'different-machine';
+      const reopened = await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context });
+      expect(reopened).toMatchObject({ definitionId, revision: initialRevision });
+
+      if (mode === 'rename') {
+        expect(await execute({ actionId: 'workflow.definition.edit', context,
+          input: { definitionId, expectedRevision: initialRevision, ops: [{ kind: 'rename', name: 'East dispatch' }] } }))
+          .toMatchObject({ metadata: { title: 'East dispatch' } });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ metadata: { title: 'East dispatch' }, definition: candidate(literal(source)) });
+      } else if (mode === 'update unrelated inputs') {
+        expect(await update(literal({ ...source, subject: 'east depot' }), 30)).toMatchObject({ definitionId });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ definition: candidate(literal({ ...source, subject: 'east depot' }), 30) });
+      } else {
+        const changed = literal({ ...source, inputs: { depot: 'west' } });
+        expect(await update(changed, 25, { headerVersion: 2, bodyVersion: 2 }))
+          .toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+        expect(await update(changed)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          details: { issues: [{ code: 'target_unavailable', blockId: 'preview', path: '/input/source/inputs' }] } });
+        expect(stored()?.revision).toEqual(initialRevision);
+        expect(stored()?.body).not.toContain('west');
+        expect(await update(runtime)).toMatchObject({ definitionId });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ definition: { blocks: [{ input: { source: runtime } }] } });
+      }
+    },
+  );
+
+  it('refuses update without overwriting the openable revision', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: grouped }, context })).toMatchObject({ definitionId, revision });
+    expect(await execute({ actionId: 'workflow.definition.update',
+      input: { definitionId, metadata, definition: positional, expectedRevision: revision }, context })).toMatchObject(refusal);
+    expect(stored()?.revision).toEqual(revision);
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ revision, definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
+  });
 });
 
 it('preserves Store copy lineage and inert Automation recipes across ordinary Workflow edits', async () => {
@@ -262,7 +580,7 @@ describe('shared workflow definition create', () => {
       reviewEnginesList: unused, agentsBackendsList: unused, agentsModelsList: unused,
       sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
       sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused, sessionTargetTrackedSet: unused,
-      sessionList: unused, sessionActivityGet: unused, sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      sessionList: unused, sessionActivityGet: unused, resetGlobalVoiceAgent: unused,
     };
     const result = await resolveInputOptions({ deps, ctx: { surface: 'ui' }, actionId: null,
       optionsSourceId: 'workflows.references.available', input: {},
@@ -758,11 +1076,14 @@ describe('shared workflow definition create', () => {
         metadata: { title: 'Preserve stored title' }, previewSteps: ['Review'] });
   });
 
-  it.each(['savedBy', 'clientMetadata'])('rejects %s when a generic Artifact write rebuilds a Workflow header', (field) => {
+  it('keeps extension metadata without trusting legacy authorship on a generic Workflow Artifact write', () => {
+    const clientMetadata = { newerEditor: true };
     const header = { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 2, bodyVersion: 3 },
-      metadata: { title: '  Preserve stored title  ' }, [field]: { private: true } };
-    expect(() => prepareArtifactHeaderForBodyV1(header, JSON.stringify({ kind: 'workflow-definition.v1', definition })))
-      .toThrow(expect.objectContaining({ code: 'content_unavailable' }));
+      metadata: { title: '  Preserve stored title  ' }, clientMetadata,
+      savedBy: { kind: 'person', accountId: 'untrusted-header-actor' } };
+    const rebuilt = prepareArtifactHeaderForBodyV1(header, JSON.stringify({ kind: 'workflow-definition.v1', definition }));
+    expect(rebuilt).toMatchObject({ metadata: { title: 'Preserve stored title' }, clientMetadata });
+    expect(rebuilt).not.toHaveProperty('savedBy');
   });
 
   it.each([
@@ -795,11 +1116,17 @@ describe('shared workflow definition create', () => {
     expect(failure).toMatchObject({ ok: false, errorCode: 'content_unavailable', details: { reason: 'invalid_header' } });
   });
 
-  it('opens unknown stored fields without rewriting an equal Save, then canonicalizes a real edit', async () => {
+  it('keeps unknown stored fields while saving a result field order change', async () => {
+    const first = { type: 'string' as const };
+    const second = { type: 'number' as const };
+    const schema = { type: 'object' as const, allOf: [{ type: 'object' as const, properties: { first, second } }] };
+    const orderedStep = { ...definition.blocks[0], result: { kind: 'json' as const,
+      schema } };
     const authored = WorkflowDefinitionV1Schema.parse({ ...definition,
       roles: [{ roleId: 'reviewer', name: 'Reviewer', instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review carefully' }], runsAs: { kind: 'session' } }],
       inputs: [{ name: 'repository', valueType: 'string', required: false,
         inputType: { pluginId: 'com.acme.inputs', localId: 'repository' } }],
+      blocks: [orderedStep],
     });
     let revision = { headerVersion: 2, bodyVersion: 2 };
     let header: Readonly<Record<string, unknown>> = { kind: 'workflow-definition.v1', definitionId,
@@ -810,7 +1137,7 @@ describe('shared workflow definition create', () => {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude', extra: true } } },
       roles: authored.roles?.map(role => ({ ...role, extra: true })),
       inputs: authored.inputs?.map(input => ({ ...input, inputType: { ...input.inputType, extra: true } })),
-      blocks: [{ ...definition.blocks[0], extra: true, document: { text: 'Review', references: [], attachments: [], extra: true } }],
+      blocks: [{ ...orderedStep, extra: true, document: { text: 'Review', references: [], attachments: [], extra: true } }],
     } });
     const row = () => ({ artifactId: definitionId, header, body, headerVersion: revision.headerVersion,
       bodyVersion: revision.bodyVersion, updatedAt: 1, ownerAccountId: 'owner', access: 'owner' as const });
@@ -838,12 +1165,16 @@ describe('shared workflow definition create', () => {
     await actions.update({ definitionId, expectedRevision: revision, metadata: opened.metadata, definition: opened.definition }, undefined, { surface: 'ui' });
     expect(writes).toBe(0);
     expect(revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
-    await actions.update({ definitionId, expectedRevision: revision, metadata: { title: 'Changed' }, definition: opened.definition }, undefined, { surface: 'ui' });
+    const reordered = { ...opened.definition, blocks: [{ ...orderedStep, result: { ...orderedStep.result,
+      schema: { ...schema, allOf: [{ ...schema.allOf[0]!, properties: { second, first } }] } } }] };
+    await actions.update({ definitionId, expectedRevision: revision, metadata: opened.metadata, definition: reordered }, undefined, { surface: 'ui' });
     expect(writes).toBe(1);
-    expect(header).toEqual({ kind: 'workflow-definition.v1', definitionId, revision,
-      metadata: { title: 'Changed' }, previewSteps: ['Review'],
-      previewAgents: [{ pluginId: 'happier.agent.claude', localId: 'claude' }], previewReviewScopes: [] });
-    expect(JSON.parse(body)).toEqual({ kind: 'workflow-definition.v1', definition: authored });
+    const reopened = await actions.get({ definitionId });
+    const savedStep = reopened.definition.blocks[0];
+    if (savedStep?.kind !== 'step' || savedStep.result?.kind !== 'json') throw new Error('Expected the saved step JSON result');
+    expect(Object.keys(savedStep.result.schema.allOf?.[0]?.properties ?? {})).toEqual(['second', 'first']);
+    expect(JSON.parse(body)).toMatchObject({ extra: true, definition: { extra: true,
+      inputs: [{ inputType: { extra: true } }], blocks: [{ extra: true, document: { extra: true } }] } });
   });
 
   it('lists grant-reachable workflows with their owner/access and filters other opened kinds', async () => {

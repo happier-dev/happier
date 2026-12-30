@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import type { Socket } from 'socket.io-client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -32,6 +33,8 @@ import { createManagedPreflightFixture } from '@/plugins/projection/registry/age
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { registerScmHandlers } from './scm';
 
 const watchMethod = 'scm.workspace.watch.v1';
@@ -49,7 +52,13 @@ it('parks admitted demand, refreshes cached status after native changes and rele
                 // Home is the genuine external authorization boundary.
                 verifyMachineAdmission: async () => true,
             }) });
-        registerScmHandlers(rpc, directory, { machineId, registry: createTestGitScmBackendRegistry() });
+        registerScmHandlers(rpc, directory, { machineId, registry: createTestGitScmBackendRegistry(),
+            resolveRequester: async () => ({
+                identity: { kind: 'owner_person', requester: { accountId: 'custodian', serverId: 'home', machineId,
+                    installationId: 'installation' } },
+                async dispose() {},
+            }),
+        });
         const socket = Object.assign(new EventEmitter(), { connected: true }) as unknown as Socket;
         rpc.onSocketConnect(socket);
         const machineAdmission = { actorAccountId: 'custodian', custodianAccountId: 'custodian', machineId,
@@ -88,8 +97,17 @@ it('parks admitted demand, refreshes cached status after native changes and rele
             } });
             expect(observationSettled).toBe(false);
             socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'observation' });
-            await observation;
+            await expect(observation).resolves.toEqual({ status: 'cancelled' });
             expect(boundary.active.size).toBeGreaterThan(0);
+
+            const afterEdit = await call({ directory }, 'after-edit');
+            const ignoreChanged = call({ directory, sinceRevision: (afterEdit as { revision: number }).revision }, 'ignore-change');
+            try {
+                await writeFile(join(directory, '.gitignore'), 'external.txt\n');
+                await expect(ignoreChanged).resolves.toMatchObject({ status: 'changed' });
+            } finally {
+                socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'ignore-change' });
+            }
         } finally {
             vi.useRealTimers();
             socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'observation' });
@@ -201,5 +219,95 @@ it('refuses a workspace outside the receiving Machine filesystem policy', async 
         registerScmHandlers(rpc, allowed, { machineId: 'machine', accessPolicy: { kind: 'restrictedRoots', roots: [allowed] } });
         const result = await rpc.invokeLocal(watchMethod, { directory: denied });
         expect(result).toMatchObject({ status: 'unavailable', reason: { code: 'path_not_allowed' } });
+    });
+});
+
+it.each(['surviving waiter', 'last waiter cancels', 'failed scan'] as const)('settles shared status demand for %s', async mode => {
+    await withTempDir('scm-status-demand-', async directory => {
+        await promisify(execFile)('git', ['init', '-q', directory]);
+        await writeFile(join(directory, 'pending.txt'), 'pending');
+        const scans: Array<{ complete(code?: number): Promise<void>; stopped: boolean }> = [];
+        const source: WorkspaceSource = {
+            ...localWorkspaceSource,
+            spawn(request) {
+                if (!request.args.includes('--porcelain=v2')) return localWorkspaceSource.spawn(request);
+                // Hold only the OS process boundary. Successful output comes from Git itself.
+                const child = Object.assign(new EventEmitter(), {
+                    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+                    pid: undefined, exitCode: null as number | null, signalCode: null, killed: false,
+                    kill: () => false,
+                    async terminateTree() {
+                        scan.stopped = true;
+                        finish(-1);
+                    },
+                });
+                function finish(code: number, output = '') {
+                    if (child.exitCode !== null) return;
+                    child.exitCode = code;
+                    child.stdout.end(output);
+                    child.stderr.end();
+                    child.emit('exit', code, null);
+                    child.emit('close', code, null);
+                }
+                const scan = {
+                    stopped: false,
+                    async complete(code = 0) {
+                        if (child.exitCode !== null) return;
+                        const output = code === 0
+                            ? (await promisify(execFile)(request.command, [...request.args], { cwd: request.cwd })).stdout
+                            : '';
+                        finish(code, output);
+                    },
+                };
+                scans.push(scan);
+                // The OS double implements only the process and stream events SCM consumes.
+                return child as unknown as ReturnType<WorkspaceSource['spawn']>;
+            },
+        };
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        registerScmHandlers(rpc, directory, { machineId: 'machine', registry: createTestGitScmBackendRegistry(),
+            selectWorkspaceSource: async () => source });
+        const first = new AbortController();
+        const second = new AbortController();
+        const read = (signal?: AbortSignal) => rpc.invokeLocal(RPC_METHODS.SCM_STATUS_SNAPSHOT, { cwd: directory }, { signal });
+        const successful = { success: true, snapshot: { entries: expect.arrayContaining([expect.objectContaining({ path: 'pending.txt' })]) } };
+        const a = read(first.signal);
+        const b = read(second.signal);
+        let retry: Promise<unknown> | undefined;
+        try {
+            await vi.waitFor(() => {
+                expect(scans).toHaveLength(1);
+                expect(rpc.getActiveHandlerExecutions()).toHaveLength(2);
+            });
+            if (mode === 'failed scan') {
+                await scans[0].complete(128);
+                await expect(b).resolves.toMatchObject({ success: false });
+            } else {
+                let firstResult: unknown;
+                void a.then(result => { firstResult = result; });
+                first.abort();
+                await vi.waitFor(() => expect(firstResult).toMatchObject({ success: false, errorCode: 'COMMAND_CANCELLED' }));
+                expect(scans[0].stopped).toBe(false);
+                if (mode === 'surviving waiter') {
+                    await scans[0].complete();
+                    await expect(b).resolves.toMatchObject(successful);
+                    await expect(read()).resolves.toMatchObject(successful);
+                    expect(scans).toHaveLength(1);
+                    return;
+                }
+                second.abort();
+                await expect(b).resolves.toMatchObject({ success: false, errorCode: 'COMMAND_CANCELLED' });
+                await vi.waitFor(() => expect(scans[0].stopped).toBe(true));
+            }
+            retry = read();
+            await vi.waitFor(() => expect(scans).toHaveLength(2));
+            await scans[1].complete();
+            await expect(retry).resolves.toMatchObject(successful);
+        } finally {
+            first.abort();
+            second.abort();
+            await Promise.all(scans.map(scan => scan.complete()));
+            await Promise.allSettled([a, b, retry]);
+        }
     });
 });

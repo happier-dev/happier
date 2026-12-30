@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
@@ -72,8 +72,21 @@ describe('createLoopbackReadinessProbe', () => {
     { status: 404, configured: false }, { status: 405, configured: true },
     { status: 400, configured: true, addressOnly: true },
     { status: 200, configured: true, addressOnly: true },
-  ])('selects the Home route after HTTP $status (certificate=$configured, address only=$addressOnly)', async ({ status, configured, addressOnly }) => {
-    const staysOnHttps = configured && status !== 200 && status !== 405;
+    { status: 'TLS 1.3', configured: false },
+    { status: 'TLS 1.3', configured: false, standardOnly: true },
+    { status: 'TLS 1.3', configured: false, untrustedServer: true },
+    { status: 'TLS 1.3', configured: false, redirected: true },
+    { status: 'TLS 1.3', configured: true, redirected: true },
+    { status: 200, configured: false, trustedSuccess: true },
+  ] as const)('selects the Home route after $status (certificate=$configured, standard-only=$standardOnly, untrusted=$untrustedServer, redirected=$redirected, published=$trustedSuccess, address-only=$addressOnly)', async (scenario) => {
+    const { status, configured } = scenario;
+    const addressOnly = 'addressOnly' in scenario;
+    const standardOnly = 'standardOnly' in scenario;
+    const untrustedServer = 'untrustedServer' in scenario;
+    const handshake = status === 'TLS 1.3';
+    const redirected = 'redirected' in scenario;
+    const trustedSuccess = 'trustedSuccess' in scenario;
+    const staysOnHttps = standardOnly || untrustedServer || redirected || trustedSuccess || (configured && status !== 200 && status !== 405);
     const alternate = createHttpServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } },
@@ -88,21 +101,43 @@ describe('createLoopbackReadinessProbe', () => {
       readFile(accepted.caCertificatePath), readFile(serverIdentity.caCertificatePath, 'utf8')]);
     let gatewayRequests = 0;
     let verifiedRequests = 0;
-    const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: configured }, (request, response) => {
+    const gateway = createServer({
+      key, cert, ca,
+      requestCert: true, rejectUnauthorized: configured || handshake,
+      ...(handshake ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const } : {}),
+    }, (request, response) => {
       gatewayRequests++;
-      if (request.socket instanceof TLSSocket && request.socket.authorized) verifiedRequests++;
+      if ((request.socket as TLSSocket).authorized) verifiedRequests++;
       if (status === 200) {
-        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ features: {}, capabilities: {} }));
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          features: {}, capabilities: trustedSuccess ? { serverIdentity: { serverIdentityId: 'srv_expected' } } : {},
+        }));
       } else {
-        response.writeHead(status).end('Gateway refused');
+        response.writeHead(typeof status === 'number' ? status : 500).end('Gateway refused');
       }
     });
+    const redirector = redirected ? createServer({
+      key, cert, ca, requestCert: configured, rejectUnauthorized: configured,
+    }, (request, response) => {
+      if ((request.socket as TLSSocket).authorized) verifiedRequests++;
+      response.writeHead(302, { location: `https://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1/features` }).end();
+    }) : undefined;
+    const servers = [gateway, alternate, ...(redirector ? [redirector] : [])];
     const trusted = getCACertificates('default');
     try {
       await withTempDir('happier-gateway-refusal-', async homeDir => {
-        await Promise.all([gateway, alternate].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
-        const origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
-        setDefaultCACertificates([...trusted, serverCa]);
+        await Promise.all(servers.map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
+        const origin = `https://127.0.0.1:${((redirector ?? gateway).address() as AddressInfo).port}`;
+        if (!untrustedServer) {
+          setDefaultCACertificates([...trusted, serverCa]);
+          if (process.versions.bun) {
+            // Bun Fetch reads extra CAs at process start. Supply this test's ephemeral CA to the real Fetch.
+            const nativeFetch = fetch;
+            vi.stubGlobal('fetch', ((input, init: (RequestInit & { tls?: object }) | undefined) => nativeFetch(input, {
+              ...init, tls: { ...init?.tls, ca: [...trusted, serverCa] },
+            } as RequestInit)) satisfies typeof fetch);
+          }
+        }
         env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
           HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
         reloadConfiguration();
@@ -126,7 +161,8 @@ describe('createLoopbackReadinessProbe', () => {
         let result: ReadinessProbeResult | undefined;
         try {
           const selection = prepareDaemonHomeIrohTransport({ runtime: { ensureHomeTunnel }, profile,
-            applicationCarrierEligibility: 'automatic', publishRuntimeOrigin, signal: cancellation.signal,
+            applicationCarrierEligibility: standardOnly ? 'standard_only' : 'automatic',
+            publishRuntimeOrigin, signal: cancellation.signal,
             ...(addressOnly ? { token: 'fixture-account-token' } : {}),
             observeUnavailable: readiness => {
               result ??= readiness;
@@ -149,12 +185,23 @@ describe('createLoopbackReadinessProbe', () => {
             expect(ensureHomeTunnel).not.toHaveBeenCalled();
             return;
           }
+          if (trustedSuccess) {
+            const transport = await selection;
+            try {
+              expect(transport.carrier).toBe('standard');
+              expect(ensureHomeTunnel).not.toHaveBeenCalled();
+              expect(gatewayRequests).toBe(1);
+            } finally {
+              await transport.release();
+            }
+            return;
+          }
           if (!staysOnHttps) {
             const transport = await selection;
             try {
               expect(transport.carrier).toBe('iroh');
               expect(ensureHomeTunnel).toHaveBeenCalledTimes(1);
-              expect(gatewayRequests).toBe(1);
+              expect(gatewayRequests).toBe(handshake ? 0 : 1);
               expect(verifiedRequests).toBe(configured ? 1 : 0);
             } finally {
               await transport.release();
@@ -162,6 +209,16 @@ describe('createLoopbackReadinessProbe', () => {
             return;
           }
           await expect(selection).rejects.toThrow();
+          if (handshake) {
+            expect(gatewayRequests).toBe(0);
+            if (redirected && configured) expect(verifiedRequests).toBe(1);
+            expect(ensureHomeTunnel).not.toHaveBeenCalled();
+            expect(publishRuntimeOrigin).not.toHaveBeenCalled();
+            expect(result).toMatchObject({ status: 'server_unreachable', failure: untrustedServer || redirected
+              ? { code: 'home_tls_failed', retryable: false }
+              : { code: 'client_certificate_unavailable', reason: 'missing' } });
+            return;
+          }
           expect(verifiedRequests).toBe(1);
           expect(ensureHomeTunnel).not.toHaveBeenCalled();
           expect(publishRuntimeOrigin).not.toHaveBeenCalled();
@@ -179,10 +236,11 @@ describe('createLoopbackReadinessProbe', () => {
         }
       });
     } finally {
+      vi.unstubAllGlobals();
       setDefaultCACertificates(trusted);
       env.restore();
       reloadConfiguration();
-      await Promise.all([gateway, alternate].map(server => new Promise<void>(resolve => {
+      await Promise.all(servers.map(server => new Promise<void>(resolve => {
         server.close(() => resolve());
         server.closeAllConnections();
       })));
@@ -190,18 +248,20 @@ describe('createLoopbackReadinessProbe', () => {
     }
   });
 
-  it('keeps a native TLS client-certificate alert closed when the Home has no local binding', async () => {
-    const cause = Object.assign(new Error('Native TLS alert'), { code: 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED' });
-    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Fetch failed', { cause }); }));
-
-    await expect(createLoopbackReadinessProbe({
-      serverUrl: 'https://gateway.example.test/home',
-      token: 'account-token',
-    })()).resolves.toMatchObject({
-      status: 'server_unreachable',
-      failure: { code: 'home_tls_failed', retryable: false },
+  it('keeps a plaintext certificate-required alert outside a verified Home connection', async () => {
+    const server = createTcpServer(socket => {
+      // TLS alert record: fatal, certificate_required. This peer never presents a certificate.
+      socket.once('data', () => socket.end(Buffer.from([21, 3, 3, 0, 2, 2, 116])));
     });
-    expect(axiosGet).not.toHaveBeenCalled();
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const serverUrl = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await expect(createLoopbackReadinessProbe({ serverUrl, token: 'account-token' })())
+        .resolves.toMatchObject({ status: 'server_unreachable', failure: { code: 'home_tls_failed' } });
+      expect(axiosGet).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   it('keeps an authentication infrastructure failure retryable and accepts the same token after recovery', async () => {

@@ -565,6 +565,7 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
 
         // 1. Proven encryptionMode on admittedMachineTarget -> 0 Machine DB queries
         const withMode = await countQueries(() => forwardRpcCall({
+            scope: 'machine',
             io, targetUserId: owner.id, method, callParams: 'opaque',
             callerSocket: callerSocket as unknown as Socket,
             admittedMachineTarget: { machineId: machine.id, custodianAccountId: owner.id,
@@ -576,6 +577,7 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
 
         // 2. Mismatched installationId still fails closed with 0 emits
         const wrongInstall = await countQueries(() => forwardRpcCall({
+            scope: 'machine',
             io, targetUserId: owner.id, method, callParams: 'opaque',
             callerSocket: callerSocket as unknown as Socket,
             admittedMachineTarget: { machineId: machine.id, custodianAccountId: owner.id,
@@ -587,6 +589,7 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
 
         // 3. Omitting encryptionMode retains db.machine.findFirst and refuses revoked Machine
         const withoutMode = await countQueries(() => forwardRpcCall({
+            scope: 'machine',
             io, targetUserId: owner.id, method, callParams: 'opaque',
             callerSocket: callerSocket as unknown as Socket,
             admittedMachineTarget: { machineId: machine.id, custodianAccountId: owner.id,
@@ -598,6 +601,7 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
 
         await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
         const revokedWithoutMode = await countQueries(() => forwardRpcCall({
+            scope: 'machine',
             io, targetUserId: owner.id, method, callParams: 'opaque',
             callerSocket: callerSocket as unknown as Socket,
             admittedMachineTarget: { machineId: machine.id, custodianAccountId: owner.id,

@@ -8,7 +8,7 @@ import { Modal } from '@/modal';
 import { useInstallableDepInstall } from '@/components/machines/installables/useInstallableDepInstall';
 import { t } from '@/text';
 import type { CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
-import { isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
+import { canReinstallInstallableDep, isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
 import type { InstallableDepDataLike } from '@/capabilities/installablesRegistry';
 import { useUnistyles } from 'react-native-unistyles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -69,7 +69,8 @@ export function InstallableDepInstaller(props: InstallableDepInstallerProps) {
     })();
 
     const installButtonLabel = props.depStatus?.installed
-        ? (updateAvailable ? props.installLabels.update : props.installLabels.reinstall)
+        ? (updateAvailable ? props.installLabels.update
+            : canReinstallInstallableDep(props.depStatus) ? props.installLabels.reinstall : null)
         : props.installLabels.install;
     const installActionDisabled = isInstalling || props.capabilitiesStatus !== 'loaded';
     const presentedSubtitle = props.depSubtitle
@@ -118,17 +119,19 @@ export function InstallableDepInstaller(props: InstallableDepInstallerProps) {
                 />
             )}
 
-            <Item
-                title={installButtonLabel}
-                subtitle={props.installModal.description}
-                icon={page ? undefined : <Icon name="download" size={20} color={theme.colors.text.secondary} />}
-                disabled={installActionDisabled}
-                onPress={() => {
-                    if (installActionDisabled) return;
-                    void runInstall();
-                }}
-                rightElement={isInstalling ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : undefined}
-            />
+            {installButtonLabel !== null ? (
+                <Item
+                    title={installButtonLabel}
+                    subtitle={props.installModal.description}
+                    icon={page ? undefined : <Icon name="download" size={20} color={theme.colors.text.secondary} />}
+                    disabled={installActionDisabled}
+                    onPress={() => {
+                        if (installActionDisabled) return;
+                        void runInstall();
+                    }}
+                    rightElement={isInstalling ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : undefined}
+                />
+            ) : null}
 
             {props.depStatus?.lastInstallLogPath && (
                 <Item

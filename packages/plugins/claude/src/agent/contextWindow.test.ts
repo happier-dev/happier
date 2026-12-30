@@ -5,11 +5,8 @@ import {
     CLAUDE_1M_CONTEXT_WINDOW_TOKENS,
     CLAUDE_DEFAULT_CONTEXT_WINDOW_TOKENS,
     isClaude1mAlwaysOnModelId,
-    isClaude1mContextOptInModelId,
     isClaude1mModelId,
     resolveClaudeContextWindowTokensForModelId,
-    stripClaude1mSuffix,
-    toClaude1mModelId,
 } from './contextWindow.js';
 
 describe('Claude 1M model-id variant facts', () => {
@@ -19,14 +16,7 @@ describe('Claude 1M model-id variant facts', () => {
         expect(isClaude1mModelId(undefined)).toBe(false);
     });
 
-    it('strips and appends the suffix idempotently', () => {
-        expect(stripClaude1mSuffix('claude-sonnet-4-6[1m]')).toBe('claude-sonnet-4-6');
-        expect(stripClaude1mSuffix('claude-sonnet-4-6')).toBe('claude-sonnet-4-6');
-        expect(toClaude1mModelId('claude-sonnet-4-6')).toBe('claude-sonnet-4-6[1m]');
-        expect(toClaude1mModelId('claude-sonnet-4-6[1m]')).toBe('claude-sonnet-4-6[1m]');
-    });
-
-    it('classifies always-1M vs opt-in 1M models, [1m]-tolerant', () => {
+    it('classifies always-1M models', () => {
         expect(isClaude1mAlwaysOnModelId('claude-fable-5-1')).toBe(true);
         expect(isClaude1mAlwaysOnModelId('claude-opus-5-5')).toBe(true);
         expect(isClaude1mAlwaysOnModelId('claude-opus-5')).toBe(true);
@@ -36,10 +26,6 @@ describe('Claude 1M model-id variant facts', () => {
         expect(isClaude1mAlwaysOnModelId('claude-opus-4-8')).toBe(true);
         expect(isClaude1mAlwaysOnModelId('claude-opus-4-7')).toBe(true);
         expect(isClaude1mAlwaysOnModelId('claude-sonnet-4-6')).toBe(false);
-        expect(isClaude1mContextOptInModelId('claude-sonnet-4-6')).toBe(true);
-        expect(isClaude1mContextOptInModelId('claude-opus-4-6')).toBe(true);
-        expect(isClaude1mContextOptInModelId('claude-fable-5')).toBe(false);
-        expect(isClaude1mContextOptInModelId('claude-haiku-4-5')).toBe(false);
     });
 });
 

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -18,7 +18,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
-import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveWebServerEntrySignInRoute } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 
@@ -43,7 +43,7 @@ const loopback = 'http://127.0.0.1:48231/mcp/callback';
 const appUrl = 'https://app.example.test';
 
 function entry(home = homeUrl, pathname = '/', redirectUri = loopback): string {
-    const authorize = new URL(MCP_OAUTH_AUTHORIZE_PATH, home);
+    const authorize = new URL(`${home}${MCP_OAUTH_AUTHORIZE_PATH}`);
     authorize.searchParams.set('redirect_uri', redirectUri);
     return `${appUrl}${pathname}?${new URLSearchParams({ server: home, returnTo: authorize.href })}`;
 }
@@ -102,6 +102,7 @@ async function setupHome(mode: 'plain' | 'e2ee' = 'plain') {
 afterEach(async () => {
     await homes.reset();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     localStorage.restore();
 });
 
@@ -306,7 +307,7 @@ describe('web MCP consent', () => {
             if (review.kind !== 'review') throw new Error('Consent did not open');
             await act(() => review.submit({ decision: 'deny' }));
             const problem = hook.getCurrent();
-            expect(problem).toMatchObject({ kind: 'problem', cause: { kind: 'oauth', reason: 'consent_expired' } });
+            expect(problem).toMatchObject({ kind: 'problem', cause: { kind: 'oauth', reason: 'consent_expired', clientName: response.clientName } });
             expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId })).toEqual(credentials);
             expect(homes.requestsFor('/v1/auth/refresh-credential')).toEqual([]);
 
@@ -346,6 +347,75 @@ describe('web MCP consent', () => {
             await waitForHomeGovernance(() => {
                 expect(hook.getCurrent()).toMatchObject({ kind: 'problem', cause: { kind: 'home_unreachable' } });
             });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { mount: '/console/happier/', buildBase: '/console/happier' },
+        { mount: '/client/', buildBase: '' },
+    ])('resumes and approves from $mount with build base "$buildBase" through a prefixed Home', async ({ mount, buildBase }) => {
+        const apiPrefix = '/proxy/home';
+        const homeBase = `${homeUrl}${apiPrefix}`;
+        vi.stubEnv('EXPO_BASE_URL', buildBase);
+        await adoptHomeProfile({
+            source: 'manual',
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: homeUrl,
+                revision: 1, endpoints: [{ kind: 'https', url: homeUrl }] },
+            addressSelection: { serverIdentityId, enteredUrl: homeBase, canonicalServerUrl: homeUrl, useCanonical: false },
+        });
+        const original = new URL(entry(homeBase, mount));
+        installBrowser(original.href);
+        const signIn = new URL(resolveWebServerEntrySignInRoute(), appUrl);
+        expect(signIn.searchParams.get('server')).toBe(homeBase);
+        expect(signIn.searchParams.get('returnTo')).toBe(original.searchParams.get('returnTo'));
+        const signedOut = await renderHook(() => useMcpOAuthConsent({ enabled: true, accountId: null, home: getActiveServerSnapshot() }));
+        try {
+            expect(signedOut.getCurrent().kind).toBe('sign_in');
+        } finally {
+            await signedOut.unmount();
+        }
+
+        const authorize = `${apiPrefix}${MCP_OAUTH_AUTHORIZE_PATH}`;
+        const eligibility = `${apiPrefix}${MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH}`;
+        homes.answer(serverId, `${apiPrefix}/v1/account/encryption/currentness`, {
+            body: createPlainAccountEncryptionCurrentnessFixture(),
+        });
+        homes.answer(serverId, `GET ${authorize}`, { body: response });
+        homes.answer(serverId, `GET ${eligibility}`, { body: { profiles: [], unlistedReason: 'profile_unavailable' } });
+        homes.answer(serverId, `POST ${authorize}`, { body: { redirectUrl: `${loopback}?code=accepted` } });
+
+        const replace = installBrowser(`${appUrl}${mount}${signIn.search}`);
+        const hook = await ready();
+        try {
+            const review = hook.getCurrent();
+            if (review.kind !== 'review') throw new Error('Consent did not open');
+            expect(await review.readProfileEligibility(new AbortController().signal))
+                .toEqual({ profiles: [], unlistedReason: 'profile_unavailable' });
+            await act(() => review.submit({ decision: 'approve', grant: {
+                v: 1, actions: null, targets: null, models: null, permissionModes: null, origins: [], approve: false, create: null,
+            } }));
+            expect(homes.requests.filter(request => new URL(request.path, homeUrl).pathname === authorize)
+                .map(request => request.method)).toEqual(['GET', 'POST']);
+            expect(replace).toHaveBeenCalledWith(`${loopback}?code=accepted`);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('refuses another API base on the same origin from a runtime Web mount', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '');
+        const foreignBase = '/other-home';
+        const original = new URL(entry(`${homeUrl}${foreignBase}`, '/client/'));
+        original.searchParams.set('server', homeUrl);
+        installBrowser(original.href);
+        expect(getActiveServerSnapshot().serverUrl).toBe(homeUrl);
+        const hook = await renderHook(() => useMcpOAuthConsent({ enabled: true, accountId, home: getActiveServerSnapshot() }));
+        try {
+            expect(hook.getCurrent()).toMatchObject({ kind: 'problem', cause: { kind: 'other_home' } });
+            expect(homes.requestsFor(`${foreignBase}${MCP_OAUTH_AUTHORIZE_PATH}`)).toEqual([]);
+            expect(homes.requestsFor(MCP_OAUTH_AUTHORIZE_PATH)).toEqual([]);
         } finally {
             await hook.unmount();
         }

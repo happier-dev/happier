@@ -402,12 +402,16 @@ function keepPendingApprovalsOutsideToolGroups(
     return projected;
 }
 
-function collectContentMessageIds(contents: readonly TranscriptTurnContent[]): Readonly<{ members: string[]; tools: string[] }> {
+function collectContentMessageIds(
+    contents: readonly TranscriptTurnContent[],
+    getMessageById: (messageId: string) => Message | null,
+): Readonly<{ members: string[]; tools: string[] }> {
     const members: string[] = [];
     const tools: string[] = [];
     for (const content of contents) {
         if (content.kind === 'message') {
             members.push(content.messageId);
+            if (getMessageById(content.messageId)?.kind === 'tool-call') tools.push(content.messageId);
             continue;
         }
         members.push(...content.toolMessageIds);
@@ -439,7 +443,7 @@ function buildPlanStepUnit(params: Readonly<{
     build: TranscriptPlanStepUnitBuild;
     getMessageById: (messageId: string) => Message | null;
 }>): TranscriptPlanStepUnitItem {
-    const { members, tools } = collectContentMessageIds(params.contents);
+    const { members, tools } = collectContentMessageIds(params.contents, params.getMessageById);
     const first = params.getMessageById(members[0] ?? '');
     const last = params.getMessageById(members[members.length - 1] ?? '');
     const disclosure = params.build.resolveDisclosure({ step: params.step, memberMessageIds: members, toolMessageIds: tools });

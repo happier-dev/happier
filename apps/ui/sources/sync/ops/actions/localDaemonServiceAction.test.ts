@@ -11,12 +11,14 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { markUpdateCompletionsSeen, readUnseenUpdateCompletions } from '@/updates/updateCompletions';
 import { buildUpdateItemId } from '@/updates/items/updateItem';
-import { resolveServerProfileScopeIdForIdentifier, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { buildThisComputerCliUpdateItem } from '@/updates/items/buildMachineUpdateItems';
+import { adoptHomeProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setDesktopLoginStartMode } from '@/components/settings/desktop/desktopLoginStart';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { t } from '@/text';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -67,6 +69,52 @@ describe('local daemon service Actions through the native task owner', () => {
             expect(hook.getCurrent().status?.machineId).toBe(status.machineId);
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it.each(['machines.local.service.status', 'machines.local.service.restart'] as const)('shows what %s read back when the Home is saved at another address than its main one', async actionId => {
+        const { manual, executor } = await fixture();
+        const serverId = await harness.addHome({ name: 'Own Home', serverUrl: 'http://127.0.0.1:3005', serverIdentityId: 'srv_own-home', accountId: 'alice' });
+        await adoptHomeProfile({ source: 'manual', descriptor: { serverUrl: 'http://localhost:3005',
+            canonicalServerUrl: 'http://localhost:3005', homeServerIdentityId: 'srv_own-home' } });
+        await upsertServerProfile({ serverUrl: 'http://127.0.0.1:3005', replaceEquivalentStoredUrl: true });
+        await setActiveServerId(serverId);
+        const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+        storage.setState({ settingsScope: { serverId, accountId: 'alice' }, profileScope: { serverId, accountId: 'alice' } });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        expect(getServerProfileById(serverId)?.serverUrl).not.toBe(getActiveServerSnapshot().serverUrl);
+        publishLocalDaemonStatus(manual.runner, { ...status, daemonRunning: false });
+        const pending = executor.execute(actionId, { serverId }, context);
+        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledOnce());
+        manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: true, data: status });
+        if (actionId === 'machines.local.service.restart') {
+            await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
+            manual.emitResult('personal-home-task-2', { protocolVersion: 1, taskId: 'personal-home-task-2', ok: true, data: status });
+        }
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(readLocalDaemonSharedState<LocalDaemonStatusData>(manual.runner).status?.daemonRunning).toBe(true);
+    });
+
+    it('keeps a successful disconnect outcome when status subscription fails and still reports standalone failure', async () => {
+        const { serverId, manual, executor, context } = await fixture();
+        const subscribe = manual.bridge.subscribe.getMockImplementation();
+        if (!subscribe) throw new Error('Expected the native fixture subscription');
+        manual.bridge.subscribe.mockImplementation(async (taskId, listeners) => {
+            if (taskId !== 'personal-home-task-1') throw new Error('Native status subscription unavailable');
+            return await subscribe(taskId, listeners);
+        });
+        const diagnostic = vi.spyOn(console, 'warn');
+        try {
+            const disconnect = executor.execute('machines.local.service.disconnect', { serverId }, context);
+            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledOnce());
+            const taskId = 'personal-home-task-1';
+            manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { outcome: 'removed' } });
+            await expect(disconnect).resolves.toMatchObject({ ok: true, result: { outcome: 'removed' } });
+            expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('refresh this computer'), expect.any(String));
+            const statusResult = await executor.execute('machines.local.service.status', { serverId }, context);
+            expect(statusResult).toMatchObject({ ok: false });
+        } finally {
+            diagnostic.mockRestore();
         }
     });
 
@@ -262,7 +310,7 @@ describe('local daemon service Actions through the native task owner', () => {
             expect(manual.bridge.cancel).not.toHaveBeenCalledWith(taskId);
             manual.emitEvent(taskId!, { type: 'progress', message: 'Preparing computer' });
             vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _message, buttons) => {
-                buttons?.at(-1)?.onPress?.();
+                buttons?.find(button => button.text === t('machine.thisComputer.cliChoice.manage'))?.onPress?.();
             });
             manual.emitEvent(taskId!, { type: 'prompt', message: 'Choose command line', data: {
                 kind: 'setup.cliChoice', command: '/usr/local/bin/happier', version: '0.3.1', origin: 'npm',
@@ -290,9 +338,18 @@ describe('local daemon service Actions through the native task owner', () => {
             });
             expect(returned.getCurrent().activeTaskSnapshot).toBeNull();
             expect(returned.getCurrent().isBusy).toBe(true);
+            expect(manual.bridge.start).toHaveBeenLastCalledWith(expect.objectContaining({
+                kind: 'daemon.service.status.v1', params: expect.objectContaining({ relayUrl: 'https://other-settings-home.test' }),
+            }));
+            const otherHomeReadId = await manual.bridge.start.mock.results.at(-1)!.value;
+            await act(async () => manual.emitResult(otherHomeReadId, {
+                protocolVersion: 1, taskId: otherHomeReadId, ok: true,
+                data: { ...status, machineId: 'other-settings-machine', daemonAccountId: 'bob' },
+            }));
             let otherRun: string | null = null;
             await act(async () => { otherRun = await returned.getCurrent().repairBackgroundService(); });
             expect(otherRun).toBeNull();
+            expect(manual.bridge.start.mock.calls.filter(([spec]) => spec.kind.startsWith('setup.'))).toHaveLength(1);
             await act(async () => {
                 await setActiveServerId(serverId);
                 storage.setState({ settingsScope: { serverId, accountId: 'alice' }, profileScope: { serverId, accountId: 'alice' },
@@ -552,13 +609,17 @@ describe('local daemon service Actions through the native task owner', () => {
     it('records local-computer update completion for the initiating Home without attributing another Home machine id', async () => {
         const { serverId, manual, executor, context } = await fixture();
         const initiating = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
-        markUpdateCompletionsSeen(initiating);
+        const thisComputer = buildThisComputerCliUpdateItem({
+            machineId: 'this-computer', title: 'Happier CLI', task: { running: false, step: null, errorMessage: null },
+            facts: { currentVersion: '0.2.13', latestVersion: '0.2.13', managed: true, updateCommand: null },
+        })!;
+        markUpdateCompletionsSeen(initiating, [thisComputer]);
         const otherId = await harness.addHome({ name: 'Other Home', serverUrl: 'https://other-service-home.test', accountId: 'bob' });
         storage.setState({ settingsScope: { serverId: otherId, accountId: 'bob' }, profileScope: { serverId: otherId, accountId: 'bob' } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         publishLocalDaemonStatus(manual.runner, { ...status, machineId: 'other-home-machine' });
         const other = { serverId: resolveServerProfileScopeIdForIdentifier(otherId), accountId: 'bob' };
-        markUpdateCompletionsSeen(other);
+        markUpdateCompletionsSeen(other, [thisComputer]);
         const pending = executor.execute('machines.local.service.update', { serverId }, context);
         await vi.waitFor(() => expect(manual.bridge.start.mock.calls[0]?.[0].kind).toBe('cli.update.v1'));
         expect(manual.bridge.start.mock.calls[0]?.[0].params).toMatchObject({ target: { kind: 'local' }, relayUrl: 'https://service-home.test' });

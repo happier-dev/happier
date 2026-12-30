@@ -133,9 +133,11 @@ describe('theme Horizon lifetime', () => {
         await flush(host.ready.resolve);
         await flush(() => host.fonts.reject(new Error('font unavailable')));
         expect(host.reveal.cancel).not.toHaveBeenCalled();
-        expect(vi.getTimerCount()).toBe(0);
+        await flush(() => { host.reveal.currentTime = 600; vi.advanceTimersToNextFrame(); });
+        expect(host.overlay()?.querySelector('[data-glyph-first-draw-ms]')).not.toBeNull();
         await flush(host.finished.resolve);
         expect(host.overlay()).toBeNull();
+        expect(vi.getTimerCount()).toBe(0);
     });
 });
 

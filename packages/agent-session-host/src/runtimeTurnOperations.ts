@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
 import type {
+  AgentSessionConfigurationSnapshot,
   AgentSessionProviderBinding,
   AgentSessionRuntime,
   AgentSessionInput,
@@ -58,6 +59,8 @@ export type RuntimeActiveTurnPermissionWitness = Readonly<{
 }>;
 
 export type RuntimeTurnConfigUpdate = Readonly<{
+  /** A host-projected Session selection to apply together immediately before dispatch. */
+  sessionSelection?: Pick<AgentSessionConfigurationSnapshot, 'mode' | 'model' | 'options'>;
   modeId?: string | null;
   modelId?: string | null;
   /** Host projection of deliberate model intent; omission retains unqualified semantics. */
@@ -91,12 +94,19 @@ export type RuntimeTurnCompletionOptions = Readonly<{
 }>;
 
 // Host-only proof from the native Pending materialize reply. Message content cannot supply it.
-export const nativePendingVerifiedPresentOwner = Symbol('nativePendingVerifiedPresentOwner');
-export type NativePendingPresentOwner = Readonly<{ [nativePendingVerifiedPresentOwner]?: true }>;
+export const nativePendingVerifiedPresentWriter = Symbol('nativePendingVerifiedPresentWriter');
+export type NativePendingPresentWriter = Readonly<{ [nativePendingVerifiedPresentWriter]?: 'owner' | 'editor' }>;
 
-export function projectNativePendingPresentOwner(receipt: SessionInputAdmissionReceiptV1 | undefined): NativePendingPresentOwner {
-  return receipt?.verifiedPresentUser === true && receipt.sessionRelationship === 'owner'
-    ? { [nativePendingVerifiedPresentOwner]: true }
+export function projectNativePendingPresentWriter(input: Readonly<{
+  receipt: SessionInputAdmissionReceiptV1 | undefined;
+  attribution: ActionRequestAttributionV1 | undefined;
+}>): NativePendingPresentWriter {
+  const { receipt, attribution } = input;
+  if (receipt?.verifiedPresentUser !== true) return {};
+  if (receipt.sessionRelationship === 'owner') return { [nativePendingVerifiedPresentWriter]: 'owner' };
+  return receipt.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'sharedEditor'
+    && !attribution?.fromAnotherPerson && attribution?.requester?.accountId === receipt.actorAccountId
+    ? { [nativePendingVerifiedPresentWriter]: 'editor' }
     : {};
 }
 
@@ -104,6 +114,8 @@ export type RuntimeTurnPromptMeta = Readonly<{
   discussionAddressing?: import('@happier-dev/protocol/discussions/participants').DiscussionAddressingV1;
   /** Exact host-admitted request cause; never Agent-authored send options. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** Original request for work returned to its starter, distinct from this input's localId. */
+  requestLocalId?: string;
   /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
   sealedGitIdentityV1?: string;
   /** Host-owned turn correlation; native Agent runtimes must preserve it when supplied. */
@@ -113,18 +125,20 @@ export type RuntimeTurnPromptMeta = Readonly<{
   /** Raw Composer attachments have been resolved away before a runtime sees this envelope. */
   structuredInput?: AgentSessionInput['structuredInput'];
   outputSchema?: AgentSessionInput['outputSchema'];
+  steerTiming?: Parameters<AgentSessionRuntime['send']>[0]['steerTiming'];
   modelId?: string | null;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
   /** Exact immutable authority captured at terminal user-input admission. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  callerPermissionMode?: AgentInvocationTurnAdmissionWitness['callerPermissionMode'];
   /** Host-private admission facts, never projected into the Agent's send request. */
   agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
   /** The prompt host retains the input on this pre-effect refusal. */
   hostRetainsInputOnAdmissionFailure?: (error: unknown) => boolean;
   /** Records Pending custody at the native send boundary, after admission. */
   onBeforeProviderSend?: () => void;
-}> & NativePendingPresentOwner;
+}> & NativePendingPresentWriter;
 
 /** The message a steer question is asked about: whose request it is and what it may do. */
 export type RuntimeSteerCandidate = Pick<RuntimeTurnPromptMeta, 'localId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>;
@@ -216,7 +230,10 @@ export type RuntimeTurnOperations = Readonly<{
   /** Present only when the opened runtime supplies a real pre-effect tool boundary. */
   setBeforeToolExecution?: (handler: ((toolName: string) => Promise<void>) | null) => void;
   /** Host-joined checkpoint evidence; persistence belongs to the turn lifecycle. */
-  setOnRollbackBoundary?: (handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) => void;
+  setOnRollbackBoundary?: (
+    handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null,
+    settleTurnTranscript?: () => Promise<void>,
+  ) => void;
   /** Full plan supplied by the host on this native open, not provider-input acceptance. */
   readSessionStartupInstructions?: () => AgentSessionStartupInstructionsV1 | null;
   /** Concrete open result; an explicit native refusal withdraws manifest support for this incarnation. */
@@ -249,7 +266,9 @@ export type RuntimeTurnOperations = Readonly<{
   respondToPermission?: (requestId: string, approved: boolean) => Promise<RuntimePermissionResponseOutcome>;
   /** The opened runtime can withdraw explicit cancellation while still supporting local disposal. */
   explicitTurnCancellationSupported?: boolean;
-  cancelTurn: (reason?: RuntimeTurnCancelReason) => Promise<void>;
+  /** The result is present when the runtime owns the terminal outcome of this Stop request. */
+  /** `waitForStart` keeps the promise open until an input still on its way has started and been cancelled, or was refused. */
+  cancelTurn: (reason?: RuntimeTurnCancelReason, options?: Readonly<{ waitForStart?: boolean }>) => Promise<void | 'runtime_reports_outcome'>;
   /**
    * Read-only projection of the canonical active-turn admission witness for
    * host-internal consumers such as the per-Session MCP bridge. `null` means

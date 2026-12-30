@@ -1,5 +1,5 @@
 import { isPresentUserApprovalRefusal, type PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
-import type { ServerFetch } from '@/sync/http/client';
+import type { ServerResponseRequest } from '@/sync/http/client';
 import type { HomeQrEnrollmentTarget } from '@/auth/flows/qrStart';
 import { parseHomeQrPairingStatusV2, type HomeQrPairingStatusV2, type HomeQrConsumeIntent } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
@@ -37,10 +37,11 @@ export type PairingStatusResult =
  */
 export type PairingCallTarget = HomeQrEnrollmentTarget;
 
-async function safeReadJson(res: Response): Promise<unknown> {
+async function safeReadJson(res: Response, preserveReadFailure = false): Promise<unknown> {
     try {
         return await res.json();
-    } catch {
+    } catch (error) {
+        if (preserveReadFailure && !(error instanceof SyntaxError)) throw error;
         return null;
     }
 }
@@ -59,7 +60,7 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
  * Resolve the request function for one pairing call. Explicit targets never fall back to
  * the focused-Home selector; unauthenticated calls never attach credentials.
  */
-function resolvePairingRequest(target: PairingCallTarget, authenticated = false): ServerFetch | null {
+function resolvePairingRequest(target: PairingCallTarget, authenticated = false): ServerResponseRequest | null {
     const endpointUrl = target.endpointUrl.trim().replace(/\/+$/, '');
     try {
         const parsed = new URL(endpointUrl);
@@ -136,22 +137,23 @@ export async function pairingStatus(
 ): Promise<PairingStatusResult> {
     const request = resolvePairingRequest(target, true);
     if (!request) return { ok: false, reason: 'invalid_target', status: 0 };
-    const res = await request(`/v1/auth/pairing/status?pairId=${encodeURIComponent(params.pairId)}`, options.signal ? { signal: options.signal } : undefined, {
+    return request(`/v1/auth/pairing/status?pairId=${encodeURIComponent(params.pairId)}`, options.signal ? { signal: options.signal } : undefined, {
         includeAuth: true,
+    }, async (res): Promise<PairingStatusResult> => {
+        if (!res.ok) {
+            if (res.status === 404) {
+                return { ok: false, reason: 'not_found', status: 404 };
+            }
+            if (res.status === 403 && isPresentUserApprovalRefusal(res.status, await safeReadJson(res, true))) {
+                return { ok: false, reason: 'present_user_required', status: res.status };
+            }
+            return { ok: false, reason: 'http_error', status: res.status };
+        }
+        const status = parseHomeQrPairingStatusV2(await safeReadJson(res, true));
+        return status
+            ? { ok: true, data: status }
+            : { ok: false, reason: 'invalid_response', status: 502 };
     });
-    if (!res.ok) {
-        if (res.status === 404) {
-            return { ok: false, reason: 'not_found', status: 404 };
-        }
-        if (res.status === 403 && isPresentUserApprovalRefusal(res.status, await safeReadJson(res))) {
-            return { ok: false, reason: 'present_user_required', status: res.status };
-        }
-        return { ok: false, reason: 'http_error', status: res.status };
-    }
-    const status = parseHomeQrPairingStatusV2(await safeReadJson(res));
-    return status
-        ? { ok: true, data: status }
-        : { ok: false, reason: 'invalid_response', status: 502 };
 }
 
 export async function pairingRequest(params: {
@@ -166,7 +168,7 @@ export async function pairingRequest(params: {
     if (options.signal?.aborted) return { ok: false, reason: 'http_error', status: 0 };
     const request = resolvePairingRequest(target);
     if (!request) return { ok: false, reason: 'invalid_target', status: 0 };
-    const res = await request(
+    return request(
         '/v1/auth/pairing/request',
         {
             method: 'POST',
@@ -183,44 +185,45 @@ export async function pairingRequest(params: {
             ...(options.signal ? { signal: options.signal } : {}),
         },
         { includeAuth: false },
+        async (res): Promise<PairingRequestResult> => {
+            if (res.ok) {
+                const json = await safeReadJson(res);
+                if (isRecord(json) && json.state === 'requested' && hasExactKeys(json, ['state'])) {
+                    return { ok: true, data: { state: 'requested' } };
+                }
+                return { ok: false, reason: 'http_error', status: 502 };
+            }
+
+            if (res.status === 404) {
+                return { ok: false, reason: 'not_found', status: 404 };
+            }
+
+            if (res.status === 403) {
+                const json = await safeReadJson(res);
+                if (
+                    isRecord(json)
+                    && hasExactKeys(json, ['error'])
+                    && (json.error === 'wrong_home' || json.error === 'wrong_expiry')
+                ) {
+                    return { ok: false, reason: 'invalid_target', status: 403 };
+                }
+                return { ok: false, reason: 'http_error', status: 403 };
+            }
+
+            if (res.status === 401 || res.status === 409) {
+                const json = await safeReadJson(res);
+                if (isRecord(json) && hasExactKeys(json, ['error']) && json.error === 'already_requested') {
+                    return { ok: false, reason: 'already_requested', status: res.status };
+                }
+                if (isRecord(json) && hasExactKeys(json, ['error']) && json.error === 'Invalid public key') {
+                    return { ok: false, reason: 'invalid_public_key', status: 401 };
+                }
+                return { ok: false, reason: 'http_error', status: 401 };
+            }
+
+            return { ok: false, reason: 'http_error', status: res.status };
+        },
     );
-
-    if (res.ok) {
-        const json = await safeReadJson(res);
-        if (isRecord(json) && json.state === 'requested' && hasExactKeys(json, ['state'])) {
-            return { ok: true, data: { state: 'requested' } };
-        }
-        return { ok: false, reason: 'http_error', status: 502 };
-    }
-
-    if (res.status === 404) {
-        return { ok: false, reason: 'not_found', status: 404 };
-    }
-
-    if (res.status === 403) {
-        const json = await safeReadJson(res);
-        if (
-            isRecord(json)
-            && hasExactKeys(json, ['error'])
-            && (json.error === 'wrong_home' || json.error === 'wrong_expiry')
-        ) {
-            return { ok: false, reason: 'invalid_target', status: 403 };
-        }
-        return { ok: false, reason: 'http_error', status: 403 };
-    }
-
-    if (res.status === 401 || res.status === 409) {
-        const json = await safeReadJson(res);
-        if (isRecord(json) && hasExactKeys(json, ['error']) && json.error === 'already_requested') {
-            return { ok: false, reason: 'already_requested', status: res.status };
-        }
-        if (isRecord(json) && hasExactKeys(json, ['error']) && json.error === 'Invalid public key') {
-            return { ok: false, reason: 'invalid_public_key', status: 401 };
-        }
-        return { ok: false, reason: 'http_error', status: 401 };
-    }
-
-    return { ok: false, reason: 'http_error', status: res.status };
 }
 
 export async function pairingConsume(

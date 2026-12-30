@@ -46,14 +46,15 @@ export function QuickOpenFilePreview(
     text: string;
   }> | null>(null);
   React.useEffect(() => {
-    if (file.kind === 'ready' && textPreview)
+    if (file.kind === 'error') setShown(null);
+    else if (file.kind === 'ready' && textPreview)
       setShown((current) =>
         current?.path === props.path && current.text === file.text
           ? current
           : { path: props.path, text: file.text },
       );
   }, [file, props.path, textPreview]);
-  const visible = textPreview ? shown : null;
+  const visible = textPreview && file.kind !== 'error' ? shown : null;
   const path = visible?.path ?? props.path;
   const name = path.slice(
     Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,

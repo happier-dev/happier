@@ -26,15 +26,15 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 - `Lines you changed also changed in v0.3`: put both changes in the file and land it with `--merged <file>@<commit>`, as the refusal says.
 - `This would undo what others landed`: your copy is older than v0.3. Put your change into the newest version. Use `--merged` only when these lines shall go.
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
-- `--catch-up` brings a checkout to the newest version. `--dry-run` only checks.
-- It refuses what looks like a key or token, changes to a landed migration, a new file that a landed file imports by its relative path but that isn't named, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
+- `--catch-up` brings a checkout to the newest version. `--dry-run` checks what would land and pushes nothing.
+- It refuses what looks like a key or token, changes to a landed migration, a new file, or a name exported only in an open edit, that a landed file imports by relative path or `@/` but that isn't landed, taking away an exported name that another file still imports that way, a `.rej` or `.orig` file, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
 
 ## 3. See what broke after landing
 
-Types, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the CLI about every hour, of the other apps every two hours.
+Types, the builds of packages, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the apps and of `packages/tests` one reading after the other. The top of `LANDED-types.txt` says when each package was last checked.
 The result, with the commit that broke something, is in `.project/tmp/P03-ASSESS-1223/LANDED.md` of the `0.3` folder.
 It also names what was not read yet. Land without waiting for an app's types: your own check of an app needs a large place and often waits an hour. For a change in `packages/`, check that package first (4).
-Whoever broke it repairs it first. Don't land generated files yourself: they follow within minutes.
+Whoever broke it repairs it first. A fault you meet in your own live try you follow to its end yourself: cause, test, repair at its owner, landing, the same step again. Don't land generated files yourself: they follow within minutes. Only the icon registries, the website's pictures and CLIProxyAPI's model list are yours to make and land with your change.
 
 ## 4. Run something heavy on another computer
 
@@ -44,19 +44,20 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 
 - It takes your open edits along, prints the output here and cleans up after itself. `--target=<name>` picks the computer.
 - `OUT OF MEMORY` (exit code 137) means the run reached its memory limit; it says nothing about your test.
-  Runs that name their tests and type checks of one package get 8 GB, others 16. `--large` gives a run 20 GB on another computer and 16 on this one; it may wait longer for a place.
+  Runs that name their tests and type checks of one package get 8 GB. Others, and those with `--large`, get 20 GB on another computer and 16 on this one; they may wait longer for a place.
 - For builds, browsers, containers, whole groups, and once before landing a database, encryption, access or payment change.
 - A patch on a commit, without your open edits and without a worktree of its own:
   `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
   Repeat `--patch` for several. `--base` alone shows whether a failure was there before.
   Built packages are not there: run the CLI's integration tests with `vitest.source.integration.config.ts`; it builds only what a test needs, as named in `apps/cli/src/test-setup.integration.ts`. `vitest.integration.config.ts` first builds everything.
 - `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
-- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. Types of an app or of `packages/tests` need `--worker`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
+- To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. Don't check `apps/cli`, `apps/ui` or `apps/server` whole: they are checked after each landing, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
 
 ## 5. Look at it
 
 The development Stack `main-live` shows open edits. Try your change there like a person would.
 Reload the page before you judge: a tab that was open can stop taking changes, and says so only in the browser's console.
+In Playwright, reach a plugin's page through `page.frames()`, not `frameLocator` or `contentFrame`: those read the whole page's source again at every look (measured on a large one: 3 seconds and up to 700 MB).
 Its Home gathers everybody's edits for up to five minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`. The file goes when that reload is over; what failed stands in `reload-failed` beside it.
 
 For a longer try that nobody interrupts, start a Home of your own on a worker. It shows landed code only, and `refresh` restarts just what your landing changed, in about half a minute:
@@ -75,7 +76,7 @@ Test computers and the other options: `apps/stack/AGENTS.md`, "QA".
 |---|---|
 | `test` | unit tests |
 | `test:integration` | several real parts of one app |
-| `test:e2e:core:fast`, `test:e2e:core:slow` | Home, CLI and daemon together |
+| `test:e2e:core:fast`, `test:e2e:core:slow` | Home, CLI and daemon together; the slow ones start them from source: build no packages first |
 | `test:e2e:ui` | the App in a browser with a real Home |
 | `test:db-contract:docker` | PostgreSQL and MySQL |
 | `test:agents` | Agents and Providers |
@@ -83,6 +84,6 @@ Test computers and the other options: `apps/stack/AGENTS.md`, "QA".
 
 GitHub runs four journeys for every product change: sign in, connect a computer, send and read a reply, reconnect.
 
-Test what a person or caller gets, not how the code is built. Replace only what is outside the process. Leave no skipped tests behind. In browser tests, find controls by `testID` and wait until they are enabled.
+Test what a person or caller gets, not how the code is built. Replace only what is outside the process. Leave no skipped tests behind. A test in `apps/server` that imports App sources, and its helpers, have `.composed.` in the name; the test also stands in `apps/server/vitestAppHarnessSpecs.ts`. In `apps/cli` such a test stands in `tsconfig.test-ui.json` instead of `tsconfig.test.json`. Otherwise the App's global types show up as errors in hundreds of other tests. In browser tests, find controls by `testID` and wait until they are enabled.
 
 Phones, voice and native modules: [Checks on real devices and media](device-checks.md).

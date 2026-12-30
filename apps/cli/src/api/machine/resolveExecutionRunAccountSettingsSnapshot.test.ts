@@ -7,7 +7,9 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { readFile } from 'node:fs/promises';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { FeaturesResponseSchema, readBackendTargetRefV2, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -21,6 +23,11 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExecutionRunAccountSettingsSnapshotResolver } from './resolveExecutionRunAccountSettingsSnapshot';
+import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEFAULT_PROVIDER_SETTINGS_V1, formatSharedSavedSecretRefV1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -35,6 +42,7 @@ import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueA
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 
 // Load the publication policy before replacing its filesystem boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -141,6 +149,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             // Only the configured Home can offer its active Settings projection.
             Object.assign(configuration, { apiServerUrl: 'https://run-owner.test' });
             const initial = await resolver();
+            if (!initial) throw new Error('Expected initial Run Settings');
             expect(initial.settingsVersion).toBe(7);
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
                 settingsVersion: 5, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
@@ -151,6 +160,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             for (let attempt = 0; attempt < 3; attempt++) {
                 // A new Run accepts no fallback; settings already held still serve it without a read.
                 const refreshed = await resolver(attempt > 0 ? { allowCacheFallback: false } : undefined);
+                if (!refreshed) throw new Error('Expected retained Run Settings');
                 expect(refreshed.settingsVersion).toBe(7);
                 expect(refreshed.settings.preferredLanguage).toBe('fr');
             }
@@ -191,6 +201,159 @@ describe('Machine Execution Run owner account snapshot', () => {
             expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
         } finally { await resolver.dispose(); }
     });
+    it.each(['cold owner resume', 'Workflow requester'] as const)('opens saved MCP sign-in from the %s reader', async kind => {
+        const ownerResume = kind === 'cold owner resume';
+        const resource = 'https://mcp.example.test/mcp';
+        const homeServerIdentityId = 'srv_session_home';
+        const grantReads: unknown[] = [];
+        const ref = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'vendor' };
+        const selection = { authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', configurationRevision: 'configuration-1' };
+        const f = await createProjectSessionRuntimeFixture({
+            serverId: 'session-home', serverUrl: 'https://session-home.test', homeServerIdentityId,
+            accountSettings: { preferredLanguage: 'fr' }, additionalAccountCredentials: [credentials],
+            machineAccess: { custodianAccountId: 'run-mcp-owner', role: 'use' },
+            homeFeatures: FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId },
+                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }),
+            mcpCatalog: { v: 1, servers: [{ id: 'vendor', name: 'vendor', transport: 'http',
+                remote: { url: resource, headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] },
+            readAdditionalHttpResponse: async (url, request) => {
+                const pathname = new URL(url).pathname;
+                if (pathname === '/v4/connect/qualified/configuration') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 200, data: { ...selection, target: { kind: 'account', ref },
+                        configurationContent: { t: 'plain', v: { values: { serverId: 'vendor', resource }, secretRefs: {} } } } };
+                }
+                if (pathname === '/v4/connect/qualified/credential') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 200, data: { ...selection, ref, metadata: { scopes: [] },
+                        content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-mcp-access' } } } } };
+                }
+                return undefined;
+            },
+        });
+        const installedMcpRequester = { accountId: 'run-mcp-owner', homeServerIdentityId: Promise.resolve(homeServerIdentityId) };
+        const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+        const agent = await createAdmittedPluginRuntimeFixture({
+            happyHomeDir: f.directory, controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ownerResume ? ['happier.agent.codex'] : [] },
+        });
+        const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({
+            installedMcpRequester,
+            machineId: 'machine', serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: f.isHomeCurrent, onSettings() {},
+            bindMcpRequestAuth: requester => async (...args) => {
+                const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
+                return await bindDetachedMcpRequestAuth({ materializationBaseDir: f.directory, registry: requestAuthRegistry,
+                    getHttpPort: () => 32101 }, requester)(...args);
+            },
+        });
+        const readAndOpen = async (reader: AccountSettingsSnapshotResolver | undefined, signal: AbortSignal) => {
+            const expected = ownerResume ? credentials : f.bootstrap.credentials;
+            expect((await reader?.({ mcpServerCatalog: true, signal }))?.scopeKey).toBe(resolveAccountSettingsScopeKey(expected));
+            const signIn = reader?.openMcpRequestAuth;
+            if (!signIn) throw new Error('The admitted Run has no MCP sign-in opener');
+            const opened = await signIn({ serverId: 'vendor', resource, materializationId: 'resumed-mcp' }, signal, signal);
+            try {
+                const descriptor = JSON.parse(await readFile(opened.capability.capabilityFile, 'utf8'));
+                expect(opened.capability.resource).toBe(resource);
+                expect(requestAuthRegistry.authenticate(descriptor.capability)).toBeTruthy();
+                expect([...new Set(grantReads)]).toEqual([`Bearer ${expected.token}`]);
+            } finally { await opened.dispose(); }
+        };
+        try {
+            if (!ownerResume) {
+                const { lendRequesterSessionBootstrap } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+                const lent = lendRequesterSessionBootstrap({ admitted: f.bootstrap, cleanupOnFailure: f.bootstrap.dispose });
+                try {
+                    const reader = resolver.forInvocation({ signal: f.signal, requesterSessionBootstrap: lent.bootstrap });
+                    await readAndOpen(reader, f.signal);
+                } finally { await lent.release(); }
+                expect(readInstalledCredentials).not.toHaveBeenCalled();
+                const foreign = resolver.forInvocation({ signal: f.signal,
+                    machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({
+                        actorAccountId: 'requester', custodianAccountId: 'run-mcp-owner', machineId: 'machine',
+                        installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain',
+                    }) });
+                await expect(foreign()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+                expect(foreign.openMcpRequestAuth).toBeUndefined();
+                return;
+            }
+
+            const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+            const runId = 'cold-owner-resume';
+            await retainExecutionRunState({
+                runId, callId: 'cold-owner-call', sidechainId: 'cold-owner-side', sessionId: null, depth: 0,
+                intent: 'agent', backendId: 'codex', backendTarget, instructions: 'Resume the Run', permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'failed',
+                startedAtMs: 1, finishedAtMs: 2, launch: { cwd: f.directory },
+                resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget),
+                    providerSessionId: 'retained-owner-thread' },
+                requesterWorkAttributionV1: { ...f.bootstrap.attribution, accountId: installedMcpRequester.accountId },
+            });
+            const registry = await resolveCliEngineRegistry({ runtimeRegistry: agent.registry });
+            const withNativeBoundary = (engine: Awaited<ReturnType<typeof registry.resolveForBackendId>>) =>
+                engine && { ...engine, engineAdapter: { ...engine.engineAdapter, runtimeCore: {
+                    ...engine.engineAdapter.runtimeCore!, createExecutionRunBackend: (options: {
+                        resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
+                    }) => createTestExecutionRunHostRuntime({
+                        onProvisionRuntime: () => readAndOpen(options.resolveAccountSettingsSnapshot, f.signal),
+                    }),
+                } } };
+            const engineRegistry = { ...registry,
+                resolveForBackendId: async (id: string) => withNativeBoundary(await registry.resolveForBackendId(id)),
+                resolveForAgentTarget: async (target: Parameters<typeof registry.resolveForAgentTarget>[0]) =>
+                    withNativeBoundary(await registry.resolveForAgentTarget(target)),
+            };
+            const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: f.directory, happyHomeDir: f.directory,
+                machineId: 'machine', runtimeAccountId: installedMcpRequester.accountId, sendAcp: async () => {},
+                resolveAccountSettingsSnapshot: resolver });
+            try {
+                await bridge.recoverRetainedRuns();
+                expect(bridge.get(runId)?.resumeHandle).toMatchObject({ providerSessionId: 'retained-owner-thread' });
+                type Resume = ExecutionRunHostBridge['createResumeExecutionRunRuntime'];
+                const runtime = (bridge as unknown as { createResumeExecutionRunRuntime: Resume }).createResumeExecutionRunRuntime({
+                    runId, backendId: 'codex', backendTarget, permissionMode: 'read_only', engineRegistry,
+                    resolveAccountSettingsSnapshot: resolver.forInvocation(),
+                });
+                try { await runtime.provisionRuntime({ resumeRuntimeId: 'retained-owner-thread' }); }
+                finally { await runtime.dispose(); }
+            } finally { await bridge.dispose(); }
+        } finally {
+            try { await resolver.dispose(); } finally { await agent.dispose(); }
+        }
+    });
+
+    it('launches a scoped plaintext Run with a native model without reading Account Settings', async () => {
+        const machineId = 'machine';
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-scope', binding: {
+            accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', restrictedTarget: true, serverIdentityId: 'srv_session_home',
+            machineId, installationId: 'installation', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+            admittedMachineRole: 'manage', requestId: 'scoped-plain', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId },
+        } });
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId,
+            serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: () => true, onSettings() {} });
+        const signal = new AbortController().signal;
+        try {
+            const read = resolver.forInvocation({ signal, callerInputAuthorization: authorization });
+            await expect(prepareExecutionRunRuntimeProviderLaunch({ scope: 'detached',
+                runId: 'scoped-plain', agentId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                selection: { modelId: 'fixture-native-model', agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null },
+                happyHomeDir: configuration.happyHomeDir, resolveAccountSettingsSnapshot: read,
+            })).resolves.toMatchObject({ environment: {} });
+            await expect(read()).rejects.toMatchObject({ code: 'provider_authorization_changed',
+                failureCause: { phase: 'account_snapshot.requester_snapshot_unavailable' } });
+            expect(readInstalledCredentials).not.toHaveBeenCalled();
+        } finally { await resolver.dispose(); }
+    });
+
     it('reads an admitted detached Machine Action Run’s requester settings and refuses after ingress retires', async () => {
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
             homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },
@@ -287,11 +450,23 @@ describe('Machine Execution Run owner account snapshot', () => {
     });
     it('prepares a detached Machine Action Run with the admitted settings after the Action settles', async () => {
         let settingsReads = 0;
+        const grantReads: unknown[] = [];
+        const resource = 'https://missing-mcp-sign-in.example.test/mcp';
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
             homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },
             machineAccess: { custodianAccountId: 'custodian', role: 'use' },
-            readAdditionalHttpResponse: async url => {
-                if (new URL(url).pathname === '/v2/account/settings') settingsReads++;
+            homeFeatures: FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' },
+                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }),
+            mcpCatalog: { v: 1, servers: [{ id: 'vendor', name: 'vendor', transport: 'http',
+                remote: { url: resource, headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] },
+            readAdditionalHttpResponse: async (url, request) => {
+                const pathname = new URL(url).pathname;
+                if (pathname === '/v2/account/settings') settingsReads++;
+                if (pathname === '/v4/connect/qualified/credential') {
+                    grantReads.push(request?.headers?.Authorization);
+                    return { status: 404, data: { error: 'connect_credential_not_found' } };
+                }
                 return undefined;
             } });
         const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
@@ -332,9 +507,16 @@ describe('Machine Execution Run owner account snapshot', () => {
         if (!prepared) throw new Error('Account requester preparation failed');
         const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
             custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } });
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const registry = createConnectedAccountRequestAuthSubjectRegistry();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
-            serverHttpBaseUrl: 'https://session-home.test', readCredentials: async () => null,
-            isOwnerCurrent: () => true, readHostAgentExecutionContext: async () => null, onSettings() {} });
+            serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: () => true, readHostAgentExecutionContext: async () => null, onSettings() {},
+            bindMcpRequestAuth: requester => async (...args) => {
+                const { bindDetachedMcpRequestAuth } = await import('@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth');
+                return await bindDetachedMcpRequestAuth({ materializationBaseDir: f.directory, registry,
+                    getHttpPort: () => 0 }, requester)(...args);
+            } });
         let provision: Promise<unknown> | undefined;
         let liveReader: AccountSettingsSnapshotResolver | undefined;
         let prepareProvider: (() => Promise<unknown>) | undefined;
@@ -381,6 +563,14 @@ describe('Machine Execution Run owner account snapshot', () => {
             await expect(prepareProvider?.()).resolves.toMatchObject({ environment: {} });
             expect(settingsReads).toBe(settingsReadsAtAdmission);
             const admitted = capture!.read;
+            const signIn = admitted.openMcpRequestAuth;
+            expect(signIn).toBeTypeOf('function');
+            if (!signIn) throw new Error('Missing retained Run MCP sign-in owner');
+            const runSignal = new AbortController().signal;
+            await expect(signIn({ serverId: 'vendor', resource, materializationId: 'detached-signed-out' }, runSignal, runSignal))
+                .rejects.toThrow('mcp_sign_in_required');
+            expect(grantReads).toEqual([`Bearer ${f.bootstrap.credentials.token}`]);
+            expect(readInstalledCredentials).not.toHaveBeenCalled();
             installedCurrent = false;
             await expect(admitted()).resolves.toMatchObject({ settings: { preferredLanguage: 'fr' },
                 scopeKey: resolveAccountSettingsScopeKey(f.bootstrap.credentials) });
@@ -402,7 +592,13 @@ describe('Machine Execution Run owner account snapshot', () => {
             await prepared.dispose();
         }
     });
-    it('retains the signed detached requester without opening private Settings on the receiving Machine', async () => {
+    it.each([
+        { actionId: EXECUTION_RUN_START_ACTION_ID_V1, lendsProvider: false },
+        { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, lendsProvider: true },
+        { actionId: EXECUTION_RUN_ENSURE_ACTION_ID_V1, lendsProvider: true },
+        { actionId: EXECUTION_RUN_SEND_ACTION_ID_V1, lendsProvider: true },
+    ])(
+        'retains the signed detached requester for $actionId without opening private Settings on the receiving Machine', async ({ actionId, lendsProvider }) => {
         const requester: StoredCredentials = {
             token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
             encryption: { type: 'legacy', secret: randomBytes(32) },
@@ -427,12 +623,40 @@ describe('Machine Execution Run owner account snapshot', () => {
         const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
             custodianAccountId: 'custodian', machineId: 'machine', installationId: f.installation.installationId,
             role: 'use', encryptionMode: 'e2ee' });
-        const actionId = 'execution.run.start';
+        const connectionId = ProviderConnectionIdSchema.parse('guest-round-provider');
+        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'fixture' };
+        const secretRef = formatSharedSavedSecretRefV1('guest-round-provider-key');
+        const key = 'synthetic-guest-round-provider-key';
+        const providerSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+            v: 1, id: connectionId, role: 'named', displayName: 'Guest Provider', displayNameMode: 'custom',
+            revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+                v: 1, name: 'Guest Provider',
+                endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'http://127.0.0.1:49100/v1',
+                    capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+                catalog: { source: 'probe', manualModelPolicy: 'allowed',
+                    probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+                credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+                    transports: [{ id: 'bearer', uses: ['probe', 'runtime'], protocols: ['openai-responses'],
+                        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+            } },
+        }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: secretRef } } } });
+        const machineId = machineAdmission.machineId;
+        const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings,
+            registry: { providersByContributionKey: new Map() }, dnsEvidenceByEndpointUrl: new Map() });
+        if (resolved.status !== 'resolved') throw new Error(`Expected the guest Provider connection: ${resolved.status}`);
+        const { connectionSecurityFingerprint, endpointSetFingerprint } = resolved.record;
+        const { catalog } = splitProviderSettingsV1({ ...providerSettings, machineGrants: [{
+            v: 1, connectionId, machineId, connectionSecurityFingerprint, endpointSetFingerprint, confirmedAt: 1,
+        }] });
+        const providers = readRunProvidersV1([connectionId], { snapshot: { status: 'ready', revision: 1, catalog },
+            definitions: [], computer: { kind: 'machine', machineId } });
+        const providerKeys = await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
+            async () => new Map([[secretRef, { value: key, sendable: true }]]));
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sealed-run-root', binding: {
             accountId: machineAdmission.actorAccountId, custodianAccountId: machineAdmission.custodianAccountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
             serverIdentityId: 'srv_session_home', machineId: machineAdmission.machineId, installationId: machineAdmission.installationId,
-            actionId, requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
+            actionId, ...(lendsProvider ? { fullRequesterStart: true } : {}), requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
             target: { kind: 'machine', machineId: 'machine' },
         } });
         const purpose = { kind: 'external_action' } as const;
@@ -440,6 +664,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                 requesterPolicy: { actionId, requestId: root.binding.requestId, approvalRequired: false } },
+            ...(lendsProvider ? { runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys } } : {}),
             ...await readOwnInstallationRecipient(f.installation), randomBytes });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         let installedCurrent = true;
@@ -464,10 +689,23 @@ describe('Machine Execution Run owner account snapshot', () => {
                 expect(capture.authorization!.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'custodian' });
                 await expect(capture.read()).resolves.toBeNull();
                 await expect(capture.read({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+                if (lendsProvider) {
+                    const scoped = await capture.read.readScopedRunProvider?.(selection);
+                    expect(scoped?.snapshot.providerConnectionsCatalog).toMatchObject({
+                        status: 'ready', catalog: { manualModelsByConnectionId: { [connectionId]: [{ id: selection.modelId }] } },
+                    });
+                    expect(scoped?.grantedSecrets).toEqual(new Map([[secretRef, key]]));
+                    await expect(capture.read.readScopedRunProvider!({ ...selection, providerConnectionId: ProviderConnectionIdSchema.parse('not-lent') }))
+                        .rejects.toMatchObject({ executionRunErrorCode: 'placement_cannot_use_provider' });
+                } else {
+                    expect(capture.read.readScopedRunProvider).toBeUndefined();
+                }
                 expect(requesterSettingsReads).toBe(0);
                 expect(readInstalledCredentials).not.toHaveBeenCalled();
                 installedCurrent = false;
                 await expect(capture.read()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+                if (lendsProvider) await expect(capture.read.readScopedRunProvider!(selection))
+                    .rejects.toMatchObject({ code: 'provider_authorization_changed' });
             } finally { await capture.release(); }
         } finally { await resolver.dispose(); await prepared.dispose(); }
     });
@@ -749,6 +987,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         const references = listSelectedMcpSharedSecretReferences(select(initial).selectedServersByName);
         expect(references).toEqual([{ ref: 'happier:shared-secret:v1:wilson-token' }]);
         const admitted = await resolver({ mcpServerCatalog: true, savedSecretReferences: references });
+        if (!admitted) throw new Error('Expected Run Settings with admitted Saved Secrets');
         const { selectedServersByName, mcpServerIdentities } = select(admitted);
         const materialized = await materializeMcpServerConfigRecord({
             resolved: { directory: '/repo', strictMode: true, serversByName: selectedServersByName },
@@ -780,6 +1019,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             serverHttpBaseUrl: 'https://run-owner.test', readCredentials: async () => credentials,
             isOwnerCurrent: () => true, onSettings: () => {} });
         const snapshot = await resolver({ mcpServerCatalog: true });
+        if (!snapshot) throw new Error('Expected Run Settings with the MCP catalog');
         expect(snapshot.settings.preferredLanguage).toBe('fr');
         expect(snapshot.mcpServerCatalog).toMatchObject({ status: 'ready', catalog: { servers: [{ id: 'wilson-brief' }] } });
         expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);

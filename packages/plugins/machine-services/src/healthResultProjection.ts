@@ -1,7 +1,7 @@
 import { EnvironmentHealthSampleV1ProtocolSchema, HealthCheckResultV1ProtocolSchema, HealthCheckSubjectV1ProtocolSchema, computeCanonicalDomainSeparatedDigest,
-    createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
+    createCanonicalJsonSigningInput, type ReadEnvironmentHealthLastCheckedAt } from '@happier-dev/plugin-sdk';
 import type { AccountKvListItem, AccountKvService } from '@happier-dev/plugin-sdk/storage';
-export { HEALTH_REMOVE_ACTION_REF, HEALTH_RESULTS_ACTION_ID, HEALTH_RESULTS_ACTION_REF } from './actionIds.js';
+export { HEALTH_REMOVE_ACTION_REF, HEALTH_RESULTS_ACTION_ID, HEALTH_RESULTS_ACTION_REF, MACHINE_SERVICES_ROLE_ID, readMachineServicesEventRoleId } from './actionIds.js';
 export { savedHealthRemovalResultSchema } from './healthRemoval.js';
 export { runSavedHealthCheck, type SavedHealthCheckRunInput } from './savedHealthCheckRun.js';
 import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -69,7 +69,8 @@ type SavedEnvironmentHealthDefinition = Pick<HealthResultProjection['members'][n
 
 /** Projects the admitted checks against the observer's original checkpoint in one read. */
 export async function readSavedEnvironmentHealthResults(kv: Pick<AccountKvService, 'transaction'>,
-    request: Readonly<{ environmentId: string; definitions: readonly SavedEnvironmentHealthDefinition[] }>,
+    request: Readonly<{ environmentId: string; definitions: readonly SavedEnvironmentHealthDefinition[];
+        readLastCheckedAt?: ReadEnvironmentHealthLastCheckedAt }>,
     signal: AbortSignal): Promise<SavedEnvironmentHealthResults> {
     if (request.definitions.length === 0) return { items: [] };
     const sourceIds = [...new Set(request.definitions.map(definition => definition.sourceInstanceId))];
@@ -92,7 +93,12 @@ export async function readSavedEnvironmentHealthResults(kv: Pick<AccountKvServic
                 kind: { pluginId: kind.pluginId, localId: kind.localId } };
             if (!check) return display;
             const { result, history, recentResults, recentResultsCoverage, recentResultsOmittedThrough, failingSince, failureStreak } = check;
-            return { ...display, retained: { result: projectEnvironmentSample(result),
+            const lastCheckedAt = request.readLastCheckedAt?.({
+                environmentId: request.environmentId, sourceInstanceId: definition.sourceInstanceId, automationId, triggerId,
+                triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId, checkId, observedAt: result.observedAt,
+            });
+            return { ...display, retained: { result: projectEnvironmentSample({ ...result,
+                observedAt: Math.max(result.observedAt, lastCheckedAt ?? result.observedAt) }),
                 ...(history === undefined ? {} : { history }),
                 ...(recentResults === undefined ? {} : { recentResults: recentResults.map(projectEnvironmentSample) }),
                 ...(recentResultsCoverage === undefined ? {} : { recentResultsCoverage }),

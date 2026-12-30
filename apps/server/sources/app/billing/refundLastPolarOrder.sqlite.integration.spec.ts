@@ -135,7 +135,7 @@ describe("refund last verified Polar order", () => {
         expect(writes).toBe(1);
     });
 
-    it("refuses an already pending provider refund without creating a local attempt", async () => {
+    it.each(["pending", "succeeded"])("refuses an existing %s provider refund without creating a local attempt", async status => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const orderId = randomUUID();
         await db.billingRevenueEntry.create({ data: {
@@ -153,7 +153,7 @@ describe("refund last verified Polar order", () => {
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return Response.json({ items: [{
-                    id: randomUUID(), order_id: orderId, status: "pending", amount: 500, currency: "usd",
+                    id: randomUUID(), order_id: orderId, status, amount: 500, currency: "usd",
                     created_at: "2026-12-04T00:00:00Z",
                 }], pagination: { max_page: 1, total_count: 1 } });
                 if (init?.method === "POST") writes++;
@@ -164,14 +164,17 @@ describe("refund last verified Polar order", () => {
         expect(await db.simpleCache.count({ where: { key: `billing.polar-refund-attempt.v1:${orderId}` } })).toBe(0);
     });
 
-    it("allows a new explicit request after Polar definitively rejects a refund", async () => {
+    it.each(["validation", "failed", "canceled"])("allows an explicit refund retry after %s", async outcome => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const orderId = randomUUID();
         await db.billingRevenueEntry.create({ data: {
             id: `polar:order:${orderId}`, accountId: account.id, provider: "polar", kind: "order", externalId: orderId,
             grossCents: 500, netCents: 500, currency: "usd", occurredAt: new Date("2026-12-03T00:00:00Z"),
         } });
-        let reject = true;
+        const terminal = { id: randomUUID(), order_id: orderId, status: outcome, amount: 500,
+            tax_amount: 0, currency: "usd", created_at: "2026-12-05T00:00:00Z" };
+        const refunds: typeof terminal[] = [];
+        const posted: unknown[] = [];
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async (input, init) => {
                 const url = new URL(String(input));
@@ -181,18 +184,29 @@ describe("refund last verified Polar order", () => {
                     subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
-                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage(refunds);
                 if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
-                    if (reject) return Response.json({ detail: [{ loc: ["body", "amount"], msg: "Invalid refund amount", type: "value_error" }] }, { status: 422 });
-                    return Response.json({ id: randomUUID(), order_id: orderId, status: "pending", amount: 500,
-                        tax_amount: 0, currency: "usd", created_at: "2026-12-05T00:00:00Z" }, { status: 201 });
+                    posted.push(JSON.parse(String(init.body)));
+                    if (posted.length === 1) {
+                        if (outcome === "validation") return Response.json({ detail: [
+                            { loc: ["body", "amount"], msg: "Invalid refund amount", type: "value_error" },
+                        ] }, { status: 422 });
+                        refunds.push(terminal);
+                        return Response.json(terminal, { status: 201 });
+                    }
+                    const succeeded = { ...terminal, id: randomUUID(), status: "succeeded" };
+                    refunds.push(succeeded);
+                    return Response.json(succeeded, { status: 201 });
                 }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar })).toEqual({ status: "refused", reason: "provider_rejected", providerStatus: 422 });
-        reject = false;
-        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar })).toMatchObject({ status: "submitted", orderId, amountCents: 500 });
-        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        const refund = () => refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar });
+        expect(await refund()).toEqual({ status: "refused", reason: "provider_rejected",
+            ...(outcome === "validation" ? { providerStatus: 422 } : {}) });
+        expect(await db.simpleCache.count({ where: { key: `billing.polar-refund-attempt.v1:${orderId}` } })).toBe(0);
+        expect(await refund()).toMatchObject({ status: "submitted", orderId, amountCents: 500, providerStatus: "succeeded" });
+        expect(await refund()).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(posted).toEqual(Array(2).fill({ order_id: orderId, reason: "customer_request", amount: 500 }));
     });
 
     it("preserves a definite provider preflight refusal without recording a refund attempt", async () => {

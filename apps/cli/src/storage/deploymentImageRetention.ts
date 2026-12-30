@@ -26,18 +26,19 @@ const refuse = (code: string): never => { throw Object.assign(new Error(code), {
 export function createStorageDeploymentImageRetention(input: Readonly<{
     credentials: StoredCredentials;
     serverId: string;
-    serverHttpBaseUrl: string;
+    readServerHttpBaseUrl(): string;
     machineId: string;
     installationId: string;
     assertCurrent(): Promise<void>;
 }>) {
     const artifacts = createCredentialedAccountArtifactStore(input.credentials);
-    const atHome = <T>(read: () => T) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, read);
+    const atHome = <T>(read: () => T) => runWithServerHttpBaseUrl(input.readServerHttpBaseUrl(), read);
     const headers = () => ({ ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}` });
     return async (context: ActionExecutorContext) => {
         const homeId = await resolveServerProfileHomeIdentityId(input.serverId);
         if (!homeId) return refuse('target_mismatch');
-        const storage = createCliDeploymentActionDeps({ serverHttpBaseUrl: input.serverHttpBaseUrl,
+        const storage = createCliDeploymentActionDeps({
+            get serverHttpBaseUrl() { return input.readServerHttpBaseUrl(); },
             async admitAccount(serverId) { await input.assertCurrent(); return serverId === homeId ? null
                 : { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' }; },
             async resolveRequestHeaders() { await input.assertCurrent(); return headers(); },
@@ -49,7 +50,7 @@ export function createStorageDeploymentImageRetention(input: Readonly<{
         const references = () => readMachineDeploymentReferencesV1({ homeId,
             machineId: input.machineId, ...(context.signal ? { signal: context.signal } : {}) }, async selection => {
             await assertCurrent();
-            const response = await axios.get(`${input.serverHttpBaseUrl}/v1/deployments/machine-references`,
+            const response = await axios.get(`${input.readServerHttpBaseUrl()}/v1/deployments/machine-references`,
                 { headers: headers(), params: selection, signal: context.signal });
             await assertCurrent();
             return MachineDeploymentReferencesPageV1Schema.parse(response.data);

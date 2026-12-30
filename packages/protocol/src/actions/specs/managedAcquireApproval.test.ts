@@ -40,6 +40,24 @@ describe('managed acquire review', () => {
     expect(projectApprovalReviewInput(spec, input)).toMatchObject({ wakeOnAcceptedMessage: false });
   });
 
+  it('names the selected Session-end Delete in pending and retained approval', () => {
+    const spec = getActionSpec('machines.managed.acquire');
+    const input = spec.inputSchema.parse({
+      selection: { kind: 'one-off', homeId: 'home',
+        launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
+          name: 'Session machine', choices: {} },
+        retention: { kind: 'unused', effect: 'delete', afterMs: 3_600_000 }, wakeOnAcceptedMessage: false },
+      enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      creationScopeRetention: { effect: 'delete' },
+    });
+    for (const [status, actionArgs] of [['pending', input], ['executed', projectApprovalReviewInput(spec, input)]] as const) {
+      const review = describeApprovalActionFields({ actionId: spec.id, actionArgs, status });
+      expect(review.unrepresentable).toBeNull();
+      expect(review.rows).toContainEqual(expect.objectContaining({ path: 'lifetime', value: expect.stringContaining('Delete') }));
+      expect(review.rows).toContainEqual(expect.objectContaining({ path: 'creationScopeRetention', value: 'Delete' }));
+    }
+  });
+
   it('reads the reviewed local Lima configuration without raw native records, in pending and retained review', () => {
     const spec = getActionSpec('machines.managed.acquire');
     const launch = { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
@@ -63,7 +81,7 @@ describe('managed acquire review', () => {
       const reading = projection.rows.map(row => row.kind === 'value' ? row.value : '').join('\n').replaceAll('\u00a0', ' ');
       expect(projection.rows).toContainEqual(expect.objectContaining({ path: 'nativeFacts',
         value: expect.stringContaining(describeManagedSize('Custom size', nativeFacts.size)) }));
-      for (const fact of ['Custom size', '4 cores', '4 GiB', '100 GiB', 'Ubuntu 26.04', '1 h']) expect(reading).toContain(fact);
+      for (const fact of ['Custom size', '4 vCPU', '4 GiB', '100 GiB', 'Ubuntu 26.04', '1 h']) expect(reading).toContain(fact);
       for (const raw of ['3600000', '4294967296', '107374182400', 'machineLima.presentation', 'https://images.example', 'billed directly']) {
         expect(reading).not.toContain(raw);
       }
@@ -91,11 +109,11 @@ describe('managed acquire review', () => {
 
   it.each([
     [{ kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' },
-      ['Runs as a dedicated user on the machine', 'Agents share a Linux user until separate users are enabled in Security'], 'approvalServer'],
+      ['Runs as a dedicated user on the machine', 'Setup asks for a separate Linux user for each person\'s agents.'], 'approvalServer'],
     [{ kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget', adminAccessAtCreation: 'ask', administrator: { username: 'maintainer' } },
-      ['Runs as a dedicated user on the machine', 'Agents share a Linux user until separate users are enabled in Security'], 'approvalDeployTarget'],
+      ['Runs as a dedicated user on the machine', 'Setup asks for a separate Linux user for each person\'s agents.'], 'approvalDeployTarget'],
     [{ kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'none' },
-      ['Runs as a dedicated user on the machine', 'Agents share a Linux user until separate users are enabled in Security'], 'approvalServer'],
+      ['Runs as a dedicated user on the machine', 'Setup asks for a separate Linux user for each person\'s agents.'], 'approvalServer'],
     [{ kind: 'existingUser', role: 'personal' }, ['Runs as your existing account on your personal machine'], 'approvalPersonal'],
     [{ kind: 'existingUser', role: 'adopted' }, ['Runs as the existing account on the adopted machine'], 'approvalAdopted'],
     [{ kind: 'guestProcess', role: 'sandbox' }, ['Runs as a process inside the sandbox'], 'approvalSandbox'],

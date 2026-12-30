@@ -104,6 +104,7 @@ export {
   type RemoteSshManageHostDeps,
 } from './remoteSshManageHostKind.js';
 export {
+  assertRelayAccessCanBeReplaced,
   createRelayAccessConfigureTaskKind,
   createRelayAccessDisableTaskKind,
   createRelayAccessStatusTaskKind,
@@ -133,6 +134,8 @@ export {
 export {
   extractFirstScannedSshKnownHostLine,
   parseSshKnownHostLine,
+  parseKnownHostsText,
+  splitKnownHostsHostToken,
   resolveSshKnownHostTrust,
   persistSshKnownHostTrust,
   type ParsedSshKnownHostLine,

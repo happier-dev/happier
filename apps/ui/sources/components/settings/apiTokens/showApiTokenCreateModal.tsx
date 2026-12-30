@@ -8,7 +8,8 @@ import {
     type ApiTokenSettingsController,
     type ApiTokenSettingsToken,
 } from './apiTokenSettingsController';
-import { ApiTokenCreateModal, type ApiTokenRevealCopy } from './ApiTokenCreateModal';
+import { ApiTokenCreateModal } from './ApiTokenCreateModal';
+import type { ApiTokenRevealCopy } from './ApiTokenReveal';
 
 type ApiTokenCreateModalHost = Pick<IModal, 'show' | 'confirm'>;
 

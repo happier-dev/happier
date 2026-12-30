@@ -1651,6 +1651,37 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
+    it('keeps the sorted window and its bulk entry when another reader projects the same pull request', async () => {
+        const harness = createHarness({ sameSourceForB: true, sortFields: ['created'] });
+        const sort = { field: 'created', direction: 'asc' } as const;
+        const sortedToB = { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort,
+            filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE_A, sourceInstanceId: INSTANCE_B }] } };
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            store.setLens(sortedToB);
+            await store.refresh('view');
+            const shown = store.getSnapshot().window?.rows[0];
+            if (shown === undefined) throw new Error('Expected the sorted row');
+            const key = triageEntryRowKey(shown.entryRef);
+            expect(shown.selected).toMatchObject({ kind: 'selected', sourceInstanceId: INSTANCE_B });
+            const reads = harness.scanCalls.count;
+
+            const other = store.project({ ...sortedToB,
+                filters: { ...sortedToB.filters, sources: [{ source: SOURCE_A, sourceInstanceId: INSTANCE_A }] } });
+
+            expect(other?.rows.find(row => triageEntryRowKey(row.entryRef) === key)?.selected)
+                .toMatchObject({ kind: 'selected', sourceInstanceId: INSTANCE_A });
+            expect(harness.scanCalls.count).toBe(reads);
+            expect(store.getRow(key)).toBe(shown);
+            await store.refresh('view');
+            expect(store.getSnapshot().window?.rows[0]?.selected).toEqual(shown.selected);
+            expect(store.getRow(key)?.selected).toEqual(shown.selected);
+        } finally {
+            store.dispose();
+        }
+    });
+
     it('projects completed and failed shared reads into the provider-silent picker', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
@@ -1988,6 +2019,45 @@ describe('the mounted PRs & Issues window store', () => {
         expect(snapshot.window?.lanes.find((lane) => lane.sourceInstanceId === INSTANCE_B)?.health)
             .toEqual({ kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } });
         store.dispose();
+    });
+
+    it('shows the latest invocation refusal after a provider failure while retaining rows', async () => {
+        const harness = createHarness();
+        const requestId = 'refresh-request';
+        let refuseSourceB = false;
+        const store = createTriageListWindowStore({
+            readEntries: async (input) => {
+                if (refuseSourceB && input.sources.kind === 'selected'
+                    && input.sources.sourceInstances.some((source) => source.sourceInstanceId === INSTANCE_B)) {
+                    throw new PluginError({ code: 'timeout', retryable: true, details: { requestId } });
+                }
+                return await harness.readEntries(input);
+            },
+            nowMs: () => harness.clock.nowMs,
+        });
+        try {
+            await store.refresh('view');
+            const rows = store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId);
+            expect(rows).toContain('3');
+
+            harness.state.sourceBFailure = { class: 'authentication', code: 'sign-in-required' };
+            harness.clock.nowMs++;
+            await store.refresh('manual');
+            expect(resolveTriageListShellState(store.getSnapshot())).toMatchObject({
+                failure: { sources: [{ sourceInstanceId: INSTANCE_B, code: 'sign-in-required' }] },
+            });
+
+            refuseSourceB = true;
+            harness.clock.nowMs++;
+            await store.refresh('manual');
+            const latest = store.getSnapshot();
+            expect(latest.window?.rows.map((row) => row.entryRef.entryId)).toEqual(rows);
+            expect(resolveTriageListShellState(latest)).toMatchObject({
+                failure: { sources: [{ sourceInstanceId: INSTANCE_B, code: 'timeout', requestId }] },
+            });
+        } finally {
+            store.dispose();
+        }
     });
 
     it('keeps the pages a connection admitted before its walk failed', async () => {
@@ -2367,6 +2437,31 @@ describe('the mounted PRs & Issues window store', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it.each([true, false])('keeps partial rows and uses the source retry deadline when present (%s)', async rateLimited => {
+        const deadlineMs = 1_760_000_045_000;
+        const harness = createHarness({ configureSourceB: false, scanA: async () => ({
+            kind: 'complete',
+            observations: [presentObservation({ entryId: 'partial-entry', title: 'Partial entry', sourceUpdatedAtMs: 3_000 })],
+            evidence: { kind: 'partial', reason: 'projection-budget', ...(rateLimited
+                ? { failure: { class: 'rateLimit', code: 'quota', retryNotBeforeMs: deadlineMs } }
+                : {}) },
+        }) });
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['partial-entry']);
+            expect(store.getSnapshot().refreshBlocked?.nextEligibleAtMs).toBe(rateLimited ? deadlineMs : undefined);
+            const reads = harness.scanCalls.count;
+            await store.refresh('manual');
+            expect(harness.scanCalls.count).toBe(rateLimited ? reads : reads + 1);
+            if (rateLimited) {
+                harness.clock.nowMs = deadlineMs;
+                await store.refresh('manual');
+                expect(harness.scanCalls.count).toBe(reads + 1);
+            }
+        } finally { store.dispose(); }
     });
 
     it('retains the successful read time while provider deadlines refuse demand', async () => {

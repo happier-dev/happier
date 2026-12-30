@@ -158,6 +158,39 @@ describe('AgentInput (image attachment thumbnails)', () => {
         expect(screen.findHostByTestId('agent-input-attachment-image:a1')?.props.role).toBe('button');
     });
 
+    it('moves focus between image Remove buttons and back to the editor after the last removal', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const focused: string[] = [];
+        function Composer() {
+            const [keys, setKeys] = React.useState(['first', 'second']);
+            return <AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                attachmentRowItems={projectAgentInputAttachmentRowItems({ transferAttachments: keys.map(key => ({
+                    key, label: `${key}.png`, status: 'pending', preview: { kind: 'image', uri: `blob:${key}` },
+                    onRemove: () => setKeys(current => current.filter(candidate => candidate !== key)),
+                })) })}
+            />;
+        }
+        const screen = await renderPanelScreen(<Composer />, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: (element) => Object.assign(new EventTarget(), {
+                focus: () => {
+                    const { testID } = element.props;
+                    if (typeof testID !== 'string') throw new Error('Expected a test ID on the focused element');
+                    focused.push(testID);
+                },
+            }),
+        });
+        focused.length = 0;
+        expect(screen.findByTestId('agent-input-attachment-image:second')).toBeTruthy();
+        await screen.pressByTestIdAsync('agent-input-attachment-remove:first');
+        expect(focused).toEqual(['agent-input-attachment-remove:second']);
+        await screen.pressByTestIdAsync('agent-input-attachment-remove:second');
+        expect(screen.findByTestId('agent-input-attachment-remove:second')).toBeNull();
+        expect(focused).toEqual(['agent-input-attachment-remove:second', 'new-session-composer-input']);
+        expect(screen.findByTestId('agent-input-attachment-rail-viewport')).toBeNull();
+    });
+
     it('keeps image removal available while uploading', async () => {
         const onRemove = vi.fn();
         const attachments = [

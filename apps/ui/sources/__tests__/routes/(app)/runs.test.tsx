@@ -2,10 +2,11 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { ScrollView } from 'react-native';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { DaemonExecutionRunEntrySchema, DaemonExecutionRunListResponseSchema, type DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
-import { ExecutionRunStopRequestSchema} from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStopRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { publishMachineWorkSummaryChanged } from '@/sync/store/domains/machines';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -44,6 +45,9 @@ vi.mock('socket.io-client', async importOriginal =>
 
 // These responders are the external daemon/Session Socket boundary, not domain-function mocks.
 const daemonListRpc = vi.fn(async (..._args: [string, Record<string, unknown>?]): Promise<{ runs: DaemonExecutionRunEntry[] }> => ({ runs: [] }));
+const daemonGetRpc = vi.fn(async (_machineId: string, _runId: string, _serverId: string): Promise<unknown> => ({
+    ok: false, errorCode: 'execution_run_not_found', error: 'Not found',
+}));
 const sessionStopRpc = vi.fn(async (..._args: [string, { runId: string }, { serverId: string }]) => ({ ok: true as const }));
 const machineStopRpc = vi.fn(async (..._args: [string, string, { serverId: string }]) => ({ ok: true as const }));
 const detachedStopRpc = vi.fn(async (..._args: [string, { runId: string }, { serverId: string }]) => ({ ok: true as const }));
@@ -61,6 +65,9 @@ installSessionActionRpcBoundary(async (request, context) => {
         daemonListSignals.push(context.signal);
         expect(request.params).toEqual({});
         return DaemonExecutionRunListResponseSchema.parse(await daemonListRpc(targetId, { serverId }));
+    }
+    if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) {
+        return daemonGetRpc(targetId, ExecutionRunGetRequestSchema.parse(request.params).runId, serverId);
     }
     if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
         const parsed = ExecutionRunStopRequestSchema.parse(request.params);
@@ -137,6 +144,13 @@ describe('Runs screen', () => {
         });
     }
 
+    function createRunGetReply(run: DaemonExecutionRunEntry, latestToolResult: string) {
+        return ExecutionRunGetResponseSchema.parse({
+            run: { ...run, backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only' },
+            latestToolResult,
+        });
+    }
+
     beforeEach(async () => {
         browser = await installBrowserRuntimeForTests({ url: 'https://runs.test' });
         await loadSyncSingletonForTests();
@@ -148,6 +162,7 @@ describe('Runs screen', () => {
         routerPushSpy.mockClear();
         stackOptionsCapture.reset();
         daemonListRpc.mockReset();
+        daemonGetRpc.mockReset();
         daemonListSignals.length = 0;
         daemonListRpc.mockResolvedValue({ runs: [] });
         sessionStopRpc.mockClear();
@@ -235,8 +250,8 @@ describe('Runs screen', () => {
         expect(screen.findByType(SegmentedTabBar).props.activeTabId).toBe('all');
     });
 
-    it('keeps the exact native Run read alive across Machine presence and metadata publications', async () => {
-        routerMock.state.router.setParams({ serverId: HOME_A, machineId: 'machine-1', runId: 'run-live' });
+    it('keeps the collection Run read alive across Machine presence and metadata publications', async () => {
+        routerMock.state.router.setParams({ runId: 'run-live' });
         let release!: () => void;
         const pending = new Promise<void>(resolve => { release = resolve; });
         daemonListRpc.mockImplementation(async () => {
@@ -353,21 +368,28 @@ describe('Runs screen', () => {
         expect(headerRightScreen.findByProps({ accessibilityLabel: 'runs.a11y.refresh' })).toBeTruthy();
     });
 
-    it('shows running runs by default and every run once the page filter is set to all', async () => {
-        daemonListRpc.mockResolvedValue({
-            runs: [
-                createExecutionRun({ runId: 'run-live' }),
-                createExecutionRun({ runId: 'run-done', status: 'succeeded' }),
-            ],
-        });
+    it('reaches the newest Run and its details after scrolling past finished history', async () => {
+        const finished = Array.from({ length: 50 }, (_, index) =>
+            createExecutionRun({ runId: `run-done-${index}`, status: 'succeeded' }));
+        const live = createExecutionRun({ runId: 'run-live', startedAtMs: finished[0]!.startedAtMs + 1 });
+        daemonListRpc.mockResolvedValue({ runs: [...finished, live] });
         const screen = await renderRunsScreen();
-        const runIds = () => screen.findAllByType(ExecutionRunRow).map((row) => row.props.run.runId);
+        const rows = () => screen.findAllByType(ExecutionRunRow);
 
-        expect(runIds()).toEqual(['run-live']);
+        expect(rows().map(row => row.props.run.runId)).toEqual(['run-live']);
+        const scroller = screen.findAllByType(ScrollView).find(node => typeof node.props.onScroll === 'function')!;
         await act(async () => {
+            scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 320 } } });
             screen.pressByTestId('runs.filter:all');
         });
-        expect(runIds()).toEqual(['run-live', 'run-done']);
+        expect(rows().length).toBeLessThan(finished.length);
+        await act(async () => {
+            scroller.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 3200 } } });
+        });
+        const runningRow = rows().find(row => row.props.run.runId === 'run-live');
+        expect(runningRow).toBeDefined();
+        await act(async () => { await runningRow!.props.onPress(); });
+        expect(routerPushSpy).toHaveBeenCalledWith('/session/sess-1/runs/run-live?serverId=srv_server-a');
     });
 
     it('says there are no machines when the signed-in Homes have none, and offers to add one', async () => {
@@ -405,27 +427,15 @@ describe('Runs screen', () => {
         ]);
     });
 
-    it('limits a scoped detached-Run route intent to its exact Home', async () => {
-        const duplicateMachine = {
-            ...machineListState.byServerId['srv_server-a']![0]!,
-            metadata: { ...machineListState.byServerId['srv_server-a']![0]!.metadata!, host: 'duplicate.local' },
-        };
-        machineListState.byServerId = {
-            'srv_server-a': machineListState.byServerId['srv_server-a']!,
-            'srv_server-b': [duplicateMachine],
-        };
-        routerMock.state.router.setParams({ serverId: 'srv_server-b', machineId: 'machine-1', runId: 'same-run' });
-        daemonListRpc.mockResolvedValue({
-            runs: [createExecutionRun({ runId: 'same-run', happySessionId: null, status: 'succeeded' })],
-        });
+    it('shows an unknown Run as gone on its exact online Home even when another Home has the same Machine id', async () => {
+        machineListState.byServerId[HOME_B] = [...machineListState.byServerId[HOME_A]!];
+        routerMock.state.router.setParams({ serverId: HOME_B, machineId: 'machine-1', runId: 'missing-run' });
 
         const screen = await renderRunsScreen();
-        const rows = screen.findAllByType(ExecutionRunRow);
-
-        expect(rows).toHaveLength(1);
-        expect(rows[0]?.props.run.runId).toBe('same-run');
-        expect(daemonListRpc.mock.calls.every(([machineId, options]) => machineId === 'machine-1' && options?.serverId === HOME_B)).toBe(true);
-        expect(daemonListRpc).toHaveBeenCalledWith('machine-1', { serverId: 'srv_server-b' });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-run-details-gone')).not.toBeNull());
+        expect(daemonGetRpc).toHaveBeenCalledWith('machine-1', 'missing-run', HOME_B);
+        expect(daemonGetRpc.mock.calls.every(([, , homeId]) => homeId === HOME_B)).toBe(true);
+        expect(daemonListRpc).not.toHaveBeenCalled();
     });
 
     it('keeps Session-associated daemon runs navigable and stoppable', async () => {
@@ -486,11 +496,12 @@ describe('Runs screen', () => {
     it('loads the exact background route after a prior Machine request failed', async () => {
         recordMachineRequestFailed({ serverId: HOME_A, accountId: ACCOUNT, machineId: 'machine-1' });
         routerMock.state.router.setParams({ serverId: HOME_A, machineId: 'machine-1', runId: 'background-idle' });
-        daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'background-idle', happySessionId: null,
-            runClass: 'long_lived', retentionPolicy: 'resumable' })] });
+        daemonGetRpc.mockResolvedValue(createRunGetReply(createExecutionRun({ runId: 'background-idle', happySessionId: null,
+            runClass: 'long_lived', retentionPolicy: 'resumable' }), 'Background Run answer'));
         const screen = await renderRunsScreen();
-        expect(screen.findAllByType(ExecutionRunRow).map(row => row.props.run.runId)).toEqual(['background-idle']);
-        expect(daemonListRpc).toHaveBeenCalledWith('machine-1', { serverId: HOME_A });
+        await waitForHomeGovernance(() => expect(daemonGetRpc).toHaveBeenCalledWith('machine-1', 'background-idle', HOME_A));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Background Run answer'));
+        expect(daemonListRpc).not.toHaveBeenCalled();
     });
 
     it('shows a failed list transport as an error rather than an empty run inventory', async () => {
@@ -500,6 +511,33 @@ describe('Runs screen', () => {
         const screen = await renderRunsScreen();
         expect(screen.findAllByType(Item).map(item => item.props.title)).toContain('common.error');
         expect(screen.findAllByType(Item).map(item => item.props.title)).not.toContain('runs.empty');
+    });
+
+    it('reports the pending Stop result after refreshing a collection whose Run has left the list', async () => {
+        daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'run-detached', happySessionId: null })] });
+        const stopReply = createDeferred<Awaited<ReturnType<typeof detachedStopRpc>>>();
+        detachedStopRpc.mockReturnValueOnce(stopReply.promise);
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderRunsScreen();
+        const header = await renderHeaderRight();
+        const stopButton = screen.findByType(ExecutionRunRow)
+            .findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
+        await act(async () => { void stopButton!.props.onPress(); });
+        await vi.waitFor(() => expect(detachedStopRpc).toHaveBeenCalledOnce());
+
+        const refreshReply = createDeferred<{ runs: DaemonExecutionRunEntry[] }>();
+        daemonListRpc.mockReturnValueOnce(refreshReply.promise);
+        await pressTestInstanceAsync(header.findByProps({ accessibilityLabel: 'runs.a11y.refresh' }));
+        expect(screen.findByType(ExecutionRunRow).props.rightAccessory.props.busy).toBe(true);
+        await act(async () => { refreshReply.resolve({ runs: [] }); });
+        await vi.waitFor(() => expect(screen.findAllByType(ExecutionRunRow)).toHaveLength(0));
+        await act(async () => {
+            stopReply.reject(Object.assign(new Error('Detached Stop refused'), { rpcErrorCode: 'RPC_FORBIDDEN' }));
+            await flushHookEffects();
+        });
+
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledOnce());
+        expect(detachedStopRpc).toHaveBeenCalledOnce();
     });
 
     it('never falls back to stopping a Session when detached Run Stop fails after issuance', async () => {
@@ -584,32 +622,40 @@ describe('Runs screen', () => {
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps an exact offline machine unknown without probing its registry', async () => {
-        routerMock.state.router.setParams({ serverId: HOME_B, machineId: 'offline-1', runId: 'run-linked' });
-        machineListState.byServerId[HOME_B] = [createMachineFixture({
-            id: 'offline-1', active: false, activeAt: Date.now() - 3_600_000,
-        })];
+    it('opens an exact offline Run and fills the same page when its Machine returns', async () => {
+        routerMock.state.router.setParams({ serverId: HOME_A, machineId: 'machine-1', runId: 'run-linked' });
+        const online = machineListState.byServerId[HOME_A]![0]!;
+        machineListState.byServerId[HOME_A] = [{ ...online, active: false, activeAt: Date.now() - 3_600_000 }];
+        daemonGetRpc.mockResolvedValue(createRunGetReply(
+            createExecutionRun({ runId: 'run-linked', happySessionId: null, status: 'succeeded' }), 'Retained Run answer'));
 
         const screen = await renderRunsScreen();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.machineOfflineNoticeTitle'));
+        expect(screen.findByTestId('session-run-details-gone')).toBeNull();
+        expect(screen.findByTestId('session-run-details-stop')).toBeNull();
+        expect(screen.findByTestId('new-session-composer-send')).toBeNull();
+        expect(daemonGetRpc).not.toHaveBeenCalled();
+
+        await act(async () => {
+            const returned = [{ ...online, activeAt: Date.now() }];
+            serveMachineInventory(HOME_A, returned);
+            await sync.refreshMachines();
+        });
+        await waitForHomeGovernance(() => expect(daemonGetRpc).toHaveBeenCalledWith('machine-1', 'run-linked', HOME_A));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Retained Run answer'));
+        expect(screen.getTextContent()).not.toContain('session.machineOfflineNoticeTitle');
         expect(daemonListRpc).not.toHaveBeenCalled();
-        expect(screen.findByType(CountedDisclosureItem).props.count).toBe(1);
     });
 
-    it('selects an exact detached execution Run from fully qualified route intent, including a finished Run', async () => {
-        routerMock.state.router.setParams({ serverId: 'srv_server-a', machineId: 'machine-1', runId: 'run/detached 1' });
-        daemonListRpc.mockResolvedValue({
-            runs: [
-                createExecutionRun({ runId: 'other-run' }),
-                createExecutionRun({ runId: 'run/detached 1', happySessionId: null, status: 'succeeded' }),
-            ],
-        });
+    it('opens an exact finished Run whose id contains escaped characters', async () => {
+        routerMock.state.router.setParams({ serverId: HOME_A, machineId: 'machine-1', runId: 'run/detached 1' });
+        daemonGetRpc.mockResolvedValue(createRunGetReply(
+            createExecutionRun({ runId: 'run/detached 1', happySessionId: null, status: 'succeeded' }), 'Finished Run answer'));
 
         const screen = await renderRunsScreen();
-        const rows = screen.findAllByType(ExecutionRunRow);
-
-        expect(rows).toHaveLength(1);
-        expect(rows[0]?.props.run.runId).toBe('run/detached 1');
-        expect(rows[0]?.props.selected).toBe(true);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Finished Run answer'));
+        expect(daemonGetRpc).toHaveBeenCalledWith('machine-1', 'run/detached 1', HOME_A);
+        expect(daemonListRpc).not.toHaveBeenCalled();
     });
 
     it('does not treat a bare machine and Run id as an exact cross-Home target', async () => {

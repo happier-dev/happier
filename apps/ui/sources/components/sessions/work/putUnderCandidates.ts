@@ -14,7 +14,7 @@ export type PutUnderScope = Readonly<{ serverId?: string | null; accountId?: str
 
 /** Structural exclusions are local; endpoint/context admission comes only from the Home owner. */
 export function resolvePutUnderEligibility(
-    sessions: SessionRecord, sessionId: string, managerSessionId: string,
+    sessions: Readonly<Partial<SessionRecord>>, sessionId: string, managerSessionId: string,
     facts?: SessionManagerEligibilitySnapshot | null, scope: PutUnderScope = {},
 ): PutUnderEligibility {
     const sessionInput = sessions[sessionId];

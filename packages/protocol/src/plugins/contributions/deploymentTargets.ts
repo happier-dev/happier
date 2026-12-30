@@ -17,6 +17,7 @@ import { isRecursivelyClosedPluginJsonSchemaV2 } from './jsonSchema.js';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import type { PluginResourceContributionV2 } from './v2.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1,
+    DeploymentRunBranchCreateInputV1ProtocolSchema, DeploymentRunBranchDeleteInputV1ProtocolSchema,
     DeploymentTargetDataRemovalResultV1ProtocolSchema,
     DeploymentTargetFindPreviewResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema,
@@ -71,6 +72,8 @@ export function createDeploymentTargetDataV1Schema<TAction extends z.ZodMiniType
             create: z.optional(action), delete: z.optional(action),
             /** The list Action supports the exact linked parent and its name-only choices. */
             previewChoices: z.optional(z.literal(true)),
+            /** The list Action can match a provider-owned branch for an exact pull request. */
+            providerNativePreview: z.optional(z.literal(true)),
             /** Plugin-owned preview operands, evaluated against the occurrence's neutral preview input. */
             previewInput: z.optional(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema)) })),
         connectionSecret: z.optional(z.strictObject({ save: z.optional(action), reference: z.optional(action),
@@ -240,6 +243,21 @@ export function isDeploymentTargetRoleReadOnlyV1(role: string): boolean {
             || role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
 }
 
+type RuntimeTargetActions = Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['actions'];
+
+/** Older manifests can declare nested previews. Runtime hosts only admit findPreview. */
+function projectRuntimeTargetActions(actions: RuntimeTargetActions): RuntimeTargetActions {
+    if (actions.previews === undefined) return actions;
+    const { previews: _legacy, ...supportedActions } = actions;
+    return supportedActions;
+}
+
+export function projectDeploymentTargetContributionV1(descriptor: DeploymentTargetContributionV1): DeploymentTargetContributionV1 {
+    if (descriptor.role !== 'runtime') return descriptor;
+    const actions = projectRuntimeTargetActions(descriptor.actions);
+    return actions === descriptor.actions ? descriptor : { ...descriptor, actions };
+}
+
 /** One traversal supplies kind-aware reference admission and normalized catalog projection. */
 export function readDeploymentTargetReferenceRolesV1(descriptor: DeploymentTargetContributionV1): readonly DeploymentTargetReferenceRoleV1[] {
     if (descriptor.role === 'data') return Object.entries(descriptor.dataV1 ?? {}).flatMap(([group, value]) => {
@@ -254,7 +272,7 @@ export function readDeploymentTargetReferenceRolesV1(descriptor: DeploymentTarge
             path: ['dataV1', group, leaf], readOnly: isDeploymentTargetRoleReadOnlyV1(`${group}.${operation}`),
         }]; });
     });
-    return Object.entries(descriptor.actions).flatMap(([group, value]) => {
+    return Object.entries(projectRuntimeTargetActions(descriptor.actions)).flatMap(([group, value]) => {
         if (value === undefined) return [];
         if (typeof value === 'string') return [{ role: group, reference: value, targetFamily: 'actions' as const, path: ['actions', group],
             readOnly: isDeploymentTargetRoleReadOnlyV1(group) }];
@@ -434,11 +452,20 @@ export function* checkDeploymentTargetContributionsV1(
                     const base = normalizedDeploymentTargetRoleWithNativeSelectorV1(descriptor.role === 'data'
                         ? DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema
                         : DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, readNormalizedNativeSelector());
-                    const valid = declared?.type === 'object' && (base.required ?? []).every(key =>
-                        declared.required?.includes(key) && declared.properties?.[key] !== undefined
-                        && pluginJsonValuesEqual(declared.properties[key], base.properties?.[key]))
-                        && Object.keys(base.properties ?? {}).every(key => declared.properties?.[key] === undefined
-                            || pluginJsonValuesEqual(declared.properties[key], base.properties?.[key]));
+                    const hasCanonicalCustody = (schema: PluginJsonSchemaV2) => schema.type === 'object' && (base.required ?? []).every(key =>
+                        schema.required?.includes(key) && schema.properties?.[key] !== undefined
+                        && pluginJsonValuesEqual(schema.properties[key], base.properties?.[key]))
+                        && Object.keys(base.properties ?? {}).every(key => schema.properties?.[key] === undefined
+                            || pluginJsonValuesEqual(schema.properties[key], base.properties?.[key]));
+                    const runInput = role === 'branches.create' ? DeploymentRunBranchCreateInputV1ProtocolSchema
+                        : role === 'branches.delete' ? DeploymentRunBranchDeleteInputV1ProtocolSchema : undefined;
+                    const variants = declared && runInput && declared.anyOf;
+                    const { $schema: _dialect, ...compact } = runInput ? normalizePluginJsonSchema(runInput.jsonSchema) : {};
+                    const valid = declared?.type === 'object' && (Array.isArray(variants)
+                        && variants.some(variant => pluginJsonValuesEqual(variant, compact))
+                        ? variants.some(hasCanonicalCustody)
+                            && variants.every(variant => hasCanonicalCustody(variant) || pluginJsonValuesEqual(variant, compact))
+                        : hasCanonicalCustody(declared));
                     if (!valid) context.addIssue({ code: 'custom', path: [...path],
                         message: 'Deployment preparation requires canonical shared custody fields; product scope and operands remain declared.' });
                 } catch {

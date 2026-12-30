@@ -1,3 +1,4 @@
+import { readCodexAppServerCliConfigOverrides } from '../../cli/command.js';
 import {
   type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunConversationSendOptionsV1,
@@ -26,6 +27,7 @@ import {
   createAgentSessionPreAdmissionOutput,
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
+  STEER_REQUIRES_OWN_TURN,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -37,6 +39,7 @@ import type {
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
+import { resolveCodexAppServerApprovalReviewer } from './permissionProfile.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
@@ -52,6 +55,7 @@ import {
   isCodexAppServerRejectedStartModelEntitlementError,
   readCodexAppServerStartRejection,
   readCodexAppServerFailureCause,
+  readCodexAppServerFailureLogFacts,
   readCodexAppServerFailureCode,
   readCodexAppServerRuntimeIssueSource,
   readCodexAppServerPrimaryFailure,
@@ -242,6 +246,10 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
     ...(auth ? { refreshRuntimeAuth: createNativeRuntimeAuthRefresh({ auth, signal: context.signal }) } : {}),
     dispose: async () => { await params.sharedAppServer?.dispose(); },
   };
+  if ('executionRun' in context) {
+    const { publishRunNotice } = context.executionRun.services;
+    return publishRunNotice ? { ...common, transcripts: { publishSessionEvent: publishRunNotice } } : common;
+  }
   if (!session) return common;
 
   const accountUsage: CodexAccountUsageService = {
@@ -275,6 +283,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
       accessToken, accountId, runtimeFetch: context.services.http, signal: context.signal,
     }),
     accountUsage,
+    modes: session.services.modes,
     models: session.services.models,
     transcripts: session.services.transcripts,
     subagents: session.services.subagents,
@@ -374,7 +383,8 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
   // copying either exception's raw cause, paths, addresses or values.
   const details = readAgentStartupFailureDetails(failure);
   const failureCause = readCodexAppServerFailureCause(failure);
-  const message = code === 'agent_startup_rpc_rejected' && failureCause.providerErrorMessage
+  const message = (code === 'agent_startup_rpc_rejected' || code === 'agent_startup_transport_failed')
+    && failureCause.providerErrorMessage
     ? `${code}: ${failureCause.providerErrorMessage}`
     : `${code}: ${readSessionStartupFailurePreview(code) ?? 'Agent startup failed'}.${startupFailure ? ` ${JSON.stringify(startupFailure)}` : ''}`;
   // The host preserves structured startup facts through the public PluginError
@@ -407,7 +417,7 @@ function logCodexNativeStartupFailure(error: unknown, logger: LoggerService,
   const causeCode = (sanitized as Error & { code?: string }).code;
   const fields = { stage, ...buildCodexAppServerSafeErrorIdentity(error),
     ...(causeCode ? { causeCode } : {}),
-    failureCause: readCodexAppServerFailureCause(sanitized),
+    failureCause: readCodexAppServerFailureLogFacts(sanitized),
   };
   const startupFailure = readCodexAppServerStartupFailure(sanitized);
   logger.warn('Codex native startup failed', { ...fields, ...(startupFailure ? { startupFailure } : {}) });
@@ -467,6 +477,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         ...(event.retry ? { retry: event.retry } : {}),
+        ...(event.typedInTerminal ? { typedInTerminal: true } : {}),
       };
     case 'turn-agent-id-observed':
       return { kind: 'turn-agent-id-observed', turnId: event.turnId, agentTurnId: event.agentTurnId };
@@ -478,6 +489,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         kind: 'turn-complete',
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
+        ...(event.lengthStop ? { lengthStop: event.lengthStop } : {}),
       };
     case 'turn-failed':
       return {
@@ -498,7 +510,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         kind: 'turn-cancelled',
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-        cause: 'providerCancelled',
+        cause: event.reason ?? 'providerCancelled',
         ...(event.reason ? { diagnostic: diagnostic('codex_turn_cancelled', event.reason) } : {}),
       };
     case 'message-delta': {
@@ -842,12 +854,15 @@ function createCodexNativeAppServerConversationRuntime(
         return { status: 'admitted' };
       }
       const failure = toNativeSendFailure(result.status, result.diagnostic, result);
-      publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit);
+      if (result.diagnosticCode === STEER_REQUIRES_OWN_TURN) return failure;
+      publishAgentSessionInputCustody(request, result.diagnosticCode === 'input_stopped_delivery_uncertain'
+        ? { kind: 'unknown', diagnostic: failure.diagnostic }
+        : { kind: 'rejected', ...failure }, emit);
       return failure;
     },
     async cancel(request) {
       if (!appServer.cancel) return { status: 'unsupported' };
-      const result = await appServer.cancel(request.turnId);
+      const result = await appServer.cancel(request.turnId, request.reason);
       if (result.status === 'cancelled') return { status: 'requested', turnId: request.turnId };
       if (result.status === 'not_running') return { status: 'notRunning' };
       return {
@@ -1017,6 +1032,17 @@ export async function openCodexNativeAppServerConversation(
   if (appServerTransport === 'daemonProxy' && request.configuration?.unlistedTools === 'deny') {
     throw createSanitizedNativeStartupError(new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }), 'client_start');
   }
+  const configOverrides = readCodexAppServerCliConfigOverrides(session?.request.nativeArgs ?? []);
+  if (configOverrides.length > 0) {
+    if (appServerTransport === 'daemonProxy') {
+      throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+        message: 'Happier cannot apply -c/--config to an already-running Codex server. Start a new Session with -c key=value.' });
+    }
+    if (runtimeDescriptor?.appServerTransport === 'cloud') {
+      throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+        message: 'Happier cannot apply -c/--config to Codex Cloud. Start a local Codex Session with -c key=value.' });
+    }
+  }
   const cloud = session && runtimeDescriptor?.appServerTransport === 'cloud'
     ? { ...session, descriptor: runtimeDescriptor, turn: createCloudTurnRuntime(session.request, session.context.signal) }
     : null;
@@ -1064,6 +1090,10 @@ export async function openCodexNativeAppServerConversation(
   const onStartupWaiting = session
     ? (waiting: boolean) => session.context.session.services.publishWorkStatus?.(waiting ? 'waiting_for_startup_lock' : null)
     : undefined;
+  const initialPermissionMode = readPermissionMode(request);
+  const permissionPolicy = resolveCodexTerminalPermissionPolicy(
+    initialPermissionMode, request.configuration?.workspaceWrites, request.configuration?.unlistedTools, request.configuration?.nativeSandbox,
+  );
   let providerSessionId = admission.request.kind === 'resume'
     ? admission.scope === 'session' ? admission.request.providerSessionId : admission.request.checkpointId
     : null;
@@ -1078,7 +1108,10 @@ export async function openCodexNativeAppServerConversation(
       throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
         message: 'Codex point fork requires a native turn identifier.' });
     }
-    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: session?.request.promptProfile });
+    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, {
+      ...request.configuration, ...codeModePreference, processEnv, skills: request.skills,
+      mcpToolPolicy: request.mcpToolPolicy, promptProfile: session?.request.promptProfile,
+    });
     const forkClient = await createCodexNativeAppServerClient({
       exec: context.services.exec,
       logger: context.services.logger,
@@ -1107,8 +1140,10 @@ export async function openCodexNativeAppServerConversation(
             message: 'Update Codex to fork from a historical turn. This requires App Server 0.143.0 or newer.' });
         }
       }
+      const forkPolicy = await resolveCodexAppServerApprovalReviewer(permissionPolicy, forkClient);
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
+        approvalsReviewer: forkPolicy?.approvalsReviewer,
         config: mcpConfig,
         parentCodexSessionId: forkSource,
         ...(lastTurnId ? { lastTurnId } : {}),
@@ -1153,15 +1188,17 @@ export async function openCodexNativeAppServerConversation(
     initialProviderSessionId: providerSessionId,
     appServerEndpoint: sharedAppServer?.endpoint,
     appServerTransport,
+    configOverrides,
     initialModelId: readInitialModelId(request),
     initialProviderModel: request.providerBinding?.model,
     initialProviderConnectionId: request.providerBinding?.connectionId,
+    providerBindingDeliveryMode: session?.request.providerBindingDeliveryMode,
     connectedAccountService: session?.request.connectedAccounts?.find(selection => selection.account.service.pluginId === 'happier.agent.codex'
       && selection.account.service.localId === 'openai-codex')?.account.service,
     initialCollaborationModeId: request.configuration?.mode.value,
     initialWorkspaceWrites: request.configuration?.workspaceWrites,
     initialNativeSandbox: request.configuration?.nativeSandbox,
-    initialPermissionMode: readPermissionMode(request),
+    initialPermissionMode,
     toolRestriction: request.configuration,
     ...(request.backgroundTask ? { backgroundTask: request.backgroundTask } : {}),
     codeModePreference,
@@ -1172,7 +1209,7 @@ export async function openCodexNativeAppServerConversation(
     ...(request.mcpServers ? { mcpServers: request.mcpServers } : {}),
     ...(request.mcpToolPolicy ? { mcpToolPolicy: request.mcpToolPolicy } : {}),
     ...(request.skills ? { skills: request.skills } : {}),
-    resolveCurrentPolicy: () => resolveCodexTerminalPermissionPolicy(readPermissionMode(request), request.configuration?.workspaceWrites, request.configuration?.unlistedTools, request.configuration?.nativeSandbox),
+    resolveCurrentPolicy: () => permissionPolicy,
     ...(session ? { observePlan: createSessionTaskSnapshotPublisher(session.context.workState.publisher('plan'), { kind: 'todo', origin: 'vendor' }) } : {}),
     ...(session && goalProjection
       ? {

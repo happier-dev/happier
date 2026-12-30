@@ -11,6 +11,7 @@ import { billingRoutes } from './registerBillingRoutes';
 const plusProductId = '11111111-1111-4111-8111-111111111101';
 const plusYearlyProductId = '11111111-1111-4111-8111-111111111103';
 const maxProductId = '11111111-1111-4111-8111-111111111102';
+const playProductId = 'plus:monthly';
 const teamProductId = '11111111-1111-4111-8111-111111111104';
 const limits = { sessionRetentionDays: 90, subagentRetentionDays: 30, toolOutputRetentionDays: 30,
     pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 };
@@ -21,7 +22,8 @@ const env = {
         v: 1, graceDays: 0, teams: null, supporter: null,
         plans: [
             { id: 'plus', name: 'Plus', limits, prices: [
-                { interval: 'month', amountMinor: 699, currency: 'usd', polarProductId: plusProductId },
+                { interval: 'month', amountMinor: 699, currency: 'usd', polarProductId: plusProductId,
+                    storeProductIds: { appStore: 'dev.happier.app.plus.monthly', playStore: playProductId } },
                 { interval: 'year', amountMinor: 6_900, currency: 'usd', polarProductId: plusYearlyProductId },
             ] },
             { id: 'max', name: 'Max', limits, prices: [{ interval: 'month', amountMinor: 4900, currency: 'usd', polarProductId: maxProductId }] },
@@ -91,22 +93,23 @@ describe('customer referral admission and first-month checkout', () => {
         }
     });
 
-    it('records both open Personal and Team first-month quotes when they settle and awards the paid Team renewal', async () => {
+    it.each(['polar', 'play'] as const)('records both Personal and Team first-month quotes and awards the Team renewal through %s', async planSource => {
         const discountId = randomUUID();
         const rewardDiscountId = randomUUID();
         const personalDiscountId = randomUUID();
         const [referrer, owner, teammate] = await Promise.all([0, 1, 2].map(() =>
             db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
-        await db.account.update({ where: { id: referrer.id }, data: { plan: 'plus', planSource: 'polar' } });
+        await db.account.update({ where: { id: referrer.id }, data: { plan: 'plus', planSource } });
         const team = await db.team.create({ data: { name: 'Referred Team' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: 'owner' },
             { teamId: team.id, accountId: teammate.id, role: 'member' },
         ] });
-        await db.accountEmail.create({ data: { accountId: owner.id, address: 'owner@example.com', normalizedEmail: 'owner@example.com' } });
+        await db.accountEmail.create({ data: { accountId: owner.id, address: 'owner@example.test', normalizedEmail: 'owner@example.test' } });
         const signingKey = Buffer.from('report75-team-referral');
         const teamEnv = {
             ...env,
+            ...(planSource === 'play' ? { REVENUECAT_SECRET_KEY: 'test-secret' } : {}),
             POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString('base64')}`,
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 ...JSON.parse(env.HAPPIER_PLANS__CONFIG),
@@ -128,10 +131,31 @@ describe('customer referral admission and first-month checkout', () => {
             cancel_at_period_end: false,
         };
         const scheduledCredits: unknown[] = [];
+        const dayMs = 86_400_000;
+        const initialExpiry = Date.now() + 10 * dayMs;
+        let playExpiry = initialExpiry;
+        const playDeferrals: number[] = [];
         const app = createAuthenticatedTestApp();
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             const path = url.pathname;
+            if (url.hostname === 'api.revenuecat.com') {
+                const subscriber = `/v1/subscribers/${referrer.id}`;
+                if (path === `${subscriber}/subscriptions/${encodeURIComponent(playProductId)}/defer` && init?.method === 'POST') {
+                    playExpiry = JSON.parse(String(init.body)).expiry_time_ms;
+                    playDeferrals.push(playExpiry);
+                } else if (path !== subscriber) {
+                    return new Response(null, { status: 404 });
+                }
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: playProductId } },
+                    subscriptions: { [playProductId]: {
+                        purchase_date: new Date(initialExpiry - 30 * dayMs).toISOString(),
+                        expires_date: new Date(playExpiry).toISOString(), store: 'play_store', is_sandbox: false,
+                    } },
+                    non_subscriptions: {},
+                } });
+            }
             if (path === '/v1/orders/' || path === '/v1/subscriptions/') {
                 const items = path === '/v1/orders/'
                     ? url.searchParams.get('metadata[team_id]') === team.id ? orders
@@ -224,9 +248,18 @@ describe('customer referral admission and first-month checkout', () => {
             await sendUpdate({ team_id: team.id });
             expect(await rewards()).toHaveLength(2);
             await expect(rewards()).resolves.toEqual(expect.arrayContaining([
-                expect.objectContaining({ firstOrderId: firstOrder.id, friendAmountMinor: 2_400, state: 'qualified', deliveredAt: null }),
+                expect.objectContaining({
+                    firstOrderId: firstOrder.id, friendAmountMinor: 2_400,
+                    ...(planSource === 'play' ? { state: 'applied', deliveredAt: expect.any(Date) } : { state: 'qualified', deliveredAt: null }),
+                }),
                 expect.objectContaining({ firstOrderId: personalOrder.id, state: 'pending', deliveredAt: null }),
             ]));
+            if (planSource === 'play') {
+                expect(playDeferrals).toEqual([initialExpiry + 30 * dayMs]);
+                expect(scheduledCredits).toEqual([]);
+                expect(discounts).toHaveLength(2);
+                return;
+            }
             expect(discounts).toHaveLength(3);
             expect(discounts[2]).toMatchObject({ amounts: { usd: 1_900 }, products: expect.arrayContaining([plusProductId, maxProductId]), max_redemptions: 1 });
             expect(scheduledCredits).toEqual([{ discount_id: rewardDiscountId }]);

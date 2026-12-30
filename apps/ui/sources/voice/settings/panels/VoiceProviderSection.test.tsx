@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import React from 'react';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { z } from 'zod/mini';
@@ -435,6 +436,17 @@ await import('./VoiceProviderSection');
 await import('./BundledConversationSettingsSection');
 
 describe('VoiceProviderSection', () => {
+    it('can change the waiting sound before choosing a Voice service', async () => {
+        const { VoiceDuringConversationSection } = await import('./VoiceProviderSection');
+        const voice = { ...accountFixture.settings.voice, providerId: null, audibleWaitingCue: true };
+        const setVoice = vi.fn();
+        const screen = await renderScreen(<VoiceDuringConversationSection voice={voice} setVoice={setVoice} />);
+        const waitingSound = screen.findByTestId('settings.voice.waitingSound');
+        expect(waitingSound).not.toBeNull();
+        await act(async () => { waitingSound!.props.onValueChange(false); });
+        expect(setVoice).toHaveBeenCalledWith({ ...voice, audibleWaitingCue: false });
+    });
+
     it('explains the missing machine catalog while bundled External Realtime remains selectable', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: null,
@@ -445,6 +457,30 @@ describe('VoiceProviderSection', () => {
         const row = findModeRow(screen.tree, 'external');
         expect(isChoiceDisabled(row)).toBe(false);
         expect(providerChoiceDetail(row)).toContain(t('settingsVoice.pages.conversations.externalModeMachineCatalog'));
+    });
+
+    it.each([
+        ['mode', null],
+        ['personaId', null],
+        ['personaId', HAPPIER_HOSTED_VOICE_PROVIDER_ID],
+    ] as const)('reveals the searched %s setting with service %s without writing', async (settingId, providerId) => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { VOICE_CONVERSATIONS_SETTINGS } = await import('@/voice/settings/voiceSettingsDeclarations');
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings[settingId].anchor;
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId });
+        const setVoice = vi.fn();
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="voice-setting-search" ref={{ kind: 'settings', params: { setting } }}
+                pathname="/settings/voice/conversations" navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }} focused visible>
+                <VoiceProviderSection voice={accountFixture.settings.voice} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />
+            </DestinationInstanceHost>,
+        );
+        expect(screen.findByTestId(`setting-reveal.${setting}`)).not.toBeNull();
+        if (settingId === 'mode') expect(findModeRow(screen.tree, 'hosted')).toBeTruthy();
+        else if (providerId) expect(screen.findByTestId('settings.voice.hosted.persona')).not.toBeNull();
+        else expect(screen.findByTestId('settings.voice.searchPrerequisite')).not.toBeNull();
+        expect(setVoice).not.toHaveBeenCalled();
     });
 
     it('says a Voice machine is needed when External Realtime has no selectable service', async () => {
@@ -502,7 +538,7 @@ describe('VoiceProviderSection', () => {
             && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0];
         expect(recovery).toBeDefined();
         await pressTestInstanceAsync(recovery!);
-        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine');
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine', 'conversation_stt');
         expect(selectionKind).toBe('selected_unreachable');
         expect(setVoice).not.toHaveBeenCalled();
         expect(storage.getState().settings.voice).toBe(voice);
@@ -1728,7 +1764,7 @@ describe('VoiceProviderSection', () => {
         const recover = recoverActions(screen.tree.root)[0];
         expect(recover).toBeTruthy();
         await act(async () => { recover.props.onPress(); });
-        expect(onRecoveryAction).toHaveBeenCalledWith('open_provider_settings');
+        expect(onRecoveryAction).toHaveBeenCalledWith('open_provider_settings', 'conversation_stt');
 
         const withoutRecoveryHandler = await renderScreen(React.createElement(VoiceProviderSection, {
             voice: settingsParse({ voice: {
@@ -2323,7 +2359,10 @@ describe('VoiceProviderSection', () => {
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } };
         const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
-        const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
+        const voice = writeLocalConversationVoiceSettings({
+            ...accountFixture.settings.voice, providerId: 'local_conversation',
+            ...(agentSource === 'agent' ? { executionMachine: { mode: 'fixed', machineId: 'machine-1' } } : {}),
+        }, {
             ...defaults, conversationMode: 'agent',
             agent: { ...defaults.agent, agentSource, agentId: 'claude', agentTargetKey: 'backend:claude', agentIdentity: null },
             stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
@@ -2434,6 +2473,31 @@ describe('VoiceProviderSection', () => {
         expect(machineRequests.length).toBe(requestsBefore);
         expect(getVoiceSessionFailedAttempt('local_conversation', { ...accountFixture.scope, accountId: 'other-account' })).toBeNull();
         expect(getVoiceSessionFailedAttempt('other-provider', accountFixture.scope)).toBeNull();
+        if (agentSource === 'agent') {
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { useVoiceSetupBlock } = await import('../setup/VoiceSetupItem');
+            const { router } = await import('expo-router');
+            const push = vi.spyOn(router, 'push');
+            onTestFinished(() => { push.mockRestore(); });
+            function HomeSetupPanel() {
+                return useVoiceSetupBlock({ layout: 'wide' })?.renderPanel?.({ close() {} }) ?? null;
+            }
+            // The inventory is already loaded. Mount without the fixture's eager capability prime.
+            const setupScreen = await renderTestScreen(<InjectedAuthProvider credentials={accountFixture.credentials}>
+                <HomeSetupPanel />
+            </InjectedAuthProvider>, { wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider> });
+            try {
+                await vi.waitFor(() => expect(setupScreen.findByTestId('voice-setup.step.readiness.recover')).not.toBeNull());
+                await pressTestInstanceAsync(setupScreen.findByTestId('voice-setup.step.readiness.recover')!);
+                expect(push).toHaveBeenLastCalledWith({
+                    pathname: '/(app)/settings/agents/[agentId]',
+                    params: expect.objectContaining({ agentId: 'claude', machineId: 'machine-1' }),
+                });
+            } finally {
+                await setupScreen.unmount();
+            }
+        }
+        expect(countDetects() - afterFirstOpen).toBe(0);
         setDetectResult('signedIn');
         await act(async () => { screen.tree.root.findByType('ColdHome').props.checkReadiness(); });
         await vi.waitFor(() => expect(screen.tree.root.findByType('ColdHome').props)
@@ -2455,8 +2519,49 @@ describe('VoiceProviderSection', () => {
         // This Machine advertises only Claude; another Agent cannot inherit its recovered readiness.
         expect(readMachineAgentsForScope(lifetime, 'machine-1').agents.find(agent => agent.agentId === 'codex')).toBeUndefined();
         expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({
-            readiness: { code: 'runtime_incompatible' }, canTry: false,
+            readiness: { code: 'voice_agent_selection_unavailable' }, canTry: false,
         });
+    });
+
+    it('checks the selected Think Agent again on the same online computer', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        agentProjectionEntries = { claude: { id: 'claude', title: 'Claude', providerOwnedEnvironmentKeys: [],
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } };
+        const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
+        const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
+            ...defaults, conversationMode: 'agent',
+            agent: { ...defaults.agent, agentSource: 'agent', agentId: 'claude', agentTargetKey: 'backend:claude', agentIdentity: null },
+            stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
+        });
+        storageBoundary.settings = settingsParse({ ...accountFixture.settings, experiments: true,
+            featureToggles: { ...accountFixture.settings.featureToggles, voice: true, 'voice.agent': true, 'execution.runs': true } });
+        accountFixture.replaceVoice(voice);
+        passiveSetupBoundary.machineTarget = { daemonStateVersion: 0, isOnline: true };
+        const screen = await renderScreen(<VoiceProviderSection voice={voice} setVoice={vi.fn()} happierVoiceSupported
+            platformOs="web" executionMachineId="machine-1" executionMachineSelectedId="machine-1"
+            executionMachineSelectionKind="resolved"
+            localAvailability={{ browserSpeech: { support: 'cloud_only', onDevice: 'unsupported' }, daemon: {
+                featureEnabled: true, route: 'direct', modelState: 'ready', runtimeState: 'available', pcmCapture: 'available',
+            }, nativeDevice: { requested: false } }} />);
+        const status = () => screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text;
+        expect(status()).toBe(t('voice.readiness.short.cantCheck'));
+        capabilityState = { status: 'loaded', snapshot: { response: { protocolVersion: 1, results: {
+            'cli.claude': { ok: true, checkedAt: Date.now(), data: { agentId: 'claude', title: 'Claude', installed: true,
+                available: true, version: '1', latestVersion: '1', update: { supported: false, command: null },
+                platform: { supported: true }, dependencies: [],
+                install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
+                signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+            } },
+        } } } };
+        const recover = screen.tree.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings.voice.conversations.pipeline')
+            && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0]!;
+        await act(async () => recover.props.onPress());
+        await vi.waitFor(() => expect(status()).toBe(t('settingsVoice.pages.pipeline.ready')));
     });
 
     it('uses the pipeline readiness for the selected Service row, including unobserved Local prerequisites', async () => {

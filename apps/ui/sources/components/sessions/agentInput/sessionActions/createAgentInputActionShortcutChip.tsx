@@ -42,6 +42,7 @@ export function createAgentInputActionShortcutChip(params: AgentInputActionShort
             return (
                 <AgentInputRailChip
                     onPress={params.onPress}
+                    accessibilityLabel={params.label}
                     style={chipStyle}
                 >
                     {layout === 'row' ? (

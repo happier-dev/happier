@@ -11,14 +11,14 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage } from './discussionActions';
+import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage, readDiscussionExactMessages } from './discussionActions';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { MessageReactionMutationV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -37,6 +37,7 @@ import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqual
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
+import { sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { hashBinaryContent, createBinaryContentEncryption, openBinaryContent } from '@/sync/encryption/binaryContent';
 import { executeDocDiscussionWriteV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { createActionExecutor } from '@happier-dev/protocol';
@@ -79,6 +80,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
     let stored: DiscussionCreateResponseV1 | null = null;
     const creates: DiscussionCreateRequestV1[] = [];
     const posts: DiscussionPostRequestV1[] = [];
+    let createLookups = 0;
     const messages: DiscussionCreateResponseV1['firstMessage'][] = [];
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const url = new URL(path, 'https://home.invalid');
@@ -99,6 +101,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
         if (url.pathname === '/v1/discussions' && init?.method === 'GET') {
             const creationId = url.searchParams.get('creationLocalId');
+            if (creationId) createLookups += 1;
             if ((url.searchParams.has('anchorDocArtifactId') || url.searchParams.has('anchorCanvasArtifactId')) && stored) {
                 const { content: _latestContent, ...latestMessage } = stored.discussion.latestMessage;
                 return json({ discussions: [{ ...stored.discussion, latestMessage, firstMessage: stored.firstMessage }], nextCursor: null });
@@ -158,7 +161,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
         if (url.pathname.endsWith('/messages') && stored) return json({ messages, hasMoreOlder: false, messageSeq: messages.length });
         return json({ error: 'discussion_not_found' }, 404);
     };
-    return { request, creates, posts, messages, readStored: () => stored,
+    return { request, creates, posts, messages, readStored: () => stored, countCreateLookups: () => createLookups,
         replaceStored: (value: DiscussionCreateResponseV1) => { stored = value; } };
 }
 
@@ -178,7 +181,6 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     const owner = await adapter('e2ee', transport);
     await owner({ actionId: 'discussion.create', input, context });
     const details = await owner({ actionId: 'discussion.get', input: { discussionId: createdId }, context });
-    const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
     const summary = DiscussionDetailsResultV1Schema.parse(details).discussion;
     const encryption = await Encryption.create(new Uint8Array(32).fill(7));
     const calls: string[] = [];
@@ -194,12 +196,76 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     };
     expect(await send('warm', true)).toMatchObject({ message: { content, seq: 2 } });
     expect(transport.posts[0]).toMatchObject({ content: { t: 'encrypted' } });
-    expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages`]);
+    expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
     expect(await send('cold', false)).toMatchObject({ message: { content, seq: 3 } });
-    expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages`]);
+    expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
 });
 
 describe('Discussion key-opening demand', () => {
+    it('uses the open foreign plain Discussion to react when another summary read is unavailable', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const readerScope = { ...scope, accountId: 'account-b' };
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const summaryPath = `/v1/discussions/${createdId}`;
+        const reactionPath = `${summaryPath}/messages/${transport.messages[0]!.id}/reactions`;
+        const calls: string[] = [];
+        const request: typeof transport.request = async (path, init) => {
+            calls.push(`${init?.method} ${path}`);
+            if (path === summaryPath && calls.length === 1) {
+                return json({ discussion: { ...transport.readStored()!.discussion, access: 'comment' } });
+            }
+            if (path === summaryPath) return json({ error: 'server_unreachable' }, 503);
+            if (path === reactionPath && init?.method === 'PUT') {
+                const body = MessageReactionMutationV1Schema.parse(JSON.parse(String(init.body)));
+                if (body.operation !== 'add') throw new Error('Expected reaction add');
+                expect(body.encryptedPayload).toEqual({ t: 'plain', v: reaction });
+                return json({ facts: [{ targetKind: 'discussion_message', targetId: transport.messages[0]!.id,
+                    actorId: readerScope.accountId, equalityToken: body.equalityToken, encryptedPayload: body.encryptedPayload }] });
+            }
+            return transport.request(path, init);
+        };
+        const options = { scope: readerScope, availability: 'available', accountE2eeCustody: 'active',
+            encryption: await Encryption.create(new Uint8Array(32).fill(8)), request } as const;
+        const reader = createDiscussionActionAdapter(options);
+        const { discussion: summary } = DiscussionDetailsResultV1Schema.parse(await reader({
+            actionId: 'discussion.get', context, input: { discussionId: createdId },
+        }));
+        expect(summary).toMatchObject({ ownerAccountId: scope.accountId, encryptionMode: 'plain', keyReadiness: true });
+
+        const executor = createActionExecutor({
+            discussionAction: createDiscussionActionAdapter({ ...options, mutationKeyContext: summary }),
+        });
+        await expect(executor.execute('discussion.reaction.mutate', {
+            discussionId: summary.id, messageId: transport.messages[0]!.id, change: { operation: 'add', reaction },
+        }, { ...context, authority: 'present_user' })).resolves.toMatchObject({
+            ok: true, result: { ok: true, reactions: [{ actorId: readerScope.accountId, reaction }] },
+        });
+        expect(calls).toEqual([`GET ${summaryPath}`, `PUT ${reactionPath}`]);
+    });
+
+    it('keeps the own-item downgrade refusal when a previously opened plain Discussion is held', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const { discussion: summary } = DiscussionDetailsResultV1Schema.parse(await owner({
+            actionId: 'discussion.get', context, input: { discussionId: createdId },
+        }));
+        expect(summary).toMatchObject({ ownerAccountId: scope.accountId, encryptionMode: 'plain', keyReadiness: true });
+        const request = vi.fn(transport.request);
+        const executor = createActionExecutor({ discussionAction: createDiscussionActionAdapter({
+            scope, availability: 'available', accountE2eeCustody: 'active', mutationKeyContext: summary, request, encryption: null,
+        }) });
+        await expect(executor.execute('discussion.reaction.mutate', {
+            discussionId: summary.id, messageId: transport.messages[0]!.id,
+            change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } },
+        }, { ...context, authority: 'present_user' })).resolves.toMatchObject({
+            ok: false, errorCode: 'account_mode_downgrade_unverified',
+        });
+        expect(request.mock.calls.map(([path, init]) => `${init?.method} ${path}`)).toEqual([`GET /v1/discussions/${createdId}`]);
+    });
+
     it('sends and reads an E2EE reaction using the admitted Discussion key without rereading before the write', async () => {
         const transport = http('e2ee');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
@@ -346,6 +412,41 @@ describe('Discussion key-opening demand', () => {
             .toMatchObject({ discussionId: createdId, messages: [{ content }], incomplete: false });
     });
 
+    it('reopens a comment from the item key of a saved prompt', async () => {
+        const transport = http('e2ee');
+        const owner = await adapter('e2ee', transport);
+        await owner({ actionId: 'discussion.create', context, input });
+        const current = transport.readStored()!.discussion;
+        const encryption = await Encryption.create(ownerSecret);
+        const discussionKey = (await encryption.decryptEncryptionKey(current.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' }))!;
+        const artifactKey = new Uint8Array(32).fill(33);
+        const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(current.id, discussionKey, artifactKey,
+            createUiTaskResourceCrypto(encryption).seal);
+        const artifactId = 'saved-prompt';
+        const encryptedArtifactKey = encodeBase64(await encryption.sealOwnResourceDataKey(artifactKey,
+            { custody: 'content-root', purpose: 'library-item', artifactId }));
+        const carrier = { ...current, dataEncryptionKey: null, artifactKey: { wrappedDiscussionKey, encryptedArtifactKey },
+            anchor: { kind: 'doc', doc: { ref: { kind: 'doc', serverId: scope.serverId, artifactId },
+                revision: { headerVersion: 1, bodyVersion: 1 } } } };
+        const keyContext = { encryptionMode: carrier.encryptionMode, keyReadiness: true, dataEncryptionKey: null, artifactKey: carrier.artifactKey };
+        const options = { scope, encryption, availability: 'available', accountMode: 'e2ee',
+            request: async (path: string) => {
+                if (path === DISCUSSION_HTTP_PATHS_V1.readBatch) return json({ discussions: [carrier] });
+                if (path === DISCUSSION_HTTP_PATHS_V1.exactMessages) return json({
+                    discussions: [{ discussionId: current.id, titleContent: current.titleContent, keyContext, messages: transport.messages }],
+                });
+                if (new URL(path, 'https://home.invalid').pathname.endsWith('/messages')) return json({
+                    keyContext, messages: transport.messages, hasMoreOlder: false, messageSeq: 1,
+                });
+                return json({ discussion: carrier });
+            } } as const;
+        const reader = createDiscussionActionAdapter(options);
+        expect(await reader({ actionId: 'discussion.read', input: { discussionId: current.id }, context }))
+            .toMatchObject({ messages: [{ content }], incomplete: false });
+        expect(await readDiscussionExactMessages(options, [{ discussionId: current.id, messageId: transport.messages[0]!.id }]))
+            .toMatchObject({ kind: 'succeeded', value: { discussions: [{ messages: [{ content }] }] } });
+    });
+
     it.each(['database_transaction_timeout', 'database_transaction_conflict_exhausted'])('retains %s from a refused Discussion read', async error => {
         const execute = createDiscussionActionAdapter({ scope, request: async () => json({ error }, 503),
             accountMode: 'plain', encryption: null, availability: 'available' });
@@ -459,7 +560,7 @@ describe('Discussion attachment byte transport', () => {
         const content = buildDiscussionContent('Review both selected files', [], undefined, prepared.attachments);
         const uploads: Uint8Array[] = [];
         const network = async (path: string, init?: RequestInit): Promise<Response> => {
-                if (path !== '/v1/discussions/upload') return transport.request(path, init);
+                if (path.split('?')[0] !== '/v1/discussions/upload') return transport.request(path, init);
                 expect(init?.body).toBeInstanceOf(Blob);
                 expect(new Headers(init?.headers).get('content-type')).toBe('application/vnd.happier.discussion-upload-v1');
                 const frame = new Uint8Array(await new Response(init?.body).arrayBuffer());
@@ -599,7 +700,7 @@ describe('Discussion attachment byte transport', () => {
                     return json({ blobId: reference.blobId, content: mode === 'plain'
                         ? { t: 'plain', v: encodeBase64(body) } : { t: 'encrypted', c: encodeBase64(body) } });
                 }
-                if (path !== '/v1/discussions/upload') return transport.request(path, init);
+                if (path.split('?')[0] !== '/v1/discussions/upload') return transport.request(path, init);
                 const frame = new Uint8Array(await new Response(init?.body).arrayBuffer());
                 const newline = frame.indexOf(10);
                 const metadata = JSON.parse(new TextDecoder().decode(frame.subarray(0, newline)));
@@ -1349,7 +1450,7 @@ describe('Discussion UI Action adapter', () => {
             request: async (path, init) => {
                 if (path === `/v1/discussions/${createdId}`) return plainTransport.request(path, init);
                 if (path.endsWith('/leave')) return json({ discussionId: createdId, access: null, changed: true });
-                if (init?.method === 'GET') return json(path.endsWith('/participants') ? { ...roster, participants: [] } : roster);
+                if (init?.method === 'GET') return json(path.split('?')[0]!.endsWith('/participants') ? { ...roster, participants: [] } : roster);
                 return json({ ...roster, access: revoked ? null : roster.access, changed: true });
             } });
         expect(await execute({ actionId: 'discussion.participants.list', input: { discussionId: createdId }, context })).toEqual({ ...roster, participants: [] });
@@ -1488,7 +1589,7 @@ describe('Discussion UI Action adapter', () => {
         expect(transport.creates[0]?.creationLocalId).not.toBe(transport.creates[0]?.firstMessage.localId);
     });
 
-    it('recovers the original independent key after a lost create response, then retries a lost post with its own ID', async () => {
+    it('uses the same key without a list read after a lost create response, then retries a lost post with its own ID', async () => {
         const transport = http('e2ee', true, true);
         const first = await adapter('e2ee', transport);
         expect(await first({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'outcome_unknown' });
@@ -1497,8 +1598,14 @@ describe('Discussion UI Action adapter', () => {
         const second = await adapter('e2ee', transport);
         const created = await second({ actionId: 'discussion.create', input, context });
         expect(created).toMatchObject({ discussion: { id: createdId, title: input.title }, firstMessage: { content } });
-        // The Home already holds the first key; the retry proves the same intent with it and never offers another.
-        expect(transport.creates[1]).not.toHaveProperty('dataEncryptionKey');
+        expect(transport.countCreateLookups()).toBe(0);
+        const encryption = await Encryption.create(ownerSecret);
+        const open = (request: DiscussionCreateRequestV1) => encryption.decryptEncryptionKey(request.dataEncryptionKey!,
+            { ...scope, dataKeyPurpose: 'discussion' });
+        const [firstKey, retryKey] = await Promise.all(transport.creates.map(open));
+        expect(Boolean(firstKey && retryKey && firstKey.every((byte, index) => byte === retryKey[index]))).toBe(true);
+        firstKey?.fill(0);
+        retryKey?.fill(0);
         expect(transport.creates[1]?.creationEqualityEvidenceV1).toEqual(transport.creates[0]?.creationEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.requestEqualityEvidenceV1).toEqual(transport.creates[0]?.firstMessage.requestEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.content).not.toEqual(transport.creates[0]?.firstMessage.content);

@@ -2,6 +2,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { Modal } from '@/modal';
 import {
   resolveActionExecutionErrorMessage,
@@ -13,7 +14,7 @@ import { t } from '@/text';
 type DeleteExecute = (
   actionId: 'session.draft.delete',
   input: Readonly<{ draftId: string }>,
-  operation: Readonly<{ retainEffectResult: true }>,
+  operation: Pick<UiActionOperation, 'newSessionDraftDeletion'> & Readonly<{ retainEffectResult: true }>,
 ) => Promise<ActionExecuteResult>;
 
 function tell(message: string, failure?: unknown): void {
@@ -29,13 +30,14 @@ export async function deleteNewSessionDraft(
   params: Readonly<{
     execute: DeleteExecute | null;
     draftId: string;
+    newSessionDraftDeletion?: UiActionOperation['newSessionDraftDeletion'];
   }>,
 ): Promise<boolean> {
   const fallback = t('errors.operationFailed');
   let outcome: ActionExecuteResult;
   try {
     outcome = params.execute
-      ? await params.execute('session.draft.delete', { draftId: params.draftId }, { retainEffectResult: true })
+      ? await params.execute('session.draft.delete', { draftId: params.draftId }, { retainEffectResult: true, newSessionDraftDeletion: params.newSessionDraftDeletion })
       : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
   } catch (error) {
     tell(resolveActionExecutionErrorMessage(error, fallback), error);

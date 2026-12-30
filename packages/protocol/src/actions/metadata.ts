@@ -54,6 +54,7 @@ export type ActionToolExposure = z.infer<typeof ActionToolExposureSchema>;
 /** Authored discovery instructions; unknown fields cannot acquire prompt meaning. */
 export const ActionPromptingSchema = lazyZodSchema(() => z.strictObject({
   voiceHotPath: z.optional(z.boolean()),
+  voiceToolSchema: z.optional(z.literal('inline')),
   agentGuidance: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ActionPrompting = z.infer<typeof ActionPromptingSchema>;

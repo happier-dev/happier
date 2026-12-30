@@ -23,6 +23,8 @@ export type ShareAvatarPresentation = Readonly<{ id: string; imageUrl?: string }
 export type SharePrincipalPresentation = Readonly<{
     ref: PrincipalRefV1;
     key: string;
+    /** The directory identity when several independent grants name this principal. */
+    directoryKey?: string;
     displayName: string;
     secondaryLabel?: string;
     /** The person looking at the sheet; a tabbed sheet marks them "you" beside the name. */
@@ -54,6 +56,8 @@ export type ShareGrantRowModel<TLevel extends ShareAccessLevel = ShareAccessLeve
     level: ShareLevelControlModel<TLevel>;
     removal: ShareRemovalModel;
     operation: ShareOperationModel;
+    /** Chosen, but given only by the host's write: this row never stands under who has access now. */
+    upcoming?: true;
 }>;
 export type ShareCandidateRowModel = Readonly<{
     principal: SharePrincipalPresentation;
@@ -73,6 +77,8 @@ export type ShareDirectorySectionModel = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     resolverKey?: string;
+    /** Same-query result revision for a directory whose resolver reads accumulated pages. */
+    refreshKey?: string;
     /** Return the available matches. Report an incomplete answer when an action needs a unique match. */
     resolveCandidates?: (query: string, signal: AbortSignal, reportIncomplete?: () => void) => Promise<readonly ShareCandidateRowModel[]>;
 }>;
@@ -99,15 +105,29 @@ export type ShareSheetActions<TLevel extends ShareAccessLevel = ShareAccessLevel
     loadMore(kind: ShareDirectoryKind): void;
     addPrincipal(principal: PrincipalRefV1): void;
     /** Retries the exact mutation this row represents. */
-    retryMutation(grant: PrincipalRefV1): void;
-    setAccessLevel(grant: PrincipalRefV1, level: TLevel): void;
-    requestRemove(grant: PrincipalRefV1): void;
-    confirmRemove(grant: PrincipalRefV1): void;
-    cancelRemove(grant: PrincipalRefV1): void;
+    retryMutation(grant: PrincipalRefV1, rowKey?: string): void;
+    setAccessLevel(grant: PrincipalRefV1, level: TLevel, rowKey?: string): void;
+    requestRemove(grant: PrincipalRefV1, rowKey?: string): void;
+    confirmRemove(grant: PrincipalRefV1, rowKey?: string): void;
+    cancelRemove(grant: PrincipalRefV1, rowKey?: string): void;
     explain(reason: ShareUiReason): void;
 }>;
 
 export type ShareLevelPresentation = Readonly<{ label: string; help?: string }>;
+
+/** The step a tab is on, drawn as the sheet's primary with Cancel beside it. */
+export type ShareSheetCommit = Readonly<{
+    label: string;
+    testID: string;
+    /** What is true until it is pressed ("Nothing is shared yet."). */
+    note?: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress(): void;
+}>;
+
+/** A tab with nothing left to commit says only how things stand ("3 of 50 uses"), beside Done. */
+export type ShareSheetFooterStatus = Readonly<{ status: string }>;
 
 /** Rendering context the sheet hands to an adapter's own sections. */
 export type ShareSheetSectionContext = Readonly<{
@@ -121,6 +141,11 @@ export type ShareSheetSectionContext = Readonly<{
      * with them so one search adds everyone.
      */
     revealSuggestions?: boolean;
+    /**
+     * A full sheet's Link tab hands its one commit (Create public link) to the sheet's footer, or withdraws it with
+     * null. A link that is already on hands over how it stands instead. Absent, the pane draws its own button.
+     */
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
     onExpand(key: string): void;
 }>;
 

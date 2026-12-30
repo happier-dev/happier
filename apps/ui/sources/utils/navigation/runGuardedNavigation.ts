@@ -22,6 +22,9 @@ export type ActiveUnsavedChangesGuard = Readonly<{
     tag: string;
 }>;
 
+/** `history` lets the page choose its own Back step; `traversal` already names the entry it goes to. */
+export type NavigationDepartureIntent = 'history' | 'traversal';
+
 let activeUnsavedChangesGuard: ActiveUnsavedChangesGuard | null = null;
 const mountedGuards = new Map<string | null, Set<ActiveUnsavedChangesGuard>>();
 let activeBrowserEntry: Readonly<{ href: string; state: unknown }> | null = null;
@@ -93,6 +96,17 @@ async function preparePresentationTransfer(guard: ActiveUnsavedChangesGuard | nu
     return admitted;
 }
 
+const removalsSpentOnPage = new WeakSet<object>();
+
+/** The navigator tells every guard of a page about one removal; a step that kept the page has already answered it. */
+export function spendRouteRemovalOnPage(action: unknown): void {
+    if (typeof action === 'object' && action !== null) removalsSpentOnPage.add(action);
+}
+
+export function isRouteRemovalSpentOnPage(action: unknown): boolean {
+    return typeof action === 'object' && action !== null && removalsSpentOnPage.has(action);
+}
+
 export function setActiveUnsavedChangesGuard(guard: ActiveUnsavedChangesGuard): void {
     activeUnsavedChangesGuard = guard;
     authorizedBrowserTraversal = false;
@@ -152,7 +166,7 @@ export function navigateRetainingDraft<T>(isDirtyRef: RefLike<boolean>, navigate
 export function runUnsavedChangesGuard(
     guard: ActiveUnsavedChangesGuard,
     navigate: () => void | Promise<void>,
-    intent?: 'history',
+    intent?: NavigationDepartureIntent,
 ): true | Promise<boolean> {
     const continueNavigation = (continuation = navigate) => navigateRetainingDraft(guard.isDirtyRef, continuation);
     if (guard.ignoreRef?.current || guardsContinuing.has(guard.isDirtyRef)) {
@@ -162,9 +176,9 @@ export function runUnsavedChangesGuard(
             : true;
     }
 
-    if (intent === 'history' && guard.canLeaveHistoryWithoutDiscard?.()) {
+    if (intent && guard.canLeaveHistoryWithoutDiscard?.()) {
         try {
-            const continuation = continueNavigation(guard.onHistoryLeave ?? navigate);
+            const continuation = continueNavigation(intent === 'history' && guard.onHistoryLeave ? guard.onHistoryLeave : navigate);
             return continuation ? continuation.then(() => true, () => false) : true;
         } catch {
             return Promise.resolve(false);
@@ -268,7 +282,7 @@ export function runUnsavedChangesGuard(
  */
 export function runGuardedNavigation(
     navigate: () => void | Promise<void>,
-    intent?: 'history',
+    intent?: NavigationDepartureIntent,
     keepsTab?: (tabId: string) => boolean,
 ): true | Promise<boolean> {
     const guard = activeUnsavedChangesGuard;

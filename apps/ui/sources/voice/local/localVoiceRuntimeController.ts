@@ -1,3 +1,4 @@
+import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import type { prepareLocalVoiceTypedTurn } from './localVoiceEngine';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
@@ -34,6 +35,9 @@ function runWithLocalVoiceEngine<T>(run: (engine: LocalVoiceEngineModule) => T):
 export type LocalVoiceRuntimeController = Readonly<{
   abortTurn: (sessionId: string, resumeListening?: boolean) => Promise<void>;
   commitInput: (sessionId: string) => Promise<void>;
+  canHoldToTalk: (sessionId: string) => boolean;
+  beginHoldToTalk: (sessionId: string) => VoiceCaptureHold | null;
+  readHold: LocalVoiceEngineModule['readLocalVoiceHold'];
   prepareForReadAloud: () => Promise<void>;
   isInputEndpointDriven: () => boolean;
   isInputForComposer: () => boolean;
@@ -43,7 +47,7 @@ export type LocalVoiceRuntimeController = Readonly<{
   appendAgentContextUpdate: (sessionId: string, update: string) => void;
   appendAgentAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
   isAgentActive: (sessionId: string) => boolean;
-  readSpokenPictureDestination: (sessionId: string) => string | undefined;
+  readSpokenPictureDestination: (sessionId: string) => Promise<string | undefined>;
   setMuted: (sessionId: string, muted: boolean) => Promise<void>;
   prepareTypedTurn: (params: Readonly<{
     controlSessionId: string;
@@ -58,7 +62,7 @@ export type LocalVoiceRuntimeController = Readonly<{
     conversationSelection?: VoiceConversationSelection,
     onConversationSelection?: (selection: VoiceConversationSelection) => void,
     onAgentSelection?: VoiceAgentSelectionObserver,
-    startMuted?: boolean,
+    startMuted?: Parameters<LocalVoiceEngineModule['toggleLocalVoiceTurn']>[6],
   ) => Promise<void>;
 }>;
 
@@ -69,6 +73,9 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
       await runWithLocalVoiceEngine((engine) => engine.abortLocalVoiceTurn(sessionId, resumeListening));
     },
     commitInput: async (sessionId) => await runWithLocalVoiceEngine((engine) => engine.commitLocalVoiceInput(sessionId)),
+    canHoldToTalk: sessionId => loadedLocalVoiceEngine?.canHoldLocalVoiceInput(sessionId) ?? false,
+    beginHoldToTalk: sessionId => loadedLocalVoiceEngine?.beginLocalVoiceHold(sessionId) ?? null,
+    readHold: sessionId => loadedLocalVoiceEngine?.readLocalVoiceHold(sessionId),
     prepareForReadAloud: async () => await runWithLocalVoiceEngine((engine) => engine.prepareLocalVoiceForReadAloud()),
     isInputEndpointDriven: () => loadedLocalVoiceEngine?.isLocalVoiceInputEndpointDriven() ?? false,
     isInputForComposer: () => loadedLocalVoiceEngine?.isLocalVoiceInputForComposer() ?? false,
@@ -82,7 +89,7 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
     appendAgentAutomaticUiContextUpdate: (sessionId, update) => {
       loadedLocalVoiceEngine?.appendLocalVoiceAgentAutomaticUiContextUpdate(sessionId, update);
     },
-    readSpokenPictureDestination: sessionId => loadedLocalVoiceEngine?.readLocalVoiceSpokenPictureDestination(sessionId),
+    readSpokenPictureDestination: async sessionId => loadedLocalVoiceEngine?.readLocalVoiceSpokenPictureDestination(sessionId),
     isAgentActive: (sessionId) => loadedLocalVoiceEngine?.isLocalVoiceAgentActive(sessionId) ?? false,
     setMuted: async (sessionId, muted) => await runWithLocalVoiceEngine((engine) => engine.setLocalVoiceMuted(sessionId, muted)),
     prepareTypedTurn: ({ controlSessionId, text }) => {

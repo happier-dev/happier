@@ -44,10 +44,9 @@ export function bindNativeSessionSteerClaim(params: Readonly<{
             if (!params.abortSessionScope) throw new Error('Expected the native Session scope to be owned by this host');
             await requestExplicitRunnerStop({
                 retireUndispatchedInput,
-                abortActiveTurn: () => host.cancelTurn('sessionDispose'),
+                abortActiveTurn: async () => { await host.cancelTurn('sessionDispose'); },
                 disposeRuntime: reason => host.resetOrDisposeRuntime(reason),
                 requestTermination() {},
-                whenTerminated: Promise.resolve(),
             });
         },
         select(localId: string, requestedAction: PendingRequestedActionV1) {

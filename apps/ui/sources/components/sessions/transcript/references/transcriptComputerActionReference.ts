@@ -45,7 +45,7 @@ export type TranscriptComputerActionReference =
         kind: 'action';
         verb: TranscriptComputerVerb;
         running: boolean;
-        outcome: 'done' | 'mayHaveLanded' | 'failed' | null;
+        outcome: 'done' | 'mayHaveLanded' | 'failed' | 'partial' | 'stopped' | null;
         /** A named key only (Return, Tab, Escape); a single character is never shown. */
         key: string | null;
         targetLabel: string | null;
@@ -99,9 +99,12 @@ export function resolveTranscriptComputerActionReference(input: Readonly<{
         const parsed = schema.safeParse(candidate);
         if (!parsed.success || parsed.data.status === 'target_selection_required') continue;
         const result = parsed.data;
-        const outcome = result.status === 'failed'
-            ? 'failed'
-            : result.status === 'interrupted' && result.completion === 'unknown' ? 'mayHaveLanded' : 'done';
+        let outcome: Extract<TranscriptComputerActionReference, { kind: 'action' }>['outcome'] = 'done';
+        if (result.status === 'failed') outcome = 'failed';
+        if (result.status === 'interrupted') {
+            if (result.completion === 'unknown') outcome = 'mayHaveLanded';
+            else outcome = 'code' in result && result.code === 'text_partially_typed' ? 'partial' : 'stopped';
+        }
         return Object.freeze({
             ...action,
             running: false,

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -16,11 +17,12 @@ export type McpExecutionSource =
   | Readonly<{ kind: 'local_user' }>
   | Readonly<{ kind: 'requester'; identity: HostRequesterExecutionIdentity; credentials?: StoredCredentials;
       hostHomeServerIdentityId?: string;
+      automationGrant?: ApiTokenGrantV1;
       /** Captured only by the admitted Session bootstrap; never serialized. */
       admittedSessionCustodianAccountId?: string }>;
 
 /** Local-file diagnostic only: names which check refused. Never sent on the wire. */
-export type McpExecutionRefusalBranch = 'session_home_unobserved' | 'session_home_changed' | 'account_home_unobserved';
+export type McpExecutionRefusalBranch = 'account_home_unobserved';
 
 export function refuseMcpExecutionSource(reason: Extract<HostRequesterExecutionIdentity, { kind: 'unknown' }>['reason']
   | 'agent_launch_kind_unavailable', branch?: McpExecutionRefusalBranch): never {
@@ -104,15 +106,19 @@ export async function readMcpExecutionSource(input: Readonly<{
     const accountAutomation = input.localWorkflow === true ? input.accountAutomation : undefined;
     const accountBinding = accountAutomation ?? input.accountSession;
     if (input.accountSession && !input.sessionId) return refuseMcpExecutionSource('session_requester_unavailable');
+    let automationGrant: ApiTokenGrantV1 | undefined;
     const identity = await readHostAccountExecutionIdentity({ credentials, catalogCredentials: input.catalogCredentials,
       kind: accountAutomation ? 'automation' : 'agent', machineId: input.machineId,
       hostHomeServerIdentityId: accountBinding?.homeServerIdentityId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       ...(input.accountSession ? { exactSession: { sessionId: input.sessionId!, serverId: input.accountSession.serverId,
         happyHomeDir: configuration.happyHomeDir, admittedOwnerRead: input.accountSession.admittedOwnerRead } } : {}),
+      ...(accountAutomation ? { captureAutomationGrant: (grant: ApiTokenGrantV1) => { automationGrant = grant; } } : {}),
       isCurrent: () => accountBinding?.isCurrent() === true, signal: input.signal });
     if (credentials && accountBinding?.homeServerIdentityId
-      && (accountAutomation ? isHostRequesterUnrestrictedOwner(identity) : identity.kind === 'isolated' && !identity.separationRequired)) {
-      return { kind: 'requester', identity, credentials, hostHomeServerIdentityId: accountBinding.homeServerIdentityId };
+      && (accountAutomation ? automationGrant !== undefined && isHostRequesterUnrestrictedOwner(identity)
+        : identity.kind === 'isolated' && !identity.separationRequired)) {
+      return { kind: 'requester', identity, credentials, hostHomeServerIdentityId: accountBinding.homeServerIdentityId,
+        ...(automationGrant ? { automationGrant } : {}) };
     }
     return refuseMcpExecutionSource('requester_authority_unavailable',
       accountBinding && !accountBinding.homeServerIdentityId ? 'account_home_unobserved' : undefined);

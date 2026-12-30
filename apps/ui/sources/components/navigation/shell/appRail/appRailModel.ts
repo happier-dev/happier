@@ -117,6 +117,11 @@ export type AppRailPlacementItem = Readonly<{
     hasContent?: boolean;
 }> & (Readonly<{ kind: 'destination'; entry: AppRailEntry }> | Readonly<{ kind: 'footer'; id: AppRailFooterItemId; destination?: AppRailEntry }>);
 
+export function isActiveAppRailItem(item: AppRailPlacementItem, activeId: string | null | undefined): boolean {
+    const destination = item.kind === 'footer' ? item.destination : item.entry;
+    return destination !== undefined && destination.id === activeId;
+}
+
 /**
  * The rail entries that join a fresh rail the first time the person has something there (owner 11-28, servers IA
  * rail C): a first deployed Environment (Deployments), a first saved Check (Monitoring), a Machine besides this

@@ -6,6 +6,41 @@ import { describe, expect, it } from 'vitest';
 
 import { runBugReportCommand } from './bugReportCommandCore';
 
+describe('runBugReportCommand similar issue choice', () => {
+  const run = async (answers: string[]) => {
+    const submitted: Array<number | undefined> = [];
+    const pending = [...answers];
+    await runBugReportCommand(['--title', 'Broken list', '--summary', 'The list is empty', '--no-include-diagnostics'], {
+      getActiveHome: async () => ({ id: 'server-1',
+        serverUrl: 'https://server.example' }),
+      fetchBugReportsFeature: async () => ({ enabled: true, providerUrl: 'https://reports.example',
+        defaultIncludeDiagnostics: false, acceptedArtifactKinds: [], maxArtifactBytes: 10_000,
+        contextWindowMs: 60_000, uploadTimeoutMs: 1_000 }),
+      searchSimilarIssues: async () => ({ issues: [{ owner: 'fixture', repo: 'fixture', updatedAt: '2026-01-01T00:00:00Z', number: 55, title: 'Empty list', state: 'open' as const, url: 'https://issues.example/55' }] }),
+      submitBugReport: async ({ existingIssueNumber }) => {
+        submitted.push(existingIssueNumber);
+        return { reportId: 'report-1', issueNumber: 55, issueUrl: 'https://issues.example/55' };
+      },
+      isInteractiveTerminal: () => true,
+      promptInput: async () => {
+        const answer = pending.shift();
+        if (answer === undefined) throw new Error('Canceled');
+        return answer;
+      },
+    }).catch((error: unknown) => { if (!(error instanceof Error) || error.message !== 'Canceled') throw error; });
+    return { submitted, unread: pending.length };
+  };
+
+  it.each([['#55', 55], ['55', 55], ['', undefined]])('takes %j as shown in the list', async (answer, issue) => {
+    expect(await run([answer])).toEqual({ submitted: [issue], unread: 0 });
+  });
+
+  it('asks again after an answer that is no issue number and sends nothing meanwhile', async () => {
+    expect(await run(['fifty', '#55'])).toEqual({ submitted: [55], unread: 0 });
+    expect(await run(['fifty'])).toEqual({ submitted: [], unread: 0 });
+  });
+});
+
 describe('runBugReportCommand export mode', () => {
   it.each([['--export'], ['--dry-run', '--output']])('keeps report text local with %s in an interactive terminal', async (...exportFlags) => {
     const requests: string[] = [];
@@ -30,8 +65,8 @@ describe('runBugReportCommand export mode', () => {
         ...exportFlags,
         outputPath,
       ], {
-        getActiveServerProfile: async () => ({
-          id: 'test', name: 'Test', serverUrl: providerUrl, webappUrl: providerUrl,
+        getActiveHome: async () => ({
+          id: 'test', serverUrl: providerUrl,
         }),
         fetchBugReportsFeature: async () => ({
           enabled: true,
@@ -69,11 +104,9 @@ describe('runBugReportCommand export mode', () => {
       '--dry-run',
       '--output', '/tmp/diagnostics.json',
     ], {
-      getActiveServerProfile: async () => ({
+      getActiveHome: async () => ({
         id: 'server-1',
-        name: 'Test server',
         serverUrl: 'https://server.example',
-        webappUrl: 'https://server.example',
       }),
       fetchBugReportsFeature: async () => ({
         enabled: false,
@@ -133,11 +166,9 @@ describe('runBugReportCommand export mode', () => {
       '--no-include-diagnostics',
       '--output', '/tmp/diagnostics.json',
     ], {
-      getActiveServerProfile: async () => ({
+      getActiveHome: async () => ({
         id: 'server-1',
-        name: 'Test server',
         serverUrl: 'https://server.example',
-        webappUrl: 'https://server.example',
       }),
       fetchBugReportsFeature: async () => ({
         enabled: false,

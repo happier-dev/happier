@@ -42,6 +42,8 @@ export type MediaPlayerBodyProps = Readonly<{
   onPreviewChange?: (preview: FilePreviewSourceState) => void;
   /** Held-player access for controlled seek and canvas PNGs; retired on hide/source change. */
   onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
+  /** Where a video opens when its host already stood at a moment; it needs `onVideoControls`. */
+  initialTimeSeconds?: number;
   testID?: string;
 }>;
 
@@ -221,10 +223,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
     ...props.source,
     enabled: props.source.enabled && lifecycle.enabled && !stopped,
     // A retry asks for fresh bytes; the first attempt keeps the page's identity so cached bytes are reused.
-    cacheKey:
-      props.source.cacheKey != null && attempt > 0
-        ? `${props.source.cacheKey}:retry:${attempt}`
-        : props.source.cacheKey,
+    retryCount: (props.source.retryCount ?? 0) + attempt,
   });
   // Reset the old source before the mounted player can report a decode failure in its effect.
   React.useLayoutEffect(() => setPlaybackError(null), [attempt, preview.uri]);
@@ -299,6 +298,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
         onError={setPlaybackError}
         onMediaInfo={props.onMediaInfo}
         onVideoControls={props.onVideoControls}
+        initialTimeSeconds={props.initialTimeSeconds}
       />
     ) : (
       <AudioRow

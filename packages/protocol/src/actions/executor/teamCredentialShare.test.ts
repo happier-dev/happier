@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { executeTeamCredentialShareAction, type TeamCredentialShareRecordHost } from './teamCredentialShare.js';
 import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TeamCredentialSharesV1Schema } from '../../teams/credentials/shareRecordV1.js';
 import { TeamCredentialCreateActionInputV1Schema } from '../../teams/credentials/actionsV1.js';
-import { TeamCredentialUpdateActionInputV1Schema, type TeamCredentialResourceSummaryV1 } from '../../teams/credentials/resourceV1.js';
+import { TeamCredentialResourceAudienceInputV1Schema, TeamCredentialUpdateActionInputV1Schema, type TeamCredentialResourceSummaryV1 } from '../../teams/credentials/resourceV1.js';
 
 const service = { pluginId: 'happier.jira', localId: 'jira' };
 const account = (accountId: string) => ({ v: 1 as const, kind: 'connected_account' as const,
@@ -24,6 +24,7 @@ function world(options: Readonly<{ mode?: 'plain' | 'needs_key' | 'no_record'; h
   const sent: unknown[] = [];
   const callHome = async (input: unknown) => { events.push('home'); sent.push(input); return await options.home?.() ?? { resourceId: 'share', revision: 1 }; };
   const resource = { teamId: 'team', custodianAccountId: 'sharer', source: account('shared'),
+    brokerPlacement: null, allMembersAllowedRoutes: null, groupGrants: [],
     deliveryPolicy: { preferredAllowedModes: ['brokered'] } } as unknown as TeamCredentialResourceSummaryV1;
   const common = { openRecord: async () => host, readResource: async () => resource, callHome };
   return { events, sent, resource, store, shares: () => value === null ? [] : TeamCredentialSharesV1Schema.parse(value).shares,
@@ -32,6 +33,9 @@ function world(options: Readonly<{ mode?: 'plain' | 'needs_key' | 'no_record'; h
       brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], usageLimits: [], ...input }) }),
     update: (input: object) => executeTeamCredentialShareAction({ ...common, kind: 'update',
       input: TeamCredentialUpdateActionInputV1Schema.parse({ resourceId: 'share', expectedRevision: 1, ...input }) }),
+    audience: (input: object) => executeTeamCredentialShareAction({ ...common, kind: 'audience',
+      input: TeamCredentialResourceAudienceInputV1Schema.parse({ resourceId: 'share', expectedRevision: 1,
+        allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], ...input }) }),
     remove: () => executeTeamCredentialShareAction({ ...common, kind: 'delete', input: { resourceId: 'share', expectedRevision: 1 } }) };
 }
 const custodian = (source: object, routes: readonly string[]) => ({ replacement: { custodian: { source,
@@ -48,6 +52,18 @@ describe('recording a Team share', () => {
     const refused = world({ home: () => ({ ok: false, errorCode: 'forbidden', error: 'forbidden' }) });
     await expect(refused.create()).resolves.toMatchObject({ errorCode: 'forbidden' });
     expect(refused.shares()).toEqual([]);
+  });
+
+  it.each([undefined, false, true])('explains unreadable Direct copies when the lender chooses %s', async unencryptedRecipients => {
+    const w = world();
+    const result = await w.create({ deliveryPolicy: { preferredAllowedModes: ['direct'] },
+      ...(unencryptedRecipients === undefined ? {} : { share: { unencryptedRecipients } }) });
+    expect(w.shares()).toMatchObject([{ routes: ['direct'], unencryptedRecipients: unencryptedRecipients === true }]);
+    if (unencryptedRecipients) {
+      expect(result).not.toHaveProperty('readableCopiesNotice');
+    } else {
+      expect(result).toHaveProperty('readableCopiesNotice', expect.stringMatching(/computer is online.*share\.unencryptedRecipients/));
+    }
   });
 
   it('names the existing share when the Home accepted it but the record could not be saved', async () => {
@@ -109,7 +125,90 @@ describe('recording a Team share', () => {
     expect(w.shares()).toEqual([]);
   });
 
+  const everyone = { allMembersAllowedRoutes: ['brokered'] };
+  const mutation = { resourceId: 'share', revision: 1 };
+  const audienceRepairs = [
+    { title: 'A1 keeps later members through Disable, a paused rename and Enable', run: async () => {
+      const w = world();
+      await w.create(everyone);
+      for (const replacement of [{ enabled: false }, { enabled: false, displayName: {
+        content: { t: 'plain', v: 'Renamed' }, recipients: [] } }, { enabled: true }]) {
+        await expect(w.update({ replacement })).resolves.toEqual(mutation);
+        expect(w.shares()[0]?.alsoLaterMembers).toBe(true);
+      }
+    } },
+    { title: 'A2 keeps later members when automation placeholders are sent', run: async () => {
+      const w = world();
+      await w.create(everyone);
+      await expect(w.audience({ automationScope: { grant: { kind: 'team' }, allowed: true } })).resolves.toEqual(mutation);
+      expect(w.shares()[0]?.alsoLaterMembers).toBe(true);
+    } },
+    { title: 'A3 repairs the record from the audience at the press', run: async () => {
+      const w = world({ home: () => ({ ...mutation, ...everyone }) });
+      w.resource.allMembersAllowedRoutes = ['brokered'];
+      const refresh = custodian(account('shared'), ['brokered']);
+      const share = { teamId: 'team' };
+      await w.update({ ...refresh, share });
+      expect(w.shares()[0]?.alsoLaterMembers).toBeUndefined();
+      await w.update({ share, replacement: { ...refresh.replacement, ...everyone } });
+      expect(w.shares()[0]?.alsoLaterMembers).toBe(true);
+    } },
+    { title: 'A4 sends another custodian’s hosted audience to the Home without an Account key', run: async () => {
+      const w = world({ mode: 'needs_key' });
+      w.resource.custodianAccountId = 'other-owner';
+      await expect(w.audience(everyone)).resolves.toEqual(mutation);
+      expect(w.events).toEqual(['home']);
+    } },
+    { title: 'A5 sends an unchanged machine share with an edited audience without an Account key', run: async () => {
+      const w = world({ mode: 'needs_key' });
+      w.resource.brokerPlacement = { kind: 'machine', machineId: 'workstation' };
+      const refresh = custodian(account('shared'), ['brokered']);
+      await expect(w.update({ replacement: { ...everyone, custodian: { ...refresh.replacement.custodian,
+        brokerPlacement: w.resource.brokerPlacement } } })).resolves.toEqual(mutation);
+      expect(w.events).toEqual(['home']);
+    } },
+    { title: 'A6 keeps an omitted broad route only when the record already has it', run: async () => {
+      for (const allowed of [true, false]) {
+        const w = world();
+        await w.create(allowed ? everyone : {});
+        w.resource.allMembersAllowedRoutes = ['brokered'];
+        await expect(w.update({ replacement: { groupGrants: [] } })).resolves.toEqual(mutation);
+        expect(w.shares()[0]?.alsoLaterMembers).toBe(allowed ? true : undefined);
+      }
+    } },
+  ];
+  it.each(audienceRepairs)('auditor audience $title', async ({ run }) => run());
+
   const refusal = (errorCode: string) => ({ ok: false, errorCode, error: errorCode });
+
+  it.each([
+    { code: 'resource_changed', restores: true },
+    { code: 'outcome_unknown', restores: false },
+  ])('restores a deleted share record only after a clear refusal ($code)', async ({ code, restores }) => {
+    let rejectDelete = false;
+    const w = world({ home: () => {
+      if (!rejectDelete) return { resourceId: 'share', revision: 1 };
+      expect(w.shares()).toEqual([]);
+      return refusal(code);
+    } });
+    await w.create({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } });
+    const before = w.shares();
+    rejectDelete = true;
+    await expect(w.remove()).resolves.toEqual(refusal(code));
+    expect(w.shares()).toEqual(restores ? before : []);
+  });
+
+  it('keeps the share record removed when the delete response is lost', async () => {
+    let loseResponse = false;
+    const w = world({ home: () => {
+      if (loseResponse) throw new Error('socket hang up');
+      return { resourceId: 'share', revision: 1 };
+    } });
+    await w.create();
+    loseResponse = true;
+    await expect(w.remove()).rejects.toThrow('socket hang up');
+    expect(w.shares()).toEqual([]);
+  });
 
   it.each(['not_found_or_not_visible', 'forbidden', 'resource_changed'])('keeps the old share working when the Home refuses a change with %s', async code => {
     let refuse = false;
@@ -142,11 +241,27 @@ describe('recording a Team share', () => {
     }
   });
 
+  it.each([true, false])('recovers Direct after a definite refusal only for an Account still in the current offer (%s)', async stillGranted => {
+    let refused = false;
+    const w = world({ home: () => refused ? refusal('resource_changed') : { resourceId: 'share', revision: 1 } });
+    const accountGrants = [{ accountId: 'friend', allowedRoutes: ['brokered', 'direct'] }];
+    const deliveryPolicy = { preferredAllowedModes: ['brokered', 'direct'] };
+    await w.create({ teamId: null, accountGrants, deliveryPolicy });
+    const before = w.shares();
+    expect(before).toHaveLength(1);
+    Object.assign(w.resource, { id: 'share', teamId: null, revision: 2, deliveryPolicy,
+      accountGrants: stillGranted ? accountGrants : [{ accountId: 'another-friend', allowedRoutes: ['direct'] }] });
+    refused = true;
+    await expect(w.update({ replacement: { accountGrants: [{ accountId: 'friend', allowedRoutes: ['brokered'] }] } }))
+      .resolves.toMatchObject({ errorCode: 'resource_changed' });
+    expect(w.shares()).toEqual(stillGranted ? before : []);
+  });
+
   it.each([true, false])('does not revive a share another device ended meanwhile (Home refuses: %s)', async refuses => {
     let duringHome: (() => Promise<void>) | undefined;
     const w = world({ home: async () => { await duringHome?.(); return refuses && duringHome ? refusal('resource_changed') : { resourceId: 'share', revision: 1 }; } });
     await w.create({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } });
-    duringHome = () => w.store.remove('share');
+    duringHome = async () => { await w.store.remove('share'); };
     await expect(w.update({ ...custodian(account('shared'), ['direct', 'vendor-native']) }))
       .resolves.toMatchObject({ errorCode: refuses ? 'resource_changed' : 'share_again_required' });
     expect(w.shares()).toEqual([]);

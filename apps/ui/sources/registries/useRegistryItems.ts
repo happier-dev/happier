@@ -14,10 +14,10 @@ type DisplayPage = Omit<RegistryListPageV1, 'items'> & Readonly<{ items: Registr
 type CurationPage = Readonly<{ sourceId: string; discovery: NonNullable<DisplayPage['discovery']> }>;
 type ListResult = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)['registries.items.list']['parse']>;
 const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], previousCuration: readonly CurationPage[] = [],
-    known: readonly DisplayPage[] = previous) => {
+    known: readonly DisplayPage[] = previous, merge = (pages: DisplayPage[]) => pages) => {
     const priorPages = new Map(previous.map(page => [page.sourceId, page]));
     const sources = new Map(known.map(page => [page.sourceId, new Map(page.items.map(item => [item.itemId, item]))]));
-    const pages = parsed.pages.map(page => ({ ...page,
+    const pages = merge(parsed.pages.map(page => ({ ...page,
         ...(page.status.state !== 'ok' && page.status.state !== 'invalid_source' && priorPages.get(page.sourceId)?.discovery
             ? { discovery: priorPages.get(page.sourceId)!.discovery } : {}),
         ...(page.discovery ? { discovery: (() => {
@@ -38,7 +38,7 @@ const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], prev
                 if (sameStrictJsonValue(summary, item)) return prior;
             }
             return admitRegistrySummaryMark(item, prior);
-        }) }));
+        }) })));
     const priorCurationBySource = new Map(previousCuration.map(page => [page.sourceId, page]));
     const curation = pages.flatMap(page => {
         if (!page.discovery) return [];
@@ -50,7 +50,7 @@ const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], prev
 };
 const EMPTY_PAGES: readonly DisplayPage[] = [];
 const EMPTY_CURATION: readonly CurationPage[] = [];
-export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: readonly string[]; query?: string;
+export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: readonly string[]; query?: string; categoryId?: string;
     contributionFamily?: RegistryContributionFamilyV1 }, enabled = true, scope?: ServerAccountScope, interactiveSearch?: true) {
     const selection = useRegistryListSourceSelection(request.kind, enabled, request.sourceIds, scope);
     const input = { ...request, sourceIds: selection.sourceIds };
@@ -59,44 +59,48 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
     const pagesFor = (value: ReturnType<typeof project> | null) => value && more?.first === value ? more.pages : value?.pages;
     // A new search retires the shown pages. An equal item its answer brings back keeps its object, so its row is not rebuilt.
     const lastShown = React.useRef<readonly DisplayPage[]>(EMPTY_PAGES);
-    const read = useRegistryActionRead('registries.items.list', input, (value, previous: ReturnType<typeof project> | null, refreshedSourceIds) => {
+    const currentFirstPage = React.useRef<ReturnType<typeof project> | null>(null);
+    const read = useRegistryActionRead('registries.items.list', input, (value, previous: ReturnType<typeof project> | null, refreshedSourceIds, refresh) => {
         const previousPages = pagesFor(previous);
-        const projected = project(value, previousPages, previous?.curation, previousPages ?? lastShown.current);
-        const replacements = new Map(projected.pages.map(page => [page.sourceId, page]));
-        // Confirmed-empty catalogs may be omitted by the host. Retain only
-        // untouched siblings when a refreshed source has no replacement page.
-        const mergedPages = refreshedSourceIds && previousPages
-            ? [...previousPages.filter(page => !refreshedSourceIds.includes(page.sourceId) || replacements.has(page.sourceId))
-                .map(page => replacements.get(page.sourceId) ?? page),
-                ...projected.pages.filter(page => !previousPages.some(prior => prior.sourceId === page.sourceId))]
-            : projected.pages;
-        const parsed = mergedPages === projected.pages ? projected : { ...projected, pages: mergedPages,
-            curation: mergedPages.flatMap(page => page.discovery ? [{ sourceId: page.sourceId, discovery: page.discovery }] : []) };
-        if (!previousPages) return parsed;
+        const previousBySource = new Map(previous?.pages.map(page => [page.sourceId, page]));
+        const known = previousPages && refreshedSourceIds ? [...lastShown.current, ...previousPages] : previousPages ?? lastShown.current;
+        const parsed = project(value, previousPages, previous?.curation, known, pages => {
+            if (!refreshedSourceIds || !input.sourceIds) return pages;
+            // Publish sparse first pages in admitted order, including a retry of an omitted catalog.
+            for (const id of refreshedSourceIds) previousBySource.delete(id);
+            for (const page of pages) previousBySource.set(page.sourceId, page);
+            return input.sourceIds.flatMap(id => previousBySource.get(id) ?? []);
+        });
+        if (!previous || !previousPages) return parsed;
         const bySource = new Map(previousPages.map(page => [page.sourceId, page]));
         const refreshed = { ...parsed, pages: parsed.pages.map(page => {
             const prior = bySource.get(page.sourceId);
-            if (!prior || page.status.state === 'ok' || page.status.state === 'invalid_source') return page;
+            if (!prior || page.status.state === 'ok' || page.status.state === 'invalid_source' || refreshedSourceIds && !refreshedSourceIds.includes(page.sourceId)) return page;
             // An outage is not an empty catalog. Retain only this exact read's
             // source items, while the failure remains visible and cannot page.
             return { ...page, items: prior.items, nextCursor: null };
         }) };
-        if (previous && more?.first === previous) {
-            // The read owner retains equal first-page values. Rebind pagination to
-            // that same value, preserving healthy sources independently of failures.
-            const first = sameStrictJsonValue(previous, refreshed) ? previous : refreshed;
-            const firstBySource = new Map(previous.pages.map(page => [page.sourceId, page]));
-            setMore({ first, pages: refreshed.pages.map(page => {
-                const prior = bySource.get(page.sourceId);
-                if (page.status.state !== 'ok' || prior?.status.state !== 'ok' || page.nextCursor === null) return page;
+        // Rebind pagination even if sibling reads resolve in the same React batch.
+        const first = sameStrictJsonValue(previous, refreshed) ? previous : refreshed;
+        const firstBySource = new Map(previous.pages.map(page => [page.sourceId, page]));
+        setMore(held => {
+            if (held?.first !== previous) return held;
+            const heldPages = new Map(held.pages.map(page => [page.sourceId, page]));
+            return { first, pages: first.pages.map(page => {
+                const prior = heldPages.get(page.sourceId);
+                if (!prior) return page;
+                if (refreshedSourceIds && !refreshedSourceIds.includes(page.sourceId)) return prior;
+                if (page.status.state !== 'ok') return page.status.state === 'invalid_source' ? page : { ...page, items: prior.items };
+                if (prior.status.state !== 'ok' || page.nextCursor === null) return page;
                 const firstIds = new Set(firstBySource.get(page.sourceId)?.items.map(item => item.itemId));
                 const items = new Map(page.items.map(item => [item.itemId, item]));
                 for (const item of prior.items) if (!firstIds.has(item.itemId) && !items.has(item.itemId)) items.set(item.itemId, item);
-                return { ...page, items: [...items.values()], nextCursor: prior.nextCursor };
-            }) });
-            return first;
-        }
-        return refreshed;
+                // A refreshed head can advertise new items beyond an exhausted continuation.
+                // Keep the loaded rows while the existing continuation merge deduplicates them.
+                return { ...page, items: [...items.values()], nextCursor: prior.nextCursor ?? (refresh ? page.nextCursor : null) };
+            }) };
+        });
+        return currentFirstPage.current = first;
     }, revision, enabled, { scope, resolving: selection.resolving, sourceIds: input.sourceIds,
         searchQuery: interactiveSearch ? request.query ?? '' : undefined,
         failures: value => pagesFor(value) ?? EMPTY_PAGES,
@@ -108,12 +112,11 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         },
     });
     const pages = pagesFor(read.value) ?? EMPTY_PAGES;
-    if (pages.length > 0) lastShown.current = pages;
+    if (pages.length > 0 && !read.loading) lastShown.current = pages;
     // Loading/error publications do not change catalog content. Keep this
     // producer's array stable while the same admitted pages remain displayed.
     const items = React.useMemo(() => pages.flatMap(page => page.items), [pages]);
     const paging = React.useRef<{ operation: Promise<void>; controller: AbortController } | null>(null);
-    const currentFirstPage = React.useRef(read.value);
     currentFirstPage.current = read.value;
     const sourceKey = JSON.stringify(input.sourceIds);
     React.useEffect(() => {
@@ -149,9 +152,12 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
                 }
                 return project(result.result as ListResult, [page]).pages;
             }));
-            if (controller.signal.aborted || currentFirstPage.current !== first || !read.execution.isCurrent()) return;
-            const bySource = new Map(following.flat().map(page => [page.sourceId, page]));
-            setMore(held => ({ first, pages: (held && held.first === first ? held.pages : pages).map(page => {
+            const current = currentFirstPage.current;
+            if (controller.signal.aborted || !current || !read.execution.isCurrent()) return;
+            const liveIds = new Set(current.pages.filter(page => first.pages.includes(page)).map(page => page.sourceId));
+            const bySource = new Map(following.flat().filter(page => liveIds.has(page.sourceId)).map(page => [page.sourceId, page]));
+            if (bySource.size === 0) return;
+            setMore(held => ({ first: current, pages: (held?.first === current ? held.pages : current === first ? pages : current.pages).map(page => {
                 const next = bySource.get(page.sourceId);
                 if (!next) return page;
                 // The failing response has no next cursor. Keep the requested
@@ -173,7 +179,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         } finally {
             if (paging.current === active) paging.current = null;
         }
-    }, [input.kind, sourceKey, input.query, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
+    }, [input.kind, sourceKey, input.query, input.categoryId, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
     const nextPage = React.useCallback(() => loadContinuation(), [loadContinuation]);
     const curation = read.value?.curation ?? EMPTY_CURATION;
     return React.useMemo(() => ({ items, pages, curation, hasValue: read.value !== null, loading: read.loading, stale: read.stale,

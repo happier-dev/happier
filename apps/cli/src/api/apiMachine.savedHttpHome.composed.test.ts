@@ -354,7 +354,7 @@ it('teaches an older install its Home only after that Home accepts the sign-in, 
     reloadConfiguration();
     await writeStoredCredentialsForServerId(PROFILE_ID, { token, encryption: null });
 
-    await (await startTransport(token)).release();
+    await expect(startTransport(token)).rejects.toMatchObject({ code: 'invalid_token', response: { status: 401 } });
     expect(await savedIdentity(homeDir)).toBeUndefined();
     await refusing.stop();
 

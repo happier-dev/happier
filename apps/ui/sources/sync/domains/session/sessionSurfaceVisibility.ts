@@ -501,7 +501,9 @@ export function isSessionSurfaceVisible(sessionId: string, serverId?: string | n
     return visibleSessionRefCount.has(normalizedSessionId);
 }
 
-function clearSessionSurfaceVisibility(options: Readonly<{ notifyMountedSurfaces: boolean }>): void {
+export function clearSessionSurfaceVisibilityForServerScopeReset(): void {
+    sessionSurfaceVisibilityState.visibleListRows.clear();
+    refreshVisibleSessionListSurfaces();
     visibleSessionRefCount.clear();
     visibleSessionScopedRefCount.clear();
     visibleScopedSessionKeysBySessionId.clear();
@@ -512,16 +514,8 @@ function clearSessionSurfaceVisibility(options: Readonly<{ notifyMountedSurfaces
     sessionSurfaceVisibilityState.routeAnchorSessionId = null;
     sessionSurfaceVisibilityState.routeAnchorSessionAddress = null;
     refreshSnapshot();
-    if (options.notifyMountedSurfaces) {
-        sessionSurfaceVisibilityState.resetVersion += 1;
-        emitReset();
-    }
-}
-
-export function clearSessionSurfaceVisibilityForServerScopeReset(): void {
-    sessionSurfaceVisibilityState.visibleListRows.clear();
-    refreshVisibleSessionListSurfaces();
-    clearSessionSurfaceVisibility({ notifyMountedSurfaces: true });
+    sessionSurfaceVisibilityState.resetVersion += 1;
+    emitReset();
 }
 
 function getSessionRouteSegments(pathname: string): string[] {
@@ -544,24 +538,9 @@ export function isSessionRootRoutePathActive(pathname: string, sessionId: string
     return getSessionRouteSegments(pathname).length === 2 && isSessionRoutePathActive(pathname, sessionId);
 }
 
-function isSessionRoutePathname(pathname: string | null | undefined): boolean {
-    if (typeof pathname !== 'string') return true;
+export function isSessionRoutePathname(pathname: string): boolean {
     const segments = getSessionRouteSegments(pathname);
     return segments[0] === 'session' && Boolean(segments[1]);
-}
-
-export function clearSessionSurfaceVisibilityForNonSessionRoute(pathname: string | null | undefined): boolean {
-    if (isSessionRoutePathname(pathname)) return false;
-    const hadVisibilityState = visibleSessionRefCount.size > 0
-        || visibleSessionScopedRefCount.size > 0
-        || visibleScopedSessionKeysBySessionId.size > 0
-        || visibleScopedSessionServerIdsBySessionId.size > 0
-        || visibleScopedSessionServerIdBySessionKey.size > 0
-        || sessionSurfaceVisibilityState.focusedSessionId !== null
-        || sessionSurfaceVisibilityState.routeAnchorSessionId !== null;
-    if (!hadVisibilityState) return false;
-    clearSessionSurfaceVisibility({ notifyMountedSurfaces: false });
-    return true;
 }
 
 export function resetSessionSurfaceVisibilityForTests(): void {

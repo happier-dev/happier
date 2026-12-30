@@ -128,6 +128,7 @@ export type PluginSessionsInventoryParams = Readonly<{
     cursor?: string;
     limit?: number;
     archivedOnly?: boolean;
+    includePinned?: boolean;
     signal?: AbortSignal;
   }>) => Promise<{ sessions: RawSessionListRow[]; nextCursor: string | null; hasNext: boolean }>;
   fetchById?: (params: Readonly<{
@@ -179,10 +180,11 @@ function pluginError(code: string, message: string): PluginError {
   return new PluginError({ code, message });
 }
 
-async function callInventoryBoundary<T>(operation: () => Promise<T>): Promise<T> {
+async function callInventoryBoundary<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   try {
     return await operation();
   } catch (error) {
+    assertNotAborted(signal);
     if (isPluginError(error)) throw error;
     if (readAuthenticationStatus(error) !== null) {
       throw pluginError('plugin_sessions_not_authenticated', 'Session inventory authentication failed');
@@ -295,10 +297,7 @@ async function withInventoryReadHistory<T>(
   use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   return await withCliReadRecoveryHistory(params, async history => await use({
-    read: () => callInventoryBoundary(history.read).catch(error => {
-      assertNotAborted(params.signal);
-      throw error;
-    }),
+    read: () => callInventoryBoundary(history.read, params.signal),
   }));
 }
 
@@ -346,7 +345,7 @@ async function scanSessionInventory(input: Readonly<{
       }
       const page = await callInventoryBoundary(() => input.fetchPage({ token: input.credentials.token,
         ...(upstream ? { cursor: upstream } : {}), limit: MAX_PAGE_LIMIT,
-        ...(phase === 'archived' ? { archivedOnly: true } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+        ...(phase === 'archived' ? { archivedOnly: true } : { includePinned: false }), ...(input.signal ? { signal: input.signal } : {}) }));
       assertNotAborted(input.signal);
       input.assertCurrent();
       for (const raw of page.sessions) {
@@ -494,8 +493,9 @@ export function createPluginSessionsInventory(
       callInventoryBoundary(async () => await fetchById({
         token: credentials.token,
         sessionId,
+        ...(signal ? { signal } : {}),
         ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-      })),
+      }), signal),
       callInventoryBoundary(readStoragePolicy),
       callInventoryBoundary(async () => await readAccountEncryptionCurrentness(credentials)),
     ]);
@@ -649,36 +649,39 @@ export function createPluginSessionsInventory(
         return await (mcp ?? unavailableMcp).elicit(request, options);
       },
     });
+    const readImageBytes = (async (media, options) => {
+      const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
+      const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
+      if (!parsed.success) throw invalid();
+      const selected = parsed.data;
+      if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
+      const signal = options?.signal;
+      // The authorizing read already opened this Session's presentation metadata, with its recovery history.
+      const { credentials, metadata, raw, crypto } = await readAuthorizedSession(sessionId, 'read', signal);
+      if (typeof metadata?.path !== 'string') throw invalid();
+      const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
+        if (!crypto) throw invalid();
+        const reference = selected.message;
+        const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
+        if (admitted.status !== 'available') throw invalid();
+        const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
+          reference, durableMessage: admitted.message, openedSession: { sessionId: raw.id, crypto }, signal });
+        return row?.observedRevision === reference.observedRevision
+          ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
+      }) : sessionMediaToStructuredImageInput(selected);
+      if (!image) throw invalid();
+      const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
+        maxBytes: configuration.filesUploadMaxFileBytes });
+      if (verified.status !== 'verified') throw invalid();
+      assertNotAborted(options?.signal);
+      assertGenerationCurrent();
+      return verified.bytes;
+    }) satisfies NonNullable<SessionHandle['media']['readImageBytes']>;
     const guardedMedia: SessionHandle['media'] = Object.freeze({
       ...(sessionId === params.currentSessionId ? {
-        async readImagePixels(
-          media: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[0],
-          options?: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[1],
-        ) {
-          const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
-          const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
-          if (!parsed.success) throw invalid();
-          const selected = parsed.data;
-          if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
-          const signal = options?.signal;
-          // The authorizing read already opened this Session's presentation metadata, with its recovery history.
-          const { credentials, metadata, raw, crypto } = await readAuthorizedSession(sessionId, 'read', signal);
-          if (typeof metadata?.path !== 'string') throw invalid();
-          const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
-            if (!crypto) throw invalid();
-            const reference = selected.message;
-            const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
-            if (admitted.status !== 'available') throw invalid();
-            const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
-              reference, durableMessage: admitted.message, openedSession: { sessionId: raw.id, crypto }, signal });
-            return row?.observedRevision === reference.observedRevision
-              ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
-          }) : sessionMediaToStructuredImageInput(selected);
-          if (!image) throw invalid();
-          const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
-            maxBytes: configuration.filesUploadMaxFileBytes });
-          if (verified.status !== 'verified') throw invalid();
-          const pixels = await decodeSessionMediaImagePixels(verified.bytes);
+        readImageBytes,
+        async readImagePixels(media: Parameters<typeof readImageBytes>[0], options?: Parameters<typeof readImageBytes>[1]) {
+          const pixels = await decodeSessionMediaImagePixels(await readImageBytes(media, options));
           assertNotAborted(options?.signal);
           assertGenerationCurrent();
           return pixels;
@@ -781,9 +784,10 @@ export function createPluginSessionsInventory(
       upsertSystemRecord: guardedUpsertSystemRecord,
       readSystemRecord: guardedReadSystemRecord,
       deleteSystemRecord: guardedDeleteSystemRecord,
-      watch(listener: (event: SessionEvent) => void): Disposable {
+      watch(listener: (event: SessionEvent) => void, options?: Parameters<SessionHandle['watch']>[1]): Disposable {
         assertDeclaredSessionAccess('read');
         assertGenerationCurrent();
+        const includeMessages = options?.includeMessages !== false;
         const lifetime = new AbortController();
         const signal = combineAbortSignals(params.signal, lifetime.signal);
         let source: ReturnType<typeof openSessionEventSource> | null = null;
@@ -808,7 +812,13 @@ export function createPluginSessionsInventory(
             // Authorize before subscribing, then subscribe before the baseline read.
             const credentials = await assertSessionAccess(sessionId, 'read', signal);
             if (!isWatching()) return;
-            source = openSessionEventSource({ token: credentials.token, sessionId });
+            source = openSessionEventSource({
+              token: credentials.token,
+              sessionId,
+              watch: includeMessages ? undefined : {
+                ephemerals: (event) => event.type === 'activity' && event.id === sessionId,
+              },
+            });
             while (isWatching()) {
               const revision = source.currentRevision();
               let retryAt: number | null = null;
@@ -816,13 +826,13 @@ export function createPluginSessionsInventory(
                 const session = await readAuthorizedSession(sessionId, 'read', signal);
                 if (!isWatching()) return;
                 if (session.credentials.token !== credentials.token) return;
-                const snapshot = JSON.stringify([
+                const snapshot = includeMessages ? JSON.stringify([
                   session.summary, session.raw.latestTurnId, session.raw.latestTurnStatus,
                   session.raw.latestTurnStatusObservedAt, session.raw.latestReadyEventSeq,
                   session.raw.agentStateVersion,
-                ]);
-                // Turn settlement and permission changes need not append transcript rows.
-                if (previousSnapshot !== undefined && previousSnapshot !== snapshot) {
+                ]) : undefined;
+                // A cursor-owning consumer also needs to recheck on message and reconnect wakes.
+                if (!includeMessages || (previousSnapshot !== undefined && previousSnapshot !== snapshot)) {
                   emit({ kind: 'changed', sequence: session.raw.seq, summary: session.summary });
                 }
                 previousSnapshot = snapshot;
@@ -838,8 +848,8 @@ export function createPluginSessionsInventory(
                   } });
                   previousActivity = activity;
                 }
-                let hasMore: boolean;
-                do {
+                let hasMore = includeMessages;
+                while (hasMore && isWatching()) {
                   const page = await getSessionTranscript({
                     credentials: session.credentials,
                     idOrPrefix: sessionId,
@@ -878,7 +888,7 @@ export function createPluginSessionsInventory(
                   const previousCursor = cursor;
                   if (page.nextCursor !== null) cursor = page.nextCursor;
                   hasMore = page.hasMore && cursor !== previousCursor;
-                } while (hasMore && isWatching());
+                }
               } catch (error) {
                 if (isPluginError(error) && !error.retryable) return;
                 if (readAuthenticationStatus(error) !== null) return;

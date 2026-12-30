@@ -197,9 +197,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
         })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
         const storage = await storageRead;
         await assertReadCurrent();
-        const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
+        const { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
         const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-          resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+          resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
           fetchSettings: async () => {
             const settings = await settingsRead;
             if (!settings.ok) throw settings.error;
@@ -230,7 +230,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
           ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
           : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, writePolicy: current.admittedWritePolicy, randomBytes });
       },
-      createSavedSecretResourceId: randomUUID,
+      async createSavedSecretResourceId() {
+        const current = await resolveCredentialStorage();
+        const { allocateSavedSecretResourceIdForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        return allocateSavedSecretResourceIdForOperation(params.credentials, current.mode);
+      },
       prepareAccountCredentialSecretRotations: async ({ secrets }) => {
         const { prepareOwnedSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
         return prepareOwnedSavedSecretCredentialRotationsForOperation({ credentials: params.credentials, secrets, serverHttpBaseUrl, signal,
@@ -433,9 +437,13 @@ export function createCliConnectedServiceAction(params: Readonly<{
           const catalog = { status: 'ready' as const, revision: result.revision, record: { key: 'purposes' as const, value } };
           if (params.operationContext) await params.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog });
           else {
-            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
+            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }, { connectedAccountStartIdentity }] = await Promise.all([
+              import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+              import('@/settings/accountSettings/accountSettingsScopeKey'),
+              import('@/settings/connectedAccounts/purposeCatalogStartControl'),
+            ]);
             commitActiveConnectedAccountCatalog({ scopeKey: resolveAccountSettingsScopeKey(params.credentials), lifetimeToken,
-            key: 'purposes', catalog });
+              key: 'purposes', catalog, startIdentity: connectedAccountStartIdentity(params.credentials) });
           }
         } catch {
           // An acknowledged effect is not a failed mutation when its private
@@ -477,7 +485,8 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (!params.consumeRecoveryCredit) return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
           error: 'connected_service_quota_recovery_credit_unavailable' };
         const request = ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema.parse({ serviceId, profileId,
-          idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs }),
+          idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ serviceId, profileId, providerCreditId, sourceSnapshotFetchedAtMs,
+            requestId: context.actionRequestId || randomUUID() }),
           ...(providerCreditId ? { providerCreditId } : {}),
         });
         return await params.consumeRecoveryCredit({ sessionId, request, context });
@@ -628,8 +637,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (prepare || actionId !== 'connectedServices.pools.members.add' || !result
           || typeof result !== 'object' || !('group' in result)) return result;
 
-        const { group, connectedAccountId } = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-        if (!connectedAccountId) return result;
+        const added = CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        if (!('connectedAccountId' in added) || !added.connectedAccountId) return result;
+        const { group, connectedAccountId } = added;
         const renew = async () => {
           if (context.surface !== 'cli' || !isPresentUserHostInvocation(context)) return false;
           const snapshot = await params.readServerFeaturesSnapshot?.();
@@ -664,7 +674,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
       } finally {
         // A supplied journey/Session host keeps its own lifetime. Only this
         // one-shot Account composition belongs to the current Action.
-        await authenticationRuntime?.then(runtime => runtime.registry.dispose(), () => undefined);
+        await authenticationRuntime?.then(runtime => runtime.registry.dispose(), () => undefined).catch(() => {
+          logger.warnLocalFile('[ConnectedServices] Failed to dispose one-shot Account runtime');
+        });
       }
     };
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, run);

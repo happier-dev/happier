@@ -73,7 +73,7 @@ export function startEagerAttachmentDraftUploads(input: Readonly<{
         input.activeUploads.set(draft.id, controller);
         void import('./uploadAttachmentDraftsToSession').then(({ uploadAttachmentDraftsToSession }) => uploadAttachmentDraftsToSession({
             ...target, drafts: [draft], signal: controller.signal,
-            applyDraftPatch: (id, patch) => input.applyDraftPatch(id, patch, draft.source),
+            applyDraftPatch: input.applyDraftPatch,
         })).catch(() => {
             // The upload owner has already projected the failure onto this draft.
         }).finally(() => {

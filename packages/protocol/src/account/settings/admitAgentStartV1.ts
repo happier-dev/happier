@@ -19,6 +19,7 @@ import { RoleEngineUnavailableDisplayV1Schema, type ResolvedRolesSnapshotV1, typ
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { readSessionStartTargetChoiceV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionWorkflowWorkCapacitySharesV1Schema, type SessionWorkCapacityAdmissionV1 } from '../../sessions/work/workCapacityV1.js';
 import { MachineReachV1Schema, readMachineReachDenialDetailsV1, type MachineReachV1, type SessionAgentSpawnPolicyV1, type SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
 
@@ -71,6 +72,8 @@ export type AgentStartFactsV1 = Readonly<{
   directory?: string | Unresolved | Extract<SessionSpawnNewInputV2['directory'], Readonly<{ kind: 'managed' }>>;
   /** Presence of explicit launch overrides; no environment values enter admission facts. */
   hasEnvironmentVariables?: boolean | Unresolved;
+  /** A named default chooses a sign-in. Only the launch host needs its concrete binding. */
+  connectedServicesDefaultServiceIds?: readonly string[];
 }> & { readonly [Key in keyof AgentStartConfigurationV1]?: AgentStartConfigurationV1[Key] | Unresolved
   | (Key extends AgentStartClearFieldV1 ? null : never) };
 
@@ -121,7 +124,9 @@ export type AgentStartRequestV1 =
 export type AgentStartCallerV1 =
   | AgentStartSessionCallerV1
   | Readonly<{ kind: 'host' }>
-  | Readonly<{ kind: 'originless'; runId: string; runDepth: number; runOriginSessionId?: string }>;
+  | Readonly<{ kind: 'originless'; runId: string; runDepth: number; runOriginSessionId?: string;
+    /** The Sessions this Run works in, filled in when a target is decided. */
+    workSessionIds?: readonly string[] }>;
 
 /** Host caller depth projection shared by admission and authenticated Session witnesses. */
 export function readAgentStartCallerWorkDepthV1(caller: AgentStartCallerV1): number {
@@ -134,6 +139,8 @@ export type AgentStartContextV1 = Readonly<{
   initiator?: 'user';
   /** Read at the source Session's fresh start admission. */
   botPausedAt?: number | null;
+  /** Private settings of the Bot Session directly admitting this start. */
+  botSettings?: import('../../teams/leveledSettingChoicesV1.js').LeveledSettingChoicesV1;
   /** Home projection for an early refusal. */
   machineDriveReach?: MachineReachV1;
   /** Original starter Machine when evaluating carried `own_machine` reach across hops. */
@@ -144,7 +151,11 @@ export type AgentStartContextV1 = Readonly<{
   callerLimits?: AgentStartCallerLimitsV1;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
-  workDepthLimit: number;
+  /** Host-only: reads the Sessions this Run works in from its own finished steps. Without it there are none. */
+  readRunWorkSessionIds?: () => Promise<readonly string[]>;
+  workDepthLimit: number | null;
+  /** Free places computed by the runtime admitting this start. Omitted for unlimited work. */
+  workCapacityV1?: Readonly<SessionWorkCapacityAdmissionV1>;
   /** Current branch roster supplied by the same Session metadata read as its baseline. */
   crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
   /** The started Crew row names no Agent, so it runs like the calling Session: on its model and accounts. */
@@ -160,6 +171,7 @@ export type AgentStartContextV1 = Readonly<{
 
 export type StampedStartV1 = Readonly<{
   workDepth: number;
+  workCapacityShareV1?: number;
   engine?: RoleEngineV1;
   intent?: ExecutionRunIntent;
   profileId?: string;
@@ -182,6 +194,7 @@ export type AgentStartRefusalV1 = Readonly<{
   roleLeftOut?: RoleLeftOutV1;
   cause?: AgentStartRefusalV1;
   rule?: MachineReachV1;
+  workflowShares?: SessionWorkCapacityAdmissionV1['workflowShares'];
 } & RoleEngineUnavailableDisplayV1>;
 export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = lazyZodSchema(() => z.strictObject({
   code: z.enum(AGENT_START_REFUSAL_CODES_V1),
@@ -196,6 +209,7 @@ export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = laz
   roleLeftOut: z.optional(RoleLeftOutV1Schema),
   cause: z.optional(z.lazy(() => AgentStartRefusalV1Schema)),
   rule: z.optional(MachineReachV1Schema),
+  workflowShares: z.optional(SessionWorkflowWorkCapacitySharesV1Schema),
 }));
 export type AgentStartAdmissionV1 = Readonly<{ ok: true; stamped: StampedStartV1 }> | Readonly<{ ok: false; refusal: AgentStartRefusalV1 }>;
 
@@ -226,7 +240,8 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
     configOptions: differs(facts.configOptions, configuration?.configOptions),
     profileId: differs(facts.profileId, configuration?.profileId),
     environmentVariables: facts.hasEnvironmentVariables === true || isUnresolved(facts.hasEnvironmentVariables),
-    connectedServices: differs(facts.connectedServices, configuration?.connectedServices),
+    connectedServices: (facts.connectedServicesDefaultServiceIds?.length ?? 0) > 0
+      || differs(facts.connectedServices, configuration?.connectedServices),
     capabilitySelection: differs(facts.capabilitySelection, configuration?.capabilitySelection),
     transcriptStorage: differs(facts.transcriptStorage, configuration?.transcriptStorage),
     requiredPermissionMode: facts.permissionMode ?? configuration?.permissionMode,
@@ -274,7 +289,8 @@ export function admitAgentStartV1(
   if (targetSessionId !== undefined && context.initiator !== 'user') {
     const ownSessionId = context.caller.kind === 'session' ? context.caller.sessionId
       : context.caller.kind === 'originless' ? context.caller.runOriginSessionId : undefined;
-    if (!ownSessionId || (targetSessionId !== ownSessionId && !context.ledSubtreeSessionIds.includes(targetSessionId))) {
+    const runWorksThere = context.caller.kind === 'originless' && context.caller.workSessionIds?.includes(targetSessionId);
+    if (!runWorksThere && (!ownSessionId || (targetSessionId !== ownSessionId && !context.ledSubtreeSessionIds.includes(targetSessionId)))) {
       return refuse({ code: 'subtree_denied' });
     }
   }
@@ -408,7 +424,7 @@ export function admitAgentStartV1(
   };
 
   if (request.kind === 'definition_write' || request.kind === 'trigger_write') {
-    if (request.kind === 'trigger_write' && workDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
+    if (request.kind === 'trigger_write' && context.workDepthLimit !== null && workDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
     const ceiling = checkSelection({ permissionMode: request.permissionCeiling }, undefined, undefined, [], undefined, undefined, false, false);
     if (!ceiling.ok) return refuse({ code: 'definition_exceeds_authority', cause: ceiling.refusal });
     for (const leaf of request.leaves) {
@@ -427,5 +443,14 @@ export function admitAgentStartV1(
   // already that frozen Run. Keep the Run stamp distinct from leaf admission.
   const startedWorkDepth = request.kind === 'workflow_run_leaf' && request.selection !== 'deferred' && context.caller.kind === 'session'
     ? workDepth + 1 : workDepth;
-  return context.initiator !== 'user' && startedWorkDepth > context.workDepthLimit ? refuse({ code: 'work_depth_exceeded' }) : admission;
+  if (context.initiator === 'user') return admission;
+  if (context.workDepthLimit !== null && startedWorkDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
+  const capacity = context.workCapacityV1;
+  if (!capacity || request.kind === 'workflow_run_leaf' && request.selection === 'deferred') return admission;
+  const share = request.kind === 'workflow_run' ? capacity.requestedPlaces ?? 1 : 1;
+  if (capacity.freePlaces < share) {
+    return refuse({ code: 'work_capacity_exhausted',
+      ...(capacity.workflowShares ? { workflowShares: capacity.workflowShares } : {}) });
+  }
+  return { ok: true, stamped: { ...admission.stamped, workCapacityShareV1: share } };
 }

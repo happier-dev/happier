@@ -1,4 +1,5 @@
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { AttachedTriggerPage } from './useWorkflowTriggerSets';
 import type { WorkflowAttachedTriggerV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -7,10 +8,10 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
-import { formatAutomationSourceRemoval, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
 
 import { formatTriggerSetSummary } from './formatTriggerSummary';
-import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { describeLegacyTriggerSet, describeTriggerTarget, describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
 import { resolveTriggerEventGroup } from './triggerEventGroups';
 
 const OFF_SAID_BY_ROW = Object.freeze({ offSaidElsewhere: true });
@@ -36,6 +37,7 @@ export type AccountTriggerRow = Readonly<{
     legacy?: NonNullable<ReturnType<typeof describeLegacyTriggerSet>>;
     /** Admitted selected-row facts, including relation, author, access, source and last Run. */
     attachment?: WorkflowAttachedTriggerV1;
+    openedWorkflowRef?: string;
     /** The trigger kind/phase, distinct from the selected owner's direct/context membership. */
     relation?: Extract<WorkflowAttachedTriggerV1['summary'], { kind: 'action' }>['phase'] | 'event' | 'schedule';
     setUpBy?: WorkflowAttachedTriggerV1['setUpBy'];
@@ -84,10 +86,15 @@ export function projectAccountTriggerRows(params: Readonly<{
             // The editable Session trigger carries its turn policy, which the list-safe summary omits.
             const summary = trigger?.kind === 'sessionLifecycle' ? trigger : attachment.summary;
             const legacy = set ? describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle) : null;
+            const unavailable = set ? describeWorkflowTriggerUnavailableSource(set) : null;
+            const clearRef = readPublicWorkflowRef(attachment.workflowDefinitionId);
             const target = set ? set.health === 'available' ? set.target : undefined
-                : attachment.workflowDefinitionId ? { kind: 'workflow' as const, ref: attachment.workflowDefinitionId } : undefined;
+                : clearRef ? { kind: 'workflow' as const, ref: clearRef } : undefined;
             // The page only lists an automation that holds its own steps: unread steps never make it a deleted workflow.
             const ownStepsUnread = !set && !target;
+            const sourceWarning = attachment.summary.kind === 'pluginEvent'
+                ? formatAutomationSourceSetupWarning(attachment.summary.sourceSetupRequired)
+                : null;
             return {
                 automationId: attachment.automationId,
                 triggerId: attachment.triggerId,
@@ -95,6 +102,7 @@ export function projectAccountTriggerRows(params: Readonly<{
                 title: formatTriggerSetSummary([summary], OFF_SAID_BY_ROW),
                 glyph: resolveTriggerEventGroup(attachment.summary).glyph,
                 subtitle: legacy ? `${legacy.title}\n${legacy.qualifier}`
+                    : unavailable !== null ? unavailable
                     : ownStepsUnread ? t('workflows.triggers.then.runWorkflow')
                     : describeTriggerTarget(target, params.resolveWorkflowTitle),
                 ...(!legacy && (ownStepsUnread ? params.setsPending
@@ -103,7 +111,9 @@ export function projectAccountTriggerRows(params: Readonly<{
                 ...(set?.turnOffPending ? { turnOffPending: true as const } : {}),
                 ...(set && isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
                 ...(legacy ? { legacy } : {}),
+                ...(sourceWarning ? { sourceWarning } : {}),
                 attachment,
+                ...(target?.kind === 'workflow' ? { openedWorkflowRef: target.ref } : {}),
                 relation: attachment.summary.kind === 'action' ? attachment.summary.phase
                     : attachment.summary.kind === 'schedule' ? 'schedule' : 'event',
                 setUpBy: attachment.setUpBy,
@@ -119,13 +129,15 @@ export function projectAccountTriggerRows(params: Readonly<{
         return triggers.map((trigger) => {
         const legacy = describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle);
         const when = formatTriggerSetSummary(trigger ? [trigger] : [], OFF_SAID_BY_ROW);
-        const then = legacy ? `${legacy.title}\n${legacy.qualifier}` : describeTriggerTarget(set.health === 'available' ? set.target : undefined, params.resolveWorkflowTitle);
+        const then = legacy ? `${legacy.title}\n${legacy.qualifier}`
+            : describeWorkflowTriggerUnavailableSource(set) ?? describeTriggerTarget(set.health === 'available' ? set.target : undefined, params.resolveWorkflowTitle);
         // A set with no event is run by hand: "Manual" says nothing that tells one such row from the next, so
         // what it runs leads and "Manual" is the quiet line (a legacy row keeps its own name).
         const leadsWithThen = trigger === null && !legacy;
         const off = set.turnOffPending !== true && (!set.enabled || trigger?.enabled === false);
         const sourceWarning = trigger?.kind === 'pluginEvent'
-            ? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
+            ? formatAutomationSourceSetupWarning(trigger.sourceSetupRequired)
+                ?? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
                 ?? formatAutomationSourceRemoval(trigger.sourceStatus)?.label
             : null;
         return {
@@ -144,6 +156,14 @@ export function projectAccountTriggerRows(params: Readonly<{
     });
 }
 
+function readPublicWorkflowRef(binding: string | null | undefined): string | undefined {
+    return binding === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 ? undefined : binding ?? undefined;
+}
+
+export function readAccountTriggerWorkflowRef(row: AccountTriggerRow): string | undefined {
+    return row.openedWorkflowRef ?? readPublicWorkflowRef(row.attachment?.workflowDefinitionId);
+}
+
 /**
  * "Also runs here" names what runs and opens its workflow, so one workflow is one row however many of its triggers
  * match here (U8-R2 SH1): each distinct "when" joins its line, it reads on while any trigger is on, and different
@@ -152,7 +172,7 @@ export function projectAccountTriggerRows(params: Readonly<{
 export function projectAlsoRunsHereRows(rows: readonly AccountTriggerRow[]): readonly AccountTriggerRow[] {
     const groups = new Map<string, AccountTriggerRow[]>();
     for (const row of rows) {
-        const key = `${row.attachment?.workflowDefinitionId ?? `set:${row.automationId}`}\u0000${row.setUpBy?.accountId ?? ''}`;
+        const key = `${readAccountTriggerWorkflowRef(row) ?? `set:${row.automationId}`}\u0000${row.setUpBy?.accountId ?? ''}`;
         const group = groups.get(key);
         if (group) group.push(row);
         else groups.set(key, [row]);
@@ -172,6 +192,14 @@ export function readAccountCloudDataViewSchedule(
 ) {
     const [trigger] = set.triggers;
     return set.observationOnly && set.triggers.length === 1 && trigger?.kind === 'schedule' ? trigger : undefined;
+}
+
+export function readRecurringDataViewDelivery(
+    set: Pick<WorkflowTriggerSetV1, 'hostedDataViewArtifactId' | 'observationOnly' | 'triggers'>,
+) {
+    const trigger = readAccountCloudDataViewSchedule(set);
+    return set.hostedDataViewArtifactId && set.observationOnly?.brokerDelivery && trigger && trigger.schedule.kind !== 'once'
+        ? trigger : undefined;
 }
 
 /**

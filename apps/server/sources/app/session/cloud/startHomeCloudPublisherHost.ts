@@ -27,6 +27,7 @@ function classifyRuntimeIssue(
 export function startHomeCloudPublisherHost(app: Fastify, presence: HostOptions['presence']) {
     const host = createHomeCloudPublisherHost({
         presence,
+        poolTransport: app.machineDaemonPresence ? { io: app.machineDaemonPresence } : undefined,
         operations: {
             host: {
                 logger: {
@@ -48,11 +49,12 @@ export function startHomeCloudPublisherHost(app: Fastify, presence: HostOptions[
         },
         reportCleanupFailure(error) {
             const errorCode = isPluginError(error) ? error.code : undefined;
-            warn({ module: logModule, errorCode }, 'Cloud Session publication or cleanup failed');
+            warn({ module: logModule, errorCode, errorName: error instanceof Error ? error.name : undefined }, 'Cloud Session publication or cleanup failed');
         },
     });
     app.openHomeCloudPublisher = host.openPublisher;
     app.stopHomeCloudPublisher = host.stopPublisher;
+    app.cancelHomeCloudTurn = host.cancelAdmittedTurn;
     const takeUp = (sessionIds?: readonly string[]) => {
         void host.takeUpRunningTurns(sessionIds).catch(error =>
             warn({ module: logModule, error }, 'Taking up running Cloud turns failed'));

@@ -12,7 +12,9 @@ export function useRunningCloudComputers(serverId: string | null, accountId: str
     return React.useMemo(() => (machines ?? []).flatMap(machine => {
         const hours = readManagedMachineIncludedHours(machine);
         return hours?.kind && machine.custodianAccountId === accountId && machine.observation?.power === 'running'
-            ? [{ managedId: machine.id, ...(hours.teamId ? { teamId: hours.teamId } : {}) }] : [];
+            ? [{ managedId: machine.id,
+                ...(machine.enrolledMachineId ? { enrolledMachineId: machine.enrolledMachineId } : {}),
+                ...(hours.teamId ? { teamId: hours.teamId } : {}) }] : [];
     }), [accountId, machines]);
 }
 

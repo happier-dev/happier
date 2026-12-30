@@ -45,6 +45,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveSelectedAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
 /** Where a public listing can be published: this Home's index or a connected Account Service's Community Index. */
@@ -63,11 +64,13 @@ export function storePublishDestinationIndexUrl(destination: StorePublishDestina
   return destination.kind === 'account_service' ? destination.endpoint : destination.scope.serverId;
 }
 
-/** Public gallery previews use the Index that owns this listing, without Account headers. */
-export function storeListingGalleryImageUrl(destination: StorePublishDestination, slug: string, key: string): string | undefined {
-  const endpoint = destination.kind === 'account_service' ? destination.endpoint : getServerProfileById(destination.scope.serverId)?.serverUrl;
-  if (!endpoint || !CommunityIndexGalleryKeyV1Schema.safeParse(key).success) return undefined;
-  return new URL(communityIndexListingMediaHttpPathV1(slug, key), endpoint).toString();
+/** Public gallery pictures use the Index that owns this listing, without Account headers. */
+export function storeListingGalleryImageUrl(index: StorePublishDestination | CommunityIndexReportTarget, slug: string, key: string): string | undefined {
+  const endpoint = index.kind === 'account_service' ? index.endpoint
+    : index.kind === 'public' ? new URL(index.catalogUrl).origin : getServerProfileById(index.scope.serverId)?.serverUrl;
+  const baseUrl = endpoint && canonicalizeServerUrl(endpoint);
+  if (!baseUrl || !CommunityIndexGalleryKeyV1Schema.safeParse(key).success) return undefined;
+  return `${baseUrl}${communityIndexListingMediaHttpPathV1(slug, key)}`;
 }
 
 /** An existing publication is addressed by its original Index, independently of form selection. */
@@ -264,7 +267,8 @@ function bindAccountServiceCommunityIndex(
         if (request.method === 'GET' && !custody.isCurrent()) {
           return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
         }
-        return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+        return response.ok ? { ok: true, value: payload }
+          : classifyHomeDomainHttpFailure(response.status, payload, undefined, response.headers.get('x-request-id'));
       });
     } catch (error) {
       if (error instanceof AccountDirectoryRequestError) {

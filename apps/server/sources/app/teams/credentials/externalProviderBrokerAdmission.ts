@@ -8,7 +8,10 @@ import { admitTeamCredentialBrokerMachineForResourceInTx, resolveTeamCredentialB
 import { readExternalBrokerOperation, readExternalBrokerOperationKeyInTx } from './externalBrokerOperation';
 import { projectTeamCredentialUsageSourceMemberKey } from './sourceResolution';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
-import { recordTeamCredentialExternalTerminalUsageEventInTx } from '@/app/usage/usageWriteService';
+import {
+    recordTeamCredentialExternalTerminalUsageEventInTx,
+    TeamCredentialExternalTerminalUsageMismatchError,
+} from '@/app/usage/usageWriteService';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx } from './externalApiKey';
 
@@ -260,7 +263,10 @@ export async function recordTeamCredentialExternalProviderTerminalUsageInTx(
             },
         });
         return { ok: true, usageEventId: result.id, created: result.created };
-    } catch {
-        return { ok: false, reasonCode: 'terminal_usage_mismatch' };
+    } catch (error) {
+        if (error instanceof TeamCredentialExternalTerminalUsageMismatchError) {
+            return { ok: false, reasonCode: 'terminal_usage_mismatch' };
+        }
+        throw error;
     }
 }

@@ -45,10 +45,26 @@ describe('Session-owned Run creation policy Account boundary', () => {
   it('does not turn failed or predecessor preference reads into Important', async () => {
     const get = vi.spyOn(axios, 'get');
     const read = createSessionRunReportPolicyReader({ serverId: 'home', serverHttpBaseUrl: 'https://home.test', accountId: 'owner',
-      readCredentials: async () => credentialsFor(), isCurrent: () => true });
+      readCredentials: async () => ({ token: accountToken('owner'), encryption: null }), isCurrent: () => true });
     for (const response of [{ status: 503, data: {} }, { status: 200, data: DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 }]) {
       get.mockResolvedValueOnce(response);
       await expect(read()).rejects.toMatchObject({ code: 'execution_run_not_allowed' });
     }
+  });
+
+  it('uses the default for a scoped Session that cannot read Account preferences while its access remains current', async () => {
+    let current = true;
+    const read = createSessionRunReportPolicyReader({ serverId: 'home', serverHttpBaseUrl: 'https://home.test', accountId: 'owner',
+      readCredentials: async () => credentialsFor(), isCurrent: () => current });
+    const refusal = { status: 403, data: { error: 'present_user_required' } };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue(refusal);
+    await expect(read()).resolves.toEqual(DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy);
+    get.mockResolvedValueOnce({ status: 403, data: { error: 'forbidden' } });
+    await expect(read()).rejects.toMatchObject({ code: 'execution_run_not_allowed' });
+    get.mockImplementationOnce(async () => {
+      current = false;
+      return refusal;
+    });
+    await expect(read()).rejects.toMatchObject({ code: 'execution_run_not_allowed' });
   });
 });

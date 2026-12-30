@@ -20,6 +20,8 @@ import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeD
 import { openAccountSecurityForHome } from '@/components/settings/account/openAccountSecurityForHome';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { changeAccountSignInEmail } from '@/sync/api/auth/accountSecurity';
 import {
@@ -36,7 +38,7 @@ import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeAction
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { AuthRouteStepFrame, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
-import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepFieldHelp, StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -53,7 +55,7 @@ import {
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 
 import { PasswordField } from './PasswordField';
-import { EmailPasswordAuthPanel } from './EmailPasswordAuthPanel';
+import { EmailPasswordAuthPanel, type EmailPasswordAuthOutcome } from './EmailPasswordAuthPanel';
 import { EmailPasswordSetupSteps } from './EmailPasswordSetupSteps';
 import { completeEmailPasswordAuthentication } from './completeEmailPasswordAuthentication';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -85,7 +87,7 @@ type NativeAuthLandingTargetState =
         serverId: string;
         homeServerIdentityId: string;
         homeLabel: string;
-        readEntry: (signal: AbortSignal, scope?: AuthEntryScope) => Promise<AuthEntryFetchResult>;
+        readEntry: (signal: AbortSignal, scope?: AuthEntryScope, purpose?: 'account_service') => Promise<AuthEntryFetchResult>;
         publicRequest: ServerFetch;
         authenticatedRequest: ServerFetch;
         createAuthenticatedRequest: (credentials: AuthCredentials) => ServerFetch;
@@ -110,8 +112,9 @@ const LANDING_TARGET_UNAVAILABLE: NativeAuthLandingTargetState = Object.freeze({
  * device records it — belongs to the portable Home link owner, so this landing
  * has no second adoption path of its own. It never substitutes the focused Home.
  */
-function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTargetState {
+function useNativeAuthLandingTarget(carrier: string | null, purpose?: 'account_service' | null): NativeAuthLandingTargetState {
     const resolution = usePortableHomeLinkTarget(carrier);
+    const certificateScope = purpose === 'account_service' ? 'accountService' : 'home';
 
     return React.useMemo<NativeAuthLandingTargetState>(() => {
         if (resolution.kind === 'acquiring') return LANDING_TARGET_LOADING;
@@ -129,7 +132,7 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
                     serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId,
                 });
                 return await createServerFetchAtEndpoint({ ...target, ...transport, ...options })(path, init, requestOptions, bufferResponse);
-            }));
+            }, undefined, certificateScope));
         return {
             kind: 'ready',
             target: resolution.target,
@@ -137,15 +140,15 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
             serverId: target.serverId,
             homeServerIdentityId: target.serverIdentityId,
             homeLabel: resolveHomeDisplayLabel(getServerProfileById(target.serverIdentityId), target.serverIdentityId),
-            readEntry: (signal, scope) => withHomeAuthenticationTransport(target, async (transport) => {
+            readEntry: (signal, scope, purpose) => withHomeAuthenticationTransport(target, async (transport) => {
                 const input = { ...transport, endpointUrl: target.endpointUrl, serverId: target.serverId, signal };
-                return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry(input);
-            }, signal),
+                return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry({ ...input, ...(purpose ? { purpose } : {}) });
+            }, signal, certificateScope),
             publicRequest: requestAtHome({ credentials: null }),
             authenticatedRequest: requestAtHome({}),
             createAuthenticatedRequest: (credentials) => requestAtHome({ credentials }),
         };
-    }, [resolution]);
+    }, [certificateScope, resolution]);
 }
 
 /** The address the new service sign-in is kept for: for a Home known only from a link, the one that answers there. */
@@ -189,6 +192,12 @@ function LandingRetryAction(props: Readonly<{ testID: string; onPress: () => voi
             onPress={props.onPress}
         />
     );
+}
+
+function LandingPlainHttpNotice(props: Readonly<{ landingTarget: NativeAuthLandingTargetState }>) {
+    const profile = props.landingTarget.kind === 'ready' ? getServerProfileById(props.landingTarget.serverId) : null;
+    return profile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile))
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
 }
 
 function moveLandingStep(kind: 'step' | 'back', commit: () => void) {
@@ -273,7 +282,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
 ) {
     const auth = useAuth();
     const router = useRouter();
-    const landingTarget = useNativeAuthLandingTarget(props.homeTarget);
+    const landingTarget = useNativeAuthLandingTarget(props.homeTarget, props.purpose);
     const targetAccountScope = useServerCredentialAccountScopeResolution(
         landingTarget.kind === 'ready' ? landingTarget.serverId : null,
     );
@@ -344,15 +353,9 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             };
         }
         void (async () => {
-            // A transferable-invitation verification operation is valid on an
-            // invitation-only Home even when ordinary public provisioning is
-            // closed. Ask the existing invitation entry owner for the exact
-            // admission actions instead of reinterpreting Home policy here.
-            const entry = await landingTarget.readEntry(abortController.signal, verificationContinuation?.admission
-                ? { kind: 'invitation', token: verificationContinuation.admission.token }
-                : readyPreview.continuation === 'account_admission' && props.token
-                    ? { kind: 'native_email_verification', token: props.token }
-                    : undefined);
+            const entry = await landingTarget.readEntry(abortController.signal, readyPreview.continuation === 'account_admission' && props.token
+                ? { kind: 'native_email_verification', token: props.token }
+                : undefined);
             if (!active) return;
             const invited = entry.kind === 'ready' && entry.projection.scope.kind === 'invitation';
             if (entry.kind !== 'ready'
@@ -379,7 +382,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             active = false;
             abortController.abort();
         };
-    }, [authenticationRead.attempt, verificationContinuation?.admission?.token, landingTarget, props.token, readyPreview?.continuation]);
+    }, [authenticationRead.attempt, landingTarget, props.token, readyPreview?.continuation]);
 
     React.useEffect(() => {
         setProblem(null);
@@ -411,7 +414,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
         && authActions?.provision
         && authActions.provision.execution.kind === 'email_password'
         && props.purpose === 'account_service'
-        && !verificationContinuation?.admission) {
+        && !authActions.invited) {
         const provision = authActions.provision.execution;
         const resolved = resolveHomeAuthenticationTarget(landingTarget.target);
         // ③ Password: the Account is created on this service and this device signs in to it as
@@ -443,7 +446,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                                 return endpointUrl && await commitAccountServiceCreation({
                                     endpointUrl,
                                     serverIdentityId: resolved.serverIdentityId,
-                                    token: credentials.token,
+                                    credentials,
                                 })
                                     ? { kind: 'completed' as const }
                                     : { kind: 'recovery_failed' as const };
@@ -472,9 +475,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                     target={landingTarget.target}
                     actions={[authActions.provision]}
                     returnTo="/"
-                    nativeAdmission={verificationContinuation?.admission
-                        ? { ...verificationContinuation.admission, emailVerificationToken: props.token }
-                        : { kind: 'native_email_verification', token: props.token }}
+                    nativeAdmission={{ kind: 'native_email_verification', token: props.token }}
                     // The mailbox this landing just proved. Without it the panel asks for the
                     // address again on the very screen that verified it.
                     {...(verificationContinuation ? { initialEmail: verificationContinuation.normalizedEmail } : {})}
@@ -633,6 +634,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 ? t('settingsAccount.nativePassword.verifyDestination', { email: preview.maskedDestination })
                 : t('settingsAccount.nativePassword.verifyGeneric')}
         </Text>
+        <LandingPlainHttpNotice landingTarget={landingTarget} />
         {problemMessage ? (
             <Text accessibilityRole="alert" style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
         ) : null}
@@ -736,11 +738,12 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
 
 /** Read-only landing plus explicit new-password submission for a Plain reset. */
 export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPasswordResetScreen(
-    props: Readonly<{ token: string | null; homeTarget: string | null }>,
+    props: Readonly<{ token: string | null; homeTarget: string | null; purpose?: 'account_service' | null }>,
 ) {
+    const accountService = props.purpose === 'account_service';
     const auth = useAuth();
     const router = useRouter();
-    const landingTarget = useNativeAuthLandingTarget(props.homeTarget);
+    const landingTarget = useNativeAuthLandingTarget(props.homeTarget, props.purpose);
     const { theme } = useUnistyles();
     const [state, setState] = React.useState<LandingState<null> | Readonly<{ kind: 'done' }>>({ kind: 'loading' });
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
@@ -800,7 +803,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 abortController.abort();
             };
         }
-        void landingTarget.readEntry(abortController.signal).then((entry) => {
+        void landingTarget.readEntry(abortController.signal, undefined, props.purpose ?? undefined).then((entry) => {
             if (!active) return;
             if (entry.kind !== 'ready' || entry.projection.state !== 'ready') {
                 setLoginActions(null);
@@ -814,7 +817,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
             active = false;
             abortController.abort();
         };
-    }, [authenticationRead.attempt, landingTarget]);
+    }, [authenticationRead.attempt, landingTarget, props.purpose]);
 
     React.useEffect(() => {
         setDraft(createEmailPasswordDraft());
@@ -862,6 +865,29 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
     }
 
     const emailLogin = loginActions?.find(({ execution }) => execution.kind === 'email_password')?.execution;
+    const completeDirectorySignIn = async (outcome: EmailPasswordAuthOutcome) => {
+        if (landingTarget.kind !== 'ready') return;
+        const target = landingTarget.authenticationTarget;
+        await completeEmailPasswordAuthentication({
+            outcome,
+            target: { serverUrl: target.canonicalServerUrl, serverId: target.serverId },
+            reminderTarget: { kind: 'account_service', serverIdentityId: target.serverIdentityId },
+            loginWithCredentials: async (credentials) => {
+                const endpointUrl = await resolveAccountServiceAddress(target);
+                return endpointUrl && await commitAccountServiceCreation({
+                    endpointUrl,
+                    serverIdentityId: target.serverIdentityId,
+                    token: credentials.token,
+                })
+                    ? { kind: 'completed' }
+                    : { kind: 'recovery_failed' };
+            },
+            onCompleted: () => {
+                setAuthenticationOpen(false);
+                router.replace('/settings/account');
+            },
+        });
+    };
     if (state.kind === 'invalid' && retryForgotOpen && landingTarget.kind === 'ready' && emailLogin?.kind === 'email_password') {
         return <LandingShell testID="native-auth-reset" stepId="reset-request" title="">
             <EmailPasswordAuthPanel
@@ -873,7 +899,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 mode={emailLogin.mode}
                 passwordReset={emailLogin.passwordReset}
                 initialView="forgot"
-                onAuthenticated={() => {}}
+                {...(accountService ? { credentialTarget: 'account_directory', onAuthenticated: completeDirectorySignIn } : { onAuthenticated: () => {} })}
                 onBack={() => moveLandingStep('back', () => setRetryForgotOpen(false))}
             />
         </LandingShell>;
@@ -942,7 +968,24 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 />
             </LandingShell>;
         }
-        if (authenticationOpen && landingTarget.kind === 'ready' && loginActions && loginActions.length > 0) {
+        if (accountService && authenticationOpen && landingTarget.kind === 'ready' && emailLogin?.kind === 'email_password') {
+            return <LandingShell testID="native-auth-reset" stepId="reset-authentication" homeLabel={landingTarget.homeLabel}
+                title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
+                <EmailPasswordAuthPanel
+                    presentation="step"
+                    target={landingTarget.authenticationTarget}
+                    recoveryTarget={landingTarget.homeServerIdentityId}
+                    homeLabel={landingTarget.homeLabel}
+                    action="login"
+                    mode={emailLogin.mode}
+                    passwordReset={emailLogin.passwordReset}
+                    credentialTarget="account_directory"
+                    onAuthenticated={completeDirectorySignIn}
+                    onBack={() => moveLandingStep('back', () => setAuthenticationOpen(false))}
+                />
+            </LandingShell>;
+        }
+        if (!accountService && authenticationOpen && landingTarget.kind === 'ready' && loginActions && loginActions.length > 0) {
             return <LandingShell testID="native-auth-reset" stepId="reset-authentication" homeLabel={landingTarget.homeLabel}
                 title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
                 <HomeAuthenticationFlow
@@ -961,7 +1004,8 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 />
             </LandingShell>;
         }
-        const canSignIn = landingTarget.kind === 'ready' && loginActions && loginActions.length > 0;
+        const canSignIn = landingTarget.kind === 'ready'
+            && (accountService ? emailLogin?.kind === 'email_password' : loginActions && loginActions.length > 0);
         return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
             mark="check"
             title={t('settingsAccount.nativePassword.resetCompleteTitle')}
@@ -1027,6 +1071,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 <Text testID="native-auth-reset-error" accessibilityRole="alert" accessibilityLiveRegion="polite"
                     style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
             ) : null}
+            <LandingPlainHttpNotice landingTarget={landingTarget} />
         </StepForm>
         {/* The consequence stands right above the button it belongs to (lab direction A). */}
         <Text style={styles.consequence}>{t('settingsAccount.nativePassword.resetSignsOutOtherDevices')}</Text>

@@ -203,6 +203,25 @@ describe('useWebOverlayFocusContainment', () => {
         expect(document.activeElement).not.toBe(trigger);
     });
 
+    it('keeps Tab in the focused dialog while the earlier pane remains interactive', async () => {
+        const lower = { lowerActive: true, topActive: false, keepLowerInteractive: true };
+        const harness = await mountHarness((props: NestedOverlayHarnessProps) => <NestedOverlayHarness {...props} />, lower);
+        const opener = getElement<HTMLButtonElement>('nested-lower-last-action');
+        opener.focus();
+
+        await harness.render({ ...lower, topActive: true });
+        const first = getElement<HTMLButtonElement>('nested-top-first-action');
+        const last = getElement<HTMLButtonElement>('nested-top-last-action');
+        last.focus();
+        dispatchTab();
+        expect(document.activeElement).toBe(first);
+        dispatchTab({ shiftKey: true });
+        expect(document.activeElement).toBe(last);
+
+        await harness.render(lower);
+        expect(document.activeElement).toBe(opener);
+    });
+
     it('lets a top overlay own Tab containment while its retained lower overlay is inert', async () => {
         const harness = await mountHarness((props: NestedOverlayHarnessProps) => <NestedOverlayHarness {...props} />, {
             lowerActive: false,
@@ -276,6 +295,7 @@ type NestedOverlayHarnessProps = Readonly<{
     lowerActive: boolean;
     topActive: boolean;
     lowerSelfInert?: boolean;
+    keepLowerInteractive?: boolean;
 }>;
 
 function NestedOverlayHarness(props: NestedOverlayHarnessProps): React.ReactElement {
@@ -295,12 +315,13 @@ function NestedOverlayHarness(props: NestedOverlayHarnessProps): React.ReactElem
         focusReturn: { kind: 'activation-time' },
     });
 
+    const lowerInert = props.topActive && !props.keepLowerInteractive;
     return (
         <>
             <button data-testid="nested-trigger">Trigger</button>
-            <div inert={props.topActive && !props.lowerSelfInert || undefined}>
+            <div inert={lowerInert && !props.lowerSelfInert || undefined}>
                 {props.lowerActive ? (
-                    <div ref={lowerShellRef} data-testid="nested-lower-shell" tabIndex={-1} inert={props.topActive && props.lowerSelfInert || undefined}>
+                    <div ref={lowerShellRef} data-testid="nested-lower-shell" tabIndex={-1} inert={lowerInert && props.lowerSelfInert || undefined}>
                         <button data-testid="nested-lower-first-action">Lower first</button>
                         <button data-testid="nested-lower-last-action">Lower last</button>
                     </div>

@@ -22,7 +22,7 @@ import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useOpenRequesterApprovalRoute';
 
-import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
+import { activeHomeNamesAnotherAddress, resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
@@ -84,7 +84,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     // Production entry point for the requester-displayed direction: an explicit caller target wins; a requested
     // Approve step is for the active Home; otherwise this device's own unambiguous observed Home.
     const offeredTargetProfileId = React.useMemo(
-        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId()),
+        () => props.reverseTargetProfileId !== undefined
+            ? props.reverseTargetProfileId
+            : props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId(),
         [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
     const showScannerFirst =
@@ -108,7 +110,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const pressed = React.useRef({ defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId });
     if (!arriving) pressed.current = { defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId };
     const { defaultView, reverseTargetProfileId } = pressed.current;
-    const activeView = ways.history.at(-1) ?? defaultView;
+    const selectedView = ways.history.at(-1) ?? defaultView;
+    const activeView = selectedView === 'qr' && props.reverseTargetProfileId === null && reverseTargetProfileId === null
+        ? 'scanner' : selectedView;
     const move = (kind: 'step' | 'back', history: readonly RestoreWay[], pastedLink?: string) => {
         const commit = () => setWays({ history, direction: kind === 'step' ? 'forward' : 'backward', pastedLink });
         if (firstRun) runStepMove({ layer: RESTORE_WAY_LAYER, kind, commit });
@@ -125,7 +129,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const router = useRouter();
     const moveToRoute = useFirstRunRouteMove();
     // The recovery key is its own step: the wizard's, or the standalone key route.
-    const openSecretKeyLogin = props.onOpenSecretKeyLogin ?? (() => moveToRoute(() => router.push('/restore/manual')));
+    const openSecretKeyLogin = props.onOpenSecretKeyLogin ?? (() => moveToRoute(() => router.push(
+        props.returnTo ? { pathname: '/restore/manual', params: { returnTo: props.returnTo } } : '/restore/manual',
+    )));
     const openScanner = canUseScanner ? () => openWay('scanner') : undefined;
     const openQr = reverseTargetProfileId ? () => openWay('qr') : undefined;
 
@@ -140,16 +146,19 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     };
 
     const firstOpenEntry = firstRun && props.entryIntent === 'enter_home';
-    const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
+    const renderPasteEntry = (submit: (link: string) => Promise<boolean | 'cancelled'>, plainHttpProfileId?: string) => {
         // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
         const help = t('connect.signInPairingLinkHelp');
-        const subtitle = firstOpenEntry && !openQr ? `${help}\n\n${t('connect.signInPairingLinkNeedsHttps')}` : help;
+        const subtitle = firstOpenEntry && !openQr && resolveRequestedQrTargetProfileId()
+            ? `${help}\n\n${t(activeHomeNamesAnotherAddress() ? 'connect.requesterHomeAddressDiffersBody' : 'connect.signInPairingLinkNeedsHttps')}`
+            : help;
         return (
             <View style={VIEW_STYLE}>
                 <UnauthenticatedStepHeading title={t('connect.pairingLinkPlaceholder')} subtitle={subtitle} />
                 <PairingLinkEntryForm
                     embedded
                     onSubmit={submit}
+                    initialLink={ways.pastedLink}
                     onBack={backSlot ? undefined : onBack}
                     // A phone focuses nothing: its keyboard would cover the ways beneath.
                     autoFocus={!phone}
@@ -167,7 +176,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                         } satisfies StepWay] : []),
                     ];
                     return props.renderAdditionalSignInWays
-                        ? props.renderAdditionalSignInWays(undefined, ways)
+                        ? props.renderAdditionalSignInWays(undefined, ways, undefined, undefined, undefined, plainHttpProfileId)
                         : ways.length > 0 ? <StepWaysRow ways={ways} /> : null;
                 })()}
             </View>
@@ -176,14 +185,17 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const renderScanner = (renderPairingLinkEntry?: RestoreScanComputerQrViewProps['renderPairingLinkEntry']) => (
         <RestoreScanComputerQrView
             entryIntent={props.entryIntent}
+            returnTo={props.returnTo}
             embedded
             initialPairingLink={ways.pastedLink ?? props.initialPairingLink}
-            initialResult={props.initialResult}
+            // A link pasted here goes back into its field.
+            onInitialLinkCancelled={ways.pastedLink ? () => move('back', ways.history.slice(0, -1), ways.pastedLink) : undefined}
+            initialResult={ways.history.length === 0 ? props.initialResult : undefined}
             renderPairingLinkEntry={renderPairingLinkEntry}
             onBack={onBack}
             onRequesterApproved={props.onBack}
             showBack={false}
-            onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
+            onOpenSecretKeyLogin={props.entryIntent === 'enter_home' ? openSecretKeyLogin : props.onOpenSecretKeyLogin}
             renderAdditionalSignInWays={props.renderAdditionalSignInWays}
             onOpenLostAccess={props.onOpenLostAccess}
             onHeadingChange={setScannerHeading}
@@ -204,7 +216,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     placeholder={t('connect.terminalUrlPlaceholder')}
                     // A link the terminal did not finish is answered here, in the words of the page a full one opens.
                     refusedLinkMessage={`${t('terminal.invalidConnectionLink')}. ${t('terminal.incompleteLinkBody')}`}
-                    onSubmit={async (link) => classifyPairingLink(link).kind !== 'unknown' && submitPastedPairingLink(link)}
+                    onSubmit={async (link) => classifyPairingLink(link).kind === 'terminal_connect' && submitPastedPairingLink(link)}
                     onBack={backSlot ? undefined : onBack}
                 />
             </View>
@@ -220,7 +232,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     subtitle={t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')} />
                 : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
                 ? <UnauthenticatedStepHeading title={t('connect.pointAtComputerTitle')} subtitle={t('connect.pointAtComputerSubtitle')} />
-                : firstOpenEntry ? null
+                // Adding a Home keeps the page's own title; the sign-in words don't apply there.
+                : firstOpenEntry || props.entryIntent === 'add_home' ? null
                     : <UnauthenticatedStepHeading title={t('setupOnboarding.authRestoreTitle')} subtitle={t('setupOnboarding.authRestoreSubtitle')} />}
             <StepEntranceBody>
                 {renderScanner()}
@@ -237,6 +250,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     returnTo={props.returnTo}
                     embedded
                     onBack={onBack}
+                    onExit={props.onBack}
                     onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
                     renderAdditionalSignInWays={props.renderAdditionalSignInWays}
                     onOpenScanQr={props.repairAccountId ? undefined : openScanner}

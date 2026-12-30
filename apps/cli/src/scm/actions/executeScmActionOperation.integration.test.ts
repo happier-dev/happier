@@ -24,8 +24,9 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
-import { createBareGitRemoteFixture, createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { createBareGitRemoteFixture, createLocalScmRepositoryFixture, createUnsupportedScmBackendMethodFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { executeScmActionOperation } from './executeScmActionOperation';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
@@ -48,6 +49,24 @@ describe('SCM Action execution at the Git backend', () => {
 
   afterAll(async () => {
     await Promise.all(repositories.map((path) => rm(path, { recursive: true, force: true })));
+  });
+
+  it('refuses to capture Working tree changes outside a Git repository', async () => {
+    const { rootPath } = createUnsupportedScmBackendMethodFixture('happier-scm-nonrepo-');
+    repositories.push(rootPath);
+    await writeFile(join(rootPath, 'notes.txt'), 'Reviewable notes in a plain folder\n');
+
+    const response = await runWithScmAccountScope('comparison-reviewer', () => executeScmActionOperation({
+      actionId: 'scm.diffSummary.capture',
+      input: { cwd: rootPath, source: { kind: 'workingTree' } },
+      registry,
+      workingDirectory: rootPath,
+    }));
+    expect(response).toMatchObject({
+      success: false,
+      errorCode: 'DIFF_UNAVAILABLE',
+      failureCause: { errorCode: 'NOT_REPOSITORY' },
+    });
   });
 
   it('retains a 300 KiB Discard Undo receipt inside the actual socket reply limit', async () => {
@@ -456,7 +475,7 @@ describe('SCM Action execution at the Git backend', () => {
       agentsBackendsList: unused, agentsModelsList: unused, sessionSendMessage: unused,
       sessionPermissionRespond: unused, sessionUserActionAnswer: unused, sessionTargetPrimarySet: unused,
       sessionTargetTrackedSet: unused, sessionList: unused, sessionActivityGet: unused,
-      sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: unused,
+      resetGlobalVoiceAgent: unused,
       sessionModeSet: unused, sessionModesList: unused,
       daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
       isApprovalExecutionOriginCurrent,

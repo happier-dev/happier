@@ -27,6 +27,7 @@ import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginPagePresentation } from './PluginPagePresentation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -152,7 +153,7 @@ export function PluginPageContent(props: Readonly<{
     policyContext?: PluginUiPolicyEvaluationContext;
     appChrome?: boolean;
     accountScopeRestoring?: boolean;
-    entryDetail?: boolean;
+    entryDismissHref?: string | null;
     /** The target adapter chooses its incumbent physical host inside page focus/visibility. */
     renderContent?: (content: React.ReactElement) => React.ReactNode;
     pluginId: string;
@@ -543,17 +544,25 @@ export function PluginPageContent(props: Readonly<{
         phone,
     ]);
     // An addressed entry is already pushed on a phone, even before its renderer reports a Back step.
-    const phoneEntry = props.appChrome === true && phone && props.entryDetail === true;
+    const phoneEntry = props.appChrome === true && phone && props.entryDismissHref != null;
     const rootPath = props.routePathFor('', null);
     const pageBackStep = React.useSyncExternalStore(locationOwner.subscribe, locationOwner.hasBackStep, locationOwner.hasBackStep);
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
     const hosted = useDestinationInstanceKey() !== null;
     const pageLabel = page?.label;
     const takeEntryBack = React.useCallback(() => {
-        if (!consumePageBack()) router.replace(rootPath as Parameters<typeof router.replace>[0]);
+        if (consumePageBack()) return;
+        if (router.canGoBack()) router.back();
+        else router.replace(rootPath as Parameters<typeof router.replace>[0]);
     }, [consumePageBack, rootPath, router]);
     const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
         [pageLabel, takeEntryBack]);
+    // A phone's main screen opened from More, and not kept on the bar, leads back from its head: the same rule and the
+    // same Back as the App's own such screens.
+    const destinationBack = usePhoneDestinationBack('plugin-app-page:back');
+    const MainScreenBack = props.appChrome === true && mainScreen ? destinationBack : null;
+    const headerBack = React.useMemo(() => phoneEntry ? headerFallbackLeft : MainScreenBack ? () => <MainScreenBack style={null} /> : null,
+        [MainScreenBack, headerFallbackLeft, phoneEntry]);
     // A canvas page draws no host header, so it takes the Back that header would draw, from the same owner (the
     // tab's navigation when hosted): an entry pushed on a phone takes its fallback step; otherwise the stack's Back,
     // which a main screen hides because its tab bar is the way around. A phone canvas page claims the bottom and has
@@ -583,9 +592,11 @@ export function PluginPageContent(props: Readonly<{
         title: entityLabel?.trim() || (chromeTitle ?? ''),
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
-        ...(phoneEntry ? hosted ? { headerFallbackLeft } : ownChromeHeaderLeft(headerFallbackLeft) : {}),
+        // An addressed detail opened over another destination returns through the host's history.
+        ...(headerBack ? hosted && !(phoneEntry && stackBack)
+            ? { headerFallbackLeft: headerBack } : ownChromeHeaderLeft(headerBack) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [chromeTitle, entityLabel, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
+    }), [chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, phoneEntry, routeActions, stackBack]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
@@ -624,7 +635,7 @@ export function PluginPageContent(props: Readonly<{
     if (declarationPending) {
         const loading = (
             <View testID="plugin-app-page-establishing" style={{ flex: 1 }}>
-                {props.appChrome ? <PluginAppPageLoadingFrame testID="plugin-app-page-loading" entryDetail={props.entryDetail === true} /> : (
+                {props.appChrome ? <PluginAppPageLoadingFrame testID="plugin-app-page-loading" entryDismissHref={props.entryDismissHref} /> : (
                     <View style={pluginPageContentFrameStyle}>
                         <PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />
                     </View>
@@ -634,7 +645,7 @@ export function PluginPageContent(props: Readonly<{
         return renderPage(
             <>
                 {props.appChrome ? <Stack.Screen options={headerOptions} /> : null}
-                {props.entryDetail ? renderHostedContent(loading) : loading}
+                {props.entryDismissHref != null ? renderHostedContent(loading) : loading}
             </>
         );
     }
@@ -689,7 +700,7 @@ export function PluginPageContent(props: Readonly<{
                     <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
-                        largeTitle={largeTitle} entryDetail={props.entryDetail === true}
+                        largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}
                         // A Machine or Project page is a tab under that host's own header (plan 30 §3.7): that header is its
                         // identity, so a page still loading draws no second title that leaves when it arrives.
                         identityOwner={page.target.kind === 'app' ? 'page' : 'host'}>

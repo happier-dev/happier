@@ -7,6 +7,17 @@ import { formatHomeAuthorityMismatchFacts, readHomeAuthorityMismatchFacts, split
 export { formatHomeAuthorityMismatchFacts, formatHomeAuthorityMismatchFailure, readHomeAuthorityMismatchFacts,
     readHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts } from './homeAuthorityMismatch.js';
 
+export const GUEST_CLI_LIBATOMIC_MISSING = 'guest_cli_libatomic_missing';
+export const GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS = {
+    'apt-get': 'sudo apt-get install -y libatomic1',
+    dnf: 'sudo dnf install -y libatomic',
+    yum: 'sudo yum install -y libatomic',
+    zypper: 'sudo zypper --non-interactive install libatomic1',
+    apk: 'sudo apk add libatomic',
+} as const;
+
+type GuestCliLibatomicInstallCommand = typeof GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS[keyof typeof GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS];
+
 /** Closed, content-free SSH failures shared by the host and Action settlement. */
 export const SSH_COMMAND_FAILURE_MESSAGES = {
     ssh_password_expired: 'The SSH login account requires a password change.',
@@ -16,19 +27,38 @@ export const SSH_COMMAND_FAILURE_MESSAGES = {
     ssh_host_key_unverified: 'The SSH host key could not be verified.',
     ssh_command_failed: 'The SSH command failed.',
     ssh_invalid_response: 'The SSH command returned an invalid response.',
+    [GUEST_CLI_LIBATOMIC_MISSING]: 'Install libatomic.so.1 on the remote computer and then run this command again.',
 } as const;
 
 export type SshCommandFailureCode = keyof typeof SSH_COMMAND_FAILURE_MESSAGES;
 
+export function readSshHostKeyFailure(diagnostic: string): 'ssh_host_key_changed' | 'ssh_host_key_unverified' | undefined {
+    if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) return 'ssh_host_key_changed';
+    if (/Host key verification failed/iu.test(diagnostic)) return 'ssh_host_key_unverified';
+    return undefined;
+}
+
 export const SSH_HOST_KEY_UNAVAILABLE_MESSAGE = 'Could not read the SSH host key. Check that the SSH server is running and reachable.';
+
+export function formatGuestCliLibatomicFailure(command?: GuestCliLibatomicInstallCommand): string {
+    return command
+        ? `Happier needs libatomic.so.1, so run ${command} on the remote computer and then run this command again.`
+        : SSH_COMMAND_FAILURE_MESSAGES[GUEST_CLI_LIBATOMIC_MISSING];
+}
+
+export function readGuestCliLibatomicInstallCommand(message: unknown): GuestCliLibatomicInstallCommand | undefined {
+    return Object.values(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).find(command => message === formatGuestCliLibatomicFailure(command));
+}
 
 // Presentation vocabulary only; these labels cannot select or execute a command.
 const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.status', 'daemon.status',
     'daemon.service.list', 'daemon.service.install', 'daemon.service.uninstallAll', 'daemon.service.start',
-    'daemon.service.stop', 'daemon.service.restart', 'relay.runtime.install', 'relay.host.uninstall'] as const;
+    'daemon.service.stop', 'daemon.service.restart', 'remote.cli.install', 'relay.runtime.install', 'relay.host.uninstall'] as const;
 export type SshCommandFailurePhase = typeof phases[number];
 const launchctlReasons = ['launchctl_io_error', 'launchctl_domain_unsupported', 'launchctl_service_missing'] as const;
-export type SshCommandFailureReason = typeof launchctlReasons[number];
+const openSshExecutionReasons = ['aborted', 'timed_out', 'input_limit_exceeded', 'output_limit_exceeded', 'spawn_failed', 'command_failed'] as const;
+export type OpenSshExecutionErrorCode = typeof openSshExecutionReasons[number];
+export type SshCommandFailureReason = typeof launchctlReasons[number] | OpenSshExecutionErrorCode;
 type ProcessFacts = Partial<Pick<ManagedBootstrapFailureDetailsV1, 'exitStatus' | 'stdoutPresent' | 'stderrPresent'>>;
 
 // Identifiers are admitted from known CLI producers, never arbitrary JSON code fields.
@@ -40,7 +70,7 @@ const authCodes = ['AUTH_ENROLL_REMOTE_FAILED', 'AUTH_ENROLL_REMOTE_CANCELLED', 
     'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED', 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH',
     'AUTH_ENROLL_REMOTE_INVALID_RESPONSE', 'AUTH_ENROLL_REMOTE_PAIRING_REQUIRED',
     'AUTH_REQUEST_FAILED', 'AUTH_WAIT_HOME_UNAVAILABLE', 'AUTH_WAIT_FAILED', 'AUTH_WAIT_INVALID_ARGUMENT',
-    'AUTH_WAIT_INVALID_STATE', 'AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'AUTH_REQUEST_EXPIRED', 'AUTH_RESPONSE_HOME_MISMATCH',
+    'AUTH_WAIT_INVALID_STATE', 'AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'AUTH_REQUEST_EXPIRED', 'AUTH_REQUEST_DECLINED', 'AUTH_RESPONSE_HOME_MISMATCH',
     'AUTH_RESPONSE_INVALID', 'AUTH_PAIRING_V3_REQUIRED', 'AUTH_WAIT_PROCESS_FAILED',
     'HOME_FEATURES_UNREADABLE', 'HOME_FEATURES_NETWORK', 'HOME_FEATURES_TIMEOUT', 'HOME_FEATURES_HTTP_ERROR',
     'HOME_FEATURES_ENDPOINT_MISSING', 'HOME_IDENTITY_MISSING', 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
@@ -249,18 +279,22 @@ export function formatSshCommandFailure(code: SshCommandFailureCode,
 export function readSshCommandFailure(code: unknown, message?: unknown): Readonly<{ code: SshCommandFailureCode; message: string }> | null {
     if (typeof code !== 'string' || !Object.hasOwn(SSH_COMMAND_FAILURE_MESSAGES, code)) return null;
     const known = code as SshCommandFailureCode;
+    if (known === GUEST_CLI_LIBATOMIC_MISSING) {
+        return { code: known, message: formatGuestCliLibatomicFailure(readGuestCliLibatomicInstallCommand(message)) };
+    }
     const base = SSH_COMMAND_FAILURE_MESSAGES[known];
     const suffix = typeof message === 'string' && message.startsWith(base) ? message.slice(base.length) : '';
     const match = /^ \(phase ([a-zA-Z.]+); exitStatus (-?\d+|unknown); stdoutPresent (true|false|unknown); stderrPresent (true|false|unknown)(?:; reason ([a-z_]+))?(?:; guestCliCode ([A-Za-z][A-Za-z0-9_.-]{1,63})(?:; serviceStep ([a-z_]+); serviceStepStatus ([a-z_]+)(?:; serviceReason ([a-z_]+))?)?)?\)$/u.exec(suffix);
     const phase = match && phases.find(phase => phase === match[1]);
     const exitStatus = match?.[2] === 'unknown' ? undefined : match ? Number(match[2]) : NaN;
-    const reason = launchctlReasons.find(reason => reason === match?.[5]);
+    const reason = member(openSshExecutionReasons, match?.[5])
+        ?? (phase?.startsWith('daemon.service.') ? member(launchctlReasons, match?.[5]) : undefined);
     const guestCliCode = member(serviceCodes, match?.[6]);
     const serviceStep = member(serviceSteps, match?.[7]);
     const serviceStepStatus = member(serviceStatuses, match?.[8]);
     const serviceReason = member(serviceReasons, match?.[9]);
     if (!match || !phase || exitStatus !== undefined && !Number.isSafeInteger(exitStatus)
-        || match[5] && (!reason || known !== 'ssh_command_failed' || !phase.startsWith('daemon.service.'))
+        || match[5] && (!reason || known !== 'ssh_command_failed')
         || match[6] && (!guestCliCode || known !== 'ssh_command_failed' || !phase.startsWith('daemon.service.'))
         || match[7] && (!serviceStep || !serviceStepStatus) || match[9] && !serviceReason) return { code: known, message: base };
     return { code: known, message: formatSshCommandFailure(known, { phase, exitStatus, reason, guestCliCode, serviceStep, serviceStepStatus, serviceReason,

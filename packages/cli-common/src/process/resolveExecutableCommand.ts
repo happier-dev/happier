@@ -1,4 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import { delimiter, sep } from 'node:path';
 
 import { absolutePathFromWorkingDirectory } from '../path/absolutePathFromWorkingDirectory.js';
@@ -17,10 +18,24 @@ export function resolveExecutableSearchPath(
   return env.PATH ?? (pathKey === undefined ? undefined : env[pathKey]) ?? process.env.PATH ?? '';
 }
 
+function executableAccessMode(platform = process.platform): number {
+  return platform === 'win32' ? constants.F_OK : constants.X_OK;
+}
+
 function isExecutableFile(path: string): boolean {
   try {
     if (!statSync(path).isFile()) return false;
-    accessSync(path, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    accessSync(path, executableAccessMode());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isExecutableFileAsync(path: string, platform = process.platform): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false;
+    await access(path, executableAccessMode(platform));
     return true;
   } catch {
     return false;

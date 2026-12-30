@@ -8,6 +8,10 @@ import { buildLinkedExternalSessionQualifiedIdentityV1, createPlainSessionOwnerM
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { expect, it, vi } from 'vitest';
 
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { resolveExternalSessionTranscriptRefreshBinding } from '@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding';
+import { executeExternalSessionTranscriptPageAction, executeExternalSessionTranscriptReadAfterAction } from '@/session/actions/externalSessions/transcriptActions';
 import { getExternalSessionFollowInventory } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
 import { writeExternalSessionFollowStatus } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
@@ -18,7 +22,8 @@ import { createAccountEncryptionCurrentnessFixture, createSessionReadBatchRespon
     createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { executeExternalSessionAttachAction } from '@/session/actions/externalSessions/followLeaseActions';
+import { executeExternalSessionFollowPolicySetAction } from '@/session/actions/externalSessions/backgroundFollowAction';
+import { executeExternalSessionAttachAction, executeExternalSessionDetachAction } from '@/session/actions/externalSessions/followLeaseActions';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import type { ExternalSessionFollowSource } from '@/session/external/admitProviderSessionFollowSource';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
@@ -341,7 +346,7 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
         const sessionId = 'restore-copilot';
         const archivedId = 'restore-archived-copilot';
         const credentials = { token: 'fixture-passive-account', encryption: null };
-        const { source: requestedSource, remoteSessionId } = await vendors[0].seed(homeDir);
+        const { source: requestedSource, remoteSessionId, append } = await vendors[0].seed(homeDir);
         const runtime = await createAdmittedPluginRuntimeFixture({
             controller: pluginReloadController, happyHomeDir: join(homeDir, 'happier'),
             runtimeOptions: { pluginIds: [pluginId] },
@@ -413,6 +418,7 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
                 machineId, startPaused: true, isRestoreEnabled: () => true, followLeaseManager,
                 projection: {
                     reconcileLink: async () => {},
+                    clearPassiveDemand: async () => {},
                     reconcileTranscriptDemand: async ({ resolved: input, demanded }) => {
                         expect(input.link.sessionId).toBe(sessionId);
                         if (demanded) readsAtObservation.push([...exactReads]);
@@ -437,8 +443,18 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
                 await lifecycle.dispose();
             }
 
-            const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
             const viewerManager = createExternalSessionFollowLeaseManager({ writeFollowStatus: writeExternalSessionFollowStatus });
+            const refresh = vi.fn(viewerManager.requestTranscriptRefresh);
+            const projection = createExternalSessionObservationDaemonProjection({
+                publishField: async () => {},
+                isTranscriptRefreshDemanded: viewerManager.hasTranscriptDemand,
+                requestTranscriptRefresh: refresh,
+            });
+            const passive = startExternalSessionPassiveObservation({
+                machineId, projection, followLeaseManager: viewerManager, startPaused: true,
+                isRestoreEnabled: () => true,
+                listCurrentLinks: async () => [{ sessionId, observation }],
+            });
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, input) => {
                 expect(new URL(url).pathname).toBe(`/v2/sessions/${sessionId}`);
                 if (!viewerRow) return { status: 404, data: { error: 'session_not_found' } };
@@ -477,6 +493,33 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
                 expect.soft(await readCount(() => attach('relink-viewer'))).toMatchObject({
                     result: { ok: true, renewed: true }, reads: [sessionId],
                 });
+                await passive.resume();
+                expect(viewerManager.isBackgroundFollowEnabled(sessionId)).toBe(true);
+                if (!providerOps.pageTranscript || !providerOps.readAfterTranscript) throw new Error('Expected the Copilot transcript reader');
+                const request = { source, remoteSessionId, maxBytes: 64_000, maxItems: 40 };
+                const { tailCursor } = await providerOps.pageTranscript({ ...request, direction: 'older' });
+                if (!tailCursor) throw new Error('Expected the initial Copilot transcript cursor');
+                refresh.mockClear();
+                await expect(executeExternalSessionFollowPolicySetAction({
+                    machineId, sessionId, agentId, remoteSessionId, source, enabled: false,
+                }, { ...context, reconcilePassiveFollowSession: passive.reconcileSession }))
+                    .resolves.toMatchObject({ ok: true, enabled: false, leaseActive: true });
+                await append();
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({ sessionId, resource: {
+                    linkGeneration: resource.linkGeneration, occurrenceId: resource.occurrenceId,
+                } }));
+                const after = await providerOps.readAfterTranscript({ ...request, cursor: tailCursor });
+                expect(after.outcome).toBe('advanced');
+                if (after.outcome !== 'advanced') throw new Error('Expected the appended Copilot turn');
+                expect(JSON.stringify(after.items)).toContain('Happier history follow fixture');
+                expect((await providerOps.readAfterTranscript({ ...request, cursor: after.nextCursor })).outcome).toBe('already_current');
+                await expect(executeExternalSessionDetachAction({
+                    machineId, sessionId, leaseId: 'relink-viewer',
+                }, context)).resolves.toMatchObject({ ok: true, detached: true });
+                expect(await viewerManager.requestTranscriptRefresh({ sessionId, resource }))
+                    .toMatchObject({ requested: false, reason: 'not-demanded' });
+
+                expect(await attach('relink-viewer')).toMatchObject({ ok: true });
                 await viewerManager.setBackgroundFollowEnabled({ sessionId, resource, enabled: true });
                 await viewerManager.detach({ sessionId, leaseId: 'relink-viewer' });
                 expect(await readCount(() => viewerManager.requestTranscriptRefresh({ sessionId, resource }))).toMatchObject({
@@ -486,6 +529,13 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
                 expect(await attach('peer-viewer')).toMatchObject({ ok: true });
                 viewerRow = createRow(2000);
                 expect(await attach('successor-viewer')).toMatchObject({ ok: true, renewed: false });
+                await passive.reconcileSession(sessionId, { state: 'disabled', linkGeneration: resource.linkGeneration });
+                expect(viewerManager.isBackgroundFollowEnabled(sessionId)).toBe(true);
+                refresh.mockClear();
+                await append();
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({ sessionId, resource: {
+                    linkGeneration: '2000', occurrenceId: resource.occurrenceId,
+                } }));
                 expect(await readCount(() => attach('relink-viewer'))).toMatchObject({
                     result: { ok: false, error: 'external_session_source_changed', retryable: false }, reads: [sessionId],
                 });
@@ -505,6 +555,7 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
                     sessionId, resource: { ...resource, linkGeneration: '2000' },
                 }))).toMatchObject({ result: { requested: false, reason: 'not-demanded' }, reads: [] });
             } finally {
+                await passive.dispose();
                 await viewerManager.dispose();
                 await projection.dispose();
                 get.mockRestore();
@@ -516,6 +567,160 @@ it('counts passive restore, Attach, renewal and physical refresh and retires a w
             await followLeaseManager.dispose();
             await runtime.dispose();
             vi.unstubAllEnvs();
+        }
+    });
+});
+
+
+it.each([
+    { importedFrom: 'Claude', background: false },
+    { importedFrom: 'Codex', background: true },
+])('follows a stored $importedFrom import in Kilo after a WAL append', async ({ importedFrom, background }) => {
+    await withConfiguredDaemonTestHome({
+        prefix: 'kilo-import-follow-',
+        env: {
+            HAPPIER_SERVER_URL: 'http://127.0.0.1:49153',
+            HAPPIER_LOCAL_SERVER_URL: undefined,
+            HAPPIER_TOKEN: undefined,
+            KILO_DB: undefined,
+            HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
+        },
+    }, async ({ homeDir }) => {
+        const root = await realpath(homeDir);
+        const databasePath = join(root, 'imported.db');
+        const fixture = (name: string) => readFile(new URL(
+            'kilo/src/agent/externalSessions/__fixtures__/kilo-sqlite-7.8.40-' + name + '.sql', pluginFixtures,
+        ), 'utf8');
+        const db = openSqliteDatabaseSync(databasePath);
+        const followLeaseManager = createExternalSessionFollowLeaseManager({ writeFollowStatus: writeExternalSessionFollowStatus });
+        const refresh = vi.fn(followLeaseManager.requestTranscriptRefresh);
+        const projection = createExternalSessionObservationDaemonProjection({
+            publishField: async () => {},
+            isTranscriptRefreshDemanded: followLeaseManager.hasTranscriptDemand,
+            requestTranscriptRefresh: refresh,
+        });
+        try {
+            db.exec('PRAGMA journal_mode = WAL');
+            db.exec(await fixture('initial'));
+            const remoteSessionId = String(db.prepare('SELECT id FROM session').get()?.id);
+            const machineId = 'machine';
+            const sessionId = 'stored-import';
+            const agentId = 'kilo';
+            const pluginId = 'happier.agent.kilo';
+            const source = { kind: 'kiloStorage', storageRoot: root, databasePath };
+            const identity = { agentId, machineId, remoteSessionId, source };
+            const credentials = { token: 'fixture-kilo-owner', encryption: null };
+            const qualifiedIdentity = buildLinkedExternalSessionQualifiedIdentityV1({
+                agent: { pluginId, localId: agentId }, sourceKind: source.kind,
+            });
+            let row = createSessionRecordFixture({
+                id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, currentStorageState: 'machine_only',
+                share: null,
+                metadata: JSON.stringify({ v: 1, agentPresentation: { agentId } }),
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+                    v: 1,
+                    history: { forkV1: { v: 1, parentSessionId: importedFrom, parentCutoffSeqInclusive: 0,
+                        createdAtMs: 1000, strategy: EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } },
+                    nativeSession: { externalSessionV1: { v: 1, ...identity, qualifiedIdentity, linkedAtMs: 1000 } },
+                })),
+            });
+            const runtime = await createAdmittedPluginRuntimeFixture({
+                controller: pluginReloadController, happyHomeDir: join(root, 'happier'),
+                runtimeOptions: { pluginIds: [pluginId] },
+            });
+            const passive = startExternalSessionPassiveObservation({
+                machineId, projection, followLeaseManager, startPaused: true, isRestoreEnabled: () => true,
+            });
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
+                const path = new URL(url).pathname;
+                expect(request?.headers?.Authorization).toBe('Bearer ' + credentials.token);
+                if (path === '/v1/account/encryption/currentness') {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+                }
+                expect(path).toBe('/v2/sessions/' + sessionId);
+                return { status: 200, data: { session: row } };
+            });
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, request, config) => {
+                expect(new URL(url).pathname).toBe('/v2/sessions/read-batch');
+                expect(config?.headers?.Authorization).toBe('Bearer ' + credentials.token);
+                return { status: 200, data: createSessionReadBatchResponseFixture({ request, sessions: [row] }) };
+            });
+            const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, input) => {
+                expect(new URL(url).pathname).toBe('/v2/sessions/' + sessionId);
+                const mutation = SessionMetadataTuplePatchV1Schema.parse(input);
+                if (mutation.mode !== 'owner') throw new Error('Expected an owner metadata mutation');
+                expect(mutation.expectedOwnerMetadata).toEqual(row.ownerMetadata);
+                row = { ...row, ownerMetadata: mutation.ownerMetadata, metadata: mutation.sharedMetadata.ciphertext,
+                    metadataVersion: row.metadataVersion + 1, agentState: mutation.agentState.ciphertext,
+                    agentStateVersion: row.agentStateVersion + 1 };
+                return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+                    sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+            });
+            try {
+                await writeCredentialsTokenOnly(credentials);
+                const pageRequest = { ...identity, direction: 'older' };
+                const page = await executeExternalSessionTranscriptPageAction(
+                    { ...pageRequest, retainedSessionId: sessionId }, { admittedMachineId: machineId },
+                );
+                expect(page).toMatchObject({ ok: true, tailCursor: expect.any(String) });
+                if (!page.ok || !page.tailCursor) throw new Error('Expected a tail from the stored import');
+                const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(root, 'device-key') });
+                const emitExternalSessionTranscriptUpdate = vi.fn(async () => {});
+                const context = {
+                    deviceLocalSecretStorage, emitExternalSessionTranscriptUpdate,
+                    followLeaseManager, observationProjection: projection, reconcilePassiveFollowSession: passive.reconcileSession,
+                    operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: root, ownerId: 'viewer' }),
+                    operationProgress: { activeServerDir: root, publish: async () => {} },
+                };
+                if (background) {
+                    await passive.resume();
+                    const setPolicy = (requestedSource: ExternalSessionsSource) => executeExternalSessionFollowPolicySetAction({
+                        ...identity, sessionId, source: requestedSource, enabled: true,
+                    }, context);
+                    expect.soft(await setPolicy({ ...source, databasePath: join(root, 'different.db') })).toMatchObject({
+                        ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch',
+                    });
+                    const enabled = await executeExternalSessionFollowPolicySetAction({ sessionId, enabled: true }, context);
+                    expect(enabled, JSON.stringify(enabled)).toMatchObject({ ok: true, enabled: true, leaseActive: true });
+                    await passive.pause();
+                    await passive.resume();
+                    expect(followLeaseManager.hasBackgroundFollowLease(sessionId)).toBe(true);
+                } else {
+                    expect.soft(await executeExternalSessionTranscriptPageAction(pageRequest)).toMatchObject({
+                        ok: false, errorCode: 'invalid_request',
+                    });
+                    const attached = await executeExternalSessionAttachAction({
+                        ...identity, sessionId, acceptedTailCursor: page.tailCursor,
+                    }, context);
+                    expect(attached, JSON.stringify(attached)).toMatchObject({ ok: true, acceptedTailCursor: page.tailCursor });
+                }
+                const binding = await resolveExternalSessionTranscriptRefreshBinding({
+                    sessionId, cursor: page.tailCursor, deviceLocalSecretStorage,
+                });
+                expect(binding).not.toBeNull();
+                db.exec(await fixture('append'));
+                await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({
+                    sessionId, resource: { linkGeneration: '1000', occurrenceId: expect.any(String) },
+                }));
+                if (!background) await vi.waitFor(() => expect(emitExternalSessionTranscriptUpdate).toHaveBeenCalled());
+                await expect(executeExternalSessionTranscriptReadAfterAction({
+                    v: 1, binding, cursor: page.tailCursor,
+                }, { deviceLocalSecretStorage })).resolves.toMatchObject({
+                    result: { outcome: 'advanced', items: expect.arrayContaining([
+                        expect.objectContaining({ raw: expect.objectContaining({ role: 'user' }) }),
+                    ]) },
+                });
+            } finally {
+                await passive.dispose();
+                await runtime.dispose();
+                get.mockRestore();
+                post.mockRestore();
+                patch.mockRestore();
+            }
+        } finally {
+            await followLeaseManager.dispose();
+            await projection.dispose();
+            db.close();
         }
     });
 });

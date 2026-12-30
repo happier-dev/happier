@@ -162,12 +162,15 @@ const ExternalShareableReferencedUserRowV1Schema = lazyZodSchema(() => z.strictO
  * visible. Referenced user rows are the exact, least-disclosure inputs needed
  * to project a final assistant row from the same transaction.
  */
-export const ExternalShareableTranscriptSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalShareableTranscriptSnapshotShapeV1Schema = lazyZodSchema(() => z.strictObject({
   turns: z.readonly(z.array(SessionTurnV1Schema).check(z.maxLength(EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1))),
   publicationBlockedFromSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   turnSettlementBlockedFromSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   referencedUserRows: z.optional(z.readonly(z.array(ExternalShareableReferencedUserRowV1Schema).check(z.maxLength(EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1)))),
-}).check(z.superRefine((snapshot, context) => {
+}));
+
+/** The same shape within the size its reader takes. The server shortens its page until the whole answer fits. */
+export const ExternalShareableTranscriptSnapshotV1Schema = lazyZodSchema(() => ExternalShareableTranscriptSnapshotShapeV1Schema.check(z.superRefine((snapshot, context) => {
   if (!isExternalShareableTranscriptWirePayloadWithinLimitV1(snapshot)) {
     context.addIssue({
       code: "custom",

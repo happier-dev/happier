@@ -16,9 +16,9 @@ export function resolveManagedSudoersPath(daemonUsername: string): string {
 
 function render(daemonUsername: string, policy: Exclude<MachineAdminAccessV1, { mode: 'none' }>): string {
     return policy.mode === 'preauthorized' ? `${daemonUsername} ALL=(ALL:ALL) NOPASSWD: ALL\n`
-        // targetpw is supported by classic sudo and sudo-rs. Authenticate the
-        // named administrator first; its own sudo policy must authorize root.
-        : `Defaults:${daemonUsername} targetpw, timestamp_timeout=0\n${daemonUsername} ALL=(${policy.administratorUsername}) PASSWD: ALL\n`;
+        // Target only the daemon-to-administrator hop. The administrator's
+        // own sudo policy stays responsible for the subsequent hop to root.
+        : `Defaults>${policy.administratorUsername} targetpw, timestamp_timeout=0\n${daemonUsername} ALL=(${policy.administratorUsername}) PASSWD: ALL\n`;
 }
 
 /** Produces data only; the shared setup file backend owns activation/removal. */
@@ -31,10 +31,15 @@ export function buildManagedSudoersSteps(input: Readonly<{
     // Sudoers identities use the same admitted native-user grammar as setup.
     MachineRecipeStepV1Schema.parse({ id: 'daemon-principal', kind: 'user', username: input.daemonUsername });
     const path = resolveManagedSudoersPath(input.daemonUsername);
-    if (policy.mode === 'ask' && policy.administratorUsername === input.daemonUsername) {
+    // sudo asks nothing when an account switches to itself. It reads ALL and other uppercase alias tokens as
+    // selectors, not literal account names.
+    const isDaemonUser = policy.mode === 'ask' && policy.administratorUsername === input.daemonUsername;
+    if (policy.mode === 'ask' && (isDaemonUser || /^[A-Z][A-Z0-9_]*$/.test(policy.administratorUsername))) {
         throw new MachineSetupEffectError('required_fact_unavailable', { kind: 'native_check_unavailable',
             reason: 'required_fact_unavailable', requiredFact: 'distinctAdministrator',
-            remedy: 'Choose an administrator account different from the Machine daemon user, then retry.' });
+            remedy: isDaemonUser
+                ? `Happier runs as ${input.daemonUsername} on this Machine, so it can't ask for that account's own password. Enter another account that may use sudo (add one on this Machine first if it has none), or choose Preauthorized.`
+                : `sudo reads ${policy.administratorUsername} as an alias, not as an account. Enter an administrator account with another name.` });
     }
     const expectedContentDigest = previous.mode === 'none' ? undefined
         : computeSha256HexDigest(render(input.daemonUsername, previous));
@@ -49,12 +54,13 @@ export function buildManagedSudoersSteps(input: Readonly<{
 export function recognizeManagedSudoersDropIn(content: string, daemonUsername: string): 'valid' | 'invalid' {
     if (!MachineRecipeStepV1Schema.safeParse({ id: 'daemon-principal', kind: 'user', username: daemonUsername }).success) return 'invalid';
     if (content === render(daemonUsername, { version: 1, mode: 'preauthorized' })) return 'valid';
-    const prefix = `Defaults:${daemonUsername} targetpw, timestamp_timeout=0\n${daemonUsername} ALL=(`;
+    const grant = content.slice(content.indexOf('\n') + 1);
+    const prefix = `${daemonUsername} ALL=(`;
     const separator = ') PASSWD: ALL\n';
-    const end = content.indexOf(separator, prefix.length);
-    if (!content.startsWith(prefix) || end < 0) return 'invalid';
+    const end = grant.indexOf(separator, prefix.length);
+    if (!grant.startsWith(prefix) || end < 0) return 'invalid';
     const policy = MachineAdminAccessV1Schema.safeParse({ version: 1, mode: 'ask',
-        administratorUsername: content.slice(prefix.length, end) });
+        administratorUsername: grant.slice(prefix.length, end) });
     if (!policy.success || policy.data.mode !== 'ask') return 'invalid';
     try {
         const [step] = buildManagedSudoersSteps({ daemonUsername, previousPolicy: { version: 1, mode: 'none' }, policy: policy.data });

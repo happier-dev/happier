@@ -66,6 +66,31 @@ it('explains a server that has Voice off once its answer arrives', async () => {
     expect(text).not.toContain('page body');
 });
 
+it('explains why Voice Conversations are unavailable across Homes that disagree', async () => {
+    const home = await selectHome('Voice on', 'https://voice-on-gate.example');
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const other = await profiles.upsertServerProfile({ name: 'Voice off', serverUrl: 'https://voice-off-gate.example' });
+    onTestFinished(() => profiles.removeServerProfile(other.id));
+    const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    await updateEffectiveHomeViewState(() => ({
+        version: 1, groups: [{ id: 'voice-homes', name: 'Voice Homes', serverIds: [home.id, other.id] }],
+        activeTargetKind: 'group', activeTargetId: 'voice-homes',
+    }), { scope: 'device' });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    for (const [serverId, enabled] of [[home.id, true], [other.id, false]] as const) {
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+            features: FeaturesResponseSchema.parse({ features: { voice: { enabled } }, capabilities: {} }),
+        } });
+    }
+    const { SettingsPageFeatureGate } = await import('./SettingsPageFeatureGate');
+    const view = await renderWithAppProviders(<SettingsPageFeatureGate pageId="voiceConversations"><Text>page body</Text></SettingsPageFeatureGate>);
+    onTestFinished(() => view.unmount());
+    const text = renderedText(view.tree);
+    expect(text).toContain('Choose a Home that supports Voice Conversations.');
+    expect(text).not.toContain(tLoose('voice.readiness.server_feature_disabled'));
+    expect(text).not.toContain('page body');
+});
+
 it('says Voice is off in the person’s own Features, and leads there, when that is the decision’s reason', async () => {
     const home = await selectHome('Local policy gate', 'https://local-policy-gate.example');
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');

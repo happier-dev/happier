@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -101,7 +102,11 @@ export function ResourceLinkWorkflowSheet(
   const [workflow, setWorkflow] = React.useState<string | null>(null);
   const [whenId, setWhenId] = React.useState<string | null>(null);
   const [when, setWhen] = React.useState<ResourceWorkflowTriggerStartOption['when'] | null>(null);
-  const [failure, setFailure] = React.useState<{ message: string; recovery?: { trigger: ExactTurnWorkflowTrigger; label: string } } | null>(null);
+  const [failure, setFailure] = React.useState<{
+    message: string;
+    shared: readonly PrincipalRefV1[];
+    recovery?: { trigger: ExactTurnWorkflowTrigger; label: string };
+  } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   // Setting up an Event is the sheet's own next step (as in the trigger popover): one sheet, one footer at a time.
   const [eventEditing, setEventEditing] = React.useState(false);
@@ -183,11 +188,13 @@ export function ResourceLinkWorkflowSheet(
   const artifactWorkflow = workflow !== null && parseWorkflowDefinitionRefV1(workflow)?.kind === 'artifact';
   const missing = link.missingAudience ?? [];
   const nameTarget = missing.length > 0 ? missing : artifactWorkflow && link.audience && link.audience.length > 0 ? link.audience : null;
+  const shared = failure?.shared;
   const names = useSharePrincipalNames(
-    nameTarget,
+    shared?.length ? [...(nameTarget ?? []), ...shared] : nameTarget,
     props.serverId,
     link.audienceNames,
   );
+  const sharedAudience = shared?.map(principal => names.names?.get(sharePrincipalKey(principal)) ?? t('common.unknown')).join(', ');
   const recipientNames = missing.map(principal => names.names?.get(sharePrincipalKey(principal)));
   const recipientsIdentified = recipientNames.every(name => name !== undefined);
   const audience = recipientsIdentified ? recipientNames.join(', ') : '';
@@ -256,6 +263,7 @@ export function ResourceLinkWorkflowSheet(
       if (result.phase === 'declined') return;
       const exactTurnError = result.phase === 'link' && exactTurn ? formatExactTurnAutomationError(result.error) : undefined;
       setFailure({
+        shared: result.shared,
         message: t(
           result.phase === 'sharing'
             ? 'workflows.triggers.link.shareFailed'
@@ -272,7 +280,7 @@ export function ResourceLinkWorkflowSheet(
 
   const recovery = failure?.recovery;
   const recover = () => {
-    if (!recovery || link.draft?.trigger !== recovery.trigger) return;
+    if (!failure || !recovery || link.draft?.trigger !== recovery.trigger) return;
     const trigger = readCurrentExactTurnWorkflowTrigger(recovery.trigger, props.accountLifetime);
     if (!trigger) {
       setFailure({ ...failure, message: t('automations.exactTurn.unavailable') });
@@ -483,7 +491,7 @@ export function ResourceLinkWorkflowSheet(
             ) : null}
             {failure ? (
               <Text variant="meta" testID="resource-link-failure" style={styles.failure} accessibilityLiveRegion="polite">
-                {failure.message}
+                {sharedAudience ? `${failure.message}\n${t('projects.sources.sharedWithTeam', { team: sharedAudience })}` : failure.message}
               </Text>
             ) : null}
             {recovery && link.draft?.trigger === recovery.trigger ? (

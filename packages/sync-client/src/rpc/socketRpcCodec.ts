@@ -20,10 +20,10 @@ function acknowledgementError(
 ) {
   const failure = createRpcCallError({ error, errorCode, failureCause, effectAttempted, machineAvailabilityDiagnostic,
     details: errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS ? { clients: answeringClients } : details });
-  // Only the Home can establish that an unavailable target refused before dispatch.
+  // The Home's explicit no-effect acknowledgement certifies pre-execution refusal.
   const refusedBeforeExecution = errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
     && (Object.values(RPC_ERROR_CODES).some(code => code === errorCode)
-      || (refusedByHome && errorCode === 'target_unavailable' && effectAttempted === false)
+      || (refusedByHome && effectAttempted === false)
       || (machineAvailabilityDiagnostic !== undefined
         && MachineAvailabilityDiagnosticV1Schema.safeParse(machineAvailabilityDiagnostic).success));
   return refusedBeforeExecution ? markRpcRequestDisposition(failure, 'notSent') : failure;

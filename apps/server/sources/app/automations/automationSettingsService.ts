@@ -4,6 +4,7 @@ import {
     type AutomationV3HostedEscrowSetting,
     type AutomationV3RunRetention,
     type AutomationV3Settings,
+    type AutomationV3SettingsUpdateRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { Prisma } from "@prisma/client";
 
@@ -87,7 +88,7 @@ export async function setAutomationHostedEscrowSetting(accountId: string, enable
 }
 
 /**
- * Persists the complete bounded settings record, then reuses the existing
+ * Persists only the settings the request names, then reuses the existing
  * machine-scoped assignment invalidation to make every affected worker reread
  * its authoritative assignment projection. The event is a wake only; it does
  * not become a second settings owner. Equal policy rejoins without changing
@@ -95,27 +96,27 @@ export async function setAutomationHostedEscrowSetting(accountId: string, enable
  */
 export async function updateAutomationSettings(params: Readonly<{
     accountId: string;
-    settings: AutomationV3Settings;
+    settings: AutomationV3SettingsUpdateRequest;
 }>): Promise<AutomationV3Settings | null> {
-    const { settings } = params;
+    const { maxActiveRunsPerMachine, runRetention } = params.settings;
     return await inTx(async (tx) => {
         const updated = await tx.account.updateMany({
             where: {
                 id: params.accountId,
                 OR: [
-                    { automationMaxActiveRunsPerMachine: { not: settings.maxActiveRunsPerMachine } },
-                    { automationRunRetention: { not: settings.runRetention } },
+                    ...(maxActiveRunsPerMachine === undefined ? [] : [{ automationMaxActiveRunsPerMachine: { not: maxActiveRunsPerMachine } }]),
+                    ...(runRetention === undefined ? [] : [{ automationRunRetention: { not: runRetention } }]),
                 ],
             },
             data: {
-                automationMaxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
-                automationRunRetention: settings.runRetention,
+                automationMaxActiveRunsPerMachine: maxActiveRunsPerMachine,
+                automationRunRetention: runRetention,
             },
         });
-        if (updated.count !== 1) {
-            const account = await tx.account.findUnique({ where: { id: params.accountId }, select: { id: true } });
-            return account ? settings : null;
-        }
+        const row = await tx.account.findUnique({ where: { id: params.accountId }, select: automationSettingsSelect });
+        if (!row) return null;
+        const settings = toAutomationSettings(row);
+        if (updated.count !== 1) return settings;
 
         const cursor = await markAccountChanged(tx, {
             accountId: params.accountId,

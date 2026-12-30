@@ -1,4 +1,3 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { UsageTimingBoundsV1Schema, type UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { isPrismaErrorCode, isPrismaUniqueConstraintError } from '@/storage/prisma';
@@ -14,6 +13,7 @@ import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvali
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
 import { type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -24,6 +24,7 @@ import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessi
 import type { StoredPendingRequestEqualityEvidenceV1 } from "./pending/pendingRequestEqualityEvidence";
 import { type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { listActivelyFollowingAccountIdsInTx } from "./personal/followFacts";
 import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from "./personal/readState";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "./sessionTranscriptPublicationPolicy";
 import { resolveMessageAttentionImpact } from "./messageAttentionImpact";
@@ -125,14 +126,10 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
 
 /** Historical retry and late native settlement enrich the same row without rewriting its body or sequence. */
 export async function enrichSessionTranscriptSurfaceItemReferencesInTx(tx: Tx, params: Readonly<{
-    accountId?: string;
-    sessionId: string;
-    sessionEncryptionMode: SessionEncryptionMode;
     stored: Readonly<{ id: string; rowRevision: bigint; surfaceItemReference?: unknown }>;
-    surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
-    prefetchedSurfaceItems?: ReadonlyMap<string, SessionSystemRecordStored | null>;
+    admitted: SessionTranscriptSurfaceItemReferencesV1 | undefined;
 }>) {
-    const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, params);
+    const { admitted } = params;
     if (!admitted) return null;
     const references = new Map<string, SessionTranscriptSurfaceItemReferencesV1['references'][number]>();
     const candidates: SessionTranscriptSurfaceItemReferencesV1['references'] = [...admitted.references,
@@ -391,6 +388,7 @@ async function applyHostedTranscriptAttentionInTx(
     session: Readonly<{ tag: string; accountId: string; seq: number }>,
     message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'sidechainId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
     createdAt: Date,
+    readBatchFollowers?: () => Promise<readonly string[]>,
 ): Promise<void> {
     const voiceHistory = session.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
     const impact = resolveMessageAttentionImpact({
@@ -405,7 +403,7 @@ async function applyHostedTranscriptAttentionInTx(
             previousVisibleSeq: voiceHistory ? 0 : session.seq - 1,
             nextVisibleSeq: session.seq,
             ownerAccountId: session.accountId,
-            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds ?? await readBatchFollowers?.(),
         });
     } else {
         await stampViewerUnreadEntryInTx(tx, {
@@ -762,11 +760,11 @@ export async function writeSessionTranscriptMessageInTx(
         sessionId: params.sessionId,
         writeAuthority: params.writeAuthority,
         count: 1,
-        select: withSessionContentSelect({ tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+        select: { tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT },
         ...(params.recordsMeaningfulActivity ? { meaningfulActivityAt: createdAt } : {}),
     });
     if (!allocation.ok) return allocation;
-    const next = decodeSessionStoredContent(allocation.session);
+    const next = allocation.session;
     const surfaceItemReference = params.surfaceItemReference === undefined
         ? undefined
         : await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
@@ -867,7 +865,11 @@ export async function writeHistoricalSessionMessageBatchInTx(
         const content = normalizeSessionMessageContentForStorage(rawItem.content);
         if (!content) return { ok: false as const, error: "invalid-item" as const };
         const item = { ...rawItem, content };
-        if (!item.localId) return { ok: false as const, error: "invalid-item" as const };
+        // MySQL stores localId as VARCHAR(191), measured in Unicode characters.
+        if (!item.localId || (item.localId.length > SessionIndexedIdentifierMaxLengthV1
+            && [...item.localId].length > SessionIndexedIdentifierMaxLengthV1)) {
+            return { ok: false as const, error: "invalid-item" as const };
+        }
         // The Agent-transition divider local-ID namespace is reserved for the
         // owner-only transition service. It is refused HERE, at the canonical
         // historical-batch owner, rather than at any one of its adapters: the
@@ -969,13 +971,13 @@ export async function writeHistoricalSessionMessageBatchInTx(
         if (stored) {
             // Only an explicit retry can enrich an exact existing native row. Omitted or
             // unavailable associations never withdraw its previously admitted members.
-            const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, {
+            const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
                 accountId: session.accountId,
                 sessionId: params.sessionId, sessionEncryptionMode,
-                stored,
                 surfaceItemReference: item.surfaceItemReference,
-                ...(prefetchedSurfaceItems ? { prefetchedSurfaceItems } : {}),
+                prefetchedSurfaceItems,
             });
+            const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, { stored, admitted });
             if (!updated) {
                 messages.push(stored);
                 continue;
@@ -1026,8 +1028,15 @@ export async function writeHistoricalSessionMessageBatchInTx(
             select: SESSION_TRANSCRIPT_WRITE_SELECT,
         }).then(decodeStoredSessionMessages);
         if (writeAuthority === "hosted") {
+            let activelyFollowingAccountIds: readonly string[] | undefined;
+            const readBatchFollowers = async () => {
+                activelyFollowingAccountIds ??= await listActivelyFollowingAccountIdsInTx(tx, { sessionId: params.sessionId });
+                return activelyFollowingAccountIds;
+            };
             for (const message of inserted) {
-                await applyHostedTranscriptAttentionInTx(tx, { ...allocation.session, seq: message.seq }, message, message.createdAt);
+                await applyHostedTranscriptAttentionInTx(
+                    tx, { ...allocation.session, seq: message.seq }, message, message.createdAt, readBatchFollowers,
+                );
             }
         }
         notifySessionTranscriptMessageBatchInsertAfterCommit(tx, inserted);

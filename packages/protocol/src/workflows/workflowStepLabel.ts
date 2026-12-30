@@ -7,6 +7,9 @@ import type { TriggerTargetV1 } from './triggers/triggerTargetV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { ReviewScopeSchema, type ReviewScope } from '../reviews/scope.js';
 import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { placePositionlessComposerReferences, readComposerReferenceChipLabelV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { MentionRefV1Schema, type MentionRefV1 } from '../runtime/input/mentionRefV1.js';
+import { projectInlineReferenceLabelsV1 } from '../sessions/messages/sessionInputReferenceProjectionV1.js';
 
 /** Executable trigger sets retain this storage label; it is never an authored display name. */
 export const WORKFLOW_TRIGGER_SET_STORAGE_NAME = 'Workflow triggers';
@@ -68,6 +71,16 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
   }
 }
 
+/** Header facts derived when a key-holding writer already has the definition. */
+export function projectWorkflowDefinitionPreviewV1(definition: WorkflowDefinitionV1) {
+  return {
+    ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
+    previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks),
+    previewAgents: workflowDefinitionPreviewAgentsV1(definition),
+    previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks),
+  };
+}
+
 /** Authored labels for a static Artifact preview; containers and runtime occurrences are omitted. */
 export function workflowDefinitionPreviewStepsV1(blocks: readonly WorkflowBlock[]): readonly string[] {
   return walkWorkflowBlocks(blocks).flatMap((block) => {
@@ -109,19 +122,27 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock): string {
 
 /** Prompt-derived fallback for private authoring and Run detail when no name is authored. */
 export function workflowStepPromptLabel(step: Pick<WorkflowStep, 'document'>): string | null {
-  return workflowPromptTextLabel(step.document.text);
+  return workflowPromptTextLabel(step.document.text, step.document.references);
 }
 
-function workflowPromptTextLabel(text: string): string | null {
-  const firstNonemptyLine = text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (firstNonemptyLine === undefined) return null;
+function workflowPromptTextLabel(text: string, references: readonly MentionRefV1[]): string | null {
+  const firstLine = text.trimStart().split(/\r?\n/u, 1)[0]!.trimEnd();
+  if (!firstLine) return null;
+  const label = projectWorkflowPromptLabelsV1({ text: firstLine, references });
   // Preserve the existing visual bound without changing the authored prompt.
-  return firstNonemptyLine.length > 60
-    ? `${firstNonemptyLine.slice(0, 60)}…`
-    : firstNonemptyLine;
+  return label.length > 60 ? `${label.slice(0, 60)}…` : label;
+}
+
+/** A prompt as a person reads it: every mention under the words its chip shows. */
+export function projectWorkflowPromptLabelsV1({ text, references }: Readonly<{ text: string; references: readonly MentionRefV1[] }>): string {
+  let label = '';
+  let cursor = 0;
+  for (const reference of placePositionlessComposerReferences({ text, references })) {
+    label += projectInlineReferenceLabelsV1(text.slice(cursor, reference.start));
+    label += readComposerReferenceChipLabelV1(reference) ?? reference.token;
+    cursor = reference.end;
+  }
+  return label + projectInlineReferenceLabelsV1(text.slice(cursor));
 }
 
 /** An unnamed Run names its first executable leaf and the remaining authored steps. */
@@ -134,9 +155,12 @@ export function workflowDefinitionDisplayTitleV1(blocks: readonly unknown[]): st
     steps += 1;
     if (title !== null) continue;
     const name = typeof block.name === 'string' ? block.name.trim() : '';
-    const text = readJsonRecord(block.document)?.text;
-    title = name || ((block.kind === 'step' || block.kind === 'wait') && typeof text === 'string'
-      ? workflowPromptTextLabel(text) : block.kind === 'action' ? workflowSetupInstallTitle(block) : null)
+    const document = readJsonRecord(block.document);
+    title = name || ((block.kind === 'step' || block.kind === 'wait') && typeof document?.text === 'string'
+      ? workflowPromptTextLabel(document.text, readJsonArray(document.references).flatMap(reference => {
+        const parsed = MentionRefV1Schema.safeParse(reference);
+        return parsed.success ? [parsed.data] : [];
+      })) : block.kind === 'action' ? workflowSetupInstallTitle(block) : null)
       || workflowExecutableLeafDefaultLabel(block.kind);
   }
   return title !== null && steps > 1 ? `${title} and ${steps - 1} more` : title;
@@ -228,6 +252,15 @@ export function workflowBlockOrdinalV1(blocks: readonly WorkflowBlock[], blockId
   return listWorkflowBlockOrdinalsV1(blocks).get(blockId) ?? null;
 }
 
+/**
+ * A reviewer's or tester's own Session. The person chose a Review, not the workflow composed for it, so its Session
+ * goes by the step's name alone: the number and lane count blocks nobody chose. Its name already tells several apart.
+ */
+export function isReviewSessionStepV1(step: Pick<WorkflowStep, 'input'>): boolean {
+  return step.input.some(input => input.kind === 'literal' && typeof input.value === 'object' && input.value !== null
+    && 'kind' in input.value && input.value.kind === 'review_session.v1');
+}
+
 /** Fresh step Sessions keep the step's name or prompt and its visible ordinal. */
 export function formatWorkflowStepSessionTitle(params: Readonly<{
   step: WorkflowStep;
@@ -237,6 +270,7 @@ export function formatWorkflowStepSessionTitle(params: Readonly<{
 }>): string | null {
   const name = params.step.name?.trim() || workflowStepPromptLabel(params.step);
   if (!name) return null;
+  if (isReviewSessionStepV1(params.step)) return name;
   const title = `${params.stepOrdinal} · ${name}`;
   if (!params.item) return title;
   const value = params.item.value;

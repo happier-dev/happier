@@ -17,6 +17,8 @@ import { WidgetInstanceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
 import { supportsWidgetGroupsV1 } from '../../widgets/widgetPresentationV1.js';
 
 const Id = z.string().check(z.trim(), z.minLength(1));
+/** A file's path is its identity: spaces at either end belong to it. */
+const FilePath = z.string().check(z.refine(path => path.trim().length > 0));
 
 /** Intentional grip movement before carrying; shared by native and hosted adapters. */
 export const ENTITY_DRAG_ACTIVATION_DISTANCE_PX = 4;
@@ -43,7 +45,7 @@ export const EntityDragItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('
     z.strictObject({ kind: z.literal('navigation-item'), scope, surfaceId: Id, itemId: Id }),
     // A saved space is carried only within its own entity's strip or Manage spaces list.
     z.strictObject({ kind: z.literal('collection-space'), scope, entityKind: CollectionEntityKindV1Schema, spaceId: Id }),
-    z.strictObject({ kind: z.literal('repository-file'), scope, machineId: Id, workspaceId: z.optional(Id), path: Id, entryKind: z.optional(z.enum(['file', 'directory'])) }),
+    z.strictObject({ kind: z.literal('repository-file'), scope, machineId: Id, workspaceId: z.optional(Id), rootPath: z.optional(FilePath), path: FilePath, entryKind: z.optional(z.enum(['file', 'directory'])) }),
     z.strictObject({ kind: z.literal('workflow'), scope, workflowId: Id }),
     // A step on an open editor draft is carried only within that draft's own Canvas.
     z.strictObject({ kind: z.literal('workflow-block'), scope, draftId: Id, blockId: Id }),

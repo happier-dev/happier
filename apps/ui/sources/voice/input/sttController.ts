@@ -43,6 +43,8 @@ export type SttStartParams = Readonly<{
     callSignal?: AbortSignal;
     /** Product capture purpose used by the aggregate native audio-session owner. */
     capturePurpose?: 'dictation' | 'conversation';
+    /** Keep listening for corrections while the hands-free turn awaits its endpoint. */
+    handsFree?: boolean;
 }>;
 
 export type SttStopResult =

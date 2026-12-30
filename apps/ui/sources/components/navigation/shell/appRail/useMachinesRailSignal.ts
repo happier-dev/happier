@@ -7,7 +7,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineResourceFleetAttention, type MachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
 import { useMachinesSettingsGroups } from '@/components/settings/machines/machinesSettingsViewModel';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { useShownMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { useMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 
 import { resolveAppRailBadgeTone, type AppRailBadgeSignal } from './AppRailBadge';
@@ -17,8 +17,12 @@ export type MachinesRailSeen = Readonly<{ look: Readonly<Record<string, readonly
 
 export type MachinesRailLevel = 'needs_you' | 'look' | 'guard';
 
-function isUnseenLook(entry: Pick<MachineResourceFleetAttention['look'][number], 'machineKey' | 'reasonKey'>, seen: MachinesRailSeen): boolean {
-    return !(seen.look[entry.machineKey] ?? []).includes(entry.reasonKey);
+function lookEpisodeKey(entry: MachineResourceFleetAttention['look'][number]): string {
+    return JSON.stringify([entry.reasonKey, entry.reason.since]);
+}
+
+function isUnseenLook(entry: MachineResourceFleetAttention['look'][number], seen: MachinesRailSeen): boolean {
+    return !(seen.look[entry.machineKey] ?? []).includes(lookEpisodeKey(entry));
 }
 
 /** What the icon names: the fleet's headline, or under a dot the first look reason this device has not seen. */
@@ -52,31 +56,11 @@ export function resolveMachinesRailSignal(input: Readonly<{ fleet: MachineResour
     return { level: null, signal: null };
 }
 
-/**
- * What opening the popover records (MPG-16): every current "worth a look" reason per machine (a machine
- * whose reasons are gone is dropped, so a later recurrence badges again) and the moment of opening.
- */
-/** A fresh device-local navigation record, readable wherever `MachinesRailSeen` is. */
+/** Records the "worth a look" episodes on display and the moment the popover opened (MPG-16). */
 export function buildMachinesRailSeen(fleet: MachineResourceFleetAttention, nowMs: number): { look: Record<string, string[]>; guardSeenAt: number } {
     const look: Record<string, string[]> = {};
-    for (const entry of fleet.look) (look[entry.machineKey] ??= []).push(entry.reasonKey);
+    for (const entry of fleet.look) (look[entry.machineKey] ??= []).push(lookEpisodeKey(entry));
     return { look, guardSeenAt: nowMs };
-}
-
-/** Forget only reasons a reporting machine has actually recovered from; never acknowledge a new one. */
-export function forgetRecoveredMachinesRailReasons(fleet: MachineResourceFleetAttention, seen: ReturnType<typeof buildMachinesRailSeen>): ReturnType<typeof buildMachinesRailSeen> {
-    const reporting = new Set(fleet.reportingMachineKeys);
-    const current = buildMachinesRailSeen(fleet, seen.guardSeenAt).look;
-    let look = seen.look;
-    for (const [machineKey, reasons] of Object.entries(seen.look)) {
-        if (!reporting.has(machineKey)) continue;
-        const retained = reasons.filter(reason => current[machineKey]?.includes(reason));
-        if (retained.length === reasons.length) continue;
-        if (look === seen.look) look = { ...look };
-        if (retained.length > 0) look[machineKey] = retained;
-        else delete look[machineKey];
-    }
-    return look === seen.look ? seen : { look, guardSeenAt: seen.guardSeenAt };
 }
 
 /**
@@ -101,7 +85,7 @@ export function useMachinesRailSignal(): Readonly<{
             !!serverId && !!target.serverId && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) };
     }, [attention]);
     const seen = useMachinesRailSeen(fleet.accountScope);
-    const counts = useHomeMachineCollectionPresence();
+    const counts = useShownMachineCollectionPresence(visibleMachineGroups);
     const { level, signal } = React.useMemo(() => resolveMachinesRailSignal({ fleet, seen }), [fleet, seen]);
     // The one machine the tooltip names: the headline (needs you or the look shown), or the guard's latest.
     const guard = level === 'guard' ? fleet.lastAutomaticAction : null;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -20,6 +20,9 @@ import { useOpenSaveFileAsArtifactDialog } from '@/components/workspaces/files/f
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { artifactPublicationWorkspaceFromScope } from '@/sync/ops/actions/artifactWorkspaceSource';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { getStorage } from '@/sync/domains/state/storage';
 
 /** What a tree row's Share items act on: the canonical share owner runs them for the row's own path. */
 export type RepositoryTreeRowShareTarget = Readonly<{
@@ -62,11 +65,17 @@ const FILE_MENU_ITEM_ICONS: Readonly<Record<string, ItemAction['icon']>> = {
     discard: 'arrow-arc-left',
 };
 
-// Touch rows open the menu from a long press; the anchor stays, the … is not drawn.
-const renderNoTrigger = () => null;
+/** The drawn … (session tabs lab F1), and the room its anchor keeps on touch. */
+const ROW_MENU_TRIGGER_PX = 24;
+const HIDDEN_TRIGGER_STYLE = { width: ROW_MENU_TRIGGER_PX, height: ROW_MENU_TRIGGER_PX, opacity: 0 } as const;
+// Touch rows open the menu from a long press and draw no …; the menu still hangs from its place, because a box
+// without a size can't be placed and the menu would stay invisible.
+const renderNoTrigger = () => <View aria-hidden pointerEvents="none" collapsable={false} style={HIDDEN_TRIGGER_STYLE} />;
 
 export function RepositoryTreeRowActionsMenu(props: Readonly<{
     path: string;
+    rowPath?: string;
+    omitPathMutation?: boolean;
     href?: string | null;
     kind: 'file' | 'directory';
     disableWriteActions: boolean;
@@ -89,28 +98,31 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
     const unavailableReason = props.fileMenuContext?.unavailableReason ?? t('errors.daemonUnavailableBody');
     const file = props.kind === 'file';
     const router = useRouter();
-    // A folder publishes as one HTML Artifact (V-OP-01): the same Save as Artifact… and Action as a file,
-    // naming the page it opens with. The File page owns the single-file entry.
+    // A file and a folder open the same Save as Artifact… the File page does; a folder publishes as one HTML
+    // Artifact (V-OP-01) and names the page it opens with.
     const actionScope = props.share?.actionScope ?? null;
     const workspaceScope = props.share?.workspaceScope ?? null;
     const linkTarget = props.share?.linkTarget ?? null;
     const openSaveFileAsArtifactDialog = useOpenSaveFileAsArtifactDialog();
-    const saveFolderAsArtifact = React.useMemo(() => {
+    const saveAsArtifact = React.useMemo(() => {
         const publicationWorkspace = workspaceScope && artifactPublicationWorkspaceFromScope(workspaceScope);
-        if (props.kind !== 'directory' || !actionScope || !publicationWorkspace) return undefined;
+        if (!actionScope || !publicationWorkspace) return undefined;
         return () => {
             if (!areServerAccountScopesEqual(actionScope, getActiveServerAccountScope())) return;
             const sourceSessionId = linkTarget?.kind === 'session' ? linkTarget.sessionId : null;
+            const project = resolveWorkspaceRefByScope(readProjectWorkspaceRefs(getStorage().getState()), workspaceScope);
             openSaveFileAsArtifactDialog({
-                source: { scope: actionScope, sourceSessionId, filePath: props.path, entrypoint: 'index.html',
-                    sourceWorkspace: sourceSessionId ? null : publicationWorkspace },
+                source: { scope: actionScope, sourceSessionId, filePath: props.path,
+                    ...(file ? {} : { entrypoint: 'index.html' }),
+                    sourceWorkspace: sourceSessionId ? null : publicationWorkspace,
+                    sourceProject: project.kind === 'resolved' ? project.ref : null },
                 sourceFacts: props.path,
                 onOpenArtifact: (artifactId: string) => {
                     if (areServerAccountScopesEqual(actionScope, getActiveServerAccountScope())) router.push(artifactViewRoute(artifactId) as never);
                 },
             });
         };
-    }, [actionScope, linkTarget, openSaveFileAsArtifactDialog, props.kind, props.path, router, workspaceScope]);
+    }, [actionScope, file, linkTarget, openSaveFileAsArtifactDialog, props.path, router, workspaceScope]);
     // The File page's share owner, for this row's path: Copy path / Happier link, Attach and Open in go through it.
     const share = useWorkspaceFileShareActions({
         workspaceScope: props.share?.workspaceScope ?? null,
@@ -135,13 +147,14 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
         mentionInComposer: props.fileMenuContext?.mentionInComposer ?? share.mentionInComposer,
         openInDefaultApp: props.fileMenuContext?.openInDefaultApp ?? (file ? share.openInDefaultApp : undefined),
         originalFile: share.originalFile,
-        saveAsArtifact: props.fileMenuContext?.saveAsArtifact ?? saveFolderAsArtifact,
+        saveAsArtifact: props.fileMenuContext?.saveAsArtifact ?? saveAsArtifact,
         shareFile: props.fileMenuContext?.shareFile ?? (file ? share.shareFile : undefined),
-        rename: props.fileMenuContext?.rename ?? (() => props.onSelect('repository-tree-menuitem-rename')),
+        rename: props.omitPathMutation ? undefined
+            : props.fileMenuContext?.rename ?? (() => props.onSelect('repository-tree-menuitem-rename')),
         download: props.fileMenuContext?.download ?? (props.kind === 'file' && props.downloadActionsEnabled ? () => props.onSelect('repository-tree-menuitem-download') : undefined),
         openBeside: props.fileMenuContext?.openBeside ?? (workspaceOpen.items.some(item => item.id === 'workspace.open.right')
             ? () => { workspaceOpen.open('splitRight'); } : undefined),
-    }), [file, machineReachable, saveFolderAsArtifact, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.onSelect, share.mentionInComposer,
+    }), [file, machineReachable, saveAsArtifact, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.omitPathMutation, props.onSelect, share.mentionInComposer,
         share.copyLink, share.copyPath, share.openInDefaultApp, share.originalFile, share.shareFile, unavailableReason, workspaceOpen]);
     const sharedItems = React.useMemo(() => resolveFileMenuItems(sharedContext, 'treeRow'), [sharedContext]);
     const sharedActions = React.useMemo(() => sharedItems.map(item => ({
@@ -176,7 +189,7 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                         },
                     ] satisfies RepositoryTreeRowActionItem[])
                     : []),
-                deleteItem,
+                ...(props.omitPathMutation ? [] : [deleteItem]),
             ];
         }
 
@@ -204,11 +217,12 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                 icon: 'upload',
                 color: theme.colors.text.secondary,
             } satisfies RepositoryTreeRowActionItem] : []),
-            deleteItem,
+            ...(props.omitPathMutation ? [] : [deleteItem]),
         ];
-    }, [props.disableWriteActions, props.downloadActionsEnabled, props.folderCreation?.newFolder, props.folderCreation?.upload, props.kind, theme.colors.text.secondary]);
+    }, [props.disableWriteActions, props.downloadActionsEnabled, props.folderCreation?.newFolder, props.folderCreation?.upload, props.kind, props.omitPathMutation, theme.colors.text.secondary]);
 
-    const menuTitle = props.path.split('/').filter(Boolean).at(-1) ?? props.path;
+    const rowPath = props.rowPath ?? props.path;
+    const menuTitle = rowPath.split('/').filter(Boolean).at(-1) ?? rowPath;
     // Lab FB1k: open first (under the file's name), then share, the row's own file operations, and Discard
     // last and red, each run of rows set apart by a quiet rule.
     const rowActions = React.useMemo<ItemAction[]>(() => {
@@ -236,9 +250,9 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
     const menuGroupCount = new Set(rowActions.map(action => action.group?.id)).size;
     const menuContentHeightPx = (rowActions.length + 1) * MENU_ROW_METRICS.minHeightPx
         + menuGroupCount * 2 * MENU_ROW_METRICS.groupSeparatorSpacingPx;
-    const folder = props.path.split('/').filter(Boolean).slice(0, -1).join('/');
+    const folder = rowPath.split('/').filter(Boolean).slice(0, -1).join('/');
     const phoneSheet = React.useMemo(() => (folder ? { subtitle: folder } : {}), [folder]);
-    const safePath = React.useMemo(() => toTestIdSafeValue(props.path), [props.path]);
+    const safePath = React.useMemo(() => toTestIdSafeValue(rowPath), [rowPath]);
     const triggerId = `repository-tree-row-menu-${safePath}`;
 
     return (
@@ -255,7 +269,7 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
             iconSize={14}
             // Tree rows are 28 px (session tabs lab F1): the ⋯ is drawn at 24 and its press frame grows
             // vertically to the platform floor, so it never makes the row taller.
-            actionControlSizePx={24}
+            actionControlSizePx={ROW_MENU_TRIGGER_PX}
             gap={0}
             overflowOpen={props.control?.open}
             onOverflowOpenChange={props.control?.onOpenChange}

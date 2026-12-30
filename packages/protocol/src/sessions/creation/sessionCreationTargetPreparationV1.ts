@@ -2,14 +2,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
-import { isRpcMachineAdmissionUnavailable, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionCreationTagV1Schema } from './sessionCreationIdentityV1.js';
-import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { projectSessionWorkspaceLaunchErrorV1, SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
 import type { SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewResultV1 } from './sessionSpawnNewResultV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -44,6 +44,12 @@ export const SessionCreationTargetPreparationRequestV1Schema = lazyZodSchema(() 
 export type SessionCreationTargetPreparationRequestV1 = z.infer<
   typeof SessionCreationTargetPreparationRequestV1Schema
 >;
+
+export function buildSessionCreationDirectoryPreflightRequestV1(
+  directory: SessionCreationTargetPreparationRequestV1['directory'],
+) {
+  return { directory, prepareAgentIsolationMember: true as const };
+}
 
 export const SessionCreationPreparedCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),
@@ -105,6 +111,16 @@ export function readSessionCreationTargetPreparationResultV1(raw: unknown):
     incompatibleTarget: { reason: 'target_preparation_invalid_result' } } };
 }
 
+/** Distinguish a missing method from a receiver that is temporarily unavailable. */
+export function projectSessionCreationRpcMethodUnavailableReasonV1(
+  code: unknown,
+  missingReason: 'target_preparation_rpc_unavailable' | 'spawn_rpc_unavailable',
+): 'daemon_rpc_unavailable' | typeof missingReason | null {
+  if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return 'daemon_rpc_unavailable';
+  if (code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return missingReason;
+  return null;
+}
+
 /** Raw UI replies and CLI transport exceptions carry the same classified refusal. */
 export function projectSessionCreationTargetPreparationRpcFailureV1(
   error: unknown,
@@ -126,6 +142,11 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence,
       failureCause: { phase: 'rpc.admission', errorClass: 'Error', httpStatus: null, ...failureEvidence.failureCause, errorCode: code } };
   }
+  if (readRpcMachineOfflineRefusal(error, code)) {
+    return { type: 'error', code: 'machine_offline', retryable: true, ...failureEvidence,
+      failureCause: failureEvidence.failureCause
+        ?? { ...projectActionFailureCauseV1(error, 'session.target_preparation'), errorCode: 'machine_offline' } };
+  }
   const { httpStatus } = projectActionFailureCauseV1(error);
   if (isRpcMachineAdmissionUnavailable(code, failureEvidence.failureCause)) {
     return { type: 'error', code: 'target_unavailable', retryable: true, ...failureEvidence };
@@ -133,7 +154,18 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   if (code === RPC_ERROR_CODES.FORBIDDEN || httpStatus === 401 || httpStatus === 403) {
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence };
   }
+  const reason = projectSessionCreationRpcMethodUnavailableReasonV1(code, 'target_preparation_rpc_unavailable');
+  if (reason) {
+    return { type: 'error', code: 'incompatible_target', retryable: false, ...failureEvidence,
+      incompatibleTarget: { reason } };
+  }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
+    const cause = failureEvidence.failureCause;
+    if (code === 'checkout_failed' && cause && !('kind' in cause)
+      && cause.phase === 'session.target_preparation' && cause.errorCode === 'ENOSPC') {
+      return { type: 'error', code: 'spawn_failed', retryable: true, ...failureEvidence,
+        launchError: projectSessionWorkspaceLaunchErrorV1('workspace_disk_full') };
+    }
     return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };
   }
   return code === 'agent_isolation_unavailable' || code === 'filesystem_identity_custody_unavailable'

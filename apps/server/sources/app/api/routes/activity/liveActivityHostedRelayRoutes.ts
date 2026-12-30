@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import { classifyLiveActivityApnsDeliveryResponse } from '@happier-dev/protocol/activity/live/apnsDelivery';
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { z } from "zod/mini";
 
 import { buildDirectApnsLiveActivityHttp2Request } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
@@ -14,7 +14,6 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import type { ApiRateLimitRequest } from "@/app/api/utils/apiRateLimitPolicy";
 import { parseBooleanEnv, parseIntEnv } from "@/config/env";
 import type { Fastify } from "../../types";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 const HostedRelayRequestSchema = z.strictObject({
         v: z.literal(1),
@@ -133,10 +132,6 @@ function hostedRelayRateLimitKey(request: ApiRateLimitRequest): string {
     return safeIp ? `ip:${safeIp}` : "ip:unknown";
 }
 
-function countJsonBytes(value: unknown): number {
-    return Buffer.byteLength(JSON.stringify(value), "utf8");
-}
-
 function cleanupDuplicateCache(nowMs: number, maxEntries: number): void {
     // Entries inserted with non-decreasing expiresAt stay ordered in Map insertion order,
     // allowing O(1) amortized head eviction instead of scanning all 10,000 entries per request.
@@ -218,12 +213,11 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
             }),
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         if (!parseBooleanEnv(process.env.HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_SERVICE_ENABLED, false)) {
             return reply.code(404).send({ code: "live_activity_hosted_relay_disabled" });
         }
 
-        const accessKeys = relayAccessKeys(requestHomeEnv);
+        const accessKeys = relayAccessKeys(process.env);
         const bearerToken = readBearerToken(request);
         if (accessKeys.length === 0 || !bearerToken || !hasRelayAccessKey(accessKeys, bearerToken)) {
             return reply.code(401).send({ code: "live_activity_hosted_relay_unauthorized" });
@@ -236,11 +230,11 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
 
         const relayRequest = parsed.data;
         const now = Date.now();
-        if (Math.abs(now - relayRequest.createdAt) > maxSkewMs(requestHomeEnv)) {
+        if (Math.abs(now - relayRequest.createdAt) > maxSkewMs(process.env)) {
             return reply.code(409).send({ code: "live_activity_hosted_relay_stale" });
         }
 
-        const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
+        const config = resolveLiveActivityRemoteTransportConfig(process.env);
         if (!config.directApns.configured) {
             return reply.code(503).send({
                 code: "live_activity_hosted_relay_apns_unavailable",
@@ -259,8 +253,8 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
 
         const cacheKey = duplicateKey(relayRequest);
         const requestHash = duplicateRequestHash(relayRequest);
-        const ttlMs = duplicateTtlMs(requestHomeEnv);
-        const maxCacheEntries = duplicateCacheMaxEntries(requestHomeEnv);
+        const ttlMs = duplicateTtlMs(process.env);
+        const maxCacheEntries = duplicateCacheMaxEntries(process.env);
         cleanupDuplicateCache(now, maxCacheEntries);
         const duplicateEntry = duplicateRequestCache.get(cacheKey);
         if (duplicateEntry) {
@@ -290,7 +284,7 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
             now: new Date(now),
             deviceToken: relayRequest.activityKitUpdateToken,
         });
-        if (countJsonBytes(apnsRequest.payload) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+        if (!apnsRequest) {
             return reply.code(413).send({ code: "live_activity_hosted_relay_payload_too_large" });
         }
 

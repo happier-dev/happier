@@ -6,7 +6,7 @@ import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScoped
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
@@ -37,7 +37,10 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 
 import axios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import type { AccountEncryptionCredentials } from '@/persistence';
+import type { AccountEncryptionCredentials, StoredCredentials } from '@/persistence';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+
+type PrivateLabelCredentials = Pick<StoredCredentials, 'encryption'> & Readonly<{ token?: string }>;
 
 export class CliPrivateLabelError extends Error {
   readonly code = 'private_label_unavailable' as const;
@@ -113,7 +116,7 @@ export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch (error) {
-    if (error instanceof SignedHomeAuthorizationHttpError) throw error;
+    if (error instanceof SignedHomeAuthorizationHttpError || error instanceof HomeClientCertificateUnavailableError) throw error;
     throw new CliPrivateLabelError();
   }
   const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(response.data);
@@ -166,7 +169,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
-          admits: admitPrivateLabelRecipientsV1(input.owner),
+          admits: admitPrivateLabelRecipientsV1(input.owner, input.accountId),
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });
@@ -224,19 +227,24 @@ export function openCliPrivateLabel(input: OpenCliPrivateLabelInput): string | n
 }
 
 export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelInput & Readonly<{
+  credentials?: PrivateLabelCredentials | null;
   encryption?: AccountEncryptionCredentials | null;
   history?: ResourceDataKeyHistory;
 }>): Promise<string | null> {
   const { label } = input;
+  const encryption = input.credentials ? input.credentials.encryption : input.encryption;
   const envelope = label?.recipientEnvelope?.encryptedDataKey;
-  const history = !input.accountKey && (input.readPolicy.kind === 'team-resource' || input.readPolicy.contentEncryptionMode === 'e2ee')
-    ? input.history : undefined;
+  const allowsPredecessors = !input.accountKey
+    && (input.readPolicy.kind === 'team-resource' || input.readPolicy.contentEncryptionMode === 'e2ee');
+  const history = allowsPredecessors ? input.history : undefined;
+  const tag = envelope ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) : null;
   if (label?.content.t === 'encrypted' && envelope
-    && (history || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+    && (history || tag === ENCRYPTED_DATA_KEY_OTHER_TAG || (allowsPredecessors && input.credentials))) {
     try {
       const { dataKey } = await openResourceDataKey({
-        mode: 'e2ee', credentials: { encryption: input.encryption ?? null }, dataEncryptionKey: envelope,
+        mode: 'e2ee', credentials: input.credentials ?? { encryption: encryption ?? null }, dataEncryptionKey: envelope,
         purpose: 'private-label', history,
+        ...(allowsPredecessors && input.credentials ? { access: 'owner-read' } : {}),
       });
       if (!dataKey) return null;
       try {
@@ -245,11 +253,11 @@ export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelIn
         dataKey.fill(0);
       }
     } catch (error) {
-      if (!history || error instanceof ResourceDataKeyUnavailableError || error instanceof PairingContentRelinkRequiredError) return null;
-      throw error;
+      if (history && !(error instanceof ResourceDataKeyUnavailableError || error instanceof PairingContentRelinkRequiredError)) throw error;
+      if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG) return null;
     }
   }
-  const key = input.accountKey ?? (label?.content.t === 'encrypted' ? deriveCliPrivateLabelAccountKey(input.encryption) : null);
+  const key = input.accountKey ?? (label?.content.t === 'encrypted' ? deriveCliPrivateLabelAccountKey(encryption) : null);
   try {
     return openCliPrivateLabel({ ...input, ...(key ? { accountKey: key } : {}) });
   } finally {
@@ -328,13 +336,13 @@ export async function openCliMachinePoolPrivateViews(input: Readonly<{
 
 /** Uses only the host's captured credentials and retires its independent key copy. */
 export function createCliPrivateLabelActionOpener(
-  encryption: AccountEncryptionCredentials | null | undefined,
+  credentials: PrivateLabelCredentials | null | undefined,
 ): NonNullable<ActionExecutorDeps['privateLabelOpen']> {
   return async (request, context) => {
     const signal = request.signal ?? context.signal;
     signal?.throwIfAborted();
     const result = await openCliPrivateLabelForAccount({
-      binding: request.binding, label: request.label, readPolicy: request.readPolicy, encryption,
+      binding: request.binding, label: request.label, readPolicy: request.readPolicy, credentials,
     });
     signal?.throwIfAborted();
     return result;

@@ -3,6 +3,8 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { StoredImagePicture } from '@/components/ui/media/StoredImagePicture';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { resolveActionTitle } from '@/text/actionTitles';
 import 'fake-indexeddb/auto';
@@ -38,6 +40,7 @@ import { BaseModal } from '@/modal/components/BaseModal';
 import { ScopedAuthoringComposer } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createValidPluginBrandPngFixture } from '@/dev/testkit/fixtures/pluginImageFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -53,6 +56,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { deriveWorkflowPlanRunId } from '@/sync/domains/workflows/workflowPlanReview';
 import type { AccountActionTransport } from '@/sync/ops/actions/accountActionTransport';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from './WorkflowInvocationReview';
+import { WorkflowReviewCard } from './WorkflowReviewCard';
 import { WorkflowEditorHostScreen } from '../screens/WorkflowEditorHostScreen';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
@@ -94,7 +98,14 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock();
+    const { en } = await import('@/text/translations/en');
+    const fallback = createTextModuleMock();
+    const comparisonCopy: Record<string, string> = {
+        'errors.daemonUnavailableBody': en.errors.daemonUnavailableBody,
+        'workflows.contentReasons.notFound': en.workflows.contentReasons.notFound,
+        'workflows.run.stepIo.editedSinceRun': en.workflows.run.stepIo.editedSinceRun,
+    };
+    return createTextModuleMock({ translate: (key, params) => comparisonCopy[key] ?? fallback.t(key, params) });
 });
 // Phosphor's published TSX assumes Metro's automatic JSX transform; Vitest's
 // classic transform needs the React binding. Keep the actual icon implementation.
@@ -116,6 +127,11 @@ vi.mock('@/utils/web/radixCjs', async () => {
     const focus = boundary.requireRadixFocusScope();
     return { requireRadixDialog: () => dialog, requireRadixDismissableLayer: () => layers, requireRadixFocusScope: () => focus };
 });
+const readPicture = vi.hoisted(() => vi.fn<typeof import('@/sync/ops/actions/defaultActionExecutor').readArtifactViewThroughAction>());
+vi.mock('@/sync/ops/actions/defaultActionExecutor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/defaultActionExecutor')>(),
+    readArtifactViewThroughAction: readPicture,
+}));
 const accountId = 'review-integration-account';
 const runId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
@@ -127,12 +143,19 @@ const parallelId = '66666666-6666-4666-8666-666666666666';
 const alphaFrameId = '77777777-7777-4777-8777-777777777777';
 const betaFrameId = '88888888-8888-4888-8888-888888888888';
 const originSessionId = '44444444-4444-4444-8444-444444444444';
+const savedPlanDefinitionId = '99999999-9999-4999-8999-999999999999';
+const repoWorkflowPath = '.happier/workflows/release.yaml';
+const repoWorkflowRef = `repo:${repoWorkflowPath}`;
 const timestamp = '2026-01-01T00:00:00.000Z';
 const contract = { kind: 'json', schema: { type: 'object', properties: {
     summary: { type: 'string', minLength: 1 }, approved: { type: 'boolean' },
 }, required: ['summary', 'approved'] } } as const;
 const originalValue = { summary: 'Published', approved: false, retained: { exact: [1, 2] } };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+const pictureChoices = [
+    { id: 'day', label: 'The day picture', picture: { artifactId: 'day', bodyVersion: 3, description: 'A pale morning sky' } },
+    { id: 'night', label: 'The night picture', picture: { artifactId: 'night', bodyVersion: 4, description: 'A dark sky with one moon' } },
+];
 type Row = { index: WorkflowRunInvocationIndexV1; contentEnvelope: string; parentRevision: number };
 const disposals: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -149,7 +172,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -158,21 +181,25 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
     await loadSyncSingletonForTests();
     const actorAccountId = options.access && options.access !== 'owner' ? 'review-integration-teammate' : accountId;
     const resultContract = options.plan ? { kind: 'json', schema: { type: 'object', properties: { document: { type: 'string' } }, required: ['document'] } } : contract;
+    const proposalBlockId = options.existingPlan && !options.unrelatedProposal ? 'review' : 'implement';
     const proposal = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
-    }, blocks: [{ kind: 'step', id: 'implement',
+    }, blocks: [{ kind: 'step', id: proposalBlockId,
         document: { text: 'Implement the proposal', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
     if (!validateWorkflowDefinition(proposal).valid) throw new Error('Plan fixture must be semantically valid, not merely schema-shaped');
     const value = options.plan ? { document: 'Implement this exact reviewed plan.\nKeep the second paragraph.', ...(options.planProposal ? { proposal } : {}) } : originalValue;
-    const waitMetadata = { waitKind: 'Release decision', choices: [{ id: 'ship', label: 'Ship', requireNote: true }] };
+    const waitMetadata = { waitKind: 'Release decision', choices: options.picturedWait ? pictureChoices : [{ id: 'ship', label: 'Ship', requireNote: true }] };
+    const imageRef = { kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
+        ...(options.imageResult ? [{ kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] } }] : []),
         options.actionApproval ? { kind: 'action', id: 'review', actionId: actionApprovalFacts.actionId,
             input: { serverId: { kind: 'literal', value: actionApprovalFacts.input.serverId } } }
         : options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] },
             ...(options.fieldlessWait ? {} : { result: resultContract }), ...(options.richWait ? waitMetadata : {}) }
-            : { kind: 'step', id: 'review', document: { text: 'Draft', references: [], attachments: [] }, input: [], result: resultContract, pauseForReview: true },
+            : { kind: 'step', id: 'review', document: { text: 'Draft', references: [], attachments: [] }, input: [], result: resultContract, pauseForReview: true,
+                ...(options.imageResult ? { imageInputs: [imageRef] } : {}) },
     ] });
-    const reviewBlock = definition.blocks[0]!;
+    const reviewBlock = definition.blocks.at(-1)!;
     const acceptedDefinition = options.concurrentHolds ? WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
         { kind: 'parallel', id: 'holds', failurePolicy: 'collect_outcomes', branches: [
             { id: 'alpha', blocks: [reviewBlock] },
@@ -184,7 +211,12 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
     const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, origin, state: options.endedRun ? 'failed' : options.paused ? 'paused' : 'waiting_for_review', revision: 7, machineId: 'machine-a',
         availability: { pause: !options.endedRun, cancel: !options.endedRun } });
     const acceptedContext = {
-        source: { kind: 'inline' as const }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' as const },
+        source: options.existingPlan === 'repo'
+            ? { kind: 'repo' as const, workflow: repoWorkflowRef, digest: 'a'.repeat(64) }
+            : options.existingPlan === 'saved'
+                ? { kind: 'saved' as const, definitionId: savedPlanDefinitionId, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null }
+                : { kind: 'inline' as const }, inputs: {}, machineId: 'machine-a',
+        executionTarget: options.imageResult ? { kind: 'detached_run' as const } : { kind: 'session' as const },
         workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
         origin, authorization: { principal: { kind: 'host' as const } },
     };
@@ -210,14 +242,15 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
         const beta = id === betaHeldId;
         const index = WorkflowRunInvocationIndexV1Schema.parse({ id, runId, sequence: root ? '0' : options.concurrentHolds ? beta ? '6' : '5' : '1',
             parentRecordId: root ? null : options.concurrentHolds ? beta ? betaFrameId : alphaFrameId : rootId,
-            memberOrdinal: '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root || options.actionApproval ? 'running' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
+            memberOrdinal: !root && options.imageResult ? '1' : '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root || options.actionApproval ? 'running' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: {
             blockId: root ? '$root' : beta ? 'review-beta' : 'review',
             scope: !root && options.concurrentHolds ? [{ kind: 'branch', blockId: 'holds', branchId: beta ? 'beta' : 'alpha' }] : [],
         },
             blockKind: root ? 'root' : options.actionApproval ? 'action' : options.wait ? 'wait' : 'step', attempt: '0', logicalInvocationRecordId: id,
-            ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: value }),
-                execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
+            ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: options.imageResult ? { value, consumedImageCount: 1 } : value }),
+                execution: options.imageResult ? { kind: 'detached_run', runId: 'conversation', localInputId: 'initial-input', runtimeSelection: {} }
+                    : { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
             ...(!root && options.uncertainPriorEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
             ...(!root && reviewBlock.kind === 'wait' ? {
                 input: { document: { ...reviewBlock.document, text: options.waitInputText ?? reviewBlock.document.text }, input: [] },
@@ -266,15 +299,52 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
         machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
         failure: result => result === refusedPlanStart ? { errorCode: 'run_access_denied', error: 'run_access_denied', effectAttempted: false } : null,
         execute: (input, context) => startPlan(input, context) });
+    const presentDefinition = options.currentSource === 'unchanged' || options.unrelatedProposal ? acceptedDefinition
+        : WorkflowDefinitionV1Schema.parse({ ...proposal, blocks: [{ ...proposal.blocks[0],
+            document: { text: 'Read the present instructions', references: [], attachments: [] },
+        }] });
+    const offline = Symbol('offline');
+    const repoCurrentDefinition = options.existingPlan === 'repo' ? await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId: actorAccountId, machineId: 'machine-a', tokenEpoch: 0,
+        actionId: 'workflow.definition.get',
+        failure: result => result === offline ? { errorCode: 'machine_unreachable', error: 'machine_unreachable', effectAttempted: false } : null,
+        execute: (input, context) => {
+            expect(input).toEqual({ workflow: repoWorkflowRef });
+            expect(context.target).toMatchObject({ machineId: 'machine-a', project: { directory: '/repo' } });
+            if (options.currentSource === 'offline') return offline;
+            return { workflow: repoWorkflowRef, path: repoWorkflowPath, digest: 'b'.repeat(64), consent: 'changed_since_approved',
+                document: { kind: 'happier.workflow', version: 1, title: 'Saved workflow', definition: presentDefinition },
+                yaml: 'version: 1',
+            };
+        },
+    }) : null;
+    const currentDefinition = createWorkflowActionHttpTransport({
+        accountId: () => actorAccountId,
+        fixtureResponse: async (actionId, input) => {
+            expect(actionId).toBe('workflow.definition.get');
+            expect(input).toEqual({ definitionId: savedPlanDefinitionId });
+            return { ok: true, result: { definitionId: savedPlanDefinitionId, access: 'owner',
+                revision: options.currentSource === 'unchanged' ? { headerVersion: 1, bodyVersion: 1 } : { headerVersion: 3, bodyVersion: 4 },
+                metadata: { title: 'Saved planner' },
+                definition: presentDefinition,
+            } };
+        },
+    });
     const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: actorAccountId,
         credentials: { token: accountToken }, request: async (url, init) => {
         if (new URL(String(url)).pathname === '/v1/actions/workflow.run.start') {
             expect(new Headers(init?.headers).get('authorization') === `Bearer ${accountToken}`,
                 'Run start uses the actor Account credential').toBe(true);
         }
-        const handled = await external.handle(new URL(String(url)), init);
+        const target = new URL(String(url));
+        const repoHandled = await repoCurrentDefinition?.handle(target, init);
+        if (repoHandled) return repoHandled;
+        const handled = await external.handle(target, init);
         if (handled) return handled;
-        const path = new URL(String(url)).pathname;
+        const path = target.pathname;
+        if (options.existingPlan === 'saved' && path === `/v1/artifacts/${savedPlanDefinitionId}`) {
+            return options.currentSource === 'deleted' ? json({ error: 'artifact_not_found' }, 404) : currentDefinition.fetch(url, init);
+        }
         if (path === '/v1/user/profiles') return json({ users: [{ id: 'answering-person', name: 'Ada Chen', firstName: '', lastName: null, username: '', avatar: null, bio: null, status: 'none', publicKey: null }] });
         if (path === '/health') return json({});
         if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -457,7 +527,13 @@ async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: 
         },
         refresh: () => screen.update(<ModalProvider><ObserveModals /><Host /></ModalProvider>),
         leaveRoute: () => screen.update(<ModalProvider><ObserveModals /></ModalProvider>),
-        reopen: () => screen.update(<ModalProvider><ObserveModals /><Host key={++mount} /></ModalProvider>) };
+        reopen: ({ cold = false } = {}) => {
+            if (cold) {
+                buffers.readings.clear();
+                buffers.drafts.clear();
+            }
+            return screen.update(<ModalProvider><ObserveModals /><Host key={++mount} /></ModalProvider>);
+        } };
 }
 async function change(screen: Awaited<ReturnType<typeof renderScreen>>, id: string, value: string) {
     await act(async () => { screen.changeTextByTestId(id, value); });
@@ -579,7 +655,8 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         const problem = h.screen.findHostByTestId('workflow-review-action-error')!;
         expect(typeof problem.props.children).toBe('string');
         expect(problem.props.children.length).toBeGreaterThan(0);
-        expect(problem.props.accessibilityRole).toBe('alert');
+        // A Home that switched Workflows off is a state, so it is announced without interrupting.
+        expect(problem.props).toMatchObject({ role: 'status', accessibilityLiveRegion: 'polite' });
         expect(h.screen.findHostByTestId('workflow-review')!.findAll(node => node.props.testID === 'workflow-review-action-error').length).toBeGreaterThan(0);
         expect(h.onSettled).not.toHaveBeenCalled();
         expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);
@@ -759,6 +836,24 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.readProgress()).toMatchObject({ result: { ...originalValue, summary: 'Unsaved before Discuss' },
             review: { resultSource: { kind: 'human', accountId }, decision: { kind: 'use_result', requestedFromContentRevision: '8' } } });
     });
+    it.each(['use as-is', 'edit and use', 'edit and publish'] as const)('keeps the image receipt when reviewing an Agent answer (%s)', async mode => {
+        const h = await harness({ imageResult: true });
+        const address = { runId, invocation: { recordId: heldId }, expectedContentRevision: '7' };
+        if (mode === 'use as-is') await workflowRunDetailActions.completeReview({ ...address, mode: 'use_result' });
+        else if (mode === 'edit and publish') await workflowRunDetailActions.publishDraft({ ...address, value: { ...originalValue, summary: 'Edited answer' } });
+        else {
+            await h.screen.pressByTestIdAsync('workflow-review-edit');
+            expect(h.screen.findByTestId('workflow-review-field-summary')?.props.value).toBe(originalValue.summary);
+            await change(h.screen, 'workflow-review-field-summary', 'Edited answer');
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+        }
+        await vi.waitFor(() => expect(h.readProgress().result).toEqual({
+            value: { ...originalValue, summary: mode === 'use as-is' ? originalValue.summary : 'Edited answer' }, consumedImageCount: 1,
+        }));
+        if (mode === 'edit and publish') expect(h.readProgress().review?.resultSource?.kind).toBe('published');
+        else await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+    });
+
     it('continues a newly added Wait without requiring a result value', async () => {
         const h = await harness({ wait: true, fieldlessWait: true });
         expect(h.screen.findHostByTestId('workflow-review-editor')).toBeNull();
@@ -960,6 +1055,85 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
             expect(admissions()).toHaveLength(1);
         }
+        if (outcome === 'completion refused') {
+            await h.reopen({ cold: true });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-earlier-plan-run')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+            expect(h.onOpenRun).toHaveBeenLastCalledWith(h.planRunId);
+            expect(admissions()).toHaveLength(1);
+        }
+    });
+    it('starts the original proposal after reopening a review with an edited Plan Run', async () => {
+        const h = await harness({ plan: true, planProposal: true });
+        h.admitPlan(WorkflowRunStartRequestV1Schema.parse({ runId: h.planRunId, source: {
+            kind: 'inline', definition: { ...h.proposal, blocks: [{ ...h.proposal.blocks[0],
+                document: { text: 'Implement the earlier proposal', references: [], attachments: [] } }] },
+        } }));
+        await h.reopen();
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-earlier-plan-run')).not.toBeNull());
+        h.boundary.refuse = true;
+        startPlan.mockImplementation(async raw => {
+            const input = WorkflowRunStartRequestV1Schema.parse(raw);
+            h.admitPlan(input);
+            return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
+        });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull());
+        await openPlanRunComposer(h.screen);
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        await dismissRunComposer(h.screen);
+        await h.screen.pressByTestIdAsync('workflow-editor-step-implement-summary-prompt');
+        await act(async () => changeTextTestInstance(editorPromptInput(h.screen), 'Implement the edited proposal', 'Workflow prompt input'));
+        await h.screen.pressByTestIdAsync('workflow-editor-run-now');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        const result = () => h.readModals().find(modal => modal.type === 'alert' && modal.title === t('workflows.review.planStarted'));
+        await vi.waitFor(() => expect(result()).toBeDefined());
+        expect(admissions()).toHaveLength(1);
+        const admitted = WorkflowRunStartRequestV1Schema.parse(admissions()[0]![0]);
+        expect(admitted.source).toMatchObject({ kind: 'inline', definition: {
+            blocks: [{ document: { text: 'Implement the edited proposal' } }],
+        } });
+        expect(admitted.runId).toBe(deriveWorkflowPlanRunId(runId, heldId, h.proposal));
+        expect(h.rows.get(heldId)?.index.contentRevision).toBe('7');
+        expect(h.readProgress().result).toMatchObject({ proposal: h.proposal });
+
+        await h.reopen({ cold: true });
+        await vi.waitFor(() => expect(h.screen.findByType(WorkflowReviewCard).props.earlierPlanRunId).toBe(admitted.runId));
+        await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+        expect(h.onOpenRun).toHaveBeenLastCalledWith(admitted.runId);
+        const opened = await workflowRunDetailActions.getRun(admitted.runId);
+        expect(opened.authoredDefinition.blocks).toMatchObject([{ document: { text: 'Implement the edited proposal' } }]);
+
+        // The edited Run already owns the first proposal's derived id.
+        startPlan.mockImplementation(async raw => {
+            const input = WorkflowRunStartRequestV1Schema.parse(raw);
+            if (input.runId === admitted.runId) throw new Error('currentness_conflict');
+            h.admitPlan(input);
+            return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
+        });
+        await openPlanRunComposer(h.screen);
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        const proposalId = deriveWorkflowPlanRunId(admitted.runId, heldId, h.proposal);
+        await vi.waitFor(() => expect(admissions()).toHaveLength(2));
+        expect(admissions()[1]?.[0]).toMatchObject({ runId: proposalId });
+        await vi.waitFor(() => expect(result()).toBeDefined());
+        await h.reopen({ cold: true });
+        await vi.waitFor(() => expect(h.screen.findByType(WorkflowReviewCard).props.startedPlanRunId).toBe(proposalId));
+        expect(admissions()).toHaveLength(2);
+        expect((await workflowRunDetailActions.getRun(proposalId)).authoredDefinition.blocks)
+            .toMatchObject(h.proposal.blocks);
+        expect((await workflowRunDetailActions.getRun(admitted.runId)).authoredDefinition.blocks)
+            .toMatchObject([{ document: { text: 'Implement the edited proposal' } }]);
+        await h.screen.pressByTestIdAsync('workflow-review-open-plan-run');
+        expect(h.onOpenRun).toHaveBeenLastCalledWith(proposalId);
+        h.boundary.refuse = false;
+        await h.screen.pressByTestIdAsync('workflow-review-use');
+        await vi.waitFor(() => expect(h.readProgress().review?.decision).toEqual({
+            kind: 'use_result',
+            requestedFromContentRevision: '7',
+            followUp: { kind: 'run_started', runId: proposalId },
+        }));
+        expect(admissions()).toHaveLength(2);
     });
     it('keeps paused acceptance feedback after the Run removes its completed review card', async () => {
         routerMock.module.router.setParams({ invocationId: heldId });
@@ -1151,6 +1325,34 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
     });
 
+    it('shows the pictures of a Wait beside their choices and keeps them with the answer', async () => {
+        const bytes = createValidPluginBrandPngFixture();
+        readPicture.mockImplementation(async (id, scope, _signal, revision) => {
+            if (scope.serverId !== 'srv_workflow-review-integration' || scope.accountId !== accountId) throw new Error('Picture read lost its Home or Account');
+            if (id !== 'day' || revision?.bodyVersion !== 3) return null;
+            const artifact: import('@/sync/domains/artifacts/artifactTypes').DecryptedArtifact = { id, bodyVersion: 3, title: id, isDecrypted: true, access: 'owner', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                body: { blobId: 'ca78c733-497e-41f3-94c9-65c09c68201b', mime: 'image/png', sizeBytes: bytes.length, sha256: '0'.repeat(64) } };
+            return { artifact, latest: artifact, savedAt: 1, binaryBytes: bytes };
+        });
+        routerMock.module.router.setParams({ invocationId: heldId });
+        const h = await harness({ wait: true, fieldlessWait: true, richWait: true, picturedWait: true, runScreen: true });
+        const expectPictures = () => vi.waitFor(() => {
+            expect(h.screen.findAllByType(StoredImagePicture).map(({ props }) => [props.accessibilityLabel, props.uri])).toEqual([['A pale morning sky', expect.stringMatching(/^blob:/)]]);
+            // One that can't be loaded says what it shows.
+            expect(h.screen.findByTestId('ask-user-question.picture:0:1.words')).not.toBeNull();
+            expect(h.screen.getTextContent()).toContain('A dark sky with one moon');
+        });
+        await expectPictures();
+        await h.screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        await h.screen.pressByTestIdAsync('workflow-review-use');
+        await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+        expect(h.readProgress().result).toBe('night');
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull());
+        await expectPictures();
+        expect(h.screen.findByTestId('ask-user-question.option:0:1')?.props.accessibilityState).toMatchObject({ checked: true, disabled: true });
+        expect(h.screen.getTextContent()).toContain(t('workflows.run.answeredByYou'));
+    });
+
     it.each(['Run pane', 'Inbox detail'] as const)('shows a prompt-only Hold question once in the %s', async (surface) => {
         routerMock.module.router.setParams({ invocationId: heldId });
         const h = await harness({
@@ -1192,6 +1394,56 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')).not.toBeNull());
         expect(h.screen.findHostByTestId('workflow-review-wait-withdraw')).toBeNull();
     });
+    it.each(['saved', 'repo'] as const)('compares an Agent proposal against the present %s Workflow before doing anything with it', async existingPlan => {
+        const h = await harness({ plan: true, planProposal: true, existingPlan });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-review-plan-compare');
+        await vi.waitFor(() => {
+            expect(h.screen.findHostByTestId('workflow-review-plan-comparison-sheet')).not.toBeNull();
+            expect(h.screen.getTextContent()).toContain(existingPlan === 'saved' ? 'Saved planner' : 'Saved workflow');
+            expect(h.screen.getTextContent()).toContain('Edited since the run');
+            expect(h.screen.getTextContent()).toContain('Read the present instructions');
+            expect(h.screen.getTextContent()).toContain('Implement the proposal');
+        });
+        expect(h.onOpenDraft).not.toHaveBeenCalled();
+        expect(h.onSettled).not.toHaveBeenCalled();
+        expect(startPlan).not.toHaveBeenCalled();
+    });
+
+    it('does not compare an unrelated proposal with the saved planner that ran', async () => {
+        const h = await harness({ plan: true, planProposal: true, existingPlan: 'saved', unrelatedProposal: true });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull());
+        expect(h.screen.findHostByTestId('workflow-review-plan-edit')).not.toBeNull();
+        expect(h.screen.findHostByTestId('workflow-review-plan-compare')).toBeNull();
+    });
+
+    it('does not report a newer version when the Workflow still has its accepted revision', async () => {
+        const h = await harness({ plan: true, planProposal: true, existingPlan: 'saved', currentSource: 'unchanged' });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-compare')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-review-plan-compare');
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-comparison-sheet')).not.toBeNull());
+        expect(h.screen.getTextContent()).not.toContain('Edited since the run');
+    });
+
+    it.each([
+        { existingPlan: 'repo', currentSource: 'offline', message: /machine.*(?:offline|can.t reach)|can.t reach.*machine/i },
+        { existingPlan: 'saved', currentSource: 'deleted', message: /workflow is no longer available/i },
+    ] as const)('explains why Compare could not open when the source is $currentSource', async ({ existingPlan, currentSource, message }) => {
+        const h = await harness({ plan: true, planProposal: true, existingPlan, currentSource });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-compare')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-review-plan-compare');
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-action-error')).not.toBeNull());
+        expect(h.screen.getTextContent()).toMatch(message);
+        expect(h.screen.findHostByTestId('workflow-review-plan-comparison-sheet')).toBeNull();
+    });
+
+    it('keeps Edit and Run for a proposal with no existing Workflow to compare', async () => {
+        const h = await harness({ plan: true, planProposal: true });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-plan-run')).not.toBeNull());
+        expect(h.screen.findHostByTestId('workflow-review-plan-edit')).not.toBeNull();
+        expect(h.screen.findHostByTestId('workflow-review-plan-compare')).toBeNull();
+    });
+
     it('does not open Edit after CAS refusal, then records editing before emitting a fresh draft seed', async () => {
         const h = await harness({ plan: true });
         h.boundary.refuse = true;
@@ -1205,7 +1457,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         await vi.waitFor(() => expect(h.onOpenDraft).toHaveBeenCalled());
         expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7', followUp: { kind: 'editing' } });
         expect(h.onOpenDraft).toHaveBeenCalledWith(expect.objectContaining({ inputs: {}, sourceRunId: runId,
-            project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' },
+            project: { machineId: 'machine-a', directory: '/repo' },
             definition: expect.objectContaining({ blocks: [expect.objectContaining({ document: { text: h.readProgress().result && (h.readProgress().result as { document: string }).document, references: [], attachments: [] } })] }) }));
         expect(h.onSettled.mock.invocationCallOrder[0]).toBeLessThan(h.onOpenDraft.mock.invocationCallOrder[0]!);
     });

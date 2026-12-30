@@ -15,9 +15,13 @@ import { usePetSettingsOpeners } from '@/components/pets/add/usePetSettingsOpene
 import { PetPoseGrid } from '@/components/pets/render/PetPoseGrid';
 import { usePetAddUndo } from '@/components/pets/source/usePetImport';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
-import { usePetSpritesheetSource } from '@/components/pets/render/usePetSpritesheetSource';
+import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useStorage } from '@/sync/domains/state/storage';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -71,12 +75,12 @@ export const PetImportConfirmationCard = React.memo(
         validation.digest,
       ],
     );
-    const spritesheet = usePetSpritesheetSource(source, null);
-    // The daemon decoded the sheet: its dimensions, not any label, say which atlas it is.
-    const atlas = getPetAtlasForDimensionsV1(
-      validation.width,
-      validation.height,
-    );
+    const previewSheet = usePetSpritesheetSourceResult(source, undefined, {
+      fallbackWhileLoading: false,
+      fallbackOnError: false,
+    });
+    const spritesheet = source && previewSheet.status === 'ready' ? previewSheet.source : null;
+    const atlas = getPetAtlasForDimensionsV1(validation.width, validation.height);
     const { outcome } = props.confirmation;
     const added = React.useMemo(() => (outcome ? petAddOutcomeOfImport(outcome) : null), [outcome]);
     const { progress, onUndo } = usePetAddUndo(added?.undo ?? null, props.serverId ?? undefined);
@@ -84,6 +88,9 @@ export const PetImportConfirmationCard = React.memo(
     const addedPet = outcome?.kind === 'added' && state?.kind !== 'removed' ? outcome.pet : null;
     const wearPet = React.useMemo(() => (addedPet ? createAccountPetReferenceV1(addedPet) : null), [addedPet]);
     const selectPet = usePetSelectionAction();
+    const selectionScope = useStorage(storage => storage.settingsScope);
+    const onSelectionHome = props.serverId === null
+      || (selectionScope != null && areServerProfileIdentifiersEquivalent(props.serverId, selectionScope.serverId));
     const open = usePetSettingsOpeners();
     const name = validation.manifest.displayName;
     const outcomeProps = state ? {
@@ -92,10 +99,12 @@ export const PetImportConfirmationCard = React.memo(
       sourceTitle: machine ?? t('runs.unknownMachine'),
       size: phone ? ('normal' as const) : ('small' as const),
       ...(wearPet ? { wearPet } : {}),
-      ...(addedPet ? { onMakeCompanion: () => fireAndForget(
-        selectPet({ petRef: { kind: 'accountPet', accountPetId: addedPet.accountPetId } }),
-        { tag: 'PetImportConfirmationCard.companion' },
-      ) } : {}),
+      ...(addedPet && onSelectionHome ? { onMakeCompanion: () => fireAndForget((async () => {
+        const result = await selectPet({ petRef: { kind: 'accountPet', accountPetId: addedPet.accountPetId } });
+        if (!result.ok && result.errorCode !== 'approval_canceled' && result.errorCode !== 'approval_required') {
+          Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed'));
+        }
+      })(), { tag: 'PetImportConfirmationCard.companion' }) } : {}),
       ...(onUndo ? { onUndo } : {}),
       onOpenSettingsPets: open.pets,
       onOpenFeatures: open.features,

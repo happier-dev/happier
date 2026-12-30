@@ -1,3 +1,6 @@
+import { readStoredSessionTurnWorkflowInvocation } from '@/app/session/turns/parseSessionTurnState';
+import { noteUsageWritten } from './counted/noteUsageWritten';
+import { usageCountEventIdentitySelect, type UsageCountEventIdentity } from './counted/usageCountedSubject';
 import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { dropNativeUsageSourceCoverage, invalidateNativeUsageSourceCoverage, nativeUsageCoverageKey, recordUsageAccountingChange, saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
 import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -23,7 +26,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader, readRunnerUsageThreads } from "./readNativeUsageBatchRows";
-import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, isReplyInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
+import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, isOlderNativeUsageObservation, isReplyInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
 import { usageRowRecordCount, USAGE_SUM_QUARTER_MS } from "./usageSum";
 import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
@@ -64,32 +67,50 @@ type UsageReportWriteMetric = Readonly<{
     result: "created" | "updated" | "unchanged" | "session_not_found";
 }>;
 
-type AccountLegacyUsageWriteLockState = {
+type UsageWriteLockState = {
     readonly lock: AsyncLock;
     refs: number;
 };
 
-const accountLegacyUsageWriteLocks = new Map<string, AccountLegacyUsageWriteLockState>();
+const usageWriteLocks = new Map<string, UsageWriteLockState>();
 
-async function inAccountLegacyUsageWriteLock<T>(
-    params: Readonly<{ accountId: string; key: string }>,
-    run: () => Promise<T>,
-): Promise<T> {
-    const lockKey = `${params.accountId}\0${params.key}`;
-    let state = accountLegacyUsageWriteLocks.get(lockKey);
+async function inUsageWriteLock<T>(key: string, run: () => Promise<T> | T): Promise<T> {
+    let state = usageWriteLocks.get(key);
     if (!state) {
         state = { lock: new AsyncLock(), refs: 0 };
-        accountLegacyUsageWriteLocks.set(lockKey, state);
+        usageWriteLocks.set(key, state);
     }
     state.refs += 1;
     try {
         return await state.lock.inLock(run);
     } finally {
         state.refs -= 1;
-        if (state.refs === 0 && accountLegacyUsageWriteLocks.get(lockKey) === state) {
-            accountLegacyUsageWriteLocks.delete(lockKey);
+        if (state.refs === 0 && usageWriteLocks.get(key) === state) {
+            usageWriteLocks.delete(key);
         }
     }
+}
+
+function inAccountLegacyUsageWriteLock<T>(
+    params: Readonly<{ accountId: string; key: string }>,
+    run: () => Promise<T>,
+): Promise<T> {
+    return inUsageWriteLock(JSON.stringify(['legacy', params.accountId, params.key]), run);
+}
+
+function nativeUsageHistoryLockKey(
+    accountId: string,
+    source: Pick<UsageNativeHistoryDeleteRequest, 'machineId' | 'sourceRootKey'>,
+): string {
+    return JSON.stringify(['native', accountId, source.machineId, source.sourceRootKey]);
+}
+
+function inNativeUsageHistoryLocks<T>(keys: readonly string[], run: () => Promise<T> | T): Promise<T> {
+    // Older clients can send one batch spanning several roots. Take the locks in
+    // a stable order and keep the existing single transaction and prefix result.
+    const acquire = (index: number): Promise<T> => inUsageWriteLock(keys[index]!, () =>
+        index === keys.length - 1 ? run() : Promise.resolve().then(() => acquire(index + 1)));
+    return acquire(0);
 }
 
 export type NewLinkedUsageObservation = Readonly<{ sessionId: string; observedAt: number; turnId?: string }>;
@@ -98,6 +119,7 @@ export type RecordUsageEventResult =
     | {
         ok: true;
         newLinkedUsage?: readonly NewLinkedUsageObservation[];
+        newSessionUsage?: Readonly<{ sessionId: string; turnId?: string }>;
         event: {
             id: string;
             createdAt: Date;
@@ -137,6 +159,7 @@ type SessionUsageAttribution = Readonly<{
     sourceCredentialId: string | null;
     brokerMachineId: string | null;
     executionRunId: string | null;
+    workflowRunId?: string;
     admittedGroupIds: ReadonlySet<string>;
 }>;
 
@@ -161,13 +184,30 @@ async function readAdmittedSessionUsageAttributionInTx(
         where: { sessionId_turnId: { sessionId: params.sessionId, turnId: params.turnId } },
         select: {
             id: true,
+            workflowInvocationJson: true,
             usageActorAccountId: true,
             teamCredentialResourceId: true,
             credentialDeliveryMode: true,
         },
     });
+    let workflowRunId: string | undefined;
+    if (turn?.workflowInvocationJson) {
+        const invocation = readStoredSessionTurnWorkflowInvocation(turn.workflowInvocationJson);
+        if (invocation) {
+            const admitted = await tx.workflowRunInvocation.findFirst({
+                where: {
+                    id: invocation.invocationRecordId,
+                    runId: invocation.runId,
+                    run: { accountId: params.accountId, linkedAccountId: params.accountId },
+                },
+                select: { runId: true },
+            });
+            workflowRunId = admitted?.runId;
+        }
+    }
     const turnAttribution = turn
         ? {
+            workflowRunId,
             resourceId: turn.teamCredentialResourceId,
             actorAccountId: turn.usageActorAccountId,
             deliveryMode: turn.credentialDeliveryMode,
@@ -367,6 +407,7 @@ function isSameTeamCredentialAdmissionUsageIdentity(
 export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
     tx: Tx,
     params: TeamCredentialAdmissionUsageIdentity,
+    options?: Readonly<{ rejectReplayByRequestIdentity: true }>,
 ): Promise<Readonly<{ id: string; groupIds: readonly string[] }> | null> {
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,
@@ -399,7 +440,7 @@ export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
         },
     });
     if (!event) return null;
-    if (!isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
+    if (!options?.rejectReplayByRequestIdentity && !isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
         throw new Error("conflicting team credential usage admission fact");
     }
     return {
@@ -571,23 +612,25 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
     if (replaySubject && previousAccounting?.path === 'runtime' && metadata && typeof metadata === 'object'
         && !Array.isArray(metadata) && !readStoredNativeSubject(metadata)) {
         // Enrich only identity evidence. The admitted measurements, attribution and source position are the original fact.
+        const nextMetadata = {
+            ...metadata,
+            accountingSubject: replaySubject,
+            captureOrigin: 'runtime',
+            usageAccounting: {
+                ...previousAccounting,
+                status: accounting?.status ?? previousAccounting.status,
+                nativeSessionId: nativeSubjectKey(replaySubject),
+                ...(accounting?.inferenceId ? { inferenceId: accounting.inferenceId } : {}),
+                ...overlap,
+            },
+        };
         const changed = await tx.usageEvent.updateMany({
             where: { id: existing.id, observedAt: existing.observedAt, metadata: { equals: metadata } },
-            data: { metadata: {
-                ...metadata,
-                accountingSubject: replaySubject,
-                captureOrigin: 'runtime',
-                usageAccounting: {
-                    ...previousAccounting,
-                    status: accounting?.status ?? previousAccounting.status,
-                    nativeSessionId: nativeSubjectKey(replaySubject),
-                    ...(accounting?.inferenceId ? { inferenceId: accounting.inferenceId } : {}),
-                    ...overlap,
-                },
-            } },
+            data: { metadata: nextMetadata },
         });
         if (changed.count === 0) throw new TransactionReplayRequiredError('usage-runtime-order-changed');
-        await publishUsageEventChange(tx, existing.accountId, request, overlap);
+        await noteUsageWritten(tx, existing.accountId, [existing, { ...existing, metadata: nextMetadata }]);
+        emitUsageEventAfterTransaction(tx, existing.accountId, request, overlap);
         return true;
     }
     const previous = previousAccounting?.path === 'runtime' ? previousAccounting.runtimeEventOrder : undefined;
@@ -614,7 +657,8 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
     // ReadCommitted writers can race on the same duplicate. Reuse the owning
     // transaction's replay policy rather than replace a newer minimum order.
     if (changed.count === 0) throw new TransactionReplayRequiredError('usage-runtime-order-changed');
-    await publishUsageEventChange(tx, existing.accountId, request, overlap);
+    await noteUsageWritten(tx, existing.accountId, [existing]);
+    emitUsageEventAfterTransaction(tx, existing.accountId, request, overlap);
     return true;
 }
 
@@ -661,7 +705,7 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
 }
 
 export async function deleteNativeUsageHistory(accountId: string, request: UsageNativeHistoryDeleteRequest): Promise<Readonly<{ ok: true; deletedEventCount: number } | { ok: false; error: 'machine-not-found' }>> {
-    return inTx(async (tx) => {
+    return inUsageWriteLock(nativeUsageHistoryLockKey(accountId, request), () => inTx(async (tx) => {
         if (!(await tx.machine.findFirst({ where: { id: request.machineId, accountId }, select: { id: true } }))) return { ok: false, error: 'machine-not-found' };
         const { startMs, endMs } = request.dateRange ?? {};
         const where: Prisma.UsageEventWhereInput = {
@@ -675,7 +719,8 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 { metadata: jsonPathEquals(['accountingSubject', 'sourceRootKey'], request.sourceRootKey) },
             ],
         };
-        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        // The deletion repeats the whole condition, which binds nine values besides the ids.
+        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 9 });
         const resourceIds = new Set<string>();
         const sessionIds = new Set<string>();
         let earliestObservedAt: Date | undefined;
@@ -689,13 +734,13 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 where: pageWhere,
                 orderBy: { id: 'asc' },
                 take: pageSize,
-                select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
+                select: { ...usageCountEventIdentitySelect, observedAt: true },
             });
-            const ids: string[] = [];
+            const deleted: UsageCountEventIdentity[] = [];
             for (const row of candidates) {
                 const subject = readStoredNativeSubject(row.metadata);
                 if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) continue;
-                ids.push(row.id);
+                deleted.push(row);
                 const sessionId = row.sessionId ?? subject.linkedSessionId;
                 deletedRecordCount += usageRowRecordCount(row);
                 if (sessionId) sessionIds.add(sessionId);
@@ -703,11 +748,12 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 if (earliestObservedAt === undefined || row.observedAt < earliestObservedAt) earliestObservedAt = row.observedAt;
                 if (latestObservedAt === undefined || row.observedAt > latestObservedAt) latestObservedAt = row.observedAt;
             }
-            if (ids.length > 0) {
-                const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: ids } } });
-                // A competing delete invalidated this page. Replay the entire transaction
+            if (deleted.length > 0) {
+                const result = await tx.usageEvent.deleteMany({ where: { ...where, id: { in: deleted.map(row => row.id) } } });
+                // A competing delete or a row that moved out of the dates invalidated this page. Replay the entire transaction
                 // so the refresh scope contains only rows this attempt deleted.
-                if (result.count !== ids.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
+                if (result.count !== deleted.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
+                await noteUsageWritten(tx, accountId, deleted);
                 deletedEventCount += result.count;
             }
             // Advance past every candidate, including rows the stored subject excluded.
@@ -724,14 +770,14 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             sessionIds: [...sessionIds],
             changedObservedAts: earliestObservedAt && latestObservedAt ? [earliestObservedAt, latestObservedAt] : [],
         });
-        await recordUsageAccountingChange(tx, accountId);
+        if (!deletedEventCount && droppedCoverage) await recordUsageAccountingChange(tx, accountId);
         afterTx(tx, () => eventRouter.emitEphemeral({
             userId: accountId,
             payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }, true),
             recipientFilter: { type: 'user-scoped-only' },
         }));
         return { ok: true, deletedEventCount: deletedRecordCount };
-    });
+    }));
 }
 
 function readOwnedUsageSessionInTx(
@@ -810,13 +856,6 @@ function toLegacyUsageEphemeralTokens(tokens: UsageObservationTokens): Record<st
 function toLegacyUsageEphemeralCost(cost: UsageObservationCost): Record<string, number> {
     return knownUsageMeasurements({ total: cost.reportedUsd, reportedUsd: cost.reportedUsd,
         estimatedUsd: cost.estimatedUsd, invoiceUsd: cost.invoiceUsd });
-}
-
-async function publishUsageEventChange(
-    tx: Tx, accountId: string, request: UsageEventIngestRequest, overlap?: NormalizedUsageOverlap,
-): Promise<void> {
-    await recordUsageAccountingChange(tx, accountId);
-    emitUsageEventAfterTransaction(tx, accountId, request, overlap);
 }
 
 // Keep the numeric event and provider wake for clients that consume them.
@@ -1016,6 +1055,7 @@ type NativeUsageBatchRow = {
     write?: <T>(operation: (tx: Tx) => Promise<T>) => Promise<T>;
     settled?: UsageEvent;
     changed?: UsageEventIngestRequest;
+    countRows?: UsageCountEventIdentity[];
 };
 
 type NativeUsageBatchResult = {
@@ -1085,6 +1125,7 @@ function rethrowUsageEventMutationError(error: unknown): never {
 /** Project the verified Workflow observation into the existing Usage write and replay owner. */
 export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
+    workflowRunId: string;
     sessionId: string | null;
     machineId: string;
     observation: WorkflowPaidWorkObservationV1;
@@ -1100,13 +1141,15 @@ export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
         isCumulative: false,
         tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
         cost: { reportedUsd: input.observation.reportedCostUsd, estimatedUsd: null, currency: "USD" },
-    });
+    }, undefined, input.workflowRunId);
 }
 
-export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
+export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest,
+    isReaderClosed = () => false): Promise<RecordUsageEventResult> {
     if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
     if (incoming.subject && incoming.externalKey && !incoming.sessionId) {
-        const { event, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId, [{ ...incoming, subject: incoming.subject }], () => false, 1);
+        const { event, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId,
+            [{ ...incoming, subject: incoming.subject }], isReaderClosed, 1);
         if (writeError) throw writeError.cause;
         return event ? { ok: true, event, ...(newLinkedUsage && { newLinkedUsage }) }
             : { ok: false, error: refusal ?? 'event-storage-rejected' };
@@ -1152,7 +1195,7 @@ async function readNativeUsageSums(reader: ReturnType<typeof nativeUsageBatchRea
 }
 
 /** Write the changed sums and return them as they are stored now. */
-async function writeNativeUsageSumsInTx(tx: Tx, sums: NativeUsageSums): Promise<NativeUsageSums> {
+async function writeNativeUsageSumsInTx(tx: Tx, sums: NativeUsageSums, countRows: UsageCountEventIdentity[]): Promise<NativeUsageSums> {
     const created: Prisma.UsageEventUncheckedCreateInput[] = [];
     const settled: NativeUsageSums = new Map();
     for (const [quarterKey, rows] of sums) {
@@ -1162,13 +1205,17 @@ async function writeNativeUsageSumsInTx(tx: Tx, sums: NativeUsageSums): Promise<
             const { changed: _changed, stored, ...unchanged } = sum;
             const row = toNativeUsageSumRow(sum);
             if (stored) {
+                countRows.push({ ...row, metadata: stored.metadata });
                 const where = { id: stored.id, observedAt: stored.observedAt, metadata: { equals: stored.metadata as Prisma.InputJsonValue } };
                 const { id: _id, createdAt: _createdAt, ...data } = row;
                 const { count } = sum.sum.records === 0 ? await tx.usageEvent.deleteMany({ where })
                     : await tx.usageEvent.updateMany({ where, data });
                 if (count !== 1) throw new TransactionReplayRequiredError('usage-native-order-changed');
             } else if (sum.sum.records > 0) created.push(row);
-            if (sum.sum.records > 0) kept.push({ ...unchanged, stored: row });
+            if (sum.sum.records > 0) {
+                countRows.push(row);
+                kept.push({ ...unchanged, stored: row });
+            }
         }
         settled.set(quarterKey, kept);
     }
@@ -1189,7 +1236,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
     for (const [key, count] of keyCounts) if (count > 1) duplicatedInBatch.add(key);
     const keys = [...keyCounts.keys()];
 
-    return inTx(async tx => {
+    const settle = () => inTx<NativeUsageBatchResult>(async tx => {
         const provider = getDbProviderFromEnv(process.env, 'postgres');
         const reader = nativeUsageBatchReader(tx, provider, accountId);
         const authority = await readNativeUsageBatchAuthority(reader, events, sourceCoverage);
@@ -1210,6 +1257,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             resourceIds: new Set(), sessionIds: new Set(), observedAts: [],
         };
         const coalescedWakes = new Map<string, UsageEventIngestRequest>();
+        const countRows: UsageCountEventIdentity[] = [];
         const legacySources = new Map<string, UsageNativeAccountingSubject>();
         let newLinkedUsage: Map<string, NewLinkedUsageObservation> | undefined;
         const rememberChange = (request: UsageEventIngestRequest, inserted: boolean) => {
@@ -1288,7 +1336,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                     if (isInNativeUsageSums(draft, record)) continue;
                     addToNativeUsageSums(draft, record);
                 }
-                if (await settleTogether(async writeTx => { sums = await writeNativeUsageSumsInTx(writeTx, draft); })) {
+                const changedRows: UsageCountEventIdentity[] = [];
+                if (await settleTogether(async writeTx => { sums = await writeNativeUsageSumsInTx(writeTx, draft, changedRows); })) {
+                    for (const row of changedRows) countRows.push(row);
                     for (const row of prepared.slice(index, cursor)) rememberChange(row!.request, false);
                     settledEvent = nativeUsageSumRowFor(sums, sumRecords[cursor - 1]!);
                     acknowledgedCount += cursor - index;
@@ -1324,6 +1374,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                                 deferredCounters.sessionIds.add(row.linkedSessionId);
                                 deferredCounters.observedAts.push(new Date(row.request.observedAt));
                             }
+                            countRows.push({ ...row.data, id: row.data.idempotencyKey! });
                             rememberChange(row.request, true);
                         }
                         acknowledgedCount += bulkRows.length;
@@ -1367,6 +1418,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             settledEvent = result.event;
             if (batch.settled) existing.set(key, batch.settled);
             if (batch.changed) rememberChange(batch.changed, batch.existing === null);
+            if (batch.countRows) for (const row of batch.countRows) countRows.push(row);
             acknowledgedCount++;
             index++;
         }
@@ -1383,8 +1435,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             sourceCoverage.status === 'complete' && acknowledgedCount !== submittedCount
                 ? { ...sourceCoverage, status: 'partial' } : sourceCoverage) : false;
         if (!sourceCoverage) await invalidateNativeUsageSourceCoverage(tx, accountId, legacySources.values());
+        const countWillPublish = await noteUsageWritten(tx, accountId, countRows);
         if (coalescedWakes.size > 0 || coverageChanged) {
-            await recordUsageAccountingChange(tx, accountId);
+            if (coverageChanged && !countWillPublish) await recordUsageAccountingChange(tx, accountId);
             if (coverageChanged && !coalescedWakes.size) {
                 afterTx(tx, () => eventRouter.emitEphemeral({
                     userId: accountId,
@@ -1401,6 +1454,10 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             : { acknowledgedCount, ...linked,
                 ...(keyed.length === 1 && settledEvent ? { event: { id: settledEvent.id, createdAt: settledEvent.createdAt } } : {}) };
     });
+
+    const lockKeys = sourceCoverage ? [nativeUsageHistoryLockKey(accountId, sourceCoverage)]
+        : [...new Set(events.map(({ subject }) => nativeUsageHistoryLockKey(accountId, subject)))].sort();
+    return inNativeUsageHistoryLocks(lockKeys, () => isReaderClosed() ? { acknowledgedCount: 0 } : settle());
 }
 
 async function readNativeUsageBatchAuthority(
@@ -1444,7 +1501,7 @@ function nativeUsageBindingKey(machineId: string, sessionId: string): string {
 }
 
 async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEventIngestRequest,
-    batch?: NativeUsageBatchRow): Promise<RecordUsageEventResult> {
+    batch?: NativeUsageBatchRow, admittedWorkflowRunId?: string): Promise<RecordUsageEventResult> {
     const { nativeSessionLink: _nativeSessionLink, ...event } = incoming;
     let request = event;
     if (request.sessionId && !(batch ? batch.authority.ownedSessions.has(request.sessionId)
@@ -1474,6 +1531,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         sessionId: request.sessionId,
         turnId: request.turnId ?? null,
     }) : emptySessionUsageAttribution();
+    const workflowRunId = admittedWorkflowRunId ?? attribution.workflowRunId;
 
     const write = <T>(operation: (writeTx: Tx) => Promise<T>) => (
         batch?.write ? batch.write(operation) : operation(tx)
@@ -1497,15 +1555,23 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         }
         await refreshTeamCredentialUsageCountersInTx(writeTx, { changedObservedAts, resourceIds, sessionIds });
     };
+    const note = async (writeTx: Tx, rows: UsageCountEventIdentity[]) => {
+        if (batch) batch.countRows = rows;
+        else await noteUsageWritten(writeTx, accountId, rows);
+    };
     const parsedRuntimeAccounting = request.subject ? null : readUsageAccountingMetadata(request.metadata);
     const overlap = normalizeUsageOverlap(accountId, request, subject);
     const publishAfterSettlement = async (settledRequest = request) => {
         if (batch) batch.changed = settledRequest;
         else {
             if (settledRequest.subject) await invalidateNativeUsageSourceCoverage(tx, accountId, [settledRequest.subject]);
-            await publishUsageEventChange(tx, accountId, settledRequest, overlap);
+            emitUsageEventAfterTransaction(tx, accountId, settledRequest, overlap);
         }
     };
+    const newSessionUsage = !batch && request.sessionId
+        ? { newSessionUsage: { sessionId: request.sessionId, turnId: request.turnId ?? undefined } }
+        : {};
+
     if (request.externalKey) {
         const machineId = subject?.machineId ?? request.machineId;
         const runtimeAccounting = !request.subject && request.metadata?.replayObservationId === request.externalKey
@@ -1533,14 +1599,11 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             // A native reader can observe late settlement of the same inference.
             // Its stable subject/key identifies one fact, not an append-only delta.
             if (request.subject) {
-                // Native rows share replay identity across both HTTP routes.
-                // Order by the producer's record timestamp, then its capture frontier if both provide one.
                 const previousAt = existing.observedAt.getTime();
                 const previousAsOf = readUsageAccountingMetadata(existing.metadata)?.asOfMs;
-                const incomingAsOf = request.accounting?.asOfMs;
-                const stale = request.observedAt < previousAt || (request.observedAt === previousAt
-                    && previousAsOf !== undefined && incomingAsOf !== undefined && incomingAsOf < previousAsOf);
-                if (stale) return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
+                if (isOlderNativeUsageObservation(request.observedAt, previousAt, request.accounting?.asOfMs, previousAsOf)) {
+                    return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
+                }
                 // A copy without a Browse claim can settle the same inference. Carry
                 // its admitted link only while the stored Session relation still exists.
                 const retainedLink = request.observedAt === previousAt && !request.sessionId && !request.subject.linkedSessionId
@@ -1563,6 +1626,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                             return rethrowUsageEventMutationError(error);
                         });
                         if (batch) batch.settled = updated;
+                        await note(writeTx, [existing, updated]);
                         await refreshCounters(writeTx, existing);
                     });
                     await publishAfterSettlement(settledRequest);
@@ -1571,6 +1635,13 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,
                     replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
                     await refreshCounters(tx, existing);
+                }
+                if (workflowRunId !== undefined && existing.workflowRunId === null
+                    && existing.turnId === (request.turnId ?? null)) {
+                    await write(writeTx => writeTx.usageEvent.updateMany({
+                        where: { id: existing.id, workflowRunId: null },
+                        data: { workflowRunId },
+                    }));
                 }
                 if (attribution.executionRunId !== null && existing.executionRunId !== attribution.executionRunId) {
                     if (existing.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
@@ -1593,7 +1664,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         }
 
         const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
-        const create = { ...next, executionRunId: attribution.executionRunId };
+        const create = { ...next, executionRunId: attribution.executionRunId, workflowRunId };
         const settled = await write(async writeTx => {
             if (retainedBoundary) {
                 // A newer reading owns the replay key. Keep the aged counters as its baseline.
@@ -1613,6 +1684,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 return rethrowUsageEventMutationError(error);
             });
             if (batch) batch.settled = created;
+            await note(writeTx, retainedBoundary ? [retainedBoundary, created] : [created]);
             if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(writeTx, {
                 admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
             });
@@ -1621,29 +1693,31 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             return { id: created.id, createdAt: created.createdAt };
         });
         await publishAfterSettlement();
-        return { ok: true, event: settled };
+        return { ok: true, event: settled, ...newSessionUsage };
     }
 
     const created = await tx.usageEvent.create({
         data: {
             ...toUsageEventCreateInput(accountId, request, attribution, undefined, overlap, subject, parsedRuntimeAccounting),
             executionRunId: attribution.executionRunId,
+            workflowRunId,
         },
-        select: { id: true, createdAt: true },
+        select: { ...usageCountEventIdentitySelect, createdAt: true },
     }).catch(rethrowUsageEventMutationError);
     if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
         admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
     });
-    await publishUsageEventChange(tx, accountId, request, overlap);
+    await note(tx, [created]);
+    emitUsageEventAfterTransaction(tx, accountId, request, overlap);
     await refreshCounters(tx);
     await publishAttributedUsageChangedInTx(tx, attribution);
 
-    return { ok: true, event: created };
+    return { ok: true, event: { id: created.id, createdAt: created.createdAt }, ...newSessionUsage };
 }
 
 /**
  * Writes the immutable request-count fact used by Team credential admission.
- * Entitlement and limit evaluation remain in the admission owner; this helper
+ * Entitlement, Session ownership and limit evaluation remain in the admission owner; this helper
  * deliberately has no public route and accepts only a server-created authority.
  */
 export async function recordTeamCredentialAdmissionUsageEventInTx(
@@ -1658,9 +1732,6 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
         authority: Extract<TeamCredentialUsageWriteAuthority, { kind: "teamCredentialAdmission" }>;
     }>,
 ): Promise<Readonly<{ id: string; created: boolean }>> {
-    if (params.sessionId && !(await ensureSessionOwnedByAccount(tx, { accountId: params.accountId, sessionId: params.sessionId }))) {
-        throw new Error("team credential usage session not found");
-    }
     const source = TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE;
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,
@@ -1773,6 +1844,8 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
     });
     return { id: event.id, created: true };
 }
+
+export class TeamCredentialExternalTerminalUsageMismatchError extends Error {}
 
 /**
  * Records the optional public-external terminal measurement. Normal Sessions
@@ -1896,7 +1969,7 @@ export async function recordTeamCredentialExternalTerminalUsageEventInTx(
             metadata: existing.metadata,
         };
         if (!isDeepStrictEqual(comparable, expected)) {
-            throw new Error("conflicting team credential terminal usage fact");
+            throw new TeamCredentialExternalTerminalUsageMismatchError("conflicting team credential terminal usage fact");
         }
         return { id: existing.id, created: false };
     }
@@ -2006,6 +2079,7 @@ export async function recordLegacyUsageReport(
         };
 
         if (previous && isDeepStrictEqual(previous.data, usageData)) {
+            if (removedDuplicateAccountReports) await noteUsageWritten(tx, accountId, [], [{ sessionId: null, key }]);
             writeMetric = { scope, result: removedDuplicateAccountReports ? "updated" : "unchanged" };
             return {
                 ok: true,
@@ -2115,7 +2189,7 @@ export async function recordLegacyUsageReport(
             usageEventId = created.id;
         }
 
-        await recordUsageAccountingChange(tx, accountId);
+        await noteUsageWritten(tx, accountId, [], [{ sessionId, key }]);
         if (sessionId) {
             await refreshTeamCredentialUsageCountersInTx(tx, { sessionIds: [sessionId], changedObservedAts: [] });
             afterTx(tx, () => {

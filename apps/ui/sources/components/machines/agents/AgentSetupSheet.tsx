@@ -6,13 +6,14 @@ import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { Modal } from '@/modal';
 import { ModalCloseButton } from '@/modal/components/card';
 
-import { MachineAgentSetupPane } from './MachineAgentSetupPane';
+import { MachineAgentSetupPane, type MachineAgentSetupSessionCredential } from './MachineAgentSetupPane';
 
 type AgentSetupTarget = Readonly<{
     agent: MachineAgent;
     serverId: string;
     machineId: string;
     machineName: string;
+    sessionCredential?: MachineAgentSetupSessionCredential;
 }>;
 
 /**

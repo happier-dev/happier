@@ -1,7 +1,8 @@
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { decodeBase64 } from "privacy-kit";
 import {
     classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1,
-    decodeSessionEmbedEnvelopeDueCursorV1, encodeSessionEmbedEnvelopeDueCursorV1,
+    decodeSessionEmbedEnvelopeDueCursorV1, encodeSessionEmbedEnvelopeDueCursorV1, decodeSessionTeamHistoryDueCursorV1,
     PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopeEntryV1, type PatchSessionDataKeyEnvelopeRequestV1,
     type SessionDataKeyEnvelopeDuePageV1, type SessionDataKeyEnvelopeDueQueryV1,
     type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1,
@@ -19,6 +20,7 @@ import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRe
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
     writeSessionEmbedRecipientEnvelopeInTx,
     writeSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
+import { readDueTeamMembershipPageInTx } from "./membershipSessionDataKeyEnvelopeService";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
@@ -39,17 +41,17 @@ import {
     type EffectiveSessionAccess,
     type SessionAccessProjectionRow,
 } from "@/app/session/access/sessionAccess";
-import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { readGrantedSessionIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
+import { resourceGrantMembershipSqlPredicate } from "@/app/teams/resourceGrantAccess";
+import { inTx, type Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
-import { buildAccountChangeWakeUpdate } from "@/app/events/eventPayloadBuilders";
-import { eventRouter } from "@/app/events/eventRouter";
-import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
+import { markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 
 /**
  * The canonical per-Session recipient data-key envelope collection.
@@ -113,144 +115,94 @@ function hasCurrentDirectGrant(access: EffectiveSessionAccess | null | undefined
     return access?.capabilities.readTranscript === true && access.relationshipKinds.includes("direct");
 }
 
+/** Read the repair audience from the membership and grant recipient indexes. */
+async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promise<readonly string[]> {
+    const { sql: runtime, identifier: id, dialect } = storageSql();
+    const sql = runtime.sql;
+    const membership = resourceGrantMembershipSqlPredicate({
+        actorAccountId: accountId, membershipAlias: "m", accountAlias: "recipient", teamAlias: "t", principal: "member",
+    });
+    const accountStatus = EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status;
+    const active = dialect === "postgres" ? sql`CAST(${accountStatus} AS ${id("AccountStatus")})` : sql`${accountStatus}`;
+    const directSharers = (grantTable: string, resourceTable: string, resourceId: string,
+        sharer: ReturnType<typeof sql>, liveResource = runtime.empty) => sql`
+        SELECT ${sharer} AS id FROM ${id(grantTable)} g
+        JOIN ${id(resourceTable)} r ON r.${id("id")} = g.${id(resourceId)}
+        WHERE g.${id("accountId")} = ${accountId} ${liveResource}`;
+
+    const rows = await tx.$queryRaw<{ id: string }[]>(sql`
+        SELECT sharer.${id("id")} AS id FROM (
+            SELECT peer.${id("accountId")} AS id FROM ${id("TeamMembership")} m
+            JOIN ${id("Account")} recipient ON recipient.${id("id")} = m.${id("accountId")}
+            JOIN ${id("Team")} t ON t.${id("id")} = m.${id("teamId")}
+            JOIN ${id("TeamMembership")} peer ON peer.${id("teamId")} = m.${id("teamId")}
+                AND peer.${id("status")} = m.${id("status")}
+            WHERE ${membership}
+            UNION ${directSharers("ArtifactGrant", "Artifact", "artifactId",
+                sql`COALESCE(r.${id("accountId")}, g.${id("createdByAccountId")})`, sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION ${directSharers("ArtifactSharedFolderGrant", "ArtifactSharedFolder", "folderId", sql`r.${id("accountId")}`)}
+            UNION ${directSharers("TaskGrant", "UserKVStore", "taskId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("value")} IS NOT NULL`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`g.${id("createdByAccountId")}`)}
+            UNION ${directSharers("SavedSecretAccountGrant", "SavedSecretResource", "resourceId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("TeamCredentialAccountGrant", "TeamCredentialResource", "resourceId", sql`r.${id("custodianAccountId")}`,
+                sql`AND r.${id("enabled")} = ${true}`)}
+            UNION ${directSharers("PluginCollectionGrant", "PluginCollectionRow", "rowDbId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION
+            SELECT g.${id("sharedByUserId")} AS id FROM ${id("SessionShare")} g
+            WHERE g.${id("sharedWithUserId")} = ${accountId} AND g.${id("principalKind")} = 'account'
+        ) affected
+        JOIN ${id("Account")} sharer ON sharer.${id("id")} = affected.id
+        WHERE sharer.${id("status")} = ${active} AND sharer.${id("id")} <> ${accountId}
+    `);
+    return rows.map(row => row.id);
+}
+
 /**
- * Account key setup can make collective audiences sealable.
- * Run after the Account mutation commits so it never holds its key-admission
- * locks while publishing to other Accounts. The daemon consumes the same
- * content-free wake used for membership changes.
+ * A recipient key or encryption mode change can require share material to be prepared again.
+ * Publish after the Account mutation commits, outside its key-admission locks.
+ * Owners discover resource repair work on the Team feed and Session key repair on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
-        if (!currentRecipient) return;
-        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
-        const owedByOwner = new Map<string, Set<string>>();
-        let totalOwed = 0;
-        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-            const candidates = await tx.session.findMany({
-                where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
-                    dataKeyEnvelopes: { some: {} } },
-                select: { id: true, accountId: true, dataKeyEnvelopes: {
-                    where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
-                } },
-            });
-            const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
-                row.dataKeyEnvelopes[0] ?? null, currentRecipient?.recipient.bindingFingerprint,
-            ) !== "prepared");
-            if (owed.length === 0) continue;
-            const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
-                sessionIds: owed.map(row => row.id), accountIds: [accountId],
-            });
-            for (const row of owed) {
-                const recipient = access.get(row.id)?.get(accountId);
-                if (recipient?.capabilities.readTranscript
-                    && recipient.sources.some(source => source.kind === "team" || source.kind === "group")) {
-                    let set = owedByOwner.get(row.accountId);
-                    if (!set) {
-                        set = new Set<string>();
-                        owedByOwner.set(row.accountId, set);
-                    }
-                    if (!set.has(row.id)) {
-                        set.add(row.id);
-                        totalOwed += 1;
+        if (!currentRecipient && !await tx.account.findFirst({
+            where: { id: accountId, status: "active", encryptionMode: "plain" },
+            select: { id: true },
+        })) return;
+
+        if (currentRecipient) {
+            const sessionIds = await readGrantedSessionIdsForAccountInTx(tx, accountId);
+            const shareRecipientsBySession = new Map<string, readonly string[]>();
+            for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const candidates = await tx.session.findMany({
+                    where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
+                        dataKeyEnvelopes: { some: {} } },
+                    select: { id: true, accountId: true, dataKeyEnvelopes: {
+                        where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
+                    } },
+                });
+                const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
+                    row.dataKeyEnvelopes[0] ?? null, currentRecipient.recipient.bindingFingerprint,
+                ) !== "prepared");
+                if (owed.length === 0) continue;
+                const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+                    sessionIds: owed.map(row => row.id), accountIds: [accountId],
+                });
+                for (const row of owed) {
+                    const recipient = access.get(row.id)?.get(accountId);
+                    if (recipient?.capabilities.readTranscript) {
+                        shareRecipientsBySession.set(row.id, [row.accountId]);
                     }
                 }
             }
+            await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
         }
-        if (totalOwed === 0) return;
-        if (totalOwed === 1) {
-            const [[ownerId, sids]] = [...owedByOwner.entries()];
-            const [onlySessionId] = [...sids];
-            await markAccountChanged(tx, { accountId: ownerId, kind: "share", entityId: onlySessionId! });
-            return;
-        }
-        const ownerIds = [...owedByOwner.keys()].sort();
-        enqueueAccountChangePublication(tx, ownerIds, async (transaction) => {
-            const changedAt = new Date();
-            const ownerIdsByCount = new Map<number, string[]>();
-            for (const ownerId of ownerIds) {
-                const count = owedByOwner.get(ownerId)!.size;
-                const bucket = ownerIdsByCount.get(count);
-                if (bucket) bucket.push(ownerId);
-                else ownerIdsByCount.set(count, [ownerId]);
-            }
-            for (const [increment, ids] of ownerIdsByCount) {
-                for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 10 })) {
-                    await transaction.account.updateMany({
-                        where: { id: { in: [...chunk] } },
-                        data: { seq: { increment } },
-                    });
-                }
-            }
-            const finalSeqByOwner = new Map<string, number>();
-            for (const chunk of portableQueryChunks({ values: ownerIds, bindingsPerValue: 1, fixedBindings: 10 })) {
-                const rows = await transaction.account.findMany({
-                    where: { id: { in: [...chunk] } },
-                    select: { id: true, seq: true },
-                });
-                for (const row of rows) finalSeqByOwner.set(row.id, row.seq);
-            }
-            const allPairs: Array<{ ownerId: string; sessionId: string }> = [];
-            for (const ownerId of ownerIds) {
-                for (const sid of [...owedByOwner.get(ownerId)!].sort()) {
-                    allPairs.push({ ownerId, sessionId: sid });
-                }
-            }
-            for (const chunk of portableQueryChunks({ values: allPairs, bindingsPerValue: 2, fixedBindings: 5 })) {
-                await transaction.accountChange.deleteMany({
-                    where: {
-                        kind: "share",
-                        OR: chunk.map(({ ownerId, sessionId }) => ({ accountId: ownerId, entityId: sessionId })),
-                    },
-                });
-            }
-            const createRows: Array<{
-                accountId: string;
-                kind: "share";
-                entityId: string;
-                sessionId: string;
-                cursor: number;
-                changedAt: Date;
-            }> = [];
-            const wakes: Array<{
-                accountId: string;
-                fromCursor: number;
-                toCursor: number;
-                entityIds: string[];
-                rows: Array<{ cursor: number; kind: "share"; entityId: string; changedAt: Date; hint: null }>;
-            }> = [];
-            for (const ownerId of ownerIds) {
-                const sids = [...owedByOwner.get(ownerId)!].sort();
-                const finalSeq = finalSeqByOwner.get(ownerId);
-                if (finalSeq === undefined) continue;
-                const firstCursor = finalSeq - sids.length + 1;
-                const wakeRows: Array<{ cursor: number; kind: "share"; entityId: string; changedAt: Date; hint: null }> = [];
-                for (let idx = 0; idx < sids.length; idx++) {
-                    const cursor = firstCursor + idx;
-                    const sid = sids[idx]!;
-                    createRows.push({ accountId: ownerId, kind: "share", entityId: sid, sessionId: sid, cursor, changedAt });
-                    wakeRows.push({ cursor, kind: "share", entityId: sid, changedAt, hint: null });
-                }
-                wakes.push({ accountId: ownerId, fromCursor: firstCursor, toCursor: finalSeq, entityIds: sids, rows: wakeRows });
-            }
-            for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 6, fixedBindings: 10 })) {
-                await transaction.accountChange.createMany({ data: [...chunk] });
-            }
-            afterTx(transaction, () => {
-                for (const wake of wakes) {
-                    eventRouter.emitUpdate({
-                        userId: wake.accountId,
-                        accountChangeFromCursor: wake.fromCursor,
-                        accountChangeRows: wake.rows,
-                        payload: buildAccountChangeWakeUpdate(wake.toCursor, randomKeyNaked(12), {
-                            changeKinds: ["share"],
-                            entityIds: wake.entityIds,
-                            sessionSystemRecords: wake.entityIds.map((sessionId) => ({ sessionId })),
-                        }),
-                        recipientFilter: { type: "account-stored-content-v3" },
-                    });
-                }
-            });
+        await markAccountsChanged(tx, {
+            accountIds: await readRecipientRepairAudienceInTx(tx, accountId),
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
         });
     });
 }
@@ -361,6 +313,7 @@ function findDirectSessionRepairGrantInTx(tx: Tx, input: Readonly<{
 type SessionDataKeyEnvelopeDueInput = Readonly<{
     actorAccountId: string;
     query: SessionDataKeyEnvelopeDueQueryV1;
+    includeTeamHistory?: boolean;
     authentication: SessionAccessAuthentication;
     resolveCurrentSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }>;
@@ -464,7 +417,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     });
     if (parents.size === 0) return { candidates: [], nextCursor: null, stated: [] };
     // Each pass lets the owner's client add a computer that appeared since the token or Embed was made.
-    const stated = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.startsSessions);
+    const stated = input.cursor ? [] : [...parents];
     const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
     const select = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
@@ -515,6 +468,11 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
 
 /** Recover work from current grants even when the previous change cursor has expired. */
 export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnvelopeDueInput): Promise<SessionDataKeyEnvelopeDuePageV1> {
+    const afterMembershipId = input.query.cursor ? decodeSessionTeamHistoryDueCursorV1(input.query.cursor) : null;
+    const readTeamPage = (tx: Tx) => readDueTeamMembershipPageInTx(tx, { ...input, afterMembershipId, limit: input.query.limit });
+    if (afterMembershipId !== null) {
+        return input.includeTeamHistory ? captureReadSnapshot(readTeamPage) : { items: [], embeds: [], nextCursor: null };
+    }
     const serverIdentityId = await getOrCreateServerIdentityId();
     const cursor = input.query.cursor ? decodeSessionEmbedEnvelopeDueCursorV1(input.query.cursor) : null;
     const snapshot = await captureReadSnapshot(async tx => {
@@ -525,7 +483,8 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
         const embeds = await readEmbedEnvelopeDueCandidatesInTx(tx, {
             ...input, serverIdentityId, limit: input.query.limit - direct.items.length, cursor,
         });
-        return { direct, embeds };
+        const team = input.includeTeamHistory && embeds.nextCursor === null ? await readTeamPage(tx) : null;
+        return { direct, embeds, team };
     });
     if (!snapshot.embeds) return snapshot.direct;
     const { candidates, nextCursor, stated } = snapshot.embeds;
@@ -541,7 +500,8 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
             embeds.set(embedTokenId, { embedTokenId, recipientPublicKey, binding, targets: grant.targets });
         }
     }
-    return { items, embeds: [...embeds.values()], nextCursor };
+    return { items, embeds: [...embeds.values()], nextCursor: snapshot.team?.nextCursor ?? nextCursor,
+        ...(snapshot.team?.teamMembers ? { teamMembers: snapshot.team.teamMembers } : {}) };
 }
 
 export async function readSessionDataKeyEnvelopePage(input: Readonly<{
@@ -692,7 +652,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
                 serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
             });
-            if (input.fromOwnMachine && parent?.startsSessions !== true) return { ok: false, error: 'forbidden' };
+            if (input.fromOwnMachine && !parent) return { ok: false, error: 'forbidden' };
             if (!parent || (parent.recipientPublicKey === null ? !input.fromOwnMachine : parent.recipientPublicKey !== recipientPublicKey)
                 || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
                 return { ok: false, error: 'recipient_changed' };

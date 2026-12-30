@@ -94,6 +94,7 @@ export function useSavedSecretVaultChoice(
     source: SavedSecretSourceOption | null;
     /** An explicit MachineAdministrationTargetSelector selection, when this source has several installations. */
     machineId?: string | null;
+    vaultsOnly?: boolean;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
   }>,
 ) {
@@ -111,10 +112,13 @@ export function useSavedSecretVaultChoice(
   }
   const contribution = input.source?.contribution;
   const { machineId, machineChoice, needsMachine } = useSavedSecretVaultMachineChoice(input.scope, input.source?.machineIds, input.machineId);
+  const vaultsOnly = input.vaultsOnly === true;
   const query = React.useMemo(
-    () =>
-      contribution && committed && !needsMachine ? { contribution, account: committed, ...(machineId ? { machineId } : {}) } : null,
-    [contribution, committed, machineId, needsMachine],
+    () => contribution && committed && !needsMachine ? {
+      contribution, account: committed, ...(machineId ? { machineId } : {}),
+      ...(vaultsOnly ? { vaultsOnly: true as const } : {}),
+    } : null,
+    [contribution, committed, machineId, needsMachine, vaultsOnly],
   );
   const picker = useSavedSecretVaultPicker({
     scope: input.scope,
@@ -156,7 +160,7 @@ export function useSavedSecretVaultChoice(
   // The read answers for the account it was asked about; an edited account waits for Show vaults again.
   const current = committed !== null && committed === account.trim() && !needsMachine;
   const target =
-    current && vault && input.source
+    current && picker.state.status === 'ready' && vault && input.source
       ? {
           contribution: input.source.contribution,
           account: committed,
@@ -455,7 +459,7 @@ export function SavedSecretVaultItemsField(
     );
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    props.onChange(next.size === items.length ? 'all' : next);
+    props.onChange(next);
   };
   return (
     <FieldItem label={t('secretsSettings.vaultItemsTitle')}>

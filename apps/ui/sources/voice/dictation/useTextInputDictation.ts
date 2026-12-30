@@ -53,6 +53,7 @@ export type TextInputDictation = Readonly<{
 /** Shared composer/author-input delivery adapter; capture, engine, language and permission stay canonical. */
 export function useTextInputDictation(input: Readonly<{
     controlId: string;
+    fieldLabel?: string;
     enabled: boolean;
     presented: boolean;
     editable: boolean;
@@ -178,7 +179,11 @@ export function useTextInputDictation(input: Readonly<{
                 commands: (['start', 'finish', 'cancel', 'dismiss', 'retry'] as const).map(operation => ({
                     title: t(operation === 'start' ? 'voiceAssistant.startDictation' : operation === 'finish' ? 'voiceAssistant.endDictation'
                         : operation === 'cancel' ? 'common.cancel' : operation === 'retry' ? 'common.retry' : 'common.close'),
-                    command: { kind: 'voiceDictation', operation, account, invoke: ({ signal, context }) => invoke(operation, signal, context) },
+                    command: {
+                        kind: 'voiceDictation', operation, account,
+                        readFieldLabel: () => authorityRef.current.controlId === key ? authorityRef.current.fieldLabel : undefined,
+                        invoke: ({ signal, context }) => invoke(operation, signal, context),
+                    },
                 })),
             } };
         }

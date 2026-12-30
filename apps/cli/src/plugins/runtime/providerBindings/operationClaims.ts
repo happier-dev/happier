@@ -96,7 +96,10 @@ export function qualifyManagedProviderRequestAuthUses(identity: PluginContributi
 export function isSharedProviderAdmission(declaration: ReturnType<typeof resolveProviderManagedRuntimeDeclarationV1>,
     purposeBindings: QualifiedConnectedAccountPurposeBindingsV1,
     uses: NonNullable<import('../invocation/services/managedServicesAdapter').ManagedProviderRequestAuthCapabilityPathBinding['qualifiedRequestAuthUses']>) {
-    return declaration.sharing === 'connectionMachine' && uses.some(use => purposeBindings.bindings.some(binding => (
-        qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(use.purpose)
-    )));
+    return declaration.sharing === 'connectionMachine' && (
+        (declaration.connectedAccounts.length === 0 && !declaration.credentialRequired)
+        || uses.some(use => purposeBindings.bindings.some(binding => (
+            qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(use.purpose)
+        )))
+    );
 }

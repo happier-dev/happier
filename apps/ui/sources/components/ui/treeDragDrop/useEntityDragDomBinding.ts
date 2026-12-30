@@ -93,8 +93,11 @@ export function useEntityDragDomBinding(input: EntityDragDomBindingInput): (node
             const handle = current.begin ? current.begin() : current.runtime.begin(current.sourceId, 'pointer');
             if (!handle) { event.preventDefault(); return; }
             carry.current = handle;
+            // Entering may be the last event until the pointer moves again.
+            window.addEventListener('dragenter', move, true);
             window.addEventListener('dragover', move, true);
             stopMove.current = () => {
+                window.removeEventListener('dragenter', move, true);
                 window.removeEventListener('dragover', move, true);
                 stopMove.current = null;
             };
@@ -115,13 +118,14 @@ export function useEntityDragDomBinding(input: EntityDragDomBindingInput): (node
             carry.current = null;
             stopMove.current?.();
             if (!active) return;
-            // The browser delivers a drop only to a place that accepts the carry, so ending over a place the owner
-            // refuses (or is still checking) never arrives as `drop`. That is still a release: it settles with the
-            // owner's reason for the source to keep. Anywhere else, an unsuccessful dragend only cancels.
-            const snapshot = latest.current.runtime.getSnapshot();
-            if (active.release && snapshot.phase === 'carrying' && snapshot.targetId !== null && snapshot.admission?.status === 'refused') {
+            // A refused place may never receive drop. Keep its reason on the source. When a pending
+            // target accepts drag delivery, only a real drop may commit it (dragend also follows Escape).
+            const owner = latest.current.runtime;
+            const snapshot = owner.getSnapshot();
+            if (active.release && snapshot.phase === 'carrying' && snapshot.targetId !== null
+                && snapshot.admission?.status === 'refused' && !owner.hasPendingAdmission()) {
                 void active.release();
-            } else active.cancel('gesture-cancelled');
+            } else active.cancel('dragend');
         };
         element.addEventListener('dragstart', start);
         element.addEventListener('dragend', end);
@@ -149,7 +153,7 @@ export function useEntityDropDomBinding(runtime: EntityDragDropRuntime | undefin
         if (Platform.OS !== 'web') return;
         const element = node as HTMLElement | null;
         if (!element?.addEventListener) return;
-        const over = (event: DragEvent) => {
+        const hover = (event: DragEvent) => {
             const owner = latest.current.runtime;
             if (!owner || owner.getSnapshot().phase !== 'carrying') return;
             deliverDragPointer(owner, event);
@@ -173,23 +177,26 @@ export function useEntityDropDomBinding(runtime: EntityDragDropRuntime | undefin
             return snapshot?.phase === 'carrying' && snapshot.item
                 && latest.current.options?.captureKinds?.includes(entityDragKindV1(snapshot.item));
         };
-        // Explicit kind capture shields nested editors even on refusal; ordinary targets
-        // become browser drop targets only after the canonical owner admits the move.
+        // Accepting native delivery lets the owner observe a real drop while its check is running.
+        // The carry still needs the target's admission before it can dispatch a move.
         const acceptsDelivery = (owner: EntityDragDropRuntime) => owner.getSnapshot().phase === 'carrying'
-            && (owner.getSnapshot().admission?.status === 'allowed' || captures());
-        const captureOver = (event: DragEvent) => { if (captures()) { over(event); event.stopPropagation(); } };
+            && (owner.getSnapshot().admission?.status === 'allowed' || owner.hasPendingAdmission() || captures());
+        const captureHover = (event: DragEvent) => { if (captures()) { hover(event); event.stopPropagation(); } };
         const captureDrop = (event: DragEvent) => { if (captures()) drop(event); };
-        const bubbleOver = (event: DragEvent) => over(event);
-        const bubbleDrop = (event: DragEvent) => drop(event);
-        element.addEventListener('dragover', captureOver, true);
+        // A release can follow dragenter on a new DOM child before any dragover reaches it.
+        element.addEventListener('dragenter', captureHover, true);
+        element.addEventListener('dragover', captureHover, true);
         element.addEventListener('drop', captureDrop, true);
-        element.addEventListener('dragover', bubbleOver);
-        element.addEventListener('drop', bubbleDrop);
+        element.addEventListener('dragenter', hover);
+        element.addEventListener('dragover', hover);
+        element.addEventListener('drop', drop);
         detach.current = () => {
-            element.removeEventListener('dragover', captureOver, true);
+            element.removeEventListener('dragenter', captureHover, true);
+            element.removeEventListener('dragover', captureHover, true);
             element.removeEventListener('drop', captureDrop, true);
-            element.removeEventListener('dragover', bubbleOver);
-            element.removeEventListener('drop', bubbleDrop);
+            element.removeEventListener('dragenter', hover);
+            element.removeEventListener('dragover', hover);
+            element.removeEventListener('drop', drop);
         };
     }, []);
 }

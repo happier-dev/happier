@@ -3,6 +3,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { decodeHex } from '@/encryption/hex';
 import { CRYPTO_GOLDEN_VECTORS } from '@happier-dev/protocol/crypto/cryptoGoldenVectors';
 import * as dataKeyEnvelope from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { Encryption } from '../encryption';
@@ -40,16 +41,20 @@ describe('web crypto worker through Encryption', () => {
         syncPerformanceTelemetry.configure({ enabled: false });
         vi.useRealTimers();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
     });
 
-    it('opens even one envelope through the default adapter and transfers owned buffers both ways', async () => {
+    it('opens an envelope through the static export worker and transfers owned buffers both ways', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '/app');
+        const page = new URL('https://happier.test/app/settings');
+        vi.stubGlobal('location', page);
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const key = new Uint8Array(32).fill(11);
         const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         await expect(encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).resolves.toEqual(key);
         expect(TestWorker.instances).toHaveLength(1);
         const transport = TestWorker.instances[0]!;
-        expect(transport.url).toBe('/happier-crypto-worker.js');
+        expect(new URL(transport.url, page).pathname).toBe('/app/happier-crypto-worker.js');
         expect(transport.requestBuffers).toHaveLength(2);
         expect(transport.requestBuffers.every(buffer => buffer.byteLength === 0)).toBe(true);
         expect(transport.replyBuffers).toHaveLength(1);
@@ -102,6 +107,40 @@ describe('web crypto worker through Encryption', () => {
 
         expect(TestWorker.instances).toHaveLength(1);
         expect(TestWorker.instances[0]!.requestBuffers).toHaveLength(items.length + 1);
+    });
+
+    it('opens mixed classic envelopes with item keys overriding the shared SELF key', async () => {
+        const sharedRoot = new Uint8Array(32).fill(60);
+        const selfItem = (contentRoot: Uint8Array, value: number) => {
+            const dataKey = new Uint8Array(32).fill(value);
+            const envelopeBase64 = encodeBase64(dataKeyEnvelope.sealEncryptedDataKeyEnvelopeV1({
+                suite: 'self', purpose: 'session', contentRoot, dataKey,
+                randomBytes: (length) => new Uint8Array(length).fill(value),
+            }));
+            return { dataKey, envelopeBase64, selfWrappingKeyBase64: encodeBase64(deriveDataKeySelfWrappingKeyV1(contentRoot, 'session')) };
+        };
+        const first = selfItem(new Uint8Array(32).fill(61), 21);
+        const second = selfItem(new Uint8Array(32).fill(62), 22);
+        const shared = selfItem(sharedRoot, 23);
+        const legacy = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
+        const items = [
+            { envelopeBase64: first.envelopeBase64, selfWrappingKeyBase64: first.selfWrappingKeyBase64 },
+            { envelopeBase64: encodeBase64(decodeHex(legacy.envelope.hex)) },
+            { envelopeBase64: second.envelopeBase64, selfWrappingKeyBase64: second.selfWrappingKeyBase64 },
+            { envelopeBase64: shared.envelopeBase64 },
+            { envelopeBase64: shared.envelopeBase64, selfWrappingKeyBase64: '!' },
+        ];
+
+        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
+            scope, items,
+            material: {
+                recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(legacy.recipientSecretKeyOrSeed.hex)),
+                selfWrappingKeyBase64: shared.selfWrappingKeyBase64,
+            },
+        })).resolves.toEqual({
+            status: 'ok', source: 'native',
+            items: [encodeBase64(first.dataKey), encodeBase64(decodeHex(legacy.dataKey.hex)), encodeBase64(second.dataKey), encodeBase64(shared.dataKey), null],
+        });
     });
 
     it('accepts a valid first Worker response delayed beyond the native bridge deadline', async () => {
@@ -638,7 +677,7 @@ describe('web crypto worker through Encryption', () => {
     it('does not start a Worker for a cancelled batch', async () => {
         const controller = new AbortController();
         controller.abort();
-        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, signal: controller.signal, items: [] }))
+        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, signal: controller.signal, material: {}, items: [] }))
             .resolves.toEqual({ status: 'cancelled', source: 'cancelled', items: [] });
         expect(TestWorker.instances).toHaveLength(0);
     });

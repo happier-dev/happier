@@ -6,7 +6,7 @@ const classification = {
   kind: 'usage_limit',
   limitCategory: 'usage_limit',
   serviceId: 'claude-subscription',
-  profileId: 'launch-profile',
+  profileId: null,
   groupId: 'claude',
   groupGeneration: 4,
   expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
@@ -28,15 +28,27 @@ describe('resolveRuntimeAuthFailureSourceProfile', () => {
   });
 
   it.each([
-    { reported: 'org-other', captured: 'org-live', organizations: ['org-live', 'org-other'] },
-    { reported: 'org-live', captured: null, organizations: ['org-live', 'org-live'] },
-    { reported: null, captured: 'org-live', organizations: ['org-live'] },
-  ])('leaves contradictory, ambiguous or unknown provider evidence unattributed: $reported/$captured', async ({ reported, captured, organizations }) => {
+    { captured: 'org-live', reported: null },
+    { captured: null, reported: 'org-live' },
+    { captured: 'org-live', reported: 'org-live' },
+  ])('keeps the captured tuple with compatible organization evidence: $captured/$reported', async ({ captured, reported }) => {
+    const capturedFailure = { ...classification, profileId: 'launch-profile',
+      sourceProviderOrganizationId: captured, providerReportedOrganizationId: reported };
+    const getGroupMembers = vi.fn(async () => [{ profileId: 'live-profile' }]);
     await expect(resolveRuntimeAuthFailureSourceProfile({
-      classification: { ...classification, sourceProviderOrganizationId: captured, providerReportedOrganizationId: reported },
-      getGroupMembers: async () => organizations.map((_, i) => ({ profileId: `member-${i}` })),
-      resolveProviderAccountIdentity: async (profileId) => ({ providerAccountId: 'acct-live',
-        providerOrganizationId: organizations[Number(profileId.split('-')[1])] }),
+      classification: capturedFailure,
+      getGroupMembers,
+      resolveProviderAccountIdentity: async () => ({ providerAccountId: 'acct-live', providerOrganizationId: 'org-live' }),
+    })).resolves.toBe(capturedFailure);
+    expect(getGroupMembers).not.toHaveBeenCalled();
+  });
+
+  it('leaves a contradictory report unattributed when two members match the vendor organization', async () => {
+    await expect(resolveRuntimeAuthFailureSourceProfile({
+      classification: { ...classification, profileId: 'launch-profile',
+        sourceProviderOrganizationId: 'org-old', providerReportedOrganizationId: 'org-live' },
+      getGroupMembers: async () => [{ profileId: 'a' }, { profileId: 'b' }],
+      resolveProviderAccountIdentity: async () => ({ providerAccountId: 'acct-live', providerOrganizationId: 'org-live' }),
     })).resolves.toMatchObject({ profileId: null, groupGeneration: null, expectedCredentialRevision: null });
   });
 
@@ -62,16 +74,17 @@ describe('resolveRuntimeAuthFailureSourceProfile', () => {
     })).resolves.toMatchObject({ profileId: 'live-profile' });
   });
 
-  it('does not use user-only quota evidence when the service requires organization context', async () => {
-    await expect(resolveRuntimeAuthFailureSourceProfile({ classification, requiresProviderOrganizationId: true,
+  it('does not substitute a user id for a missing vendor organization when the request lacks a profile', async () => {
+    await expect(resolveRuntimeAuthFailureSourceProfile({ classification: { ...classification, providerReportedOrganizationId: null },
       getGroupMembers: async () => [{ profileId: 'launch-profile' }],
       resolveProviderAccountIdentity: async () => ({ providerAccountId: 'acct-live' }),
     })).resolves.toMatchObject({ profileId: null, groupGeneration: null, expectedCredentialRevision: null });
   });
 
-  it('attributes the observed organization rather than the stale launch member for the same provider user', async () => {
+  it('attributes a unique vendor organization that contradicts the captured organization', async () => {
     await expect(resolveRuntimeAuthFailureSourceProfile({
-      classification: { ...classification, sourceProviderOrganizationId: 'org-live' },
+      classification: { ...classification, profileId: 'launch-profile',
+        sourceProviderOrganizationId: 'org-old', providerReportedOrganizationId: 'org-live' },
       getGroupMembers: async () => [{ profileId: 'launch-profile' }, { profileId: 'live-profile' }],
       resolveProviderAccountIdentity: async (profileId) => ({
         providerAccountId: 'acct-live', providerOrganizationId: profileId === 'live-profile' ? 'org-live' : 'org-old',

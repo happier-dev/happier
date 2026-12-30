@@ -51,6 +51,12 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
   );
   const calls = children.length > 0 ? children : envelope.recordCalls;
   const hasOutput = envelope.stdout !== null || envelope.stderr !== null;
+  const routeContext = {
+    sessionId: props.sessionId,
+    serverId: props.serverId,
+    scriptToolId: typeof props.tool.id === 'string' ? props.tool.id : null,
+    messageId: props.messageId,
+  };
 
   if (full) {
     return (
@@ -72,6 +78,7 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
               calls={calls}
               metadata={props.metadata}
               all
+              {...(find.active ? routeContext : {})}
               focusId={props.jumpChildId ?? null}
             />
           </ToolSectionView>
@@ -120,12 +127,7 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
         <ScriptCallRail
           calls={calls}
           metadata={props.metadata}
-          sessionId={props.sessionId}
-          serverId={props.serverId}
-          scriptToolId={
-            typeof props.tool.id === 'string' ? props.tool.id : null
-          }
-          messageId={props.messageId}
+          {...routeContext}
         />
       ) : null}
       {envelope.returned ? (
@@ -169,7 +171,6 @@ const ScriptCallRail = React.memo(function ScriptCallRail(
     fallbackMessageId: props.messageId,
   });
   const canOpen =
-    props.all !== true &&
     transcriptSource.navigate !== null &&
     Boolean(props.sessionId) &&
     Boolean(routeMessageId);
@@ -185,7 +186,8 @@ const ScriptCallRail = React.memo(function ScriptCallRail(
         buildScopedSessionRouteHref({
           sessionId: props.sessionId!,
           serverId: props.serverId,
-          suffix: `/message/${encodeURIComponent(routeMessageId)}?jumpChildId=${encodeURIComponent(childRouteId)}`,
+          suffix: `/message/${encodeURIComponent(routeMessageId)}`,
+          query: { jumpChildId: childRouteId },
         }),
       );
     });

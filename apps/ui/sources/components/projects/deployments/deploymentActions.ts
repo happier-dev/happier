@@ -1,3 +1,8 @@
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentServiceCopiesInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBrokerCredentialWithdrawResultV1Schema, DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -14,10 +19,11 @@ import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1, type DeploymentHostedRollbackIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentDeployIntentInputV1, DeploymentHostedDeployIntentInputV1, DeploymentHostedRollbackIntentInputV1, HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
+import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
 import type { DeploymentLogsReadInputV1, DeploymentReferenceFactsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { preferWorkflowTriggerHealthSourceV1, WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -64,11 +70,13 @@ export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'se
     | (Omit<DeploymentTargetLinkCreateIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
     | (Omit<DeploymentHostedTargetLinkInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>);
 export type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
+/** Owner material is consumed by this native invocation before Action input is assembled. */
+type HostedDeploymentUiEntry = Readonly<{ hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }>;
 /** Only the controller authors teardown candidates, including native resource inventory. */
 export type DeploymentUiTeardownInput = DeploymentTeardownActionInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiRollbackInput = (Pick<PreparedRollback, 'environmentId' | 'deploymentId' | 'restoreBackupId'> & Readonly<{ requestKey?: string }>)
-    | Omit<DeploymentHostedRollbackIntentInputV1, 'serverId'>;
+    | (Omit<DeploymentHostedRollbackIntentInputV1, 'serverId'> & HostedDeploymentUiEntry);
 /** A restore step's operands; the Action owner checks them against the retained capture receipt. */
 export type DeploymentUiRestoreInput = DeploymentBackupRestoreInputV1 extends infer T ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiBindingsInput = Omit<DeploymentBindingsPatchInputV1, 'serverId'>;
@@ -78,9 +86,8 @@ export type DeploymentUiBackupConfigureInput = DeploymentBackupConfigureInputV1 
 
 export type DeploymentUiDomainAddInput = DeploymentDomainAddInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId' | 'domainId' | 'requestKey'> & Readonly<{ domainId?: string; requestKey?: string }> : never : never;
-type DeploymentUiDomainHealthInput = Readonly<{
-    environmentId: string;
-    domainId: string;
+type DeploymentUiDomainHealthInput = Pick<DeploymentDomainAttachedVerifyInputV1,
+    'environmentId' | 'domainId' | 'expectedRevision' | 'expectedDomainRevision'> & Readonly<{
     targetLinkId: string;
     preferCertificate: boolean;
 }>;
@@ -105,7 +112,7 @@ export type DeploymentUiPreparedConfigurationDefaults =
 export type DeploymentUiDeployInput =
     | Omit<DeploymentDeployInputV1, 'serverId'>
     | Omit<DeploymentDeployIntentInputV1, 'serverId'>
-    | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
+    | (Omit<DeploymentHostedDeployIntentInputV1, 'serverId'> & HostedDeploymentUiEntry)
     | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
     | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>;
 export interface DeploymentUiPreparedCreate {
@@ -141,12 +148,13 @@ export interface DeploymentActions {
         placement: Pick<NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>, 'repository' | 'runtimeTargetLinkId'>,
         operation?: UiActionOperation,
     ): Promise<NonNullable<DeploymentEnvironmentUpdateSuccess['forkEligibility']>>;
-    runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
+    runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
     backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
     instantiateTemplate(input: Omit<DeploymentTemplateInstantiateInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTemplateInstantiateResultV1Schema>>;
     backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
+    subscribeBackupRunSettlements(target: Readonly<{ machineId: string; environmentId: string }>, listener: () => void): () => void;
     missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
-    verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
+    verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
     testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
     backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
     addBackupSchedule(input: Readonly<{
@@ -159,13 +167,14 @@ export interface DeploymentActions {
         environmentId: string; automationId: string; triggerId: string;
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']> | null;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
-    pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
+    pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
     readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
     readReferenceFacts(input: DeploymentUiReferenceFactsInput, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DRIFT_READ_ACTION_ID_V1>>;
     addDomain(input: DeploymentUiDomainAddInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.add'>>;
-    setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
+    setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation,
+        confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
     removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.remove'>>;
     previewDomainDns(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainDnsPreviewResultV1Schema>>;
     offerDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainAddressOfferResultV1Schema>['addressOffer']>;
@@ -174,9 +183,8 @@ export interface DeploymentActions {
         input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
     ): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>>;
-    checkDomainHealth(input: DeploymentUiDomainHealthInput): Promise<Readonly<{ ok: true } | {
-        ok: false; error: 'source_unavailable' | 'health_check_result_unavailable';
-    }>>;
+    checkDomainHealth(input: DeploymentUiDomainHealthInput): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>
+        | Readonly<{ ok: true } | { ok: false; error: 'source_unavailable' }>>;
     createDomainDns(
         input: Omit<DeploymentDomainDnsInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
         operation?: UiActionOperation,
@@ -238,13 +246,25 @@ export interface DeploymentActions {
     ): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
     create(input: PreparedCreate, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
     checkPlatformTarget(input: DeploymentUiTargetCheckInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTargetCheckResultV1Schema>>;
+    invokePlatformAction(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<unknown>;
     inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<DeploymentUiInspectPlatformTargetResult>;
     link(input: PreparedLink | DeploymentUiLinkInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.link'>>;
     deploy(input: DeploymentUiDeployInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.deploy'>>;
+    setServiceCopies(input: Omit<DeploymentServiceCopiesInputV1, 'serverId'>, operation?: UiActionOperation):
+        Promise<DeploymentActionOutput<typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1>>;
     restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.restart'>>;
     promote(input: Omit<DeploymentPromoteIntentInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.promote'>>;
     restore(input: DeploymentUiRestoreInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.backups.restore'>>;
     rollback(input: PreparedRollback | DeploymentUiRollbackInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.rollback'>>;
+}
+
+export function domainOperands(environmentId: string, environmentRevision: number, domain: Pick<DeploymentDomainHeaderV1, 'id' | 'revision'>) {
+    return {
+        environmentId,
+        domainId: domain.id,
+        expectedRevision: environmentRevision,
+        expectedDomainRevision: domain.revision,
+    };
 }
 
 export function deploymentControllerActionTarget(machineId: string | null): UiActionOperation['externalActionTarget'] {
@@ -264,6 +284,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), {
             code: 'action_account_scope_changed' as const,
         });
+    }
+    async function invokePlatformAction(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation) {
+        assertCurrent();
+        const action = parseQualifiedPluginActionId(actionId);
+        if (!action) throw new HappyError('invalid_parameters', false, { code: 'invalid_parameters' });
+        return execute('action.invoke', { action, input }, operation);
     }
     async function invoke(actionId: DeploymentActionIdV1, input: unknown, operation?: UiActionOperation,
         confirmation?: DeploymentStepConfirmation) {
@@ -303,6 +329,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return WorkflowTriggerListResultV1Schema.parse(result).sets;
         }, { signal: operation?.signal });
+    }
+    /** The controller re-observes the address or verifies the reviewed provider assignment. */
+    async function verifyDomain(input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
+        operation?: UiActionOperation) {
+        assertCurrent();
+        const result = DeploymentDomainAttachedVerifyResultV1Schema.parse(await invoke('deployments.domains.verify', {
+            ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation));
+        assertCurrent();
+        return result;
     }
     async function verifyDomainDraft(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
         assertCurrent();
@@ -375,12 +410,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             if (!result.forkEligibility) throw new HappyError('invalid_action_output', false);
             return result.forkEligibility;
         },
-        async runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
+        async runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.run'].parse(await invoke(
                 'deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         async backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>) {
             assertCurrent();
@@ -410,6 +445,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                     ...input, serverId: lifetime.scope.serverId,
                 }), operation));
         },
+        subscribeBackupRunSettlements({ machineId, environmentId }, listener) {
+            if (!lifetime.isCurrent()) return () => {};
+            const unsubscribe = actionOperationStore.subscribeDeploymentBackupRunSettlements(lifetime.scope, machineId, environmentId, listener);
+            const retirement = lifetime.onRetire(unsubscribe);
+            return () => {
+                retirement.dispose();
+                unsubscribe();
+            };
+        },
         /**
          * Scheduled backups of this Environment that were due and didn't start. The trigger owner derives
          * them at read time; this addressed read is not an Account trigger list and publishes nothing into it.
@@ -417,12 +461,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>) {
             return (await readBackupScheduleSets(input.environmentId, operation)).flatMap((set) => set.missedSchedules ?? []);
         },
-        async verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>) {
+        async verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.verify'].parse(await invoke(
                 'deployments.backups.verify', buildDeploymentBackupActionInputV1('deployments.backups.verify', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         /** Tests the saved repository with one owned write/read/delete probe; initialization stays explicit. */
         async testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>) {
@@ -478,12 +522,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             }));
         },
         /** Forgets the snapshots past the saved counts now, instead of after the next backup. */
-        async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>) {
+        async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentBackupActionResultSchemasV1['deployments.backups.prune'].parse(await invoke(
                 'deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
                     ...input, serverId: lifetime.scope.serverId,
-                })));
+                }), operation));
         },
         async teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation) {
             assertCurrent();
@@ -493,8 +537,24 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         /** The receipt's own cancellation; the server's receipt lifecycle decides whether it still can. */
         async cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();
-            return DeploymentActionOutputSchemasV1['deployments.cancel'].parse(await invoke(
-                'deployments.cancel', { ...input, serverId: lifetime.scope.serverId }, operation));
+            const serverId = lifetime.scope.serverId;
+            const send = async (expectedReceiptRevision: number) => DeploymentActionOutputSchemasV1['deployments.cancel'].parse(
+                await invoke('deployments.cancel', { ...input, expectedReceiptRevision, serverId }, operation));
+            // Every step of a running deploy moves its receipt on. The person stops this deploy, not one step of it,
+            // so a press made on an earlier revision is sent once more for the recorded one.
+            const recordedRevision = async () => {
+                const read = DeploymentActionOutputSchemasV1['deployments.receipts.get'].safeParse(await invoke('deployments.receipts.get',
+                    { serverId, environmentId: input.environmentId, deploymentId: input.deploymentId }, operation).catch(() => null));
+                return read.success && read.data.ok && read.data.cancellable && read.data.deployment.revision !== input.expectedReceiptRevision
+                    ? read.data.deployment.revision : null;
+            };
+            const first = await send(input.expectedReceiptRevision).then(result => ({ result }), (error: unknown) => ({ error }));
+            const conflicted = 'error' in first ? first.error instanceof HappyError && first.error.code === 'deployment_conflict'
+                : !first.result.ok && first.result.error === 'deployment_conflict';
+            const revision = conflicted ? await recordedRevision() : null;
+            if (revision !== null) return send(revision);
+            if ('error' in first) throw first.error;
+            return first.result;
         },
         /**
          * One step's masked stage-log page (DEP-43): `tail` reads the latest window, a cursor the next finite page.
@@ -526,12 +586,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         /**
          * Serve or stop serving the maintenance page on every own-server Domain of the Environment (owner 11-28). The
-         * Action coordinates; each Domain replacement keeps its own review and returns its own outcome.
+         * Action asks at most once for all of them, and each Domain returns its own outcome.
          */
-        async setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation) {
+        async setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation,
+            confirmation?: DeploymentStepConfirmation) {
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.environments.maintenance.set'].parse(await invoke(
-                'deployments.environments.maintenance.set', { ...input, serverId: lifetime.scope.serverId }, operation));
+                'deployments.environments.maintenance.set', { ...input, serverId: lifetime.scope.serverId }, operation, confirmation));
         },
         /** Remove one address. The caller can supply its completed review. */
         async removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation) {
@@ -549,15 +610,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async offerTemporaryDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
             return DeploymentDomainTemporaryOfferResultV1Schema.parse(await verifyDomainDraft(input, operation)).temporaryOffer;
         },
-        /** The controller re-observes the address or verifies the reviewed provider assignment. */
-        async verifyDomain(input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
-            operation?: UiActionOperation) {
-            assertCurrent();
-            const result = DeploymentDomainAttachedVerifyResultV1Schema.parse(await invoke('deployments.domains.verify', {
-                ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation));
-            assertCurrent();
-            return result;
-        },
+        verifyDomain,
         async checkDomainHealth(input: DeploymentUiDomainHealthInput) {
             assertCurrent();
             const controller = new AbortController();
@@ -571,16 +624,19 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 assertCurrent();
                 const source = healthSources?.filter(entry => entry.sourceInstanceId === sourceInstanceId)
                     .reduce<WorkflowTriggerHealthSourceV1 | undefined>(preferWorkflowTriggerHealthSourceV1, undefined);
-                const observerMachineId = source?.observer?.machineId;
-                if (!source || !observerMachineId) return { ok: false as const, error: 'source_unavailable' };
-                const checks = source.source.checks.filter(({ kind, binding }) =>
+                const checks = source?.source.checks.filter(({ kind, binding }) =>
                     kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
                     && (kind.localId === 'http' || kind.localId === 'certificate') && binding.kind !== 'healthCheck'
-                    && binding.domainId === input.domainId && binding.targetLinkId === input.targetLinkId);
+                    && binding.domainId === input.domainId && binding.targetLinkId === input.targetLinkId) ?? [];
                 const kind = input.preferCertificate ? 'certificate' : 'http';
                 const check = checks.find(entry => entry.kind.localId === kind && entry.checkId === input.domainId)
                     ?? checks.find(entry => entry.kind.localId === kind) ?? checks[0];
-                if (!check) return { ok: false as const, error: 'health_check_result_unavailable' };
+                if (!check) {
+                    const { environmentId, domainId, expectedRevision, expectedDomainRevision } = input;
+                    return await verifyDomain({ environmentId, domainId, expectedRevision, expectedDomainRevision }, { signal });
+                }
+                const observerMachineId = source?.observer?.machineId;
+                if (!source || !observerMachineId) return { ok: false as const, error: 'source_unavailable' };
                 await checkNowConfiguredHealthCheck({ subject: source.source.subject, check, observerMachineId, signal,
                     serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }, execute);
                 assertCurrent();
@@ -630,9 +686,16 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         async setBindings(input: DeploymentUiBindingsSetInput, operation?: UiActionOperation) {
             assertCurrent();
-            return DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invoke('deployments.bindings.set', {
+            const result = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invoke('deployments.bindings.set', {
                 ...input, serverId: lifetime.scope.serverId,
             }, operation));
+            assertCurrent();
+            if (result.ok) {
+                const change = buildDeploymentAccountChangeV1({ projectSourceId,
+                    environmentId: result.environmentId, revision: result.revision });
+                publishHomeAccountChange(lifetime.scope.serverId, [change.entityId], { changeKinds: ['account'] });
+            }
+            return result;
         },
         /**
          * Candidate testing and the reserved backup leaf share the controller's configure owner. The person's press on the
@@ -741,13 +804,11 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * A platform target's inspect Action (Connect / Check again), named by its plugin descriptor. It only reads the
          * provider, so a refusal comes back as its typed code for the sheet to explain, never as a throw.
          */
+        invokePlatformAction,
         async inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation) {
             assertCurrent();
             try {
-                const action = parseQualifiedPluginActionId(actionId);
-                if (!action) return { ok: false as const, code: 'invalid_parameters' };
-                // The host Action admits the plugin declaration's placement, schema and custody.
-                return { ok: true as const, value: await execute('action.invoke', { action, input }, operation) };
+                return { ok: true as const, value: await invokePlatformAction(actionId, input, operation) };
             } catch (error) {
                 const approval = readActionApprovalRequestCreatedError(error);
                 const code = (error as { code?: unknown } | null)?.code;
@@ -767,11 +828,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 'deployments.targets.link', { ...input, requestKey: input.requestKey ?? randomUUID(),
                     serverId: lifetime.scope.serverId }, operation));
         },
-        async deploy(input: Omit<DeploymentDeployInputV1, 'serverId'>
-            | Omit<DeploymentDeployIntentInputV1, 'serverId'>
-            | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
-            | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
-            | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation,
+        async deploy({ hostedBrokerEntry, ...input }: DeploymentUiDeployInput & HostedDeploymentUiEntry, operation?: UiActionOperation,
             confirmation?: DeploymentStepConfirmation) {
             assertCurrent();
             const hasExactSource = ('sha' in input && input.sha !== undefined)
@@ -780,7 +837,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 && (!('requestKey' in input) || input.requestKey === undefined);
             return DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke(
                 'deployments.deploy', { ...input, ...(needsRequestKey ? { requestKey: randomUUID() } : {}),
-                    serverId: lifetime.scope.serverId }, operation, confirmation));
+                    serverId: lifetime.scope.serverId },
+                hostedBrokerEntry ? { ...operation, hostedDeploymentBrokerEntry: hostedBrokerEntry } : operation, confirmation));
+        },
+        async setServiceCopies(input, operation) {
+            assertCurrent();
+            return DeploymentActionOutputSchemasV1[DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1].parse(await invoke(
+                DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, { ...input, serverId: lifetime.scope.serverId }, operation));
         },
         /** Restart one serving service at the generation the page shows (P1 service row ⋯); no source operands. */
         async restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation) {
@@ -803,13 +866,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentActionOutputSchemasV1['deployments.backups.restore'].parse(await invoke(
                 'deployments.backups.restore', { ...input, serverId: lifetime.scope.serverId }, { ...operation, confirmed: true }));
         },
-        async rollback(input: PreparedRollback | DeploymentUiRollbackInput, operation?: UiActionOperation) {
+        async rollback({ hostedBrokerEntry, ...input }: (PreparedRollback | DeploymentUiRollbackInput) & HostedDeploymentUiEntry, operation?: UiActionOperation) {
             assertCurrent();
             // The controller owns retained content, current placement and candidate publication for every rollback.
             return DeploymentActionOutputSchemasV1['deployments.rollback'].parse(await invoke(
                 'deployments.rollback', { ...input, serverId: lifetime.scope.serverId,
                     ...(operation?.actionRequestId && !input.requestKey ? { requestKey: operation.actionRequestId } : {}),
-                }, operation));
+                }, hostedBrokerEntry ? { ...operation, hostedDeploymentBrokerEntry: hostedBrokerEntry } : operation));
         },
     };
 }

@@ -90,3 +90,75 @@ it('still rejects an Account-default choice combined with an explicit native res
     expect(fixture.nativeDetachedOpen).not.toHaveBeenCalled();
   } });
 });
+
+it('retains the quiet choice for helpers started by a lead from an ordinary Send', async () => {
+  const parentProject: {
+    projectKey: string;
+    defaults: import('@happier-dev/protocol/projects/projectSessionDefaultsV1').ProjectSessionDefaultsV1;
+    unreadable?: boolean;
+    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+  } = {
+    projectKey: 'accepted-project',
+    defaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+  };
+  await runRequesterAttributionCase('ordinary accepted marker', false, {
+    parentRuntime: true, nativeParentTurn: true, parentProject,
+    accountSettings: { coordinationHelperQuietReport: { afterMinutes: null } },
+    run: async fixture => {
+      await fixture.submitLeadPrompt('Delegate the inspection.');
+      const first = await fixture.startAttachedFromLead();
+      expect((await readRetainedExecutionRunRecord(first.runId))?.state.launch).toMatchObject({
+        launchOrigin: { kind: 'session', sessionId: fixture.session.sessionId },
+        tellLeadWhenQuietAfterMs: 300_000,
+      });
+      parentProject.defaults = {};
+      const next = await fixture.startAttachedFromLead();
+      expect((await readRetainedExecutionRunRecord(next.runId))?.state.launch)
+        .toMatchObject({ tellLeadWhenQuietAfterMs: null });
+      expect((await readRetainedExecutionRunRecord(first.runId))?.state)
+        .toMatchObject({ status: 'running', launch: { tellLeadWhenQuietAfterMs: 300_000 } });
+
+      // A shared Project belongs to a Team: its choice reaches the Run through the lead's own read.
+      parentProject.readByLead = { projectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } };
+      const shared = await fixture.startAttachedFromLead();
+      expect((await readRetainedExecutionRunRecord(shared.runId))?.state.launch).toMatchObject({ tellLeadWhenQuietAfterMs: 180_000 });
+      parentProject.readByLead = undefined;
+
+      const opened = fixture.nativeOpen.mock.calls.length + fixture.nativeDetachedOpen.mock.calls.length;
+      parentProject.unreadable = true;
+      await expect(fixture.startAttachedFromLead()).rejects.toThrow(/"errorCode":"defaults_unavailable"/u);
+      expect(fixture.nativeOpen.mock.calls.length + fixture.nativeDetachedOpen.mock.calls.length).toBe(opened);
+    },
+  });
+}, 60_000);
+
+it('retains the quiet choice of the attached Run requester on another Account’s Machine', async () => {
+  await runRequesterAttributionCase('protected child', false, {
+    parentRuntime: true, nativeParentTurn: true, parentProject: { projectKey: 'accepted-project', defaults: {} },
+    installedAccountId: 'alice', computerOwnerAccountId: 'alice', agentNativeHome: true,
+    accountSettings: { coordinationHelperQuietReport: { afterMinutes: 8 } },
+    run: async fixture => {
+      await fixture.submitLeadPrompt('Delegate as the requester.');
+      const started = await fixture.startAttachedFromLead();
+      const retained = await readRetainedExecutionRunRecord(started.runId);
+      expect(retained?.state.launch).toMatchObject({ tellLeadWhenQuietAfterMs: 480_000 });
+      expect(retained?.state.launch.actionRequestAttributionV1?.requester).toMatchObject({ accountId: 'bob' });
+    },
+  });
+}, 60_000);
+
+it('uses the lead Bot’s saved interval for a helper started on another Account’s Machine', async () => {
+  await runRequesterAttributionCase('protected child', false, {
+    parentRuntime: true, nativeParentTurn: true, parentProject: { projectKey: 'accepted-project', defaults: {} },
+    installedAccountId: 'alice', computerOwnerAccountId: 'alice', agentNativeHome: true,
+    accountSettings: { coordinationHelperQuietReport: { afterMinutes: 8 } },
+    parentMetadata: { bot: { kind: 'bot' }, work: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } },
+    run: async fixture => {
+      await fixture.submitLeadPrompt('Delegate as the Bot.');
+      const started = await fixture.startAttachedFromLead();
+      const retained = await readRetainedExecutionRunRecord(started.runId);
+      expect(retained?.state.launch.actionRequestAttributionV1?.requester).toMatchObject({ accountId: 'bob' });
+      expect(retained?.state.launch.tellLeadWhenQuietAfterMs).toBe(180_000);
+    },
+  });
+}, 60_000);

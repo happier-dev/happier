@@ -325,7 +325,7 @@ function createAccountSecurityActionSpecs() {
     {
       id: 'account.password.enroll', executionPlacement: 'account', approval: {result: 'required'},
       title: 'Add a password',
-      description: 'Enroll email and password authentication for the current Account.',
+      description: 'Enroll email and password authentication for the current Account. An Agent uses account.password.request instead; the person types the password in Settings > Account > Security.',
       safety: 'danger',
       sideEffectClass: 'danger', changesAccount: true,
       inputSchema: AccountPasswordEnrollRequestV1Schema,
@@ -336,7 +336,7 @@ function createAccountSecurityActionSpecs() {
       id: 'account.password.change', executionPlacement: 'account', approval: {result: 'required'},
       titleKey: "settingsAccount.nativePassword.changePassword",
       title: 'Change password',
-      description: 'Replace the current Account password credential.',
+      description: 'Replace the current Account password credential. An Agent uses account.password.request instead; the person types the password in Settings > Account > Security.',
       safety: 'danger',
       sideEffectClass: 'danger', changesAccount: true,
       inputSchema: AccountPasswordChangeRequestV1Schema,
@@ -349,7 +349,7 @@ function createAccountSecurityActionSpecs() {
       irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
       titleKey: "settingsAccount.nativePassword.removePassword",
       title: 'Remove password',
-      description: 'Remove email and password authentication after verifying another viable sign-in route.',
+      description: 'Remove email and password authentication after verifying another viable sign-in route. An Agent uses account.password.request instead; the person types the password in Settings > Account > Security.',
       safety: 'danger',
       sideEffectClass: 'danger', changesAccount: true,
       inputSchema: AccountPasswordRemoveRequestV1Schema,
@@ -429,17 +429,31 @@ function createAccountSecurityActionSpecs() {
     // key, it stays on the admitted invocation and never in a durable Artifact.
     approvalResultCustody: 'live_only',
     inputSchema: AccountApiTokensCreateActionInputV1Schema,
-    approvalPresentation: { summary: (input: unknown, context) => {
-      const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
-      return [
-        value.grant === undefined ? phrase(context, 'Full API-eligible access.') : phrase(context, 'Access is defined by the reviewed grant.'),
-        describeTokenStandingDeploys(value, 'automatic', context),
-        value.expiresAt ? phrase(context, 'Expires {expiresAt}.', { expiresAt: value.expiresAt }) : phrase(context, 'No expiry.'),
-        value.encryption ? phrase(context, 'Encryption access: yes.') : phrase(context, 'Encryption access: no.'),
-        value.authorizeUnattendedTeamAccess === true
-          ? phrase(context, 'Unattended Team access: yes.') : phrase(context, 'Unattended Team access: no.'),
-      ].filter(line => line !== null).join(' ');
-    } },
+    approvalPresentation: {
+      technicalInputPaths: ['tokenId'],
+      projectInput: input => {
+        const { encryption: _encryption, ...review } = AccountApiTokensCreateActionInputV1Schema.parse(input);
+        return review;
+      },
+      referenceForField: (path, _value, input) => {
+        if (path !== 'label') return undefined;
+        const { data } = AccountApiTokensCreateActionInputV1Schema.safeParse(input);
+        return data && typeof data.label !== 'string'
+          ? { kind: 'privateLabel', owner: 'accountApiToken', field: 'label', id: data.tokenId, stored: data.label }
+          : undefined;
+      },
+      summary: (input: unknown, context) => {
+        const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
+        return [
+          value.grant === undefined ? phrase(context, 'Full API-eligible access.') : phrase(context, 'Access is defined by the reviewed grant.'),
+          describeTokenStandingDeploys(value, 'automatic', context),
+          value.expiresAt ? phrase(context, 'Expires {expiresAt}.', { expiresAt: value.expiresAt }) : phrase(context, 'No expiry.'),
+          value.encryption ? phrase(context, 'Encryption access: yes.') : phrase(context, 'Encryption access: no.'),
+          value.authorizeUnattendedTeamAccess === true
+            ? phrase(context, 'Unattended Team access: yes.') : phrase(context, 'Unattended Team access: no.'),
+        ].filter(line => line !== null).join(' ');
+      },
+    },
     inputHints: {
       title: 'Create API token',
       description: 'The full token is displayed once after creation.',
@@ -479,7 +493,7 @@ function createAccountSecurityActionSpecs() {
     inputHints: {
       title: 'List API tokens',
       description: 'Returns labels, prefixes, timestamps, and whether encryption access is present; no token secret is returned.',
-      fields: [],
+      fields: [{ path: 'includeChildren', title: 'Include tokens made by other tokens', widget: 'boolean' }],
     },
   } satisfies PreNormalizedActionSpec,
   {

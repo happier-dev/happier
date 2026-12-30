@@ -1,48 +1,78 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import type { MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema, type ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineInstallationBindingV1, MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
-import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { createAccountSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
-import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
+import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedBrokerRental, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { isHomeProvidedMachine, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machineId: string }>;
 
+/** Funding is retained with the allocation, including the legacy plain launch shape. */
+export function requiresRestrictedHomeComputerEnrollment(row: Parameters<typeof isHomeProvidedMachine>[0], accountMode: string) {
+    return accountMode === 'e2ee' && isHomeProvidedMachine(row);
+}
+
+/** A new Machine ID at sign-in still carries the guest's retained installation identity. */
+export async function installationRequiresRestrictedHomeComputerEnrollmentInTx(tx: Pick<Tx, 'machine'>,
+    input: Readonly<{ accountId: string; accountMode: string; installationId: string; installationPublicKey: Uint8Array<ArrayBuffer> }>) {
+    if (input.accountMode !== 'e2ee') return false;
+    const installed = await tx.machine.findMany({ where: { accountId: input.accountId, installationId: input.installationId,
+        installationPublicKey: input.installationPublicKey, managedResource: { isNot: null } },
+        select: { managedResource: { select: { launch: true, admittedInput: true } } } });
+    return installed.some(({ managedResource }) => managedResource && requiresRestrictedHomeComputerEnrollment(managedResource, input.accountMode));
+}
+
 /** Resolve enrollment custody once for both controller preparation and pairing. `unattendedSignIn` is what may answer with nobody present. */
-export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
+export async function readManagedEnrollmentAccessInTx(tx: Tx, origin: StoredManagedMachine | Readonly<{
+    kind: 'controllerPreset'; custodianAccountId: string; enrollmentAccountId: string;
+}>) {
+    const row = 'kind' in origin ? null : origin;
+    const admission = row ? readManagedAdmissionState(row.admittedInput) : undefined;
+    const restrictedHome = { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: null };
+    if (admission?.homeFunding) return restrictedHome;
     // A computer somebody else manages signs in as the member who asked for it: that person's own choice counts, not the managing person's.
-    const enrollmentAccountId = readManagedEnrollmentAccountId(row);
-    const member = enrollmentAccountId === row.custodianAccountId ? null
-        : await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId }, select: { cloudMachineDefaultAccess: true, encryptionMode: true } });
+    const enrollmentAccountId = 'kind' in origin ? origin.enrollmentAccountId : readManagedEnrollmentAccountId(origin);
+    const enrollmentAccount = await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId },
+        select: { cloudMachineDefaultAccess: true, encryptionMode: true } });
+    if (row && requiresRestrictedHomeComputerEnrollment(row, enrollmentAccount.encryptionMode)) return restrictedHome;
+    const member = enrollmentAccountId === origin.custodianAccountId ? null : enrollmentAccount;
     // An encrypted member's key goes there only when they press "Give full access" for that computer.
     if (member?.encryptionMode === 'e2ee') return { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: 'restricted' as const };
     const memberSignIn = !member || member.cloudMachineDefaultAccess === 'full' ? 'full' as const : null;
-    const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-    const identity = readManagedAdmissionState(row.admittedInput).computeInput?.enrollmentIdentity;
+    const declaration = row ? await resolveManagedRowDeclarationInTx(tx, row) : null;
+    const identity = admission?.computeInput?.enrollmentIdentity;
     if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignIn: memberSignIn };
-    const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
+    const account = member ? await tx.account.findUniqueOrThrow({ where: { id: origin.custodianAccountId },
+        select: { cloudMachineDefaultAccess: true } }) : enrollmentAccount;
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
     const unattendedSignIn = !member && accessClass !== 'full' ? null : memberSignIn;
-    // Full custody pairs through the admitted controller for known local provisioning and for an
-    // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
     return { accessClass, unattendedSignIn, controllerPairingAllowed: accessClass === 'full'
-        && (declaration?.billing.location === 'local' || isStoredOpaquePresetMachine(row)) };
+        && (declaration?.billing.location === 'local' || !row || isStoredOpaquePresetMachine(row)
+            || admission?.controllerFullEnrollment === true) };
 }
 
+type ControllerInstallation = Readonly<{ machineId: string; installationId: string }>;
+type EnrollmentContext = z.infer<typeof ManagedRestrictedEnrollmentContextV1Schema>;
+
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */
+export function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
+    controller: ControllerInstallation): Promise<EnrollmentContext>;
+export function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
+    controller: ControllerInstallation, phase: 'first-create'): Promise<EnrollmentContext | undefined>;
 export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
-    controller: Readonly<{ machineId: string; installationId: string }>) {
+    controller: ControllerInstallation, phase?: 'first-create'): Promise<EnrollmentContext | undefined> {
     if (row.admittedActionRequestId !== requestId || readManagedEnrollmentAccountId(row) !== row.custodianAccountId
         || (row.controllerMachineId !== null && (row.controllerMachineId !== controller.machineId
             || row.controllerInstallationId !== controller.installationId))) {
@@ -52,20 +82,31 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
     const current = await readArmedWorkflowStartForRunInTx(tx, {
         accountId, runId: requestId, placedTarget: row,
     });
+    // Runs bring their own delegation to enrollment. First create only needs the present controller's pairing.
+    if (phase === 'first-create' && current.status !== 'no_run') return undefined;
     if (current.status === 'automation_rearm_required') throw new ManagedMachineError(current.status);
 
     const access = await readManagedEnrollmentAccessInTx(tx, row);
-    if (access.accessClass === 'full') return { kind: 'full' as const };
-    const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
+    if (access.accessClass === 'full') return { kind: 'full' };
     if (current.status === 'no_run') {
+        const { encryptionMode } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
+        if (phase === 'first-create' && encryptionMode === 'plain') return undefined;
         if (!await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {
             throw new ManagedMachineError('no_trusted_machine_online');
         }
-        const { encryptionMode } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
-        if (encryptionMode === 'plain') return { kind: 'machine-plain' as const };
+        if (encryptionMode === 'plain') return { kind: 'machine-plain' };
+        if (phase === 'first-create') {
+            const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId], { ...controller, accountId })).get(accountId);
+            if (recipient?.installation?.v !== 1 || recipient.installation.homeId !== row.homeId) {
+                throw new ManagedMachineError('controller_pairing_required');
+            }
+            return { kind: 'machine', accountBinding: recipient.signedXWingRecipient };
+        }
+        const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
         if (!accountBinding) throw new ManagedMachineError('controller_pairing_required');
-        return { kind: 'machine' as const, accountBinding: accountBinding.proof };
+        return { kind: 'machine', accountBinding: accountBinding.proof };
     }
+    const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (current.status !== 'available' || !accountBinding) throw new ManagedMachineError('automation_rearm_required');
     return { kind: 'restricted' as const, grant: current.grant,
         accountBinding: accountBinding.proof, frozenInputs: current.frozenInputs };
@@ -92,6 +133,54 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     });
     await retainRestrictedKeySelfBindingInTx(tx, row, { machineId, installationId, seal: input.installationKeySelfBindingV1 });
     return { token };
+}
+
+/** A present Account approves one exact installation of its retained Broker rental. */
+export async function issueRestrictedBrokerRentalEnrollmentInTx(tx: Tx, input: Readonly<{
+    row: StoredManagedMachine;
+    expiresAt: number;
+} & (
+    { kind: 'issue'; accountBinding: AccountPqCurrentBindingProof; installationBinding: MachineInstallationBindingV1; installationKeySelfBindingV1: string }
+    | { kind: 'issue-machine-plain'; installation: MachineInstallationPublicFactsV1 }
+)>) {
+    const { row, expiresAt } = input;
+    const { id: managedId, homeId, admittedActionRequestId: requestId, custodianAccountId: accountId } = row;
+    const { installationId, installationEd25519Pk, installationXWingPk } = input.kind === 'issue' ? input.installationBinding : input.installation;
+    const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
+    const installation = { machineId, installationId, installationEd25519Pk, installationXWingPk };
+    if (input.kind === 'issue' && !await verifyRestrictedMachineProof({
+        binding: input.installationBinding,
+        expected: { v: 1, homeId, accountId, ...installation },
+        accountMlDsa65Pk: input.accountBinding.binding.mlDsa65Pk,
+    })) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const previous = admitted.brokerRentalEnrollment;
+    const rental = readManagedBrokerRental(admitted);
+    if (previous) {
+        const previousPlain = 'installation' in previous;
+        const prior = previousPlain ? previous.installation : previous.installationBinding;
+        if (previousPlain !== (input.kind === 'issue-machine-plain') || prior.machineId !== machineId
+            || prior.installationId !== installationId || prior.installationEd25519Pk !== installationEd25519Pk
+            || prior.installationXWingPk !== installationXWingPk) throw new ManagedMachineError('resource_mismatch');
+    }
+    const { token, signInId } = await mintRestrictedControllerEnrollmentInTx(tx, {
+        homeId, accountId, managedId, requestId, installationBinding: installation, armingGrantId: null, freshSignIn: true,
+        ...(rental?.input.workflow ? { pressedWorkflow: true as const } : {}),
+    });
+    const enrollment = { signInId, expiresAt };
+    const updated = await tx.managedMachine.updateMany({
+        where: { id: row.id, enrolledMachineId: null, intentRevision: row.intentRevision,
+            admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+        data: { admittedInput: { ...admitted, ...(input.kind === 'issue'
+            ? { brokerRentalEnrollment: { ...enrollment, installationBinding: input.installationBinding },
+                restrictedKeySelfBinding: { machineId, installationId, seal: input.installationKeySelfBindingV1 } }
+            : { brokerRentalEnrollment: { ...enrollment, installation } }) } },
+    });
+    if (updated.count !== 1) throw new ManagedMachineError('enrollment_retired');
+    if (previous) await revokeAccountSignInInTx(tx, accountId, previous.signInId);
+    return { token, expiresAt };
 }
 
 /** Registration writes it once, for exactly this computer. */
@@ -197,6 +286,10 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
         || guest.accessClass !== 'restricted' || guest.signInId !== signInId || guest.revokedAt || guest.replacedByMachineId
         || !guest.installationDataEncryptionKey || guest.installationId !== scope.installationId
         || !sameManagedInput(guest.installationBinding, binding)) return 'credential_scope_denied';
+    const rental = readManagedAdmissionState(managed.admittedInput).scheduledBrokerRental;
+    if (rental) {
+        return sameManagedInput(rental.installationBinding, binding) ? 'confirmed' : 'automation_rearm_required';
+    }
     const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, {
         accountId, homeId: enrollment.homeId, runId: enrollment.requestId, presetId: managed.presetId,
         managedId: enrollment.managedId, admittedInput: managed.admittedInput,
@@ -214,12 +307,12 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
 async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     homeId: string; accountId: string; managedId: string; requestId: string;
     installationBinding: EnrolledInstallation; armingGrantId: string | null;
-    boundSignInId?: string | null;
+    boundSignInId?: string | null; freshSignIn?: true; pressedWorkflow?: true;
 }>) {
     const { homeId, accountId, managedId, requestId, installationBinding, armingGrantId } = input;
     const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
     // Replayed issuance for the same attempt and immutable recipient reuses the sign-in.
-    const signInId = `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
+    const signInId = input.freshSignIn ? randomUUID() : `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
         managedId, armingGrantId, machineId, installationId, installationEd25519Pk, installationXWingPk])).digest('hex')}`;
     const retained = await tx.accountSignIn.findUnique({ where: { id: signInId }, select: { id: true } });
     if (input.boundSignInId !== undefined && (input.boundSignInId !== signInId || !retained)) {
@@ -230,7 +323,8 @@ async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
         if (await tx.machine.findUnique({ where: { id: machineId }, select: { id: true } })) throw new ManagedMachineError('enrollment_retired');
         await createAccountSignInInTx(tx, { id: signInId, accountId, kind: 'terminal', method: 'restricted_managed_enrollment' });
     }
-    const token = await auth.createTokenInTx(tx, accountId, { restrictedMachine: { v: 1, homeId, machineId, installationId, managedEnrollment: { managedId, requestId } } }, {
+    const managedEnrollment = { managedId, requestId, ...(input.pressedWorkflow ? { pressedWorkflow: input.pressedWorkflow } : {}) };
+    const token = await auth.createTokenInTx(tx, accountId, { restrictedMachine: { v: 1, homeId, machineId, installationId, managedEnrollment } }, {
         signIn: { existing: signInId }, kind: 'restricted_machine', authority: 'account_automation',
     });
     return { token, signInId };

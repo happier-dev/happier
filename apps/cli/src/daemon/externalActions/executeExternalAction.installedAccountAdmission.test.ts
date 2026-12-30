@@ -40,8 +40,11 @@ function receiver() {
       currentServerId: serverIdentityId, externalActionMachineRequestPrivateKey: installation.secretKey,
       // The local fixture supplies Home's currentness decision and the installed credential read.
       verifyExecutionAuthorization: async () => true,
-      readInstalledAccountKeys: async () => credentials,
-      admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
+      receivingCustody: {
+        kind: 'account' as const,
+        readInstalledAccountKeys: async () => credentials,
+        admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
+      },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
       executor: { execute },
     },

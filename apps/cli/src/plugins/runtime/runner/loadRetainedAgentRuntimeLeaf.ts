@@ -29,7 +29,7 @@ import {
 import { loadVerifiedPluginModule, resolvePluginModuleLoadMode, type PluginModuleNamespace } from '../loadPluginModule';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { projectManifestAgentContribution } from '../../projection/registry/projectManifestAgentContribution';
-import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
+import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry, projectAgentTerminalPromptSubmitVerificationCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
 import { resolveAgentPluginSettingsFromService } from '../agentPluginSettings';
 import { activateContributionModule } from '../lifecycle/activation/activateContributionModule';
 import { resolvePluginAuthorStagingModule } from '../../authoring/sourceModule';
@@ -51,7 +51,12 @@ import {
     createHostDeclarativeAcpAgentRuntimeFactory,
 } from './createHostDeclarativeAcpAgentRuntimeFactory';
 import {
+    resolveAgentSessionRunnerExternalSessionsExport,
+    resolveAgentSessionRunnerFactoryExport,
+} from './resolveAgentSessionRunnerFactoryExport';
+import {
     attestRetainedPluginSource,
+    isRunnerPinnedDevelopmentAgentSource,
     readRetainedExternalDevelopmentSource,
     readRetainedFirstPartyDevelopmentManifest,
     resolveRetainedFirstPartyDevelopmentRoot,
@@ -94,8 +99,26 @@ export type RetainedAgentRuntimePreparation = Readonly<{
 /** Source proof shared by daemon services after exact runner admission. */
 export type RetainedRunnerAgentServiceBinding = Pick<
     Awaited<ReturnType<typeof verifyRunnerAgentBindingAgainstGeneration>>,
-    'binding' | 'manifest' | 'manifestAuthority' | 'declaredAgent' | 'assertStillAvailable'
+    'binding' | 'sourceKind' | 'cacheIdentity' | 'manifest' | 'manifestAuthority' | 'declaredAgent' | 'assertStillAvailable'
 >;
+
+export async function loadAttestedRunnerAgentRuntimeLeaf(input: Readonly<{
+    paths: PluginStorePaths;
+    attested: RetainedRunnerAgentServiceBinding;
+    runnerSnapshotIdentity?: string;
+}>): Promise<RetainedAgentRuntimeLeaf> {
+    const { paths, attested, runnerSnapshotIdentity } = input;
+    return await loadRetainedAgentRuntimeLeaf({
+        paths,
+        binding: attested.binding,
+        ...(attested.sourceKind === 'development' ? {
+            developmentOccurrenceId: attested.cacheIdentity,
+            ...(isRunnerPinnedDevelopmentAgentSource(attested.binding)
+                ? { developmentRunnerSnapshotIdentity: runnerSnapshotIdentity }
+                : {}),
+        } : {}),
+    });
+}
 
 export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     paths: PluginStorePaths;
@@ -184,26 +207,8 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     const moduleResolutionMs = checkpoint();
     const moduleNamespace = await loadModule(modulePath);
     const moduleLoadMs = checkpoint();
-    const factory = Object.prototype.hasOwnProperty.call(
-        moduleNamespace,
-        fact.locator.export,
-    )
-        ? moduleNamespace[fact.locator.export]
-        : undefined;
-    if (typeof factory !== 'function') {
-        throw new Error('Runner Agent factory export is missing or not callable');
-    }
-    let externalSessions: AgentExternalSessionsContribution | undefined;
-    if (fact.locator.externalSessionsExport !== undefined) {
-        const companion = Object.prototype.hasOwnProperty.call(
-            moduleNamespace,
-            fact.locator.externalSessionsExport,
-        ) ? moduleNamespace[fact.locator.externalSessionsExport] : undefined;
-        if (companion === undefined) {
-            throw new Error('External Sessions companion export is missing');
-        }
-        externalSessions = companion as AgentExternalSessionsContribution;
-    }
+    const pluginFactory = resolveAgentSessionRunnerFactoryExport(moduleNamespace, fact.locator.export);
+    const externalSessions = resolveAgentSessionRunnerExternalSessionsExport(moduleNamespace, fact.locator.externalSessionsExport);
     const catalog = await projectRetainedAgentCatalogEntry({
         attested, declaredEntry, runtimeSpec, loadModule,
     });
@@ -213,7 +218,6 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         catalogProjectionMs, loadMode: fact.loadMode,
     });
     const runtime = readAgentPrimaryRuntime(attested.declaredAgent);
-    const pluginFactory = factory as AgentRuntimeFactory;
     const runtimeFactory = runtime?.kind === 'acp' && runtime.cloud
         ? createHostDeclarativeAcpAgentRuntimeFactory(normalizePluginDeclarativeAcpRuntime(runtime), {
             cloudFactory: pluginFactory,
@@ -263,6 +267,13 @@ async function projectRetainedAgentCatalogEntry(input: Readonly<{
                     const spec = await catalog?.catalogEntry?.getCliAuthSpec?.();
                     if (!spec) throw new Error('Retained Agent auth catalog is unavailable');
                     return spec;
+                },
+            } : {}),
+            ...(attested.declaredAgent.capabilities.surfaces?.includes('terminal') ? {
+                getTerminalPromptSubmitVerificationPolicy: async () => {
+                    const catalog = await acquire();
+                    const policy = await catalog?.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.();
+                    return disposed ? null : policy ?? null;
                 },
             } : {}),
             getConnectedServiceStateSharingDescriptor: async () => {
@@ -383,6 +394,11 @@ async function acquireRetainedAgentCatalogEntry(input: Readonly<{
                 ...(registration.value.vendorResumeSupport
                     ? projectAgentExperimentalVendorResumeSupportCatalogEntry({
                         vendorResumeSupport: registration.value.vendorResumeSupport,
+                        isCurrent: input.isCurrent,
+                    }) : {}),
+                ...(registration.value.terminalPromptSubmitVerification
+                    ? projectAgentTerminalPromptSubmitVerificationCatalogEntry({
+                        terminalPromptSubmitVerification: registration.value.terminalPromptSubmitVerification,
                         isCurrent: input.isCurrent,
                     }) : {}),
                 ...(registration.value.preflightSessionControls

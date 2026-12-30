@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { canSessionListFilterIncludeRunsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { useShallow } from 'zustand/react/shallow';
@@ -25,7 +26,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
-import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionOrganizationProjections, useSessionListRowsByServerId, useWorkflowRunRows } from '@/sync/domains/state/storage';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -51,9 +52,9 @@ import {
     type BoardCardFacts,
     type BoardWorkflowFacts,
 } from './boardCards';
-import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
+import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, readBoardCountQualifier, type BoardFilterRunRead, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
 import { fromStoredSessionListFilter } from '@/components/sessions/shell/search/storedSessionListFilter';
-import { isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
+import { isExactSessionListQueryApplied, isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { createBoardSessionSourceProjection, readBoardMachineSourceState, readBoardPagedEntitySourceState, shouldLoadNextBoardEntityPage } from './boardEntityBinding';
 import { useBoardTaskItems } from './useBoardTaskItems';
 import { useBoardMembershipState } from './useBoardMembershipState';
@@ -195,7 +196,7 @@ function useNeedsYouRefs(enabled: boolean, activeServerId: string | null) {
             : activeServerId ? [runRef(activeServerId, ref.runId)] : []);
     }, [activeServerId, work]);
     const stable = useStableRefs(refs, refs !== null, scope);
-    return { refs: stable, complete: refs !== null };
+    return { refs: stable, complete: work?.isComplete === true, runRead: work?.failedRunRead };
 }
 
 const ACTIVE_WORKFLOW_RUN_STATES = new Set(buildWorkflowRunListFilter('active').states ?? []);
@@ -237,7 +238,11 @@ function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYo
     }, [activeServerId, enabled, needsYouOnly, window.hasMore, window.rows, window.status]);
     const complete = ready && !window.hasMore && answer.undetermined.count === 0;
     const stable = useStableRefs(answer.refs, ready, scope);
+    const runRead = React.useMemo<BoardFilterRunRead | undefined>(() => enabled && window.status === 'failed'
+        ? { status: window.status, failure: window.failure, retry: window.retry } : undefined,
+    [enabled, window.status, window.failure, window.retry]);
     return {
+        runRead,
         refs: stable,
         complete,
         settled: stable !== null,
@@ -369,6 +374,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     settled: boolean;
     undetermined: BoardUndeterminedMembership;
     withdrawn: boolean;
+    runRead: BoardFilterRunRead | undefined;
 }> {
     const filter = React.useMemo(() => enabled && board.source.filter
         ? fromStoredSessionListFilter(board.source.filter, homes.mountedServerIds)
@@ -384,6 +390,10 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         ? (`under:${filter.underSessionId}` as const)
         : needsYouOnly ? ('attention' as const) : ('all' as const);
     const window = useWorkflowRunWindow(runWindowId, { enabled: readsRuns, ...(needsYouOnly ? {} : { readMode: 'complete' as const }) });
+    const runReady = window.status === 'loaded' && !window.loadingMore && !window.loadMoreFailed && (needsYouOnly || !window.hasMore);
+    const runRead = React.useMemo<BoardFilterRunRead | undefined>(() => readsRuns && !runReady
+        ? { status: window.status, failure: window.failure, retry: window.retry } : undefined,
+    [readsRuns, runReady, window.status, window.failure, window.retry]);
     // A Board's Project facet asks its Home for every key the Project's Sessions may carry (owner 11-08).
     const queryWorkspaceRefs = useWorkspaceRefs();
     const projectRefs = filter?.projects?.include.length || filter?.projects?.exclude.length ? queryWorkspaceRefs : undefined;
@@ -401,7 +411,11 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         // The Board evaluates its row predicate over every Session of the exhaustive corpus.
         }).map(home => ({ ...home, readMode: 'complete' as const, hydration: 'required' as const }));
     }, [filter, homes.mountedServerIds, includesSessions, projectRefs]);
-    const states = useSessionListQueryHomeStates({ enabled: includesSessions, homes: queryHomes });
+    const agentTargetDemand = Boolean(filter?.agents && (filter.agents.include.length || filter.agents.exclude.length));
+    const states = useSessionListQueryHomeStates({ enabled: includesSessions, homes: queryHomes, agentTargetDemand });
+    const sectionHomeIds = React.useMemo(() => filter?.sections?.exclude.length || filter?.sections?.include.length
+        ? queryHomes.map(home => home.serverId) : NO_IDS, [filter?.sections, queryHomes]);
+    const organization = useSessionOrganizationProjections(sectionHomeIds);
     // The query owner completes each traversal before applying a queued refresh. A
     // consumer continuation effect would let ordinary Home wakes starve later pages.
     const viewerBindings = useServerCredentialAccountScopeBindings(includesSessions || includesRuns ? filter.homeServerIds : NO_IDS);
@@ -444,10 +458,15 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         combined?: Readonly<{ sources: readonly FilterSourceAnswer[]; answer: FilterSourceAnswer }>;
     }>(() => ({ sessions: new Map() }), [board.id, selectionKey, homes.activeServerId, credentialScopeKey]);
     const predicateContext = React.useMemo(() => ({
-        sessions: new Map(queryHomes.map(home => [home.serverId, compileSessionListRowLocalFilter(filter!, home.serverId)])),
+        sessions: new Map(queryHomes.map(home => {
+            const local = compileSessionListRowLocalFilter(filter!, home.serverId);
+            const queried = home.query.folderIds === undefined ? local
+                : compileSessionListRowLocalFilter(filter!, home.serverId, home.query.folderIds);
+            return [home.serverId, { local, queried, assignments: organization[home.serverId]?.folderAssignmentsBySessionId }];
+        })),
         runs: filter ? compileWorkflowRunSessionListFilter(filter) : null,
         sessionProjectKeyResolver: createSessionProjectKeyResolverV1(workspaceRefs, workspaceRefResolutionContextV1()),
-    }), [sourceMembership, queryHomes, workspaceRefs, filterDeadline.revision, projectReaderAnswered]);
+    }), [sourceMembership, queryHomes, workspaceRefs, filterDeadline.revision, projectReaderAnswered, organization]);
     const selectAnswered = React.useMemo(() => (sessionRows: Parameters<typeof readSessionListRowsForServerId>[0]) => {
         // The delta is only an incremental hint; a missed revision performs a full read.
         const sessionDelta = includesSessions ? getStorage().getState().sessionListRenderableDelta : undefined;
@@ -482,13 +501,17 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
                 && (!readsProjects || workspaceRefs !== undefined || projectReaderAnswered);
             if (ready) {
                 const binding = viewerBindings.get(resolveServerProfileScopeIdForIdentifier(home.serverId) || home.serverId);
+                const { local, queried, assignments } = predicateContext.sessions.get(home.serverId)!;
+                const predicate = isExactSessionListQueryApplied(state, home.queryKey) ? queried : local;
                 sourceMembership.sessions.set(home.serverId, projectBoardSessionFilter({
                     previous: sourceMembership.sessions.get(home.serverId), serverId: home.serverId, addresses,
-                    rows: readSessionListRowsForServerId(sessionRows, home.serverId), context: predicateContext, delta: sessionDelta,
+                    rows: readSessionListRowsForServerId(sessionRows, home.serverId), context: predicate, delta: sessionDelta,
                     withheld: state.metadataUpgradeRequiredCount ?? 0,
                     evaluate: row => {
                         let fields: readonly string[] = [];
-                        const match = predicateContext.sessions.get(home.serverId)!(row, {
+                        const sectionId = row ? assignments?.[row.id] : undefined;
+                        const match = predicate(row, {
+                            section: sectionId === undefined ? undefined : sectionId === null ? null : { serverId: home.serverId, sectionId },
                             nowMs: Math.max(filterNowMs, Date.now()), workspaceRefs, sessionProjectKeyResolver: predicateContext.sessionProjectKeyResolver,
                             workspaceRefsServerId: homes.activeServerId ?? undefined,
                             viewerAccountId: binding?.isCurrent() ? binding.accountId : undefined,
@@ -504,10 +527,8 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
             if (snapshot?.answer.undetermined.count) complete = false;
         }
         if (readsRuns && homes.activeServerId) {
-            const ready = window.status === 'loaded' && !window.loadingMore && !window.loadMoreFailed
-                && (needsYouOnly || !window.hasMore);
             const hasUnloadedAttention = needsYouOnly && window.hasMore;
-            if (ready && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext
+            if (runReady && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext
                 || Boolean(sourceMembership.runs.hasMore) !== hasUnloadedAttention)) {
                 const refs: BoardItemRefV1[] = [];
                 const counts = new Map<SessionFilterCandidate['reason'], number>();
@@ -525,7 +546,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
                 sourceMembership.runs = { rows: window.rows, context: predicateContext, hasMore: hasUnloadedAttention,
                     answer: filterAnswer(refs, [...counts].map(([reason, count]) => ({ kind: 'workflow_run', reason, count }))) };
             }
-            if (!ready || hasUnloadedAttention) complete = false;
+            if (!runReady || hasUnloadedAttention) complete = false;
             if (sourceMembership.runs) {
                 sources.push(sourceMembership.runs.answer);
                 if (sourceMembership.runs.answer.undetermined.count) complete = false;
@@ -545,15 +566,14 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         }
         return { ...sourceMembership.combined!.answer, complete, settled };
     }, [filter, filterNowMs, homes.activeServerId, homes.isHomeMounted, homes.mountedServerIds, includesRuns, includesSessions, needsYouOnly, queryHomes, readsRuns, workspaceRefs, viewerBindings,
-        predicateContext, projectReaderAnswered, readsProjects, sourceMembership, states.coverageComplete, states.membershipByServerId, states.statesByServerId, window.hasMore, window.loadMoreFailed,
-        window.loadingMore, window.rows, window.status]);
+        predicateContext, projectReaderAnswered, readsProjects, sourceMembership, states.coverageComplete, states.membershipByServerId, states.statesByServerId, runReady, window.hasMore, window.rows]);
     const answered = useSessionListRowsByServerId(includesSessions ? filter.homeServerIds : NO_IDS, selectAnswered);
     const stable = useStableRefs(answered.refs, true, sourceMembership);
     const withdrawn = queryHomes.some(home => {
         const state = states.statesByServerId[home.serverId];
         return state?.failureReason === 'access_denied' && state.appliedQueryKey === null;
     });
-    return { refs: filter ? stable : undefined, complete: answered.complete, settled: answered.settled, undetermined: answered.undetermined, withdrawn };
+    return { refs: filter ? stable : undefined, complete: answered.complete, settled: answered.settled, undetermined: answered.undetermined, withdrawn, runRead };
 }
 
 /** What is on the board now. Sources a board does not use issue no read. */
@@ -568,6 +588,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId, needsYouOnly);
     const myMachines = useMachineRefs(readsSources && sections.has('my_machines'), homes, machineLists);
     const filtered = useFilteredWorkRefs(board, homes, readsSources, needsYouOnly);
+    const runRead = filtered.runRead ?? running.runRead ?? needsYou.runRead;
     const tasks = useBoardTaskItems(homes.activeServerId, board.source.picked, filtered.refs, readsSources);
     const sources = React.useMemo<BoardMembershipSources>(() => ({
         isHomeMounted: homes.isHomeMounted,
@@ -588,8 +609,8 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     }), [filtered.complete, filtered.refs, filtered.settled, filtered.undetermined, homes.activeServerId, homes.isHomeMounted, myMachines.complete, myMachines.refs, myMachines.settled, needsYou.complete, needsYou.refs, running.complete, running.refs, running.settled, running.undetermined, tasks]);
     React.useLayoutEffect(() => {
         if (readsSources) shared.state.publish(shared.reader, board, sources,
-            { taskItems: tasks.items, refreshTaskItems: tasks.refresh }, filtered.withdrawn);
-    }, [board, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
+            { taskItems: tasks.items, refreshTaskItems: tasks.refresh, filterRunRead: runRead }, filtered.withdrawn);
+    }, [board, runRead, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
     return shared.membership;
 }
 
@@ -906,26 +927,29 @@ export function useBoardLiveSummary(board: WorkBoardV1, options?: Readonly<{ nee
     const membership = useBoardMembership(board, homes, true, options);
     const facts = useBoardFacts(membership, homes, membership.settled, false);
     const project = React.useMemo(() => createBoardSummaryProjection(), []);
-    return React.useMemo(() => project(membership.members, facts, board.widgets?.length ?? 0, membership.settled, membership.undetermined),
-        [board.widgets?.length, facts, membership.members, membership.settled, membership.undetermined, project]);
+    const undetermined = readBoardCountQualifier(membership);
+    return React.useMemo(() => project(membership.members, facts, board.widgets?.length ?? 0, membership.settled, undetermined),
+        [board.widgets?.length, facts, membership.members, membership.settled, undetermined, project]);
 }
 
 /** The open board's live cards: homes → membership → cards, the one chain every Boards surface mounts. */
-export function useBoardLiveCards(board: WorkBoardV1, options?: Readonly<{ enabled?: boolean }>): Readonly<{
+export function useBoardLiveCards(board: WorkBoardV1): Readonly<{
     homes: BoardHomes;
     membership: ReturnType<typeof useBoardMembership>;
     cards: readonly BoardCard[];
     widgets: readonly WorkBoardWidgetPlacementV1[];
+    presented: boolean;
 }> {
+    const presented = useDestinationPresentation();
     const homes = useBoardHomes();
-    const membership = useBoardMembership(board, homes, options?.enabled ?? true);
+    const membership = useBoardMembership(board, homes, presented);
     const isSessionVisible = useSessionRecordingVisibility();
-    const cards = useBoardCards(membership, homes, options);
+    const cards = useBoardCards(membership, homes, { enabled: presented });
     const widgets = useBoardWidgets(board);
     // Withheld pending cards are still members. An unanswered card-only Board is opening,
     // rather than an answered empty Board; retain membership for layout pruning and removal.
     const presentationMembership = React.useMemo(() => membership.settled && cards.length < membership.members.filter(member => member.ref.kind !== 'session'
         || isSessionVisible({ serverId: member.ref.qualifiedId.serverId, sessionId: member.ref.qualifiedId.id })).length
         ? { ...membership, settled: false } : membership, [membership, cards, isSessionVisible]);
-    return { homes, membership: presentationMembership, cards, widgets };
+    return { homes, membership: presentationMembership, cards, widgets, presented };
 }

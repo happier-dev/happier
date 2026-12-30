@@ -33,7 +33,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         pathname: () => routeState.pathname,
-        router: { push: (href: unknown) => routeState.push(href) },
+        router: { push: (href: unknown) => routeState.push(href), navigate: (href: unknown) => routeState.push(href) },
     }).module;
 });
 vi.mock('@/text', async () => {
@@ -304,15 +304,34 @@ describe('ColumnDestinationRows', () => {
         }
     });
 
-    it('shows a localized unavailable reason instead of a silent disabled row', async () => {
+    it('opens an unavailable plugin page from the column and shows the localized reason', async () => {
         setCatalog({ pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' }, disabledReason: 'feature_disabled' })] });
         const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
         const screen = await render(<ColumnDestinationRows column="sessions" />);
-        const row = rowFor(screen, 'compact-app-destination:plugin:acme.notes:notes');
+        const id = 'compact-app-destination:plugin:acme.notes:notes';
+        const row = rowFor(screen, id);
 
-        expect(row?.props.disabled).toBe(true);
         expect(row?.props.subtitle).toEqual(expect.any(String));
         expect(row?.props.subtitle).not.toBe('feature_disabled');
+        await screen.pressByTestIdAsync(id);
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.notes/notes');
+    });
+
+    it('keeps the declared reason in the column row and its accessible name when the page can open', async () => {
+        const notes = page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } });
+        const reason = 'Connect this project.';
+        setCatalog({ pages: [{ ...notes, availability: { ...notes.availability,
+            disabledWhen: { fact: 'project.exists', operator: 'equals', value: true },
+            disabledReason: { key: 'notes.setup', fallback: reason },
+        } }] });
+        const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
+        const screen = await render(<ColumnDestinationRows column="sessions" />);
+        const id = 'compact-app-destination:plugin:acme.notes:notes';
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === id &&
+            typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes(reason)).length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync(id);
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.notes/notes');
     });
 
     it('keeps a page in its column when its rail icon is hidden', async () => {

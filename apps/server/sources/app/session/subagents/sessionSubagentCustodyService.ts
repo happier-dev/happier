@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyRecordV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyRecordV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { isStoredContentKindAllowedForSessionByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from '@/app/session/encryptionRejectionCodes';
@@ -337,9 +337,8 @@ async function mutateInTx(params: Readonly<{
 }
 
 export async function mutateSessionSubagentCustody(params: MutateSessionSubagentCustodyParams): Promise<MutateSessionSubagentCustodyResult> {
-    const parsed = SessionSubagentCustodyMutationRequestV1Schema.safeParse(params.request);
-    if (!params.actorUserId || !params.sessionId || !parsed.success) return { ok: false, error: 'invalid-params' };
-    const request = parsed.data;
+    if (!params.actorUserId || !params.sessionId) return { ok: false, error: 'invalid-params' };
+    const { request } = params;
     const digest = requestDigest(request);
     try {
         return await inTx((tx) => mutateInTx({ tx, actorUserId: params.actorUserId, sessionId: params.sessionId, request, digest, now: new Date(), authentication: params.authentication }), { isolationLevel: "Serializable" /* Subagent source retirement and capacity admission must serialize with custody mutation. */ });
@@ -379,19 +378,19 @@ export async function listSessionSubagentCustody(params: Readonly<{
     query: SessionSubagentCustodyListQueryV1;
     authentication: SessionAccessAuthentication;
 }>): Promise<ListSessionSubagentCustodyResult> {
-    const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(params.query);
-    if (!params.actorUserId || !params.sessionId || !parsed.success) return { ok: false, error: 'invalid-params' };
-    if (!hasValidCustodyKey({ sessionId: params.sessionId, request: parsed.data })) return { ok: false, error: 'invalid-params' };
-    const { contentFor, after } = parsed.data;
+    if (!params.actorUserId || !params.sessionId) return { ok: false, error: 'invalid-params' };
+    const { query } = params;
+    if (!hasValidCustodyKey({ sessionId: params.sessionId, request: query })) return { ok: false, error: 'invalid-params' };
+    const { contentFor, after } = query;
     try {
         const snapshot = await captureReadSnapshot(async (tx) => {
             if (!(await assertSessionCapabilityInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId, capability: 'readTranscript', authentication: params.authentication })).ok) return null;
-            const sourceIdentity = createSessionSubagentSourceCustodyStorageIdentityV1(parsed.data.sourceCustody);
+            const sourceIdentity = createSessionSubagentSourceCustodyStorageIdentityV1(query.sourceCustody);
             const retiredSource = await tx.sessionSubagentCustodyRetiredSource.findUnique({
                 where: {
                     accountId_pluginId_sourceCustodyKind_sourceCustodyId: {
                         accountId: params.actorUserId,
-                        pluginId: parsed.data.pluginId,
+                        pluginId: query.pluginId,
                         sourceCustodyKind: sourceIdentity.kind,
                         sourceCustodyId: sourceIdentity.id,
                     },
@@ -402,9 +401,9 @@ export async function listSessionSubagentCustody(params: Readonly<{
             const where = {
                 accountId: params.actorUserId,
                 sessionId: params.sessionId,
-                custodyKey: parsed.data.custodyKey,
-                pluginId: parsed.data.pluginId,
-                contributionId: parsed.data.contributionId,
+                custodyKey: query.custodyKey,
+                pluginId: query.pluginId,
+                contributionId: query.contributionId,
                 sourceCustodyKind: sourceIdentity.kind,
                 sourceCustodyId: sourceIdentity.id,
             };
@@ -484,15 +483,14 @@ export async function retireSessionSubagentCustodySource(params: Readonly<{
     actorUserId: string;
     request: SessionSubagentCustodyRetirementRequestV1;
 }>): Promise<RetireSessionSubagentCustodySourceResult> {
-    const parsed = SessionSubagentCustodyRetirementRequestV1Schema.safeParse(params.request);
-    if (!params.actorUserId || !parsed.success) return { ok: false, error: 'invalid-params' };
+    if (!params.actorUserId) return { ok: false, error: 'invalid-params' };
     // A concurrent retirement of the same source loses the natural-key race once; the retry joins its tombstone.
     for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
             return await inTx((tx) => retireInTx({
                 tx,
                 actorUserId: params.actorUserId,
-                request: parsed.data,
+                request: params.request,
             }), { isolationLevel: "Serializable" /* Subagent source retirement must serialize with custody mutation. */ });
         } catch (error) {
             if (isPrismaErrorCode(error, 'P2002')) continue;

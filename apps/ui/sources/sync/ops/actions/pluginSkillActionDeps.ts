@@ -97,7 +97,11 @@ export async function readUiPluginSkillBundleV1(account: LazyActionAccountContex
 export async function readUiSkillLibraryCatalogV1(account: LazyActionAccountContext, signal?: AbortSignal,
     skillIds?: readonly string[], context: ActionExecutorContext = {}) {
     const [library, pluginItems] = await Promise.all([
-        readSkillLibraryCatalog({ list: options => account.listArtifacts(options), read: (id, options) => account.readArtifactContent(id, options) }, signal, skillIds),
+        readSkillLibraryCatalog({
+            list: options => account.listArtifacts(options),
+            read: (id, options) => account.readArtifactContent(id, options),
+            readMany: (ids, options) => account.readArtifactContents(ids, options),
+        }, signal, skillIds),
         readUiPluginSkillItemsV1(account, { ...context, signal }, {}, skillIds),
     ]);
     account.assertCurrent(); signal?.throwIfAborted();

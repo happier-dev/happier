@@ -13,7 +13,9 @@ import type {
     TeamIdentityConnectionTestStartResultV1,
     TeamIdentityErrorCodeV1,
 } from "@happier-dev/protocol/teams";
-import { TeamIdentityConnectionExternalReferenceV1Schema } from "@happier-dev/protocol/teams";
+import { TeamIdentityConnectionExternalReferenceV1Schema, WORKOS_BROKER_ACTIONS } from "@happier-dev/protocol/teams";
+import type { BrokerJobV1 } from "@happier-dev/protocol/broker/brokerJobV1";
+import { z } from "zod/mini";
 import type { HomeIdentityConnectionListResultV1, HomeIdentityConnectionRemovalPreflightV1, HomeIdentityConnectionTestConsumeResultV1 } from "@happier-dev/protocol/home";
 import { isDeepStrictEqual } from "node:util";
 
@@ -36,11 +38,13 @@ import {
 import { resolveManagedGitHubIdentityProviderConnectionDraftInTx } from "@/app/integrations/github/githubManagedIdentityProvider";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import {
+    readWorkosBrokerHomeConfiguration,
     resolveWorkosPlatformConfig,
     resolveWorkosPlatformRequestPolicy,
     type WorkosPlatformConfigResolution,
     type WorkosPlatformRequestPolicy,
 } from "@/app/integrations/workos/workosPlatform";
+import { resolveWorkosBrokerConnection, submitWorkosBrokerLinkPress } from "@/app/integrations/workos/workosBrokerHome";
 import { createWorkosAdministrationAdapter } from "@/app/integrations/workos/workosAdministrationAdapter";
 import {
     readHomeGovernancePolicyInTx,
@@ -80,7 +84,12 @@ import { resolveTeamIdentityConnectionReturnUrl } from "./teamIdentityConnection
 import { readHomeIdentityMethodWithdrawalBlockerInTx, readIdentityProviderLoginImpactInTx } from "./homeIdentityMethodWithdrawal";
 
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./teamAdmissionModeApplicability";
-import type { WorkosAdministrationDependencies } from "./teamWorkosAdministration";
+import {
+    listBrokerWorkosConnectionCandidates,
+    mapWorkosErrorCode,
+    missingWorkosConnectionPresentation,
+    type WorkosAdministrationDependencies,
+} from "./teamWorkosAdministration";
 
 type TeamIdentityConnectionView = LifecycleConnectionView<string | null>;
 type IdentityConnectionRemovalPreflightV1 = HomeIdentityConnectionRemovalPreflightV1 | TeamIdentityConnectionRemovalPreflightV1;
@@ -478,6 +487,7 @@ type WorkosUpstreamObservation =
 async function observeWorkosUpstreamConnection(
     connection: TeamIdentityConnectionView,
     env: NodeJS.ProcessEnv,
+    brokerBacked: boolean,
     dependencies: WorkosAdministrationDependencies,
 ): Promise<WorkosUpstreamObservation> {
     if (connection.providerKind !== "workos_sso" || connection.externalReference.kind !== "workos_sso") {
@@ -485,34 +495,39 @@ async function observeWorkosUpstreamConnection(
     }
     const { organizationId, connectionId } = connection.externalReference;
     if (organizationId === null || connectionId === null) return { kind: "not_applicable" };
-    const requestPolicy = resolveWorkosPlatformRequestPolicy();
-    const platform = dependencies.resolvePlatform
-        ? dependencies.resolvePlatform(env, requestPolicy)
-        : resolveWorkosPlatformConfig(env, {}, requestPolicy);
-    if (!platform.available) return { kind: "failed", error: "workos_platform_unavailable" };
-    try {
-        const candidate = await createWorkosAdministrationAdapter(platform.client).getSsoConnection({
-            organizationId,
-            connectionId,
-        });
-        return {
-            kind: "observed",
-            active: candidate.status.toLowerCase() === "active",
-            presentation: {
-                displayName: candidate.displayName,
-                strategy: candidate.strategy,
-                status: candidate.status,
-                lastCheckedAt: (dependencies.now ?? (() => new Date()))(),
-            },
-        };
-    } catch (error) {
-        return {
-            kind: "failed",
-            error: error instanceof Error && error.message === "workos_organization_mismatch"
-                ? "workos_organization_mismatch"
-                : "identity_provider_unavailable",
-        };
+    let candidate;
+    if (brokerBacked) {
+        const listed = await listBrokerWorkosConnectionCandidates(env, connection.teamId, connection.externalReference);
+        if (!listed.ok) return { kind: "failed", error: listed.error };
+        candidate = listed.value.find((item) => item.connectionId === connectionId);
+    } else {
+        const requestPolicy = resolveWorkosPlatformRequestPolicy();
+        const platform = dependencies.resolvePlatform
+            ? dependencies.resolvePlatform(env, requestPolicy)
+            : resolveWorkosPlatformConfig(env, {}, requestPolicy);
+        if (!platform.available) return { kind: "failed", error: "workos_platform_unavailable" };
+        try {
+            candidate = await createWorkosAdministrationAdapter(platform.client).getSsoConnection({ organizationId, connectionId });
+        } catch (error) {
+            return {
+                kind: "failed",
+                error: error instanceof Error && error.message === "workos_organization_mismatch"
+                    ? "workos_organization_mismatch"
+                    : "identity_provider_unavailable",
+            };
+        }
     }
+    const lastCheckedAt = (dependencies.now ?? (() => new Date()))();
+    return {
+        kind: "observed",
+        active: candidate?.status.toLowerCase() === "active",
+        presentation: candidate ? {
+            displayName: candidate.displayName,
+            strategy: candidate.strategy,
+            status: candidate.status,
+            lastCheckedAt,
+        } : missingWorkosConnectionPresentation(connection, connectionId, lastCheckedAt),
+    };
 }
 
 export async function setTeamIdentityConnectionEnabledForActor(
@@ -544,25 +559,37 @@ export async function setTeamIdentityConnectionEnabledForActor(
         });
         if (!preflight.ok) return preflight;
 
-        const runtime = await resolveOAuthRuntimeById(
+        // Broker administration can observe the exact upstream selection before the browser sign-in runtime is available.
+        const brokerBacked = preflight.connection.providerKind === "workos_sso" && readWorkosBrokerHomeConfiguration(input.env) !== undefined;
+        const runtime = brokerBacked ? null : await resolveOAuthRuntimeById(
             input.env,
             preflight.connection.providerInstanceId,
             identityConnectionOwner(input.teamId),
             "identity_connection_test",
         );
-        if (!runtime) return { ok: false, error: "identity_provider_unavailable" };
-        try {
-            await runtime.provider.validateConfiguration?.({ env: input.env });
-        } catch (error) {
-            return { ok: false, error: providerConfigurationError(error) };
+        if (brokerBacked) {
+            const reference = preflight.connection.externalReference;
+            if (reference.kind !== "workos_sso" || reference.organizationId === null || reference.connectionId === null) {
+                return { ok: false, error: "identity_connection_invalid" };
+            }
+        } else {
+            if (!runtime) return { ok: false, error: "identity_provider_unavailable" };
+            try {
+                await runtime.provider.validateConfiguration?.({ env: input.env });
+            } catch (error) {
+                return { ok: false, error: providerConfigurationError(error) };
+            }
         }
-        const upstream = await observeWorkosUpstreamConnection(preflight.connection, input.env, dependencies);
+        const upstream = await observeWorkosUpstreamConnection(preflight.connection, input.env, brokerBacked, dependencies);
         if (upstream.kind === "failed") return { ok: false, error: upstream.error };
 
         try {
             return await inTx(async (tx) => {
                 const authority = await authorizeTeamIdentityAdministrationInTx(tx, input);
                 if (!authority.ok) return authority;
+                if (brokerBacked && resolveIdentityConnectionProviderKindPolicy(
+                    await readHomeGovernancePolicyInTx(tx), identityConnectionOwner(input.teamId), "workos_sso",
+                ) !== "allowed") return { ok: false, error: "identity_provider_unavailable" };
                 let expectedRevision = input.expectedRevision;
                 if (upstream.kind === "observed") {
                     // The observation is retained even when it refuses the enable:
@@ -579,13 +606,13 @@ export async function setTeamIdentityConnectionEnabledForActor(
                     if (!upstream.active) return { ok: false, error: "workos_connection_mismatch" };
                     expectedRevision = observed.connection.revision;
                 }
-                const currentRuntime = await resolveRuntimeInTx(tx, {
-                    env: input.env,
-                    reference: runtime.reference,
-                    purpose: "identity_connection_test",
-                });
-                if (!currentRuntime.ok) {
-                    return { ok: false, error: "identity_provider_unavailable" };
+                if (runtime) {
+                    const currentRuntime = await resolveRuntimeInTx(tx, {
+                        env: input.env,
+                        reference: runtime.reference,
+                        purpose: "identity_connection_test",
+                    });
+                    if (!currentRuntime.ok) return { ok: false, error: "identity_provider_unavailable" };
                 }
                 // A Team's own provider starts as a draft and has no separate switch in
                 // the Team: enabling its connection is what puts both into service.
@@ -662,6 +689,7 @@ export async function setTeamIdentityConnectionEnabledForActor(
 export async function removeTeamIdentityConnectionForActor(
     input: ScopedInput<TeamIdentityConnectionRefInputV1> & Partial<TeamOperationAuthenticationContext> & Readonly<{
         actorAccountId: string;
+        brokerJob?: BrokerJobV1;
         env: NodeJS.ProcessEnv;
     }>,
     dependencies: Readonly<{
@@ -779,20 +807,33 @@ export async function removeTeamIdentityConnectionForActor(
         if (externalReference.organizationId === null) {
             return pending("identity_connection_invalid");
         }
-        const requestPolicy = resolveWorkosPlatformRequestPolicy();
-        const platform = dependencies.resolvePlatform
-            ? dependencies.resolvePlatform(input.env, requestPolicy)
-            : resolveWorkosPlatformConfig(input.env, {}, requestPolicy);
-        if (!platform.available) return pending("workos_platform_unavailable");
-        try {
-            await createWorkosAdministrationAdapter(platform.client).deleteSsoConnection({
-                organizationId: externalReference.organizationId,
-                connectionId: externalReference.connectionId,
-            });
-        } catch (error) {
-            return pending(error instanceof Error && error.message === "workos_organization_mismatch"
-                ? "workos_organization_mismatch"
-                : "identity_provider_unavailable");
+        if (readWorkosBrokerHomeConfiguration(input.env)) {
+            const binding = resolveWorkosBrokerConnection(input.env, input.teamId, externalReference)?.binding;
+            if (!binding) return pending("workos_platform_unavailable");
+            const outcome = await submitWorkosBrokerLinkPress(
+                input.env, binding, input.actorAccountId, WORKOS_BROKER_ACTIONS.deleteConnection,
+                { connectionId: externalReference.connectionId }, input.brokerJob,
+            );
+            if (!outcome) return pending("identity_connection_invalid");
+            if (!outcome.ok) return pending(mapWorkosErrorCode(outcome.errorCode));
+            const deleted = z.strictObject({ status: z.enum(["deleted", "already_absent"]) }).safeParse(outcome.result);
+            if (!deleted.success) return pending("identity_provider_unavailable");
+        } else {
+            const requestPolicy = resolveWorkosPlatformRequestPolicy();
+            const platform = dependencies.resolvePlatform
+                ? dependencies.resolvePlatform(input.env, requestPolicy)
+                : resolveWorkosPlatformConfig(input.env, {}, requestPolicy);
+            if (!platform.available) return pending("workos_platform_unavailable");
+            try {
+                await createWorkosAdministrationAdapter(platform.client).deleteSsoConnection({
+                    organizationId: externalReference.organizationId,
+                    connectionId: externalReference.connectionId,
+                });
+            } catch (error) {
+                return pending(error instanceof Error && error.message === "workos_organization_mismatch"
+                    ? "workos_organization_mismatch"
+                    : "identity_provider_unavailable");
+            }
         }
     }
 

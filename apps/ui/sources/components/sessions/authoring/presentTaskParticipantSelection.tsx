@@ -1,0 +1,181 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import type { PluginUiSelectActionInputRequestV1, PluginUiSelectActionInputResultV1 } from '@happier-dev/protocol/plugins/ui';
+
+import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
+import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
+import type { CrewSummary } from '@/components/settings/crews/crewEditorActions';
+import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
+import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { PopoverAnchor } from '@/components/ui/popover';
+import { resolveSelectionListModalHeightBehavior, SelectionList, SELECTION_LIST_MODAL_MAX_HEIGHT, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
+import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { t } from '@/text';
+import { getDeviceType } from '@/utils/platform/responsive';
+
+type TaskPeople = Pick<Extract<PluginUiSelectActionInputRequestV1, { people: unknown }>, 'people' | 'includeAccountPeople' | 'discussionAccountIds' | 'discussionHasCollectiveGrant'>;
+type TaskParticipantResult = Extract<PluginUiSelectActionInputResultV1, { kind: 'taskParticipant' }>;
+type TaskParticipantSettlement = TaskParticipantResult | Extract<PluginUiSelectActionInputResultV1, { kind: 'cancelled' }>;
+
+const CREW_FACE_PX = 40;
+const FACE_PX = 24;
+
+/** A Crew stands in the list as the ones who come along: each face with its name and what it is there for. */
+function CrewLineup({ crew, agentIds, roles }: Readonly<{
+    crew: CrewSummary; agentIds: readonly (string | null)[]; roles: ReturnType<typeof useRoleCatalog>;
+}>) {
+    return <View style={styles.lineup}>{crew.marks.map((mark, index) => {
+        const role = roles.entries.find(entry => entry.roleId === mark.roleId);
+        const name = crewRowTitle(mark, role, roles.status);
+        const roleName = mark.roleId === undefined ? null : findRoleDisplayName(mark.roleId, undefined, role);
+        const part = index === 0 ? t('crews.lead') : roleName !== name ? roleName : null;
+        return <View key={index} style={styles.member}>
+            <View style={styles.face}><AgentIcon agentId={agentIds[index] ?? null} size={ICON_SIZE.md} /></View>
+            <Text variant="meta" emphasis="semiBold" numberOfLines={1}>{name}</Text>
+            {part ? <Text variant="meta" style={styles.part} numberOfLines={1}>{part}</Text> : null}
+        </View>;
+    })}</View>;
+}
+
+function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose, close }: TaskPeople & Readonly<{
+    accountLifetime: ServerAccountScopeLifetime;
+    close(): void;
+    choose(choice: TaskParticipantResult['choice']): void;
+}>) {
+    const { scope } = accountLifetime;
+    const { serverId } = scope;
+    const [query, setQuery] = React.useState('');
+    const current = accountLifetime.isCurrent();
+    const directory = usePluginUiPeopleDirectory({ scope, enabled: current && includeAccountPeople === true, query });
+    const { api, ready } = useScopedCrewActions(accountLifetime, current);
+    const { items, cursor, failure, pending, more, refresh } = useCrewCollection(api, ready);
+    const roles = useRoleCatalog(serverId, accountLifetime);
+    const presets = useHomeAiLaunchProfileCatalog(scope);
+    const markId = useCrewMarkIds(roles.entries, presets.profiles);
+    const { entries } = useRoleEngineCatalog(serverId, scope);
+    const crewOptions = React.useMemo(() => items.filter(crew => crew.startable).map((crew): SelectionListOption => ({
+        id: 'crew:' + crew.crewId,
+        testID: 'task-participant-crew:' + crew.crewId,
+        label: crew.name,
+        expandedContent: <CrewLineup crew={crew} agentIds={crewMarkAgentIds(crew, markId)} roles={roles} />,
+        expandedContentVisibility: 'always',
+        expandedContentInset: 'none',
+        searchText: crew.description,
+        onSelect: () => choose({ kind: 'crew', crewId: crew.crewId, label: crew.name }),
+    })), [choose, items, markId, roles]);
+    const agentOptions = React.useMemo(() => entries.flatMap((entry): SelectionListOption[] => {
+        const agentTarget = resolveAgentExecutionTargetForBackendTarget({ backendTarget: entry.backendTarget });
+        if (!agentTarget) return [];
+        return [{
+            id: `agent:${entry.backendTargetKey}`, testID: `task-participant-agent:${entry.backendTargetKey}`, label: entry.title, subtitle: entry.subtitle ?? undefined,
+            icon: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={serverId}
+                current={accountLifetime.isCurrent()} size={ICON_SIZE.md} />,
+            onSelect: () => choose({ kind: 'agent', agentTarget, label: entry.title }),
+        }];
+    }), [accountLifetime, choose, entries, serverId]);
+    const peopleOptions = React.useMemo(() => {
+        const toOption = (id: string, label: string, subtitle?: string): SelectionListOption => ({
+            id: 'person:' + id, testID: 'task-participant-person:' + id, label, subtitle,
+            icon: <Avatar id={id} size={FACE_PX} />,
+            onSelect: () => choose({ kind: 'person', id, label }),
+        });
+        if (!includeAccountPeople) return people.map(({ id, label }) => toOption(id, label));
+        const discussionPeople = discussionAccountIds == null ? null : new Set(discussionAccountIds);
+        // Oneself first.
+        const options = [...directory.people].sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
+            .map(person => person.accountId === scope.accountId
+                ? { ...toOption(person.accountId, t('shareSheet.you'), t('session.collaboration.discussion.controls.taskParticipantSelf')), searchText: person.name }
+                : { ...toOption(person.accountId, person.name, discussionAccountIds === null ? undefined
+                    : discussionPeople === null || discussionPeople.has(person.accountId)
+                        ? t('session.collaboration.discussion.controls.taskParticipantAsk')
+                        : discussionHasCollectiveGrant ? t('sessionWork.cameBack.person.getsTask')
+                            : t('session.collaboration.discussion.controls.taskParticipantOutsideDiscussion')), searchText: person.handle });
+        if (directory.status === 'failed') {
+            options.push({ id: 'people:retry', label: t('common.retry'), command: true, onSelect: directory.retry });
+        } else if (directory.continuation) {
+            options.push({ id: 'people:more', label: directory.continuation.label, command: true,
+                disabled: directory.continuation.loading, onSelect: directory.continuation.load });
+        } else if (directory.status === 'loading') {
+            options.push({ id: 'people:loading', label: t('common.loading'), command: true, disabled: true });
+        }
+        return options;
+    }, [choose, directory, discussionAccountIds, discussionHasCollectiveGrant, includeAccountPeople, people, scope.accountId]);
+    const crewState: SelectionListOption | undefined = failure ? {
+        id: 'crews:retry', label: t('common.retry'), subtitle: t('crews.loadFailed'), onSelect: cursor ? more : refresh,
+    } : cursor ? {
+        id: 'crews:more', label: t(pending ? 'common.loading' : 'crews.more'), disabled: pending, onSelect: more,
+    } : pending && ready ? { id: 'crews:loading', label: t('common.loading'), disabled: true } : undefined;
+    const sections: readonly SelectionListSectionDescriptor[] = [
+        { id: 'task-crews', kind: 'static', title: t('crews.title'),
+            options: crewState ? [...crewOptions, crewState] : crewOptions },
+        { id: 'task-agents', kind: 'static', title: t('agentInput.chipPicker.agentsTitle'), options: agentOptions },
+        { id: 'task-people', kind: 'static',
+            title: t('session.collaboration.discussion.controls.whoFilterPeople'), options: peopleOptions,
+            whileSearching: includeAccountPeople ? 'keep' : undefined },
+        { id: 'task-none', kind: 'static', options: [
+            { id: 'who:none', testID: 'task-participant-none', command: true, label: t('session.collaboration.discussion.controls.taskParticipantNone'),
+                onSelect: () => choose(null) },
+        ] },
+    ];
+    return <SelectionList
+        rootStep={{ id: 'task-participant', inputPlaceholder: t('session.collaboration.discussion.controls.taskParticipantSearch'), sections }}
+        inputValue={query}
+        onChangeInputValue={setQuery}
+        onSelect={() => {}}
+        onRequestClose={close}
+        maxHeight={SELECTION_LIST_MODAL_MAX_HEIGHT}
+        heightBehavior={resolveSelectionListModalHeightBehavior()}
+    />;
+}
+
+const styles = StyleSheet.create(theme => ({
+    lineup: { flexDirection: 'row', flexWrap: 'wrap', rowGap: theme.space.s8 },
+    member: { width: '25%', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s2 },
+    face: { width: CREW_FACE_PX, height: CREW_FACE_PX, borderRadius: CREW_FACE_PX / 2, alignItems: 'center', justifyContent: 'center',
+        borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
+    part: { color: theme.colors.text.secondary },
+}));
+
+/** Opens only the shared Who list. Task creation and start remain with their Action owners. */
+export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime, { people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant }: TaskPeople, anchor?: PopoverAnchor) {
+    const deferred = createDeferredOnce<TaskParticipantSettlement>();
+    let modalId = '';
+    let closed = false;
+    const settle = (result: TaskParticipantSettlement) => {
+        if (closed) return;
+        closed = true;
+        deferred.resolve(result);
+        if (modalId) Modal.hide(modalId);
+    };
+    const close = () => settle({ kind: 'cancelled' });
+    modalId = Modal.show({
+        component: TaskParticipantPickerBody,
+        props: { accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose: choice => settle({ kind: 'taskParticipant', choice }), close },
+        chrome: {
+            ...createAnchoredPickerChrome({ anchor, testID: 'task-participant-picker', title: t('session.collaboration.discussion.controls.taskParticipantTitle') }),
+            // At its button the search leads; the sheet on a phone says what is being chosen.
+            ...(anchor && getDeviceType() !== 'phone' ? { header: 'none' as const, dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, size: 'md' as const } } : {}),
+        },
+        onRequestClose: close,
+        onHostUnmount: close,
+        closeOnBackdrop: true,
+    });
+    if (!modalId) close();
+    else if (closed) Modal.hide(modalId);
+    return { result: deferred.promise, close };
+}

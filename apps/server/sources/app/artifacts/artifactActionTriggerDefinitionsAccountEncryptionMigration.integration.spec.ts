@@ -83,10 +83,10 @@ it('converts every author’s Workflow Action content atomically with its Artifa
     for (const entry of target) {
         expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: entry.triggerId } })).toMatchObject({ revision: 3,
             definitionEnvelope: JSON.stringify({ t: 'workflow', revision: { headerVersion: 2, bodyVersion: 2 }, content: entry.content }) });
-        expect(events.mock.calls.map(([event]) => event)).toContainEqual(expect.objectContaining({ userId: reader.id,
-            payload: expect.objectContaining({ body: expect.objectContaining({ t: 'automation-upsert',
-                actionIndex: { automationId: entry.automationId, rows: [expect.objectContaining({ triggerId: entry.triggerId,
-                    workflowRevision: row.bodyVersion + 1, sharedDefinitionEnvelope: entry.content })] } }) }) }));
+        const pushed = events.mock.calls.flatMap(([{ userId, payload: { body } }]) => userId === reader.id
+            && body.t === 'automation-upsert' && body.actionIndex?.automationId === entry.automationId ? [body.actionIndex.rows] : []);
+        expect(pushed).toEqual([[expect.objectContaining({ triggerId: entry.triggerId, workflowRevision: row.bodyVersion + 1 })]]);
+        expect(pushed[0]![0]).not.toHaveProperty('sharedDefinitionEnvelope');
     }
     events.mockRestore();
 });

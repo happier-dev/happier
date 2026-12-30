@@ -7,18 +7,13 @@ import { normalizeStrictJsonValue, sameStrictJsonValue, type JsonValue } from '.
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
 import { isValidPluginJsonSchemaValue } from '../plugins/actions/protocolComposableSchema.js';
 import type { SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { normalizeConnectedAccountConfiguredBase, normalizeConnectedAccountConfiguredOrigin } from './connectedAccountConfiguredEndpoint.js';
 
 function invalid(message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code: 'connected_account_configuration_invalid' });
 }
 
-export function normalizeConnectedAccountConfiguredOrigin(value: string): Readonly<{ origin: string }> {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.origin !== value.replace(/\/+$/, '')) {
-    throw new TypeError('Connected-account configured origin must be an exact credential-free HTTPS origin');
-  }
-  return Object.freeze({ origin: url.origin });
-}
+export { normalizeConnectedAccountConfiguredOrigin } from './connectedAccountConfiguredEndpoint.js';
 
 function cloneRecord<T>(value: Readonly<Record<string, unknown>>, clone: (entry: unknown, key: string) => T): Readonly<Record<string, T>> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
@@ -72,6 +67,12 @@ export async function normalizeConnectedAccountConfigurationV1(input: Readonly<{
         const configured = normalizeConnectedAccountConfiguredOrigin(origin);
         if (input.replacement) cloned = configured.origin;
       } catch { throw invalid(`Configuration field '${key}' must be an exact credential-free HTTPS origin`); }
+    }
+    if (field.semantic === 'connectedAccountBase') {
+      try {
+        if (typeof cloned !== 'string') throw invalid('Base must be a string');
+        cloned = normalizeConnectedAccountConfiguredBase(cloned).base;
+      } catch { throw invalid(`Configuration field '${key}' must be an exact credential-free HTTP(S) service base`); }
     }
     if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), cloned)) throw invalid(`Configuration field '${key}' does not match its declared schema`);
     return cloned;

@@ -40,12 +40,14 @@ export function codeModeStdioServer(source: string, tools: readonly (string | {
   name: string;
   _meta?: Record<string, unknown>;
   annotations?: Record<string, unknown>;
-})[], logs?: Readonly<{ spawn?: string; calls?: string; resources?: string }>): McpServerCatalogEntryV1 {
+})[], logs?: Readonly<{ spawn?: string; calls?: string; resources?: string }>,
+  callResult?: import('@/mcp/sdk/server').CallToolResult): McpServerCatalogEntryV1 {
   return {
     id: source, name: source, transport: 'stdio', env: {}, createdAt: 1, updatedAt: 1,
     stdio: { command: process.execPath, args: ['-e', `
       const tools = JSON.parse(process.argv[1]);
       const logs = JSON.parse(process.argv[2]);
+      const callResult = JSON.parse(process.argv[3]);
       const { appendFileSync } = require('node:fs');
       if (logs.spawn) appendFileSync(logs.spawn, 'spawn\\n');
       let calls = 0;
@@ -72,7 +74,7 @@ export function codeModeStdioServer(source: string, tools: readonly (string | {
           : method === 'resources/read' ? { contents: [{ uri: params.uri, mimeType: 'text/html;profile=mcp-app',
             text: '<!doctype html><p>' + tools[0].name + ':' + (++resourceReads) + '</p>' }] }
           : method === 'tools/call'
-            ? { content: [{ type: 'text', text: String(++calls) }], structuredContent: { received: params.arguments ?? {} } }
+            ? callResult ?? { content: [{ type: 'text', text: String(++calls) }], structuredContent: { received: params.arguments ?? {} } }
             : {};
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
       });
@@ -92,7 +94,7 @@ export function codeModeStdioServer(source: string, tools: readonly (string | {
           },
         },
       };
-    })), JSON.stringify(logs ?? {})] },
+    })), JSON.stringify(logs ?? {}), JSON.stringify(callResult ?? null)] },
   };
 }
 

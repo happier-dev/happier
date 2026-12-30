@@ -107,6 +107,19 @@ vi.mock('@/components/sessions/follow/SessionFollowSourcesEditor', () => ({
         return React.createElement('SessionFollowSourcesEditor', { destinationMachineId: props.destinationMachineId });
     },
 }));
+// The Follow routes read the exact Home's feature answer before mounting their editor.
+vi.mock('@/sync/api/capabilities/serverFeaturesClient', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/api/capabilities/serverFeaturesClient')>();
+    const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    const features = buildServerFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'sessions.following', true)) {
+        throw new Error('Unable to write the test Home’s Following feature');
+    }
+    const getServerFeaturesSnapshot: typeof actual.getServerFeaturesSnapshot = async (options) =>
+        options?.serverId === 'srv-w33h-1' ? { status: 'ready', features } : actual.getServerFeaturesSnapshot(options);
+    return { ...actual, getServerFeaturesSnapshot };
+});
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => true,
 }));
@@ -390,8 +403,8 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
         storage.setState({ sessions: { [session.id]: session } });
 
         await renderScreen(<SessionFollowPeopleScreen />);
+        await vi.waitFor(() => expect(harnessState.lastFollowPeopleMachineId).toBe('machine-1'));
         const baseline = harnessState.followPeopleSheetRenders;
-        expect(harnessState.lastFollowPeopleMachineId).toBe('machine-1');
 
         await publishUnrelatedSessionUpdates(session.id, 20);
         expect(harnessState.followPeopleSheetRenders - baseline).toBe(0);
@@ -416,8 +429,8 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
         storage.setState({ sessions: { [session.id]: session } });
 
         await renderScreen(<SessionFollowSourceScreen />);
+        await vi.waitFor(() => expect(harnessState.lastFollowSourceMachineId).toBe('machine-1'));
         const baseline = harnessState.followSourceEditorRenders;
-        expect(harnessState.lastFollowSourceMachineId).toBe('machine-1');
 
         await publishUnrelatedSessionUpdates(session.id, 20);
         expect(harnessState.followSourceEditorRenders - baseline).toBe(0);
@@ -442,7 +455,7 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
             profile: {
                 ...storage.getState().profile,
                 firstName: 'Ada',
-                linkedProviders: [{ id: 'github', login: 'ada', displayName: 'Ada', avatarUrl: null, profileUrl: null }],
+                linkedProviders: [{ id: 'github', login: 'ada', displayName: 'Ada', avatarUrl: null, profileUrl: null, showOnProfile: false }],
             },
         });
 
@@ -469,7 +482,7 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
             storage.setState({
                 profile: {
                     ...current,
-                    linkedProviders: [{ id: 'github', login: 'grace', displayName: 'Grace', avatarUrl: null, profileUrl: null }],
+                    linkedProviders: [{ id: 'github', login: 'grace', displayName: 'Grace', avatarUrl: null, profileUrl: null, showOnProfile: true }],
                 },
             });
         });

@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  createPlainSessionOwnerMetadataEnvelopeV1,
+  createSessionOwnerMetadataV1,
+  projectSessionSharedMetadataV1,
+  SESSION_METADATA_LAYOUT_VERSION_V1,
   SessionMetadataOwnerPatchV1Schema,
   SessionRuntimeIssueV1Schema,
   V2SessionListRowSchema,
@@ -55,6 +59,48 @@ export async function createSession(
     throw sessionCreateError(res);
   }
   return { sessionId, tag };
+}
+
+export const currentSessionContentHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+);
+
+export async function createPlainSession(params: {
+  baseUrl: string;
+  token: string;
+  tag: string;
+  metadata: Record<string, unknown>;
+}): Promise<string> {
+  const { baseUrl, token, tag, metadata } = params;
+  const owner = createSessionOwnerMetadataV1({ metadata });
+  if (!owner.ok) throw new Error(`Unsupported Plain Session fixture metadata: ${owner.unsupportedFields.join(', ')}`);
+
+  const res = await fetchJson<{ session?: { id?: string; encryptionMode?: string }; error?: string; code?: string }>(
+    `${baseUrl}/v1/sessions`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
+      },
+      body: JSON.stringify({
+        tag,
+        encryptionMode: 'plain',
+        metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+        sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+        agentState: null,
+        dataEncryptionKey: null,
+      }),
+      timeoutMs: 15_000,
+    },
+  );
+
+  const sessionId = res.data?.session?.id;
+  if (res.status !== 200 || !sessionId) throw sessionCreateError(res);
+  if (res.data?.session?.encryptionMode !== 'plain') throw new Error('Expected a Plain Session fixture');
+  return sessionId;
 }
 
 export async function createSessionWithCiphertexts(params: {
@@ -164,7 +210,8 @@ export async function patchSessionMetadataEnvelopeTupleV1(params: Readonly<{
     || res.data?.success !== true
     || res.data?.metadataLayoutVersion !== 1
   ) {
-    throw new Error(`Failed to patch Session metadata envelope tuple (status=${res.status})`);
+    const reason = res.data?.code ?? res.data?.error;
+    throw new Error(`Failed to patch Session metadata envelope tuple (status=${res.status}${typeof reason === 'string' ? `, ${reason}` : ''})`);
   }
 }
 

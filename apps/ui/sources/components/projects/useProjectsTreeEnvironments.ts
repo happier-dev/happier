@@ -34,6 +34,7 @@ const selectOpenProject = (params: Readonly<Record<string, string | string[] | u
  */
 export function useProjectsTreeEnvironments(
   projects: readonly ProjectsTreeProject[],
+  hiddenSourceIds?: ReadonlySet<string>,
 ): readonly ProjectsTreeProject[] {
   const lifetime = useActiveDeploymentAccountLifetime();
   const demand = useDeploymentPresentationDemand(useLayoutPresentationActive());
@@ -43,6 +44,7 @@ export function useProjectsTreeEnvironments(
   const serverId = lifetime?.scope.serverId ?? null;
   const open = useCurrentRouteParamsSelector(selectOpenProject);
   const missingProject = open.projectSourceId && (!open.serverId || open.serverId === serverId)
+    && !hiddenSourceIds?.has(open.projectSourceId)
     && !projects.some((project) => project.source?.source.id === open.projectSourceId)
     && !parts.some((row) => row.projectSourceId === open.projectSourceId && row.projectName)
     ? open.projectSourceId : null;
@@ -59,6 +61,7 @@ export function useProjectsTreeEnvironments(
     const deployOnly: Array<Readonly<{ projectSourceId: string; projectName: string | null; environment: ProjectsTreeEnvironment }>> = [];
     for (const part of parts) {
       const project = projectBySource.get(part.projectSourceId);
+      if (!project && hiddenSourceIds?.has(part.projectSourceId)) continue;
       const environmentServerId = project?.source?.serverId ?? serverId;
       if (!environmentServerId) continue;
       const environment: ProjectsTreeEnvironment = {
@@ -102,7 +105,7 @@ export function useProjectsTreeEnvironments(
     const output = deployOnlyProjects.length === 0 ? joined : [...joined, ...deployOnlyProjects];
     previous.current = output;
     return output;
-  }, [items, parts, projects, serverId, missingProject, openProjectName]);
+  }, [items, parts, projects, serverId, missingProject, openProjectName, hiddenSourceIds]);
 }
 
 const selectOpenEnvironmentId = (params: Readonly<Record<string, string | string[] | undefined>>): string | null =>

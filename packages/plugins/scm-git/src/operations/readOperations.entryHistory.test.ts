@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveBackendCommandMaxOutputBytes, type BackendCommandRunResult, type BackendRuntimeContext } from '@happier-dev/plugin-sdk/scm/backend';
+import type { BackendCommandRunResult, BackendRuntimeContext } from '@happier-dev/plugin-sdk/scm/backend';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import * as reads from './readOperations.js';
 
@@ -63,6 +63,28 @@ describe('Git demanded entry history', () => {
             { path: '', kind: 'commit', commit: { oid: git(root, ['rev-parse', 'HEAD']) } },
         ] });
     });
+    it('reports a parent repository pointer update for an initialized submodule', async () => {
+        const upstream = await mkdtemp(join(tmpdir(), 'happier-history-submodule-'));
+        roots.push(upstream);
+        git(upstream, ['init']);
+        git(upstream, ['-c', 'user.name=History Author', '-c', 'user.email=history@example.test',
+            'commit', '--allow-empty', '-m', 'first submodule revision']);
+        git(root, ['-c', 'protocol.file.allow=always', 'submodule', 'add', upstream, 'module']);
+        git(root, ['commit', '-m', 'add submodule']);
+        await mkdir(join(root, 'dir'));
+        const descendant = await commit('dir/child', 'descendant');
+        git(upstream, ['-c', 'user.name=History Author', '-c', 'user.email=history@example.test',
+            'commit', '--allow-empty', '-m', 'next submodule revision']);
+        git(root, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--remote', 'module']);
+        git(root, ['add', 'module']);
+        git(root, ['commit', '-m', 'advance submodule pointer']);
+        const pointer = git(root, ['rev-parse', 'HEAD']);
+
+        expect(await history(['module', 'dir'])).toMatchObject({ success: true, entries: [
+            { path: 'module', kind: 'commit', commit: { oid: pointer } },
+            { path: 'dir', kind: 'commit', commit: { oid: descendant } },
+        ] });
+    });
     it('reports unborn as no commits, and conflicting witnesses as source changed', async () => {
         expect(await history(['untracked'])).toEqual({ success: true, headOid: null, entries: [{ path: 'untracked', kind: 'none' }] });
         const before = await commit('one', 'before');
@@ -72,8 +94,8 @@ describe('Git demanded entry history', () => {
     it('settles recent demanded facts before older root history exceeds the command output boundary', async () => {
         // Exercise an explicit operator budget while preserving the executor's
         // environment for the other tests.
-        vi.stubEnv('HAPPIER_SCM_MAX_OUTPUT_BYTES', String(4 * 1024 * 1024));
-        const commandOutputBoundary = resolveBackendCommandMaxOutputBytes({ envValue: process.env.HAPPIER_SCM_MAX_OUTPUT_BYTES });
+        const commandOutputBoundary = 4 * 1024 * 1024;
+        vi.stubEnv('HAPPIER_SCM_MAX_OUTPUT_BYTES', String(commandOutputBoundary));
         await writeFile(join(root, 'old'), 'old content');
         git(root, ['add', 'old']);
         // A real old commit subject makes the unrestricted root log exceed the
@@ -103,7 +125,7 @@ describe('Git demanded entry history', () => {
         expect(bytesRead).toBeLessThan(commandOutputBoundary);
         // An unsettled demand still needs exhaustion and must never turn an
         // incomplete traversal into a fabricated no-touch fact.
-        const boundaryEvidence: Array<{ args: readonly string[]; maxOutputBytes?: number; admittedBytes: number; result: BackendCommandRunResult }> = [];
+        const boundaryEvidence: Array<{ args: readonly string[]; admittedBytes: number; result: BackendCommandRunResult }> = [];
         const incompleteResponse = await runWithGitScmCommandRunner(async input => {
             if (!('stdoutConsumer' in input)) return services.runCommand(input);
             let admittedBytes = 0;
@@ -111,7 +133,7 @@ describe('Git demanded entry history', () => {
                 admittedBytes += chunk.byteLength;
                 return input.stdoutConsumer(chunk);
             } });
-            boundaryEvidence.push({ args: input.args, maxOutputBytes: input.maxOutputBytes, admittedBytes, result });
+            boundaryEvidence.push({ args: input.args, admittedBytes, result });
             return result;
         }, () => reads.gitHistoryEntries({ context: context(), request: { cwd: root, folder: '', paths: ['recent', 'missing', ''] } }));
         expect(incompleteResponse, JSON.stringify(boundaryEvidence)).toMatchObject({ success: true, entries: [
@@ -120,7 +142,6 @@ describe('Git demanded entry history', () => {
             { path: '', kind: 'commit', commit: { oid: recent } },
         ] });
         expect(boundaryEvidence, JSON.stringify(incompleteResponse)).toMatchObject([{
-            maxOutputBytes: commandOutputBoundary,
             admittedBytes: commandOutputBoundary,
             result: { success: false, outputLimitExceeded: true },
         }]);

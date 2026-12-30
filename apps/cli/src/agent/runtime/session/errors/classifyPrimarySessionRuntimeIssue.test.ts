@@ -59,6 +59,33 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     }
     expect(paths).toContain('/provider');
   });
+  it.each([
+    { businessCode: 14003, code: 'provider_endpoint_rate_limited', source: 'agent_status_error', reason: 'rate_limit', quotaScope: 'unknown' },
+    { businessCode: 14001, code: 'usage_limit', source: 'usage_limit', reason: 'usage_limit', quotaScope: 'account' },
+  ])('projects CodeBuddy business code $businessCode through the session classifier', async ({ businessCode, code, source, reason, quotaScope }) => {
+    const { projectCodeBuddyTerminalEvidence } = await import('../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures');
+    const diagnostic = projectCodeBuddyTerminalEvidence({
+      kind: 'request_error', code: -32003, message: 'Quota exceeded: try again later',
+      data: { code: businessCode, statusCode: 429, category: 'quota' },
+    }, { connectedAccount: false });
+    if (businessCode === 14003) {
+      const [{ CODEBUDDY_KEY_ACCOUNTS }, { buildQualifiedPluginContributionKey }, { classifySelectedConnectedServiceRuntimeFailure }] = await Promise.all([
+        import('../../../../../../../packages/plugins/codebuddy/src/agent/runtime/connectedAccounts'),
+        import('@happier-dev/plugin-sdk'),
+        import('@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification'),
+      ]);
+      const serviceId = buildQualifiedPluginContributionKey(CODEBUDDY_KEY_ACCOUNTS[0].service);
+      expect(classifySelectedConnectedServiceRuntimeFailure(diagnostic, [{
+        kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'primary',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuv', generation: 1,
+      }], [serviceId])).toBeNull();
+    }
+    expect(diagnostic?.details).toMatchObject({ usageLimit: { quotaScope } });
+    expect(classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error', provider: 'codebuddy', occurredAt: 100, error: diagnostic,
+    })).toMatchObject({ code, source, failureCause: { failureReason: reason } });
+  });
+
   it('retains the validated native diagnostic code for agent status errors', () => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'opencode', occurredAt: 100,
       error: { code: 'opencode_session_retry', severity: 'error', message: 'Temporary upstream failure',
@@ -217,15 +244,20 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     },
   );
 
-  it.each([new Error('PRIVATE_PREPARATION_DETAILS'), new StructuredInputComposerAttachmentUnavailableError()])(
-    'keeps a failed host preparation out of Provider outage classification', (error) => {
+  it.each([
+    ['preparation_pending', new Error('PRIVATE_PREPARATION_DETAILS')],
+    // Nothing in this Session can open the attachment, so waiting doesn't help.
+    ['attachment_unavailable', new StructuredInputComposerAttachmentUnavailableError()],
+  ] as const)(
+    'keeps a failed host preparation out of Provider outage classification (%s)', (code, error) => {
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
         error, preparingPrompt: true, occurredAt: 100 });
-      expect(issue).toMatchObject({ code: 'preparation_pending', source: 'dependency_failure' });
+      expect(issue).toMatchObject({ code, source: 'dependency_failure' });
       expect(issue.sanitizedPreview).toMatch(/prompt.*prepared/iu);
       expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
       const published = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
-        error: { code: issue.code, details: { v: 1, source: issue.source } }, occurredAt: 100 });
+        error: { code: issue.code, details: { v: 1, source: issue.source,
+          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) } }, occurredAt: 100 });
       expect(published).toEqual(issue);
     },
   );
@@ -367,7 +399,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       details: { v: 1, source: 'auth_error' } };
     const native = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: diagnostic, occurredAt: 100 });
     expect(native).toMatchObject({ code: diagnostic.code, source: 'auth_error',
-      sanitizedPreview: 'Sign in to Codex or choose a Codex account.' });
+      sanitizedPreview: 'Sign in to Codex or choose an account for Codex.' });
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
       error: Object.assign(new Error('PRIVATE_UPSTREAM_BODY'), { diagnostic }) })).toEqual(native);
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
@@ -738,6 +770,27 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     expect(issue.usageLimit?.connectedService).toBeUndefined();
   });
 
+  it.each([
+    { label: 'hidden usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota' } },
+      line: 'Usage limit reached' },
+    { label: 'visible usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota',
+      message: 'Your API credit is exhausted.' } }, line: 'Usage limit reached: Your API credit is exhausted.' },
+  ])('publishes the human sentence for an OpenCode $label', async ({ status, body, line }) => {
+    const { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } = await import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents');
+    const { readNativeFailureReason } = await import('@/api/session/client/transport/mutations/projectRuntimeIssueForServer');
+    const responseBody = JSON.stringify(body);
+    const nativeIssue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1_000,
+      error: { name: 'APIError', data: { statusCode: status,
+        message: `Provider request failed with HTTP ${status}: ${responseBody}`, responseBody } },
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      provider: 'opencode', cause: 'session_error', occurredAt: 1_000, error: projectOpenCodeRuntimeIssueDiagnostic(nativeIssue),
+    });
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published).toMatchObject({ source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit' } });
+    expect(readNativeFailureReason(issue, published)?.line ?? published.sanitizedPreview).toBe(line);
+  });
+
   it.each([[null, 'manual'], ['pool-a', 'switch_account']] as const)(
     'publishes a key cap using the existing recovery decision with account group %s', async (groupId, recoverability) => {
       const { buildOpenCodeProviderErrorIssue } = await import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents');
@@ -767,6 +820,31 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       expect(wireIssue).not.toHaveProperty('usageLimit.resetsNever');
     },
   );
+
+  it.each([
+    { groupId: null, recoverability: 'manual', value: { message: 'Quota exceeded. Check your plan and billing details.', codexErrorInfo: 'usageLimitExceeded' } },
+    { groupId: 'pool-a', recoverability: 'switch_account', value: { turn: { error: {
+      message: 'unexpected status 429 Too Many Requests: {"error":{"type":"insufficient_quota","code":"insufficient_quota"}}',
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } },
+    } } } },
+  ] as const)('publishes the Codex API key billing refusal with $recoverability recovery', async ({ groupId, recoverability, value }) => {
+    const { createCodexAppServerTurnFailure } = await import('../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure');
+    const { CODEX_OPENAI_API_KEY_SERVICE_ID } = await import('../../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys');
+    const error = createCodexAppServerTurnFailure({
+      value,
+      sourceAccountIdentity: { serviceId: CODEX_OPENAI_API_KEY_SERVICE_ID, profileId: 'spent', groupId },
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({ provider: 'codex', cause: 'status_error', error });
+    const published = SessionRuntimeIssueV1Schema.parse(projectRuntimeIssueForServer(issue));
+    expect(published).toMatchObject({
+      source: 'usage_limit',
+      failureCause: { providerErrorCode: 'billing_error' },
+      usageLimit: {
+        quotaScope: 'account', recoverability, recoveryDecision: 'manual_intervention',
+        resetAtMs: null, retryAfterMs: null,
+      },
+    });
+  });
 
   it('sanitizes runtime auth classification metadata before surfacing session-visible usage-limit details', () => {
     const error = new Error('provider limit reached') as Error & {

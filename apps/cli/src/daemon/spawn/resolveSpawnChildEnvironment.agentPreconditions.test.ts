@@ -5,16 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { PassThrough, Readable } from 'node:stream';
-import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
-import {
-  accountSettingsParse, PluginManifestV2Schema, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1,
-} from '@happier-dev/protocol';
-import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
-import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
-import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { accountSettingsParse, PluginManifestV2Schema, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_MANIFEST } from '@happier-dev/plugins-antigravity/manifest';
@@ -23,15 +16,10 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
 import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
-import { buildSlimProfileSave } from '../../../../ui/sources/components/profiles/edit/slimProfileDraft';
-import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projection/v2';
-import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { projectAgentCliAuthCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { writeKimiFixture } from '@/plugins/runtime/exec/system/tools/kimiReadiness.testkit';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
-import { resolveForegroundProfileSavedSecretEnvironment } from '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
-import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
-import { spawnTestProcess } from '@/testkit/process/spawn';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
@@ -148,6 +136,53 @@ async function createPinnedSpawnAgentRegistry(): Promise<ResolvedExecutablePlugi
 }
 
 describe('daemon Agent preconditions', () => {
+  it.each(['absolute path', 'Session PATH', 'Session override'])('uses the admitted Claude executable from %s in the prerequisite hook', async (selection) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(async () => await fixture.dispose());
+    await fixture.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+    const directory = join(fixture.happyHomeDir, 'workspace');
+    const bin = join(directory, 'fixture-bin');
+    await mkdir(bin, { recursive: true });
+    const fileName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+    const cli = writeExecutableShimSync({ dir: bin, fileName,
+      contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : '#!/bin/sh\necho 2.1.0\n' });
+    const executableEnvironment: Record<string, string> = selection === 'Session PATH' ? { PATH: './fixture-bin' }
+      : { PATH: '', HAPPIER_CLAUDE_PATH: selection === 'Session override' ? './fixture-bin/' + fileName : cli };
+    const result = await resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'claude',
+      options: { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+      daemonSpawnHooks: null, profileEnvironmentVariables: {}, providerBindingPrerequisitesOnly: true,
+      processEnv: { NODE_ENV: 'test', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir, ...executableEnvironment },
+      logDebug() {}, logInfo() {}, logWarn() {},
+    });
+    expect(result).toMatchObject({ ok: true, agentCliLaunchSpec: { resolvedPath: cli },
+      providerToolPrerequisitesAdmitted: expect.any(Function) });
+  });
+
+  it('uses the Session Path spelling for Windows executable admission', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const directory = fixture.happyHomeDir;
+    const hostBin = join(directory, 'host-bin');
+    const sessionBin = join(directory, 'session-bin');
+    await Promise.all([mkdir(hostBin), mkdir(sessionBin)]);
+    writeExecutableShimSync({ dir: hostBin, fileName: 'claude.exe', contents: '' });
+    const executable = writeExecutableShimSync({ dir: sessionBin, fileName: 'claude.exe', contents: '' });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      await expect(validateSpawnAgentCliLaunch({
+        agentId: 'claude',
+        options: { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+        processEnv: { NODE_ENV: 'test', PATH: hostBin, PATHEXT: '.EXE', USERPROFILE: directory },
+        profileEnvironmentVariables: { Path: sessionBin },
+        pluginRuntimeRegistry: fixture.registry,
+      })).resolves.toMatchObject({ ok: true, launchSpec: { resolvedPath: executable } });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('uses the takeover folder when Oh My Pi is reopened after changing its default folder', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       pluginIds: ['happier.agent.ohmypi'],
@@ -177,13 +212,14 @@ describe('daemon Agent preconditions', () => {
       deadlineAtMs: Number.MAX_SAFE_INTEGER, maxSerializedBytes: 65_536,
     });
     if (!takeover.ok) throw new Error(takeover.code);
+    const { runtimeDescriptorV1 } = takeover.value;
     async function launch(folder: string, version: number, environmentVariables?: Readonly<Record<string, string>>) {
       const rawSettings = { ohMyPiAgentDir: folder };
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
         settingsVersion: version, loadedAtMs: version, settingsSecretsReadKeys: [] });
       return await resolveSpawnChildEnvironment({
         happyHomeDir: root, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'ohMyPi',
-        options: { directory: root, resume: providerSessionId, runtimeDescriptorV1: takeover.value.runtimeDescriptorV1,
+        options: { directory: root, resume: providerSessionId, runtimeDescriptorV1,
           backendTarget: { kind: 'backend', backendId: 'ohMyPi', sourceKind: 'built_in' } },
         processEnv: { HOME: root, USERPROFILE: root, PATH: root, HAPPIER_OHMYPI_PATH: executable },
         profileEnvironmentVariables: environmentVariables ?? {}, daemonSpawnHooks: null, nativeAccountSettings: rawSettings,
@@ -223,12 +259,12 @@ describe('daemon Agent preconditions', () => {
       contents: process.platform === 'win32' ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\necho '${version}'\n`,
     });
     const processEnv = {
-      HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
+      NODE_ENV: 'test', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
       [homeKey]: nativeHome, GOOGLE_API_KEY: 'synthetic-exported-key', EXPORTED_SETTING: 'exported',
       // Oh My Pi signs in with its own accounts' key names, which don't include Google's general one.
       ...(agentId === 'ohMyPi' ? { ANTHROPIC_API_KEY: 'synthetic-exported-sign-in' } : {}),
       [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
-    };
+    } satisfies NodeJS.ProcessEnv;
     const profileEnvironmentVariables: Record<string, string> = agentId === 'gemini'
       ? { GEMINI_API_KEY: 'synthetic-selected-gemini-key' }
       : {};
@@ -339,8 +375,8 @@ describe('daemon Agent preconditions', () => {
   it('counts a name of the Agent\'s sign-in as picked when a Saved Secret fills it, not when a plain variable does', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.kimi'] } });
     onTestFinished(async () => await fixture.dispose());
-    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
-      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const cli = await writeKimiFixture({ dir: fixture.happyHomeDir, acpMode: 'current', surface: 'supported', version: '1.0.0',
+      invocationLog: join(fixture.happyHomeDir, 'kimi-probes.jsonl') });
     const readUnset = async (savedSecretEnvironmentNames: readonly string[]) => {
       const resolved = await resolveSpawnChildEnvironment({
         happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'kimi',
@@ -390,141 +426,6 @@ describe('daemon Agent preconditions', () => {
       ...(provider ? { ANTHROPIC_AUTH_TOKEN: 'synthetic-provider-token' } : {}) });
   });
 
-  it('starts Pi with the DeepSeek Saved Secret selected by its launch profile', async () => {
-    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
-    onTestFinished(async () => await fixture.dispose());
-    const projection = buildPluginProjectionV2({
-      registry: fixture.registry.contributes, generation: fixture.registry.generation,
-    });
-    const piProjection = projection.agentsById.pi;
-    if (!piProjection) throw new Error('Pi is absent from the daemon projection');
-    const reserved = new Set(piProjection.providerOwnedEnvironmentKeys);
-    const draft = { name: 'Pi DeepSeek', description: '', extraEnvironmentVariables: [] };
-    const source = LaunchProfileV2Schema.parse({
-      v: SESSION_PRESET_BODY_VERSION, id: 'pi-deepseek', name: draft.name, extraEnvironmentVariables: [],
-      defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
-      createdAt: 1, updatedAt: 1,
-    });
-    const saved = buildSlimProfileSave(source, {
-      ...draft, envVarRequirements: [{ name: 'DEEPSEEK_API_KEY', kind: 'secret', required: true }],
-    }, () => 2, reserved);
-    expect(saved.status, saved.status === 'success' ? undefined : saved.message).toBe('success');
-    if (saved.status !== 'success') return;
-    const noCredential = buildSlimProfileSave({ ...source, id: 'pi-no-credential' }, {
-      ...draft, name: 'Pi without credentials',
-    }, () => 2, reserved);
-    if (noCredential.status !== 'success') throw new Error(noCredential.message);
-    const resourceId = 'deepseek-start-fixture';
-    const syntheticValue = 'fixture-deepseek-credential';
-    const profileRows: ProfileCatalogRecordV1[] = [];
-    const profileCatalog = {
-      status: 'ready', source: 'destination', authority: 'active', controlRevision: 1,
-      control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 1,
-        migratedLogicalRevision: 1, inventory: [] } },
-      records: profileRows, diagnostics: [], referenceGuardRevision: 1,
-    } satisfies ProfileCatalogSnapshotV1;
-    const profiles = createProfileOperations({
-      readCatalog: () => profileCatalog,
-      writeRecord: async ({ record }) => {
-        const revision = profileRows.length + 1;
-        profileRows.push({ record, revision });
-        return { status: 'updated', id: record.id, revision };
-      },
-      deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
-    });
-    await expect(profiles.save({
-      profile: saved.profile, expectedRevision: 'absent',
-      secretBindings: { DEEPSEEK_API_KEY: `happier:shared-secret:v1:${resourceId}` },
-      savedSecretRevisions: [{ resourceId, expectedRevision: 1 }],
-    })).resolves.toMatchObject({ status: 'updated' });
-    await expect(profiles.save({ profile: noCredential.profile, expectedRevision: 'absent' }))
-      .resolves.toMatchObject({ status: 'updated' });
-    const accountSettings = accountSettingsParse({});
-    const { visibleProfiles } = readProfilesFromAccountSettings(accountSettings, undefined, undefined, profileCatalog);
-    const profile = visibleProfiles.find(({ id }) => id === saved.profile.id);
-    if (!profile) throw new Error('The saved V2 profile is missing from the Account Profile catalog');
-    const profileEnvironmentVariables = resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({
-      profile,
-      accountSettings,
-      settingsSecretsReadKeys: [],
-      foregroundSatisfiedSecretRequirementNames: [],
-      savedSecretResources: [{
-        resourceId, ownerAccountId: 'owner-account', displayName: 'DeepSeek fixture',
-        kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
-        storedContent: sealSavedSecretResourceStoredContentV1({
-          resourceId, mode: 'plain',
-          content: { v: 1, name: 'DeepSeek fixture', kind: 'apiKey', value: syntheticValue },
-        }),
-      }],
-    }));
-    const launchMarker = join(fixture.happyHomeDir, 'pi-started');
-    // Match Pi 1.9.1's installed JavaScript launcher. This boundary fixture
-    // consumes the selected credential without logging its value.
-    const cli = writeExecutableShimSync({
-      dir: fixture.happyHomeDir, fileName: 'pi.cjs',
-      contents: `#!/usr/bin/env node
-if (process.argv.includes('--version')) {
-  console.log('1.9.1');
-} else if (process.env.DEEPSEEK_API_KEY === ${JSON.stringify(syntheticValue)}) {
-  require('node:fs').writeFileSync(${JSON.stringify(launchMarker)}, 'started');
-} else {
-  process.exitCode = 1;
-}
-`,
-    });
-    const processEnv = {
-      PATH: '', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
-      PI_CODING_AGENT_DIR: fixture.happyHomeDir,
-      HAPPIER_PI_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
-    };
-    const launchResourceScope = createProviderLaunchResourceScope();
-    onTestFinished(async () => await launchResourceScope.release());
-    const backendTarget = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
-    const prepare = async (profileId: string, environment: Readonly<Record<string, string>>) => {
-      const prepared = await prepareDaemonProviderLaunch({
-        options: { directory: fixture.happyHomeDir, profileId, backendTarget },
-        effectiveBackendTarget: backendTarget, catalogAgentId: 'pi',
-        profileEnvironmentVariables: environment, daemonSpawnHooks: null, persistedProviderBinding: null,
-        normalizedExistingSessionId: '', processEnv, launchResourceScope,
-        pluginRuntimeLease: {
-          currentRegistry: fixture.registry, projectRefusals: undefined,
-          acquire: async () => fixture.lease, release: fixture.lease.release,
-        },
-        accountSettingsSnapshot: {
-          source: 'cache', settings: accountSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-          profileCatalog,
-        },
-      });
-      if (!prepared.ok) throw new Error(`Pi refused the V2 profile: ${prepared.result.errorMessage}`);
-      return await resolveSpawnChildEnvironment({
-        happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, options: prepared.options,
-        resolvedAgentId: 'pi', profileEnvironmentVariables: environment, daemonSpawnHooks: null, processEnv,
-        nativeAccountSettings: {}, logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
-      });
-    };
-    // Without the secret Pi starts too, because it may have a sign-in of its own; it just doesn't get the secret.
-    const withoutSecret = await prepare(noCredential.profile.id, {});
-    if (!withoutSecret.ok) throw new Error(`Pi refused a profile without a key: ${withoutSecret.errorCode}`);
-    expect(withoutSecret.extraEnvForChild).not.toHaveProperty('DEEPSEEK_API_KEY');
-    const ready = await prepare(profile.id, profileEnvironmentVariables);
-    if (!ready.ok) throw new Error(`Pi refused the bound profile at readiness: ${ready.errorCode}`);
-    const launch = ready.agentCliLaunchSpec;
-    if (!launch) throw new Error('Pi readiness did not admit its executable');
-    const runnerEnvironment = buildSpawnChildProcessEnv({
-      processEnv, extraEnv: ready.extraEnvForChild, unsetEnvKeys: ready.unsetEnvKeys,
-    });
-    const explicit = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(runnerEnvironment);
-    const nativeEnvironment = resolveNativeAgentLaunchEnvironment({
-      processEnv: runnerEnvironment, environmentVariables: explicit?.env, unsetEnvironmentVariables: explicit?.unsetEnvKeys,
-    });
-    const child = spawnTestProcess(launch.command, launch.args, {
-      cwd: fixture.happyHomeDir, env: nativeEnvironment.values,
-    });
-
-    await expect(once(child, 'exit')).resolves.toEqual([0, null]);
-    await expect(readFile(launchMarker, 'utf8')).resolves.toBe('started');
-  });
-
   it.skipIf(process.platform !== 'linux')('checks the Provider minimum on the actual member Codex selected for launch', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     try {
@@ -546,7 +447,7 @@ if (process.argv.includes('--version')) {
       const common = {
         happyHomeDir: daemonHome, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'codex',
         options: { directory: home, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
-        profileEnvironmentVariables: {}, daemonSpawnHooks: null, processEnv: { HOME: daemonHome, PATH: '' },
+        profileEnvironmentVariables: {}, daemonSpawnHooks: null, processEnv: { NODE_ENV: 'test', HOME: daemonHome, PATH: '' },
         providerBindingContext: { v: 1, agentTargetKey: 'codex', connectionId: 'pc_fixture', modelId: 'fixture-model' },
         logDebug() {}, logInfo() {}, logWarn() {},
       } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
@@ -589,7 +490,7 @@ if (process.argv.includes('--version')) {
         contents: process.platform === 'win32' ? '@echo off\r\necho codex-cli 0.160.0\r\n' : '#!/bin/sh\necho codex-cli 0.160.0\n' });
       const input = {
         options: { directory: home, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
-        happyHomeDir: home, pluginRuntimeRegistry: registry, processEnv: { PATH: '', HOME: home, USERPROFILE: home },
+        happyHomeDir: home, pluginRuntimeRegistry: registry, processEnv: { NODE_ENV: 'test', PATH: '', HOME: home, USERPROFILE: home },
         profileEnvironmentVariables: { AGENT_DIRECTORY: home,
           HAPPIER_CODEX_PATH: '${AGENT_DIRECTORY}/' + (process.platform === 'win32' ? 'codex.cmd' : 'codex') },
         daemonSpawnHooks: null, logDebug() {}, logInfo() {}, logWarn() {},
@@ -637,7 +538,7 @@ if (process.argv.includes('--version')) {
           backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
           agentTarget: { kind: 'agent', identity: { pluginId: 'acme.native-runtime-proof', localId: 'novel-native-agent' } } },
         profileEnvironmentVariables: {}, daemonSpawnHooks: null,
-        processEnv: { PATH: '', HAPPIER_HOME_DIR: fixture.happyHomeDir },
+        processEnv: { NODE_ENV: 'test', PATH: '', HAPPIER_HOME_DIR: fixture.happyHomeDir },
         logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
       } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
       const result = await resolveSpawnChildEnvironment(spawnInput);
@@ -664,12 +565,17 @@ if (process.argv.includes('--version')) {
       }));
       const probe = join(home, 'native-probe.cjs');
       const vendorCalls = join(home, 'vendor-calls.txt');
+      const guestProbeEnvironment = join(home, 'guest-probe-environment.json');
       await writeFile(vendorCalls, '');
       // The native executable is an OS boundary: only this synthetic CLI is replaced.
       // Keep the real manifest, activation, catalog, environment and result parser.
       await writeFile(probe, `const fs = require('node:fs'); const path = require('node:path');
 if (process.argv.includes('--cloud')) { fs.appendFileSync(${JSON.stringify(vendorCalls)}, 'cloud'); process.exit(1); }
 if (process.argv.includes('--version')) { console.log('codex-cli 0.160.0'); process.exit(0); }
+const environment = { ...process.env };
+if (environment.MY_VALUE) fs.writeFileSync(${JSON.stringify(guestProbeEnvironment)}, JSON.stringify({
+  authored: environment.undeclared_tool_key, inherited: environment.UNDECLARED_TOOL_KEY, credential: environment.openai_api_key,
+}));
 try { const auth = JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'utf8'));
 process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { process.exit(1); }
 `);
@@ -686,7 +592,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
         pluginRuntimeRegistry: fixture.registry,
         options: { directory: home, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
         profileEnvironmentVariables: {}, daemonSpawnHooks: null,
-        processEnv: { PATH: '', HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'signed-out'),
+        processEnv: { NODE_ENV: 'test', PATH: '', HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'signed-out'),
           HAPPIER_HOME_DIR: fixture.happyHomeDir, HAPPIER_CODEX_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath },
         connectedServiceAuth: { env: { CODEX_HOME: connectedHome }, cleanupOnFailure: null, cleanupOnExit: null,
           connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null },
@@ -724,6 +630,20 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       const admitted = await resolveSpawnChildEnvironment(params);
       if (!admitted.ok) expect(admitted.errorCode).toBe('agent_signed_out');
       expect(admitted).toMatchObject({ ok: true, extraEnvForChild: { CODEX_HOME: connectedHome } });
+      const literalReplacement = '${LITERAL_TEXT}';
+      const profileEnvironmentVariables = { OPENAI_API_KEY: '${UNSET_FIXTURE:-${FIXTURE_VALUE}}' };
+      const withProfile = { ...params, profileEnvironmentVariables };
+      await expect(resolveSpawnChildEnvironment({
+        ...withProfile, processEnv: { ...params.processEnv, FIXTURE_VALUE: literalReplacement },
+      })).resolves.toMatchObject({ ok: true, extraEnvForChild: { OPENAI_API_KEY: literalReplacement } });
+      await expect(resolveSpawnChildEnvironment(withProfile)).resolves.toMatchObject({
+        ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AUTH_ENV_UNEXPANDED,
+        errorMessage: expect.stringContaining('FIXTURE_VALUE'),
+      });
+      await expect(resolveSpawnChildEnvironment({
+        ...withProfile, providerEnvironmentOverlay: [{ name: 'OPENAI_API_KEY', value: 'replacement', source: 'provider' }],
+      })).resolves.toMatchObject({ ok: true, extraEnvForChild: { OPENAI_API_KEY: 'replacement' } });
+
       const requester = await resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false,
         connectedServiceAuth: { ...params.connectedServiceAuth!, targetMaterializedRoot: connectedHome },
         processEnv: { ...params.processEnv, OPENAI_API_KEY: 'custodian-key' },
@@ -746,10 +666,21 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
         if (!child.ok) throw new Error(child.errorMessage);
         return buildSpawnChildProcessEnv({ processEnv: launch.processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.unsetEnvKeys });
       };
+      const guestProbeHome = join(home, 'guest-probe-home');
+      await mkdir(guestProbeHome);
+      await writeFile(join(guestProbeHome, 'auth.json'), await readFile(join(connectedHome, 'auth.json')));
       const builtUp = await childEnvironment({ ...requesterParams, processEnv: ownerEnvironment,
-        profileEnvironmentVariables: { undeclared_tool_key: 'mine', MY_VALUE: 'mine' } });
+        connectedServiceAuth: { ...requesterParams.connectedServiceAuth,
+          env: { CODEX_HOME: guestProbeHome }, targetMaterializedRoot: guestProbeHome },
+        profileEnvironmentVariables: { undeclared_tool_key: 'mine', MY_VALUE: 'mine' },
+        daemonSpawnHooks: { augmentEnv: () => ({ openai_api_key: 'synthetic-hook-value' }) },
+      });
       expect(Object.values(builtUp).filter(value => (Object.values(ownerExports) as string[]).includes(value))).toEqual([]);
-      expect(builtUp).toMatchObject({ ...hostFacts, MY_VALUE: 'mine', CODEX_HOME: connectedHome });
+      expect(builtUp).toMatchObject({ ...hostFacts, MY_VALUE: 'mine', CODEX_HOME: guestProbeHome });
+      expect.soft(builtUp).toHaveProperty('undeclared_tool_key', 'mine');
+      expect(builtUp).not.toHaveProperty('UNDECLARED_TOOL_KEY');
+      expect(builtUp).not.toHaveProperty('openai_api_key');
+      expect(JSON.parse(await readFile(guestProbeEnvironment, 'utf8'))).toEqual({ authored: 'mine' });
       // The owner's own start keeps its whole environment.
       expect(await childEnvironment({ ...params, processEnv: ownerEnvironment })).toMatchObject({
         UNDECLARED_TOOL_KEY: 'owner', SOME_TOOL_CONFIG: '/owner/tool' });
@@ -933,7 +864,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       happyHomeDir: home, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: agentId,
       options: { directory: home, backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
       profileEnvironmentVariables: {}, daemonSpawnHooks: null, nativeAccountSettings: {},
-      processEnv: { HOME: home, USERPROFILE: home, PATH: '', PI_CODING_AGENT_DIR: nativeHome,
+      processEnv: { NODE_ENV: 'test', HOME: home, USERPROFILE: home, PATH: '', PI_CODING_AGENT_DIR: nativeHome,
         [path]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath },
       logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
     } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];

@@ -1,4 +1,9 @@
 export {
+  SessionGoalConditionAnswerV1Schema,
+  SessionGoalConditionHistoryEntryV1Schema,
+  SessionGoalConditionsV1Schema,
+  type SessionGoalConditionAnswerV1,
+  type SessionGoalConditionHistoryEntryV1,
   SessionWorkStateGoalCapabilitiesV1Schema,
   SessionWorkStateItemKindV1Schema,
   SessionWorkStateItemOriginV1Schema,

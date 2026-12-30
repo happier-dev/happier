@@ -8,7 +8,7 @@ import {
 } from '@/auth/context/AuthContext';
 import { accountDirectoryAuthClient } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/AccountDirectoryKeyLoginForm';
-import { launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { launchAccountServiceCertificateAuthentication, launchAccountServiceOAuthAuthentication, type AccountServiceBrowserHandoff } from '@/components/account/auth/accountServiceAuthenticationActions';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { useWelcomeAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
@@ -41,7 +41,6 @@ import {
 import { readWebServerEntry } from '@/sync/domains/server/serverProfiles';
 import { consumeWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { beginHomeArrival, cancelHomeArrival, failHomeArrival, whenHomeArrivalEnds } from '@/components/hub/homeArrival';
-import { useWizardBrowserBack } from './useWizardBrowserBack';
 
 export type PreAuthOnboardingWizardEntryProps = Readonly<{
     testID?: string;
@@ -73,6 +72,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
     presented?: boolean;
+    returnedFromPasswordRecovery?: boolean;
 }>) {
     const auth = useAuth();
     const router = useRouter();
@@ -118,26 +118,28 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
      * ordinary Home OAuth custody namespace is never written, and no Home runtime is constructed.
      */
     const continueWithAccountServiceProvider = React.useCallback(async (request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => {
-        if (request.authority.purpose !== 'account_service' || request.execution.kind !== 'oauth') return;
+        if (request.authority.purpose !== 'account_service' || (request.execution.kind !== 'oauth' && request.execution.kind !== 'mtls')) return;
         const service = request.authority.service;
         const currentDiscovery = accountServiceEntry.discovery;
         if (accountServiceEntry.status !== 'ready' || !currentDiscovery
             || currentDiscovery.endpointUrl !== service.endpointUrl
             || currentDiscovery.serverIdentityId !== service.serverIdentityId) return;
-        const outcome = await launchAccountServiceOAuthAuthentication({
+        const launchInput = {
             authority: service,
-            execution: request.execution,
-            presentation: request.method.presentation,
             intent: accountContinuationIntent,
             returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
             accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
             transport: accountServiceEntry.transport,
             signal: context.signal,
-            onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({
+            automatic: context.automatic,
+            onBrowserHandoff: (handoff: AccountServiceBrowserHandoff) => context.presentOAuthBrowserWait?.({
                 ...handoff,
                 destination: { kind: 'find_homes' },
             }),
-        });
+        };
+        const outcome = request.execution.kind === 'mtls'
+            ? await launchAccountServiceCertificateAuthentication({ ...launchInput, execution: request.execution })
+            : await launchAccountServiceOAuthAuthentication({ ...launchInput, execution: request.execution, presentation: request.method.presentation });
         if (outcome.kind === 'failed') context.presentAuthenticationProblem?.({ kind: 'sign_in_failed', ...outcome.presentation });
     }, [accountContinuationIntent, accountServiceEntry, signInEntryReturn]);
 
@@ -165,7 +167,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             ...(authEntryOptions.homeTransport ? { transport: authEntryOptions.homeTransport } : {}),
             ...(authEntryOptions.verifiedServerFeatures ? { verifiedServerFeatures: authEntryOptions.verifiedServerFeatures } : {}),
             signal: context.signal,
-            ...(context.automatic ? { automatic: context.automatic } : {}),
+            ...(context.automatic ? { automatic: context.automatic } : { confirmCertificateGateway: true }),
+            ...(context.chooseAnotherCertificate ? { chooseAnotherCertificate: context.chooseAnotherCertificate } : {}),
             retryServerCheck: authEntryOptions.retryServerCheck,
             onProvisioned: trackAccountCreated,
             onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({
@@ -284,6 +287,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         authEntryOptions,
         isHomeAuthenticated: auth.isAuthenticated,
         presented: wizardPresented,
+        returnedFromPasswordRecovery: props.returnedFromPasswordRecovery,
         accountServiceEntry,
         accountContinuationIntent,
         accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
@@ -298,8 +302,6 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     };
 
     const controller = useOnboardingWizardController(wizardSurfaceProps);
-    useWizardBrowserBack(!auth.isAuthenticated && wizardPresented,
-        controller.stepId, controller.onBack ?? undefined);
     const wizardFallback = (
         <OnboardingWizardSurfacePresentation
             {...wizardSurfaceProps}
@@ -324,6 +326,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
                 planet={planet}
                 showMobileWordmark={!!props.recovery}
                 onBack={props.recovery ? props.onRecoveryBack : controller.onBack ?? undefined}
+                backLocked={!props.recovery && controller.navigationLocked}
+                wizardBrowserBack={!props.recovery && !auth.isAuthenticated && wizardPresented}
                 footerAccessory={props.recovery ? undefined : workflowFooterAccessory}
                 testID={shellTestID}
             >

@@ -1,23 +1,35 @@
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, type BoundApprovalProfileV1 } from '../../approvalProfiles.js';
+import { readSessionAttentionTriggerCause } from '../../actionApprovalPolicy.js';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '../../../activity/agentRequestSummary.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
+import { readAgentQuestionAnswerRefusalV1, SessionQuestionDelegationFactsV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { normalizeId } from '../inputReading.js';
-import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '../../actionIds.js';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../../workflowTriggerActionIds.js';
+import type { SessionGoalSetInputSchema } from '../../specs/session/state.js';
+import type { z } from '../../../zodRuntimePolicy.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
-import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
+import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
+import type { SessionStatusPendingRequestSelectorV1 } from '../../../sessions/control/contract.js';
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
-import { isKeepGoingTriggerTargetV1 } from '../../../workflows/triggers/triggerTargetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
+import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
 
 
-export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
+export async function dispatchSessionWork(
+  inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>,
+  readApprovalProfile: (deps: Pick<ActionExecutorDeps, 'readApprovalProfile'>, id: string, context: ActionExecutorContext)
+    => Promise<BoundApprovalProfileV1 | ActionExecuteFailure>,
+): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
   const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
-  if (actionId === 'session.wake.schedule' || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
+  if (actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
     const caller = ctx.actionCaller;
     if (caller?.kind !== 'session' || ctx.runtimeRunId) {
       return { ok: false, errorCode: 'not_authenticated', error: 'A current Session caller is required' };
@@ -25,9 +37,12 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
     if (!deps.sessionWakeControl) {
       return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
     }
+    const effectivePermissionCeiling = actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 && ctx.callerPermissionMode
+      ? parseAgentPermissionIntentV1Alias(ctx.callerPermissionMode) : null;
     return completeActionResult(await deps.sessionWakeControl({ actionId, sessionId: caller.sessionId,
       input: parsed.data as import('../../actionSpecs.js').AdmittedActionInputById[typeof actionId],
       requestId: ctx.actionRequestId ?? undefined, signal: ctx.signal,
+      ...(effectivePermissionCeiling ? { effectivePermissionCeiling } : {}),
       ...(ctx.actionRequestAttributionV1 ? { actionRequestAttributionV1: ctx.actionRequestAttributionV1 } : {}) }));
   }
 
@@ -43,12 +58,57 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const credentialPurpose = data.credentialPurpose === undefined ? undefined : QualifiedConnectedAccountPurposeV1Schema.parse(data.credentialPurpose);
           const credentialTeamSelection = data.credentialTeamSelection === undefined ? undefined : QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.parse(data.credentialTeamSelection);
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+          const pendingRequest = data.pendingRequest as SessionStatusPendingRequestSelectorV1 | undefined;
           const res = await deps.sessionStatusGet({ sessionId, live, ...(data.readiness === true ? { readiness: true } : {}), context: ctx,
+            ...(pendingRequest ? { pendingRequest } : {}),
             ...(data.includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true } : {}),
             ...(operation ? { operation } : {}), ...(credentialPurpose ? { credentialPurpose } : {}),
             ...(credentialTeamSelection ? { credentialTeamSelection } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}), ...(serverId ? { serverId } : {}) });
-          return completeActionResult(res);
+          if (!res || typeof res !== 'object' || Array.isArray(res)) return completeActionResult(res);
+          const { triggeringQuestion, ...status } = res as Record<string, unknown>;
+          const evaluateQuestion = data.evaluateTriggeringQuestion === true;
+          if (status.ok === false || (!evaluateQuestion && ctx.actionCaller?.kind !== 'workflowRun')) {
+            return completeActionResult(status);
+          }
+          const evidence = readSessionAttentionTriggerCause(ctx)?.evidence;
+          if (!status.triggeringPendingRequest || evidence?.sourceSessionId !== sessionId || !evidence.requestKind) {
+            return completeActionResult(evaluateQuestion
+              ? { ...status, triggeringQuestionDecision: { allowed: false, reason: 'no_triggering_question' } }
+              : status);
+          }
+          const facts = triggeringQuestion === undefined ? undefined : SessionQuestionDelegationFactsV1Schema.parse(triggeringQuestion);
+          const request = readRecord(status.triggeringPendingRequest);
+          const isSecret = evidence.requestKind === 'user_action' && typeof request.tool === 'string'
+            && hasSecretAgentRequestQuestion(buildAgentRequestSemanticSummary({
+              kind: evidence.requestKind, toolName: request.tool, toolInput: request.arguments,
+            }).questions);
+          const question = {
+            kind: evidence.requestKind, isSecret,
+            ...(facts ? { questionKind: facts.questionKind, questionV1: { lasting: facts.lasting } } : {}),
+          };
+          if (!evaluateQuestion) {
+            const refusal = readAgentQuestionAnswerRefusalV1(question);
+            return completeActionResult(refusal
+              ? { ...status, triggeringQuestionDecision: { allowed: false, reason: refusal } }
+              : status);
+          }
+          const answerProfileId = ctx.triggeringQuestionApprovalProfileId;
+          let profile = ctx.approvalProfile?.profile;
+          if (evidence.attentionKind && answerProfileId !== undefined) {
+            if (answerProfileId === null) {
+              profile = null;
+            } else {
+              const bound = await readApprovalProfile(deps, answerProfileId, ctx);
+              if ('ok' in bound) return bound;
+              profile = bound.profile;
+            }
+          }
+          const decision = evidence.attentionKind ? evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+            profile, actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+            attentionKind: evidence.attentionKind, safety: 'safe', projectId: ctx.sessionAttentionProjectId, question,
+          }) : { allowed: false, reason: 'no_triggering_question' };
+          return completeActionResult({ ...status, triggeringQuestionDecision: decision });
         }
 
         if (actionId === 'session.work_state.get') {
@@ -75,11 +135,19 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
         }
 
         if (actionId === 'session.goal.set') {
-          const goalMutation = parsed.data as SessionGoalSetRequestV1;
+          const goalMutation = parsed.data as z.infer<typeof SessionGoalSetInputSchema>;
           const sessionId = normalizeId(data.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionGoalSet) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.goal.set' };
+          }
+          if (goalMutation.expectedContinuation) {
+            if (!deps.workflowAction?.prepareTriggerMutation) {
+              return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            }
+            const checked = await deps.workflowAction.prepareTriggerMutation({ actionId: WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
+              input: goalMutation.expectedContinuation, context: ctx, checkFiringTriggerForSessionId: sessionId });
+            if (checked && 'ok' in checked) return checked;
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const tokenBudget = data.tokenBudget;
@@ -87,6 +155,10 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             sessionId,
             ...(typeof data.objective === 'string' ? { objective: data.objective } : {}),
             ...(typeof goalMutation.status === 'string' ? { status: goalMutation.status } : {}),
+            ...(goalMutation.expectedRevision === undefined ? {} : { expectedRevision: goalMutation.expectedRevision }),
+            ...(goalMutation.conditions === undefined ? {} : { conditions: goalMutation.conditions }),
+            ...(goalMutation.conditionAnswer === undefined ? {} : { conditionAnswer: goalMutation.conditionAnswer }),
+            ...(goalMutation.conditionChangeReason === undefined ? {} : { conditionChangeReason: goalMutation.conditionChangeReason }),
             ...(Object.prototype.hasOwnProperty.call(data, 'tokenBudget') && (typeof tokenBudget === 'number' || tokenBudget === null)
               ? { tokenBudget }
               : {}),
@@ -118,7 +190,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const context: ActionExecutorContext = { ...ctx, ...(serverId ? { serverId } : {}),
             surface: ctx.surface === 'agent' ? 'cli' : ctx.surface, actionCaller: { kind: 'host' } };
           const listed = await deps.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession: { sessionId } }, context,
-            triggerSetsOnly: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            triggerSetsOnly: 'keepGoing', ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const listResult = completeActionResult(listed);
           if (!listResult.ok) return listResult;
           const sets = WorkflowTriggerListResultV1Schema.parse(listed).sets;
@@ -128,7 +200,6 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           // Preserve a refused Goal mutation's continuation. A later detach failure is
           // returned honestly; retrying Clear can finish the retained attachment.
           for (const set of sets) {
-            if (!isKeepGoingTriggerTargetV1(set.target)) continue;
             for (const trigger of set.triggers) {
               const removed = completeActionResult(await deps.workflowAction({ actionId: 'workflow.trigger.remove',
                 input: { automationId: set.automationId, triggerId: trigger.id }, context, ...(ctx.signal ? { signal: ctx.signal } : {}) }));

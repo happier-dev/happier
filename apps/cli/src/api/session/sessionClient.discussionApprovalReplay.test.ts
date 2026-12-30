@@ -21,6 +21,7 @@ import { createAccountSealCurrentnessFixture, createPlainSessionFixture, createS
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { createApprovedDiscussionAgentPublisher } from '@/discussions/approvedDiscussionAgentPublisher';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -34,7 +35,6 @@ import { artifactListResponse, artifactReadResponse, storedDocumentHeaderRow } f
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -52,6 +52,7 @@ import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/di
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
@@ -88,6 +89,8 @@ afterEach(() => { resetInMemoryAccountSettingsContextForTests(); vi.restoreAllMo
 
 it.each([
   { mode: 'plain', scope: 'draft creation' }, { mode: 'e2ee', scope: 'draft creation' },
+  { mode: 'plain', scope: 'colleague terminal return' }, { mode: 'e2ee', scope: 'colleague terminal return' },
+  { mode: 'plain', scope: 'colleague terminal return waits for settings' },
   { mode: 'plain', scope: 'completed then late Stop' },
   { mode: 'plain', scope: 'publication identity' }, { mode: 'e2ee', scope: 'publication identity' },
   { mode: 'plain', scope: 'publication replay' }, { mode: 'e2ee', scope: 'publication replay' },
@@ -108,7 +111,10 @@ it.each([
   const deny = scope.endsWith('Deny');
   const unreadableAnswer = scope === 'inactive host unreadable answer private Post';
   const withdrawnDiscussion = scope === 'inactive host withdrawn Discussion private Post';
+  const settingsPending = scope === 'colleague terminal return waits for settings';
+  const colleagueReturn = scope === 'colleague terminal return' || settingsPending;
   const hostAnswerPost = scope === 'inactive host answer private Post' || unreadableAnswer || withdrawnDiscussion;
+  const hasNativeAnswer = hostAnswerPost || colleagueReturn;
   const hostPost = scope === 'inactive host private Post' || hostAnswerPost;
   const startupPost = hostPost || scope === 'unsigned native startup private Post' || ordinaryDecision;
   const inactivePost = scope === 'inactive private Post' || startupPost;
@@ -129,7 +135,7 @@ it.each([
   const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
   const contentKeyFingerprint = credentials.encryption?.type === 'legacy'
     ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(computeContentPublicKeyFingerprint(
-      libsodiumPublicKeyFromSecretKey(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),
+      deriveBoxPublicKeyFromSeed(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),
     )) : null;
   const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, 'srv_fixture_home');
   const crypto = key.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
@@ -138,13 +144,23 @@ it.each([
   const summary = DiscussionSummaryV1Schema.parse({ id: 'discussion-1', ownerAccountId: 'owner', encryptionMode: mode,
     anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey, creationLocalId: 'create-1',
     titleContent: sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Discussion' } }),
-    latestMessage: { id: 'question-1', localId: 'question-1', seq: 1, authorAccountId: 'owner',
-      accountActor: { v: 1, accountId: 'owner', profile: null }, producerV1: null, createdAt: 1 }, messageSeq: 1,
+    latestMessage: { id: 'question-1', localId: 'question-1', seq: 1, authorAccountId: colleagueReturn ? 'colleague' : 'owner',
+      accountActor: { v: 1, accountId: colleagueReturn ? 'colleague' : 'owner', profile: null }, producerV1: null, createdAt: 1 }, messageSeq: 1,
     lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
     capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
       sendToSession: true, manageAccess: true, leave: false } });
   const artifacts = new Map<string, Record<string, unknown>>();
   const originalSettlements = new Map<string, SessionMessageReplyProgressV1>();
+  const nativeReturnPath = `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input/reply`;
+  const machinePendingPath = `/v2/machines/${machineId}/session-message-replies/pending`;
+  const colleagueReply: SessionMessageReplyProgressV1 = { v: 1, mode: 'return', disposition: 'return_pending',
+    acceptedTurnId: 'native-draft-turn', outcome: completedOutcome,
+    discussion: { discussionId: summary.id, messageId: 'question-1', throughSeq: 1, participantSessionId: sessionId },
+    actionRequestAttributionV1: { requestRef: 'colleague-question',
+      requester: { serverId: 'srv_fixture_home', accountId: 'colleague' },
+      persona: { serverId: 'srv_fixture_home', sessionId },
+      origin: { kind: 'discussion', discussion: { serverId: 'srv_fixture_home', discussionId: summary.id }, messageId: 'question-1' } },
+  };
   const httpCalls: { method?: string; path: string }[] = [];
   let createdDiscussion: ReturnType<typeof DiscussionSummaryV1Schema.parse> | null = null;
   let createdFirstMessage: ReturnType<typeof DiscussionMessageV1Schema.parse> | null = null;
@@ -183,13 +199,13 @@ it.each([
       machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), kind: 'persistent', active: true, managedMachineRef: null,
         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } },
     });
-    if (hostAnswerPost && path === `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input`) return reply({ message: {
+    if (hasNativeAnswer && path === `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input`) return reply({ message: {
       id: 'native-input-message', seq: 1, localId: 'native-draft-input', createdAt: 1, updatedAt: 1,
       content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' } } }),
     } });
     if (!answerReadable && path === `/v1/sessions/${sessionId}/messages`) return reply({ error: 'internal' }, 503);
     // Like the Home, a read that names one message answers with that message only.
-    if (hostAnswerPost && path === `/v1/sessions/${sessionId}/messages`) return reply({ messages: [
+    if (hasNativeAnswer && path === `/v1/sessions/${sessionId}/messages`) return reply({ messages: [
       { id: completedOutcome.result.messageId, seq: 2, localId: 'native-final', createdAt: 2,
         content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'agent', content: { type: 'text', text: content.parts[0]!.text } } }) },
       { id: 'later-final-message', seq: 3, localId: 'later-final', createdAt: 3,
@@ -203,18 +219,30 @@ it.each([
     if (path === `/v2/sessions/${opinionSourceSessionId}`) return reply({ session:
       { ...createSessionNotificationContextFixture(opinionSourceSessionId), encryptionMode: 'plain',
         metadata: JSON.stringify({ machineId, path: '/repo' }) } });
+    if (colleagueReturn && path === machinePendingPath) {
+      const progress = originalSettlements.get(nativeReturnPath) ?? colleagueReply;
+      return reply({ v: 1, nextAfter: null, entries: progress.disposition === 'return_pending'
+        ? [{ requestSessionId: sessionId, requestLocalId: 'native-draft-input', progress }] : [] });
+    }
+    if (colleagueReturn && path === nativeReturnPath && request.method === 'GET') return reply({
+      v: 1, status: 'available', progress: originalSettlements.get(path) ?? colleagueReply,
+      ...(settingsPending ? { verifiedPersonQuestion: true } : {}),
+    });
     if (request.method === 'POST' && path.includes('/messages/by-local-id/') && path.endsWith('/reply')) {
       let raw = ''; for await (const chunk of request) raw += chunk.toString();
       const operation = SessionMessageReplyAccountMutationV1Schema.parse(JSON.parse(raw));
       if (operation.kind !== 'discussion_review' && operation.kind !== 'discussion_publication')
         return reply({ v: 1, ok: false, error: 'invalid_request' });
-      const progress: SessionMessageReplyProgressV1 = { v: 1, mode: 'return',
+      const progress: SessionMessageReplyProgressV1 = {
+        ...(colleagueReturn && path === nativeReturnPath
+          ? { actionRequestAttributionV1: colleagueReply.actionRequestAttributionV1 } : {}),
+        v: 1, mode: 'return',
         acceptedTurnId: operation.acceptedTurnId,
         disposition: operation.kind === 'discussion_publication' && operation.publication.kind === 'failed'
           && operation.publication.failure.retryable ? 'return_pending' : 'released',
         discussion: { discussionId: operation.discussionId, messageId: operation.messageId, participantSessionId: sessionId, throughSeq: 1 },
         outcome: operation.kind === 'discussion_review' ? { kind: 'declined' }
-          : scope === 'completed then late Stop' || hostAnswerPost ? completedOutcome : { kind: 'failed' },
+          : scope === 'completed then late Stop' || hasNativeAnswer ? completedOutcome : { kind: 'failed' },
         ...(operation.kind === 'discussion_publication' ? { returnPublication: operation.publication } : {}) };
       originalSettlements.set(path, progress);
       return reply({ v: 1, ok: true, progress });
@@ -234,7 +262,7 @@ it.each([
       progress: { v: 1, mode: 'return', disposition: 'return_pending',
         acceptedTurnId: path.includes('/pending-original/') ? 'retired-turn' : 'native-draft-turn',
         discussion: { discussionId: summary.id, messageId: 'question-1', participantSessionId: sessionId, throughSeq: 1 },
-        outcome: scope === 'completed then late Stop' || hostAnswerPost ? completedOutcome : { kind: 'failed' } } });
+        outcome: scope === 'completed then late Stop' || hasNativeAnswer ? completedOutcome : { kind: 'failed' } } });
     if (path.startsWith('/v2/sessions/')) return reply({ session: createSessionRecordFixture({ id: sessionId, share: null }) });
     if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return discussionReadable
       ? reply({ discussion: summary }) : reply({ error: 'discussion_read_denied' }, 403);
@@ -984,6 +1012,51 @@ it.each([
           await contextFixture.dispose();
           restoreProjectHome();
         }
+        return;
+      }
+      if (colleagueReturn) {
+        phase = 'recover native answer to a colleague';
+        participantPolicy = settingsPending ? 'when_addressed' : 'drafts_for_approval';
+        const recover = async (signal: AbortSignal) => {
+          const publish = vi.fn(createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
+            serverHttpBaseUrl: serverUrl, signal, isCurrent: async () => true,
+            actionsSettingsProvider: settingsPending ? {
+              getAccountSettings: () => null, getActionsSettings: () => normalizeActionsSettingsV1(undefined),
+            } : createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings, allowEnvironmentOverride: false }),
+          }));
+          await recoverSessionMessageRepliesForMachine({ credentials, machineId, serverId, signal,
+            isCurrent: async () => true, retryFailedPublications: true, publishDiscussionReply: publish,
+            machineAdmissionTransport: async () => { throw new Error('Unexpected Session return'); },
+            markReturned: async () => { throw new Error('Unexpected Session return settlement'); },
+          });
+          return publish;
+        };
+        const firstConnection = new AbortController();
+        const firstPublish = await recover(firstConnection.signal);
+        firstConnection.abort();
+        if (settingsPending) {
+          expect(firstPublish).toHaveBeenCalledTimes(1);
+          expect(await firstPublish.mock.results[0]?.value).toMatchObject({
+            failure: { code: 'approval_requester_unavailable', phase: 'action_admission', retryable: true },
+          });
+          expect(originalSettlements.get(nativeReturnPath)).toMatchObject({ disposition: 'return_pending' });
+          expect((await store.approvalsList({ status: 'open', limit: 10, serverId })).items).toEqual([]);
+          expect(publications).toEqual([]);
+          return;
+        }
+        const reopenedPublish = await recover(lifetime.signal);
+        expect(firstPublish).toHaveBeenCalledTimes(1);
+        expect(originalSettlements.get(nativeReturnPath)).toMatchObject({
+          disposition: 'released',
+          returnPublication: { kind: 'failed', failure: {
+            code: 'approval_requester_unavailable', phase: 'action_admission', retryable: false,
+          } },
+        });
+        expect(httpCalls.filter(call => call.path === machinePendingPath)).toHaveLength(2);
+        expect(httpCalls.filter(call => call.method === 'POST' && call.path === nativeReturnPath)).toHaveLength(1);
+        expect(reopenedPublish).not.toHaveBeenCalled();
+        expect((await store.approvalsList({ status: 'open', limit: 10, serverId })).items).toEqual([]);
+        expect(publications).toEqual([]);
         return;
       }
       if (scope === 'draft creation') {

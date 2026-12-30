@@ -10,6 +10,7 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { mayAnyGitBaseContainEquivalentPatch } from './branchIntegration.js';
+import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
@@ -24,8 +25,9 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
 }>): Promise<ScmArchivedCleanWorktreeResult> {
   const { context, request, signal } = input;
   const beforeFilesystemMutation = context.beforeFilesystemMutation;
-  if (!beforeFilesystemMutation || !request.expectedBranchName || !request.expectedRemoteUrl
-      || !request.worktreePath || !parseScmRemoteUrl(request.expectedRemoteUrl)) return unavailable;
+  const expectedRemote = request.expectedRemoteUrl ? parseScmRemoteUrl(request.expectedRemoteUrl) : null;
+  if (!beforeFilesystemMutation || !request.expectedBranchName || !request.worktreePath
+      || (!request.matchesOrigin && !expectedRemote)) return unavailable;
   return withGitWorktreeMutation(context.cwd, async () => {
     try {
       signal?.throwIfAborted();
@@ -57,26 +59,31 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       ]);
       if (!branch.success || !origin.success || branch.stdout.trim() !== request.expectedBranchName)
         return retained('checkout_mismatch');
-      const actual = parseScmRemoteUrl(origin.stdout.trim());
-      const expected = parseScmRemoteUrl(request.expectedRemoteUrl);
-      if (!actual || !expected || JSON.stringify(actual) !== JSON.stringify(expected)) return retained('checkout_mismatch');
+      const remote = origin.stdout.trim();
+      const matchesOrigin = request.matchesOrigin
+        ? await request.matchesOrigin(remote, signal)
+        : JSON.stringify(parseScmRemoteUrl(remote)) === JSON.stringify(expectedRemote);
+      if (!matchesOrigin) return retained('checkout_mismatch');
       let verifiedHeadOid: string | null = null;
       const clean = async (): Promise<ScmArchivedCleanWorktreeResult | null> => {
         const [status, headRev] = await Promise.all([
-          command(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']),
+          command(path, [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']),
           command(path, ['rev-parse', '--verify', 'HEAD']),
         ]);
         if (!status.success || status.outputLimitExceeded || !headRev.success || headRev.outputLimitExceeded) return unavailable;
         if (status.stdout.length !== 0) return retained('changed_files');
+        const hidden = await countGitAssumeUnchangedFiles({ cwd: path, signal });
+        if (hidden === null) return unavailable;
+        if (hidden > 0) return retained('changed_files');
         const headOid = headRev.stdout.trim();
         if (!headOid) return unavailable;
         if (verifiedHeadOid !== null && headOid === verifiedHeadOid) return null;
         const published = await command(path, ['for-each-ref', '--format=%(refname)', '--contains', 'HEAD', 'refs/remotes']);
         if (!published.success || published.outputLimitExceeded) return unavailable;
         if (!published.stdout.trim()) {
-          const remoteHeads = await command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
-          const defaultRemoteRef = remoteHeads.success
-            ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
+          const originHead = await command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/origin/HEAD']);
+          const defaultRemoteRef = originHead.success && !originHead.outputLimitExceeded
+            ? resolveGitDefaultRef({ remoteHeadRefsOutput: originHead.stdout, remotes: [], upstreamRef: null })
             : null;
           let candidateBaseRefs: string[];
           if (defaultRemoteRef) {

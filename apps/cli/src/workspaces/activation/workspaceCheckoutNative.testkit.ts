@@ -15,7 +15,7 @@ export const workspaceCheckoutNativeBoundary = {
   identity: new AsyncLocalStorage<'daemon' | 'member'>(),
   mounts: [] as Mount[],
   accountLookups: new Map<string, string>(),
-  launch: undefined as undefined | ((input: Readable, output: Writable) => Promise<void>),
+  launch: undefined as undefined | ((input: Readable, output: Writable, signal: AbortSignal) => Promise<void>),
   memberProcess: undefined as (MemberCheckoutWorkerObservation & {
     workspaceRoot: string;
     denyWorkspacePromotion?: () => boolean;
@@ -124,12 +124,19 @@ export function spawnWorkspaceCheckoutNativeBoundary(spawnChild: typeof spawn, o
   if (!child.stdin || !child.stdout || !child.stderr) throw new Error('Native worker pipes are unavailable');
   const input = child.stdout;
   const framed = Object.assign(child, { stdin: child.stdin, stdout: output, stderr: child.stderr });
+  const worker = new AbortController();
+  child.once('exit', (_code, signal) => {
+    if (signal) {
+      worker.abort();
+      boundary.phases.push('native_terminated');
+    }
+  });
   child.once('close', () => { boundary.phases.push('native_closed'); });
   queueMicrotask(() => {
     void boundary.identity.run('member', async () => {
       try {
         if (!boundary.launch) throw new Error('Missing native operation fixture');
-        await boundary.launch(input, output);
+        await boundary.launch(input, output, worker.signal);
       } catch (error) { boundary.childFailure = error; }
       boundary.phases.push('native_worker_ended');
       output.end();

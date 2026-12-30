@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readCompleteActionSpecV1 } from './actionSpecSections.js';
 import { z } from 'zod/mini';
 import { actionInputFieldAcceptsNull, unwrapActionInputSchema } from './actionInputSchemaPath.js';
 import { updatePersonalProjectContextV1 } from '../projects/projectContextV1.js';
@@ -98,7 +99,6 @@ function createDeps(): ActionExecutorDeps {
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
 
     resetGlobalVoiceAgent: vi.fn(),
     teleportVoiceAgentToSessionRoot: vi.fn(async () => ({ ok: true })),
@@ -612,6 +612,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(options[0]).toEqual({ value: { serverId: 'home', machineId: 'm-1' }, label: 'Machine 1', description: 'Online' });
     expect(options.at(-1)).toEqual({ value: { serverId: 'home', machineId: 'm-0' }, label: 'Machine 0', description: 'Offline' });
   });
+  it('offers exact online and offline Machine ids from the selected Home for a scalar Machine input', async () => {
+    const executor = createActionExecutor({ ...createDeps(), machinesList: async ({ serverId }) => ({
+      items: [
+        { serverId, machineId: `${serverId}-away`, label: 'Laptop', presence: 'offline' },
+        { serverId, machineId: `${serverId}-online`, label: 'Build box', presence: 'online' },
+      ],
+    }) });
+    const result = await executor.execute('action.options.resolve', {
+      optionsSourceId: inputTypeOptionsSourceId({ hostType: 'machine', field: 'machineId' }),
+      draftInput: { serverId: 'other-home' },
+    }, { surface: 'ui', authority: 'present_user', serverId: 'watcher-home' });
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: 'watcher-home-online', label: 'Build box', description: 'Online' },
+      { value: 'watcher-home-away', label: 'Laptop', description: 'Offline' },
+    ] } });
+  });
   it('offers a Machine picker its named, current Machines with the ones that can answer now first', async () => {
     const machinesList = vi.fn(async () => ({ items: [
       { serverId: 'home', machineId: 'old', label: 'Build box · 3ca2', presence: 'online', replacedByMachineId: 'new' },
@@ -850,7 +866,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
         definition: { version: 1, inputs: [{ name: 'period', valueType: 'json', required: true,
           inputType: { hostType: 'usageQuery', field: 'period' } }], defaults: {},
           blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] } }],
-      artifactStore: { list: async () => ({ items: [] }), read: async () => null,
+      artifactStore: { list: async () => { throw new Error('Artifact browsing is unavailable'); }, read: async () => null,
         create: async () => { throw new Error('Discovery cannot write'); },
         update: async () => { throw new Error('Discovery cannot write'); },
         delete: async () => { throw new Error('Discovery cannot write'); } },
@@ -1816,7 +1832,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const res = await executor.execute('agents.backends.list', { includeDisabled: false, limit: 2, machineId: 'm1' });
     expect(res.ok).toBe(true);
-    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: 2, machineId: 'm1' });
+    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: 2, machineId: 'm1' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }), expect.any(Function));
   });
 
   it('marks Agent backends by the Machine readiness the shared picker uses, composed with connected defaults', async () => {
@@ -3018,14 +3035,14 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect((unsurfaced as any).result.actionSpecs.some((spec: any) => spec.id === 'ui.voice_global.reset')).toBe(false);
   });
 
-  it('routes ui.voice_agent.teleport to deps.teleportVoiceAgentToSessionRoot using the default session fallback', async () => {
+  it.each([undefined, 'destination-home'])('routes ui.voice_agent.teleport using the default Session and Home %s', async (serverId) => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
-    const res = await executor.execute('ui.voice_agent.teleport', {}, { defaultSessionId: 's1' });
+    const res = await executor.execute('ui.voice_agent.teleport', {}, { defaultSessionId: 's1', serverId });
 
     expect(res.ok).toBe(true);
-    expect(deps.teleportVoiceAgentToSessionRoot).toHaveBeenCalledWith({ sessionId: 's1' });
+    expect(deps.teleportVoiceAgentToSessionRoot).toHaveBeenCalledWith({ sessionId: 's1', ...(serverId ? { serverId } : {}) });
   });
 
   it('resolves action options for dynamic option sources through action.options.resolve', async () => {
@@ -3045,7 +3062,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: undefined });
+    expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false });
     expect((res as any).result).toEqual({
       actionId: 'subagents.plan.start',
       fieldPath: 'backendTargetKeys',
@@ -3258,8 +3275,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor({
       ...createDeps(),
       pathsListRecent: async () => ({ items: [
-        { path: '/repo ', label: 'Selected Repo' },
-        { path: '/repo', label: 'Sibling Repo' },
+        { machineId: 'm1', path: '/repo ', label: 'Selected Repo' },
+        { machineId: 'm1', path: '/repo', label: 'Sibling Repo' },
         { label: 'Private workspace' },
         { path: ' ', label: 'Invalid path' },
       ] }),
@@ -3447,8 +3464,11 @@ describe('createActionExecutor (inventory/discovery)', () => {
       .resolves.toMatchObject({ ok: true, result: { options } });
     await expect(executor.execute('action.options.resolve', { ...request, sessionId: 's1' },
       { defaultSessionId: 's1', defaultSessionMachineId: 'm1' })).resolves.toMatchObject({ ok: true, result: { options } });
-    expect(vi.mocked(deps.agentsBackendsList).mock.calls).toEqual(Array.from({ length: 2 }, () =>
-      [{ includeDisabled: false, sessionCreateOnly: true, machineId: 'm1' }]));
+    const expectedInventory = { includeDisabled: false, sessionCreateOnly: true, machineId: 'm1' };
+    expect(deps.agentsBackendsList).toHaveBeenNthCalledWith(1, expectedInventory,
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }), expect.any(Function));
+    expect(deps.agentsBackendsList).toHaveBeenNthCalledWith(2, expectedInventory,
+      expect.objectContaining({ defaultSessionId: 's1', defaultSessionMachineId: 'm1' }), expect.any(Function));
   });
 
   it('preserves unlimited dynamic choices through the public result parser and honors an explicit limit', async () => {
@@ -3596,39 +3616,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
   it('returns canonical input schemas when agents discover Action specs', async () => {
     const executor = createActionExecutor(createDeps());
-    const hydrateInput = async (id: string, result: unknown) => {
-      const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result);
-      const definition = ActionDiscoveryDefinitionV1Schema.parse(parsed.actionSpec);
-      const definitions: Record<string, unknown> = {};
-      for (const section of parsed.schemaSections ?? []) {
-        if (!section.path.startsWith('/inputSchema/definitions/')) continue;
-        const read = await executor.execute('action.spec.get', { id, schemaPath: section.path }, { surface: 'agent' });
-        if (!read.ok) throw new Error('Schema section discovery failed');
-        const body = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(read.result).schemaSection;
-        if (!body) throw new Error('Missing schema section');
-        const name = section.path.slice('/inputSchema/definitions/'.length).replace(/~1/g, '/').replace(/~0/g, '~');
-        definitions[name] = body.schema;
-      }
-      return { ...definition.inputSchema, ...(Object.keys(definitions).length ? { definitions } : {}) };
-    };
+    const discoverInput = async (actionId: string) => (await readCompleteActionSpecV1({
+      actionId, includeOutputSchema: false,
+      read: async input => {
+        const response = await executor.execute('action.spec.get', input, { surface: 'agent' });
+        if (!response.ok) throw new Error(response.errorCode);
+        return response.result;
+      },
+    })).inputSchema;
 
-    const planResult = await executor.execute('action.spec.get', {
-      id: 'subagents.plan.start',
-    }, { surface: 'agent' });
-
-    if (!planResult.ok) throw new Error('Plan schema discovery failed');
-    const validatePlan = compileProtocolJsonSchema(await hydrateInput('subagents.plan.start', planResult.result), 'draft-07');
+    const validatePlan = compileProtocolJsonSchema(await discoverInput('subagents.plan.start'), 'draft-07');
     const validPlan = { sessionId: 'session-1', instructions: 'Plan the work', backendTargetKeys: ['agent:claude'] };
     expect(validatePlan(validPlan)).toBe(true);
     expect(validatePlan({ ...validPlan, backendTargetKeys: [] })).toBe(false);
     expect(validatePlan({ ...validPlan, backendTargetKeys: [42] })).toBe(false);
 
-    const spawnResult = await executor.execute('action.spec.get', {
-      id: 'session.spawn_new',
-    }, { surface: 'agent' });
-
-    if (!spawnResult.ok) throw new Error('Session creation schema discovery failed');
-    const validate = compileProtocolJsonSchema(await hydrateInput('session.spawn_new', spawnResult.result), 'draft-07');
+    const validate = compileProtocolJsonSchema(await discoverInput('session.spawn_new'), 'draft-07');
     // Validate the published contract, including local references, without
     // requiring the producer to inline shared schema definitions.
     expect(validate(canonicalSessionSpawnInput)).toBe(true);
@@ -3711,6 +3714,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(res).toEqual({
       ok: false,
       errorCode: 'action_disabled',
+      effectAttempted: false,
       error: 'action_disabled',
       details: expect.objectContaining({
         actionId: 'ui.voice_global.reset',
@@ -3743,6 +3747,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(res).toEqual({
       ok: false,
       errorCode: 'action_disabled',
+      effectAttempted: false,
       error: 'action_disabled',
       details: expect.objectContaining({
         actionId: 'session.message.send',

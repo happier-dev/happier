@@ -386,8 +386,7 @@ describe("connectRoutes (vendor tokens) presence-only reads (integration)", () =
         ]));
     });
 
-    it("preserves historical Gemini OAuth through v1/v2/v3 while marking its mode unsupported", async () => {
-        const v1User = await createReadyE2eeAccount();
+    it("preserves historical Gemini OAuth through v2/v3 while marking its mode unsupported", async () => {
         const v2User = await createReadyE2eeAccount();
         const v3User = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
@@ -400,47 +399,6 @@ describe("connectRoutes (vendor tokens) presence-only reads (integration)", () =
         const app = createTestApp();
         connectRoutes(app as any);
         await app.ready();
-
-        const v1Write = await app.inject({
-            method: "POST",
-            url: "/v2/connect/gemini/profiles/default/credential",
-            headers: {
-                "content-type": "application/json",
-                "x-test-user-id": v1User.id,
-            },
-            payload: {
-                sealed: {
-                    format: "account_scoped_v1",
-                    ciphertext: "Z2VtaW5pLW9hdXRoLXYx",
-                },
-                metadata: {
-                    kind: "oauth",
-                    providerEmail: "old-v1@example.com",
-                },
-                expectedCredentialRevision: null,
-            },
-        });
-        expect(v1Write.statusCode).toBe(200);
-        const v1CredentialRevision =
-            (v1Write.json() as { credentialRevision: string })
-                .credentialRevision;
-        const v1Read = await app.inject({
-            method: "GET",
-            url: "/v1/connect/gemini/credential",
-            headers: { "x-test-user-id": v1User.id },
-        });
-        expect(v1Read.statusCode).toBe(200);
-        expect(v1Read.json()).toMatchObject({
-            credentialRevision: v1CredentialRevision,
-            sealed: {
-                format: "account_scoped_v1",
-                ciphertext: "Z2VtaW5pLW9hdXRoLXYx",
-            },
-            metadata: {
-                kind: "oauth",
-                providerEmail: "old-v1@example.com",
-            },
-        });
 
         const v2Write = await app.inject({
             method: "POST",
@@ -533,11 +491,11 @@ describe("connectRoutes (vendor tokens) presence-only reads (integration)", () =
 
         const rows = await db.serviceAccountToken.findMany({
             where: {
-                accountId: { in: [v1User.id, v2User.id, v3User.id] },
+                accountId: { in: [v2User.id, v3User.id] },
             },
             select: { authenticationModeId: true },
         });
-        expect(rows).toHaveLength(3);
+        expect(rows).toHaveLength(2);
         expect(rows.every((row) =>
             row.authenticationModeId === "legacy-oauth-unsupported",
         )).toBe(true);

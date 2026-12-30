@@ -8,6 +8,7 @@ import {
     standardCleanup,
 } from '@/dev/testkit';
 import { createLayoutChangeEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse, writeLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -29,14 +30,12 @@ function VoiceSettingsIntentDetailsScreen(props: Readonly<{ intent: VoiceSetting
         case 'advanced': screen = <VoiceAdvancedSettingsScreen />; break;
     }
     return (
-        <InjectedAuthProvider credentials={account?.credentials ?? null}>
-            <ModalProvider>
+        <ModalProvider>
             <DestinationInstanceHost tabId="voice-support" ref={{ kind: 'settings', params }}
                 pathname={`/settings/voice/${props.intent}`} focused visible navigation={navigation}>
                 {screen}
             </DestinationInstanceHost>
-            </ModalProvider>
-        </InjectedAuthProvider>
+        </ModalProvider>
     );
 }
 
@@ -96,6 +95,12 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 installDisconnectedServerSocketBoundary();
 const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+// The first saved choice loads the Settings Action and every page's settings; that isn't the choice's own time.
+await Promise.all([
+    import('@/sync/ops/actions/defaultActionExecutor'),
+    import('@/sync/ops/actions/settingsDeclarationAction'),
+    import('@/components/settings/catalog/settingsPageDeclarations'),
+]);
 const { useRouter } = await import('expo-router');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -128,7 +133,7 @@ async function renderVoiceSettings(intent: VoiceSettingsIntent, happierVoiceEnab
             ...settings, ...normalizeVoiceSettingsLocalDelta({ voice: settings.voice }, settings),
         }), { features: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled }) });
     } else account.replaceVoice(voiceSettingsParse(voiceState));
-    return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />, {
+    return renderWithBoundAccountSettings(renderSettingsView, <VoiceSettingsIntentDetailsScreen intent={intent} />, account, {
         createNodeMock: (node) => {
             const top = SECTION_TOPS[String(node.props?.testID)];
             return top === undefined ? null : box(top, 320);
@@ -465,7 +470,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
                 ...local.tts, provider: 'local_neural',
                 localNeural: {
                     ...local.tts.localNeural, model: 'kokoro',
-                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'device',
+                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon',
                 },
             },
         });

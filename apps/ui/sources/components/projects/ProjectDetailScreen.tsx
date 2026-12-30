@@ -7,8 +7,7 @@ import { PopoverScope } from '@/components/ui/popover';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 
 import { t } from '@/text';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
+import { EMPTY_WORKSPACE_REFS } from '@/sync/store/domains/projectAccountRows';
 import { persistProjectSelectionUiState, useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -17,7 +16,7 @@ import { projectPageActionsKey } from './shell/ProjectShellHeader';
 import { ProjectPageCatalogProvider } from './navigation/useProjectPageCatalog';
 import { ProjectPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar';
 import { usePublishDetailPageMenuActions } from '@/components/navigation/mobile/chrome/pageMenuActions';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ProjectPageSelection } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -31,12 +30,13 @@ import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceSc
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
+import { acceptProjectWorktreeCheckout } from './detail/acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from './detail/projectPaneScope';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { ProjectCockpitShell } from '@/components/workspaceCockpit/project/ProjectCockpitShell';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useAddressedWorkspaceRefResolutionById, type WorkspaceRefHomeUnbound, type WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
+import { ProjectCheckoutSelectionContext, useAddressedWorkspaceRefResolutionById, type AddressedWorkspaceRefResolution } from './detail/useWorkspaceRefById';
 import { ProjectRightPanel, ProjectRightSidebarProvider, ProjectRightSidebarRail } from './detail/ProjectRightPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ProjectOpenResolutionPage } from './ProjectOpenResolution';
@@ -51,13 +51,13 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { ProjectTerminalSurface } from './detail/surfaces/ProjectTerminalSurface';
 import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
-import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ProjectAtmosphereFrame } from '@/components/atmosphere/ProjectAtmosphereFrame';
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionTerminalDockLocation } from '@/components/sessions/terminal/useSessionTerminalAvailability';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { toggleEmbeddedTerminalInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
 
 const PROJECT_BUILTIN_DESTINATION_IDS = RIGHT_SIDEBAR_BUILTIN_TABS
@@ -92,7 +92,7 @@ type ProjectDetailProps = Readonly<{
     onPluginSurfaceOpenChange?: (handler: PluginSurfaceOpenHandler | undefined) => void;
 }>;
 
-type ProjectDetailResolution = WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound;
+type ProjectDetailResolution = AddressedWorkspaceRefResolution;
 
 function AddressedProjectDetailScreen(props: ProjectDetailProps) {
     const workspaceResolution = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.serverId);
@@ -131,13 +131,20 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const openProjectInfo = React.useCallback(() => {
         pane.openDetailsTab(createProjectInfoDetailsTab(), { intent: 'pinned' });
     }, [pane]);
+    const router = useRouter();
+    const resultsServerId = workspaceRef?.serverId;
+    const resultsWorkspaceRefId = workspaceRef?.id;
+    const openAllResults = React.useCallback(() => {
+        if (resultsServerId && resultsWorkspaceRefId) router.push(allResultsRoute({ serverId: resultsServerId, workspaceRefId: resultsWorkspaceRefId }));
+    }, [resultsServerId, resultsWorkspaceRefId, router]);
     // An attached workspace adds Forget after the shipped rows (lab project-more): the retire Action, never Delete.
     const forgetWorkspaceAction = useForgetAttachedWorkspaceAction(workspaceRef);
     const projectMenuActions = React.useMemo(() => [
         { id: 'availableOn', title: t('workspaceSync.availableOn'), testID: 'project-shell-header.availableOn', category: 'project', onSelect: openProjectInfo },
+        { id: 'allResults', title: t('sessionWork.allResults.title'), testID: 'project-shell-header.allResults', category: 'project', onSelect: openAllResults },
         { id: 'terminal', title: t('settings.terminal'), category: 'project', onSelect: openProjectTerminal },
         ...(forgetWorkspaceAction ? [forgetWorkspaceAction] : []),
-    ], [forgetWorkspaceAction, openProjectInfo, openProjectTerminal]);
+    ], [forgetWorkspaceAction, openAllResults, openProjectInfo, openProjectTerminal]);
     // A phone draws no Project header: the same list goes to the phone bar's More while this page is the one shown.
     const projectPageFocused = useIsFocused();
     useCurrentUiContextLocalCommands(React.useMemo(() => projectPageFocused && props.isFocused !== false ? [{
@@ -146,9 +153,9 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     usePublishDetailPageMenuActions('project', deviceType === 'phone' && projectPageFocused ? projectMenuActions : null);
     // The page's menus and Add surfaces float inside its own column (header and body), never over the sidebar.
     const pageColumnRef = React.useRef<View>(null);
-    const workspaceRefs = useWorkspaceRefs();
-    const preferenceKeys = React.useMemo(() => workspaceRef
-        ? resolveProjectSelectionPreferenceKeys(workspaceRefs, workspaceRef) : null, [workspaceRef, workspaceRefs]);
+    const checkoutSelection = props.workspaceResolution.kind === 'resolved' ? props.workspaceResolution.checkoutSelection : null;
+    const workspaceRefs = checkoutSelection?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
+    const preferenceKeys = checkoutSelection?.preferenceKeys ?? null;
     // This Project adapter is the one public target/currentness source
     // consumed by AppPane. Keep the projection lookup here rather than giving
     // AppPane a fallback lookup keyed by an opaque scope id.
@@ -239,9 +246,9 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
             await props.onSelectRootPath?.(selectedPath);
             return;
         }
-        const nextWorktreeId = selectedPath === workspaceRef.rootPath
-            ? null
-            : (findVisibleRepoWorktreeByPath(availableWorktrees, selectedPath)?.id ?? null);
+        const worktree = selectedPath === workspaceRef.rootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, selectedPath);
+        if (worktree && !await acceptProjectWorktreeCheckout(workspaceRef, worktree)) return;
+        const nextWorktreeId = worktree?.id ?? null;
         const accepted = props.onSelectRootPath
             ? await props.onSelectRootPath(selectedPath)
             : await navigateToSegment({ activeRootPath: selectedPath, activeWorktreeId: nextWorktreeId, method: 'replace' });
@@ -329,6 +336,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
         render: renderProjectRightSidebar,
     }), [renderProjectRightSidebar]);
     const projectRightSidebarAdapter = React.useMemo(() => ({
+        supportsAppTabs: true,
         render: renderProjectRightSidebar,
         renderActionRail: () => <ProjectRightSidebarRail />,
     }), [renderProjectRightSidebar]);
@@ -382,6 +390,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const widePage = props.selection?.kind === 'plugin' || mainSurface === 'overview' || mainSurface === 'code';
 
     return (
+        <ProjectCheckoutSelectionContext.Provider value={checkoutSelection}>
         <ProjectPageCatalogProvider scopeId={scopeId} surface={mainSurface} workspaceRef={workspaceRef} activeRootPath={resolvedActiveRootPath}
             activeWorktreeId={resolvedActiveWorktreeId} selection={selectedPage}>
         <ProjectAtmosphereFrame project={{ serverId: workspaceRef.serverId, projectKey: workspaceRef.projectKey ?? workspaceRef.id }} focused={props.isFocused} column={pageColumnRef}>
@@ -479,6 +488,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
         </View>
         </ProjectAtmosphereFrame>
         </ProjectPageCatalogProvider>
+        </ProjectCheckoutSelectionContext.Provider>
     );
 }
 

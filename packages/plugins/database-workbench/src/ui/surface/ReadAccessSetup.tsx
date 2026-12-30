@@ -15,6 +15,7 @@ import { isPluginActionConfirmationDeclined, projectPluginActionControlExecution
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { databaseFacts } from './engines.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { useReadAccessNotice } from './readAccessNotice.js';
 
 const attachAction = databaseActionLocalIdV1(DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1);
 const createAction = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
@@ -26,6 +27,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
 }>) {
   const t = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
+  const showReadAccessNotice = useReadAccessNotice();
   const [attaching, setAttaching] = React.useState(false);
   const [secret, setSecret] = React.useState<SavedSecretChoiceSelection | null>(null);
   const [recovery, setRecovery] = React.useState<Readonly<{
@@ -63,6 +65,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
       }
       const parsed = DatabaseReadAccessSetupResultV1Schema.safeParse(result.result);
       if (parsed.success && parsed.data.status === 'configured') {
+        showReadAccessNotice(parsed.data.omittedSchemas);
         onConfigured();
         return;
       }

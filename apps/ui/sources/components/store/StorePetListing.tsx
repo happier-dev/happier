@@ -1,5 +1,6 @@
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified } from './catalog/storeCommunityFacts';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -85,6 +86,8 @@ export const StorePetListing = React.memo(function StorePetListing(
     props.testID ? `${props.testID}:${suffix}` : undefined;
   const buttonSize = phone ? 'normal' : 'small';
   const { state } = props;
+  const verifiedMeta = isStorePublisherVerified(props.publisher)
+    ? storePublisherLine(props.publisher, props.meta, id('verified'), styles.meta) : null;
   const addBlocked =
     state.kind === 'couldntAdd' || state.kind === 'libraryFull';
   return (
@@ -97,10 +100,9 @@ export const StorePetListing = React.memo(function StorePetListing(
           <Text variant="title" emphasis="semiBold" style={styles.name}>
             {props.name}
           </Text>
-          <Text variant="meta" style={styles.meta}>
+          {verifiedMeta ?? <Text variant="meta" style={styles.meta}>
             {props.meta}
-          </Text>
-          <StoreVerifiedBadge publisher={props.publisher} testID={id('verified')} />
+          </Text>}
         </View>
 
         {props.art && version ? (

@@ -86,11 +86,13 @@ const ACCOUNT_LIMIT_SCOPES = new Set<
   NonNullable<ConnectedServiceQuotaMeterV1['limitScope']>
 >(['account', 'workspace', 'organization']);
 
-/** Prefer a reported amount. Within comparable amounts, the lowest remaining fraction wins. */
+/** Prefer overdrawn Account credit, then the lowest remaining fraction within comparable amounts. */
 export function selectProviderConnectionUsageSummaryMeter(
   presentation: Pick<ProviderConnectionUsagePresentation, 'groups'>,
 ): ProviderUsageMeterPresentation | null {
   const account = presentation.groups.find(group => group.scope === 'account');
+  const overdrawnAccountCredit = account?.meters.find(meter => isOverdrawnProviderAmount(meter.amount));
+  if (overdrawnAccountCredit) return overdrawnAccountCredit;
   const key = presentation.groups.find(group => group.scope === 'key');
   const hasAmount = (meter: ProviderUsageMeterPresentation) => meter.amount !== null;
   const hasRemaining = (meter: ProviderUsageMeterPresentation) =>
@@ -215,13 +217,18 @@ export function presentProviderConnectionUsage(
     for (const source of input.sources) {
       if (unbound(source)) continue;
       const snapshot = input.view?.snapshotsBySourceId[source.id];
+      let hasReading = false;
       if (snapshot) {
-        if (snapshot.meters.length > 0)
-          fetchedAt = Math.min(fetchedAt ?? snapshot.fetchedAtMs, snapshot.fetchedAtMs);
         const omitted = source.connectedAccount?.omitMetersByPlan
           ?.find(plan => plan.planLabel === input.connectedAccountPlanLabel)?.meterIds;
-        for (const meter of snapshot.meters) {
-          if (!omitted?.includes(meter.meterId)) byScope[scopeOf(source, meter, connectedAccount)].push(presentMeter(meter));
+        const meters = snapshot.meters.flatMap(meter => omitted?.includes(meter.meterId) ? [] : [{
+          scope: scopeOf(source, meter, connectedAccount),
+          presentation: presentMeter(meter),
+        }]);
+        hasReading = meters.some(({ presentation }) => presentation.amount !== null || presentation.remainingPct !== null);
+        if (hasReading) {
+          fetchedAt = Math.min(fetchedAt ?? snapshot.fetchedAtMs, snapshot.fetchedAtMs);
+          for (const { scope, presentation } of meters) byScope[scope].push(presentation);
         }
       }
       const outcome = result.status === 'success' ? result.sources.find(
@@ -233,7 +240,7 @@ export function presentProviderConnectionUsage(
           scope: connectedAccount || source.billingCredential ? 'account' : 'key',
           billingSlotId: source.billingCredential?.slotId ?? null,
           error: outcome.error,
-          lastGood: Boolean(snapshot),
+          lastGood: hasReading,
         });
       }
     }

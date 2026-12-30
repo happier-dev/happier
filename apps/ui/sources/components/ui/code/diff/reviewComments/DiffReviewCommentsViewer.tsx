@@ -27,7 +27,7 @@ const DISABLED_INTRA_LINE_WORD_DIFF = {
 } as const;
 
 export type DiffReviewCommentsViewerProps = Pick<UnifiedDiffViewerProps, 'findActive' | 'findRangesByLineId' | 'registerFindRefold' | 'precomputedLines' | 'contextBaseText' | 'hunks' | 'reviewUnits'
-    | 'renderLeadingLane' | 'highlightLineIds'> & Readonly<{
+    | 'renderLeadingLane' | 'highlightLineIds' | 'scrollToLineRequestId' | 'presentationStyleOverride'> & Readonly<{
     filePath: string;
     previousFilePath?: string;
     unifiedDiff: string;
@@ -63,6 +63,8 @@ function areDiffReviewCommentsViewerPropsEqual(
     next: DiffReviewCommentsViewerProps,
 ): boolean {
     return previous.scrollToLineId === next.scrollToLineId
+        && previous.scrollToLineRequestId === next.scrollToLineRequestId
+        && previous.presentationStyleOverride === next.presentationStyleOverride
         && previous.findActive === next.findActive
         && previous.findRangesByLineId === next.findRangesByLineId
         && previous.precomputedLines === next.precomputedLines
@@ -167,12 +169,14 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
                 registerFindRefold={props.registerFindRefold}
                 findRangesByLineId={props.findRangesByLineId}
                 scrollToLineId={props.scrollToLineId}
+                scrollToLineRequestId={props.scrollToLineRequestId}
                 highlightLineId={props.highlightLineId}
                 highlightLineIds={props.highlightLineIds}
                 renderLeadingLane={props.renderLeadingLane}
                 onScrollToLine={props.onScrollToLine}
                 externalScrollView={props.externalScrollView}
                 mode="unified"
+                presentationStyleOverride={props.presentationStyleOverride}
                 filePath={props.filePath}
                 unifiedDiff={props.unifiedDiff}
                 precomputedLines={lines}

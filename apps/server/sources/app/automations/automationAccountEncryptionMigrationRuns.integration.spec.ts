@@ -1,27 +1,19 @@
 import { randomUUID } from "node:crypto";
 import {
     admitAccountWritePolicy,
-    ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
+    sealEncryptedDataKeyEnvelopeV1,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceEvidenceEqualityTagV1Schema,
-    AutomationPluginEventOccurrenceEvidenceV1Schema,
     type AutomationPluginEventOccurrenceEvidenceV1,
     AutomationRunPluginEventTriggerEvidenceV1Schema,
     AutomationTriggerIdSchema,
     deriveAutomationOccurrenceKeyV1,
     AutomationSourceSelectorIdV1Schema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
-    sealAutomationConversationReplyContextStoredEnvelopeV1,
     sealAutomationRunFailureDetailStoredEnvelopeV1,
     WorkflowAcceptedSnapshotStoredBindingV1Schema,
     WorkflowAcceptedSnapshotV1Schema,
-    WorkflowCheckpointStoredBindingV1Schema,
-    WorkflowCheckpointEnvelopeV1Schema,
-    WorkflowFinalResultStoredBindingV1Schema,
-    WorkflowFinalResultV1Schema,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
-    sealWorkflowCheckpointStoredEnvelopeV1,
-    sealWorkflowFinalResultStoredEnvelopeV1,
     serializeAutomationRunExecutionRecipeV1,
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
@@ -29,6 +21,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { verifyAccountContentKeyBindingForAccountPublicKey } from "@/app/encryption/accountContentKeyAdmission";
 import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -36,12 +29,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 
 import {
     AutomationAccountEncryptionMigrationConflictError,
-    applyAutomationAccountEncryptionTransitionStageInTx,
-    inspectAutomationAccountEncryptionTransitionInTx,
     matchAutomationAccountEncryptionMigrationPostStateInTx,
     migrateAutomationAccountEncryptionInTx,
-    validateAutomationAccountEncryptionTransitionStageInTx,
-    type AutomationAccountEncryptionTransitionStageItem,
 } from "./automationCrudService";
 import { claimAutomationRun, heartbeatAutomationRun } from "./automationClaimService";
 import { cancelAutomationRun } from "./automationRunService";
@@ -258,10 +247,6 @@ function buildPlainReplyContextEnvelope(params: Readonly<{
     });
 }
 
-const WORKFLOW_TRANSITION_MATERIAL = {
-    type: "dataKey" as const,
-    machineKey: new Uint8Array(32).fill(23),
-};
 const workflowTransitionRandomBytes = (length: number) =>
     new Uint8Array(length).fill(29);
 const WORKFLOW_TRANSITION_RUN_DATA_KEY = new Uint8Array(32).fill(31);
@@ -278,50 +263,6 @@ const workflowTransitionDefinition = {
     }],
 };
 
-function workflowTransitionSealMode(mode: "plain" | "e2ee") {
-    return mode === "plain"
-        ? { mode } as const
-        : {
-            mode,
-            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
-            material: WORKFLOW_TRANSITION_MATERIAL,
-            randomBytes: workflowTransitionRandomBytes,
-        } as const;
-}
-
-function buildWorkflowStoredEnvelope(params: Readonly<{
-    mode: "plain" | "e2ee";
-    kind:
-        | "workflow_accepted_snapshot"
-        | "workflow_checkpoint"
-        | "workflow_final_result";
-    binding: Readonly<Record<string, unknown>>;
-    content: unknown;
-}>): string {
-    const mode = params.mode === "plain" ? { mode: params.mode } as const : {
-        mode: params.mode,
-        runDataKey: WORKFLOW_TRANSITION_RUN_DATA_KEY,
-        randomBytes: workflowTransitionRandomBytes,
-    } as const;
-    switch (params.kind) {
-        case "workflow_accepted_snapshot": return JSON.stringify(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-            ...mode,
-            binding: WorkflowAcceptedSnapshotStoredBindingV1Schema.parse(params.binding),
-            acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse(params.content),
-        }));
-        case "workflow_checkpoint": return JSON.stringify(sealWorkflowCheckpointStoredEnvelopeV1({
-            ...mode,
-            binding: WorkflowCheckpointStoredBindingV1Schema.parse(params.binding),
-            checkpoint: WorkflowCheckpointEnvelopeV1Schema.parse(params.content),
-        }));
-        case "workflow_final_result": return JSON.stringify(sealWorkflowFinalResultStoredEnvelopeV1({
-            ...mode,
-            binding: WorkflowFinalResultStoredBindingV1Schema.parse(params.binding),
-            finalResult: WorkflowFinalResultV1Schema.parse(params.content),
-        }));
-    }
-}
-
 function buildWorkflowAcceptedSnapshotEnvelope(params: Readonly<{
     mode: "plain" | "e2ee";
     accountId: string;
@@ -335,11 +276,15 @@ function buildWorkflowAcceptedSnapshotEnvelope(params: Readonly<{
                 accountId: params.accountId,
                 runId: params.runId,
             } as const;
-    return buildWorkflowStoredEnvelope({
+    const mode = params.mode === "plain" ? { mode: params.mode } as const : {
         mode: params.mode,
-        kind: "workflow_accepted_snapshot",
-        binding,
-        content: {
+        runDataKey: WORKFLOW_TRANSITION_RUN_DATA_KEY,
+        randomBytes: workflowTransitionRandomBytes,
+    } as const;
+    return JSON.stringify(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...mode,
+        binding: WorkflowAcceptedSnapshotStoredBindingV1Schema.parse(binding),
+        acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
                 definition: workflowTransitionDefinition,
                 authoredDefinition: workflowTransitionDefinition,
                 metadata: null,
@@ -367,91 +312,7 @@ function buildWorkflowAcceptedSnapshotEnvelope(params: Readonly<{
                     admittedPermissionCeiling: "default",
                     principal: { kind: "host" },
                 },
-        },
-    });
-}
-
-function buildWorkflowCheckpointEnvelope(params: Readonly<{
-    mode: "plain" | "e2ee";
-    accountId: string;
-    runId: string;
-}>): string {
-    const binding = {
-                v: 1,
-                purpose: "checkpoint",
-                accountId: params.accountId,
-                runId: params.runId,
-            } as const;
-    return buildWorkflowStoredEnvelope({
-        mode: params.mode,
-        kind: "workflow_checkpoint",
-        binding,
-        content: {
-                kind: "happier.workflow-checkpoint.v1",
-                rootRecordId: `root-${params.runId}`,
-                nextSequence: "1",
-                frontier: { nextBlockOrdinal: 1, paused: false },
-        },
-    });
-}
-
-function buildWorkflowFinalResultEnvelope(params: Readonly<{
-    mode: "plain" | "e2ee";
-    accountId: string;
-    runId: string;
-}>): string {
-    const binding = {
-                v: 1,
-                purpose: "final_result",
-                accountId: params.accountId,
-                runId: params.runId,
-            } as const;
-    return buildWorkflowStoredEnvelope({
-        mode: params.mode,
-        kind: "workflow_final_result",
-        binding,
-        content: {
-                kind: "happier.workflow-final-result.v1",
-                result: { kind: "text", value: "transition complete" },
-                producerInvocation: { recordId: "workflow-final-producer" },
-        },
-    });
-}
-
-function buildWorkflowDefinitionEnvelope(mode: "plain" | "e2ee"): string {
-    return mode === "plain"
-        ? JSON.stringify({ t: "plain", v: { inlineDefinition: workflowTransitionDefinition,
-            workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } })
-        : JSON.stringify({ t: "encrypted", c: "workflow-definition-ciphertext" });
-}
-
-function buildWorkflowTransitionReplyContextEnvelope(params: Readonly<{
-    mode: "plain" | "e2ee";
-    automationId: string;
-    occurrenceKey: ReturnType<typeof deriveAutomationOccurrenceKeyV1>;
-}>): string {
-    return JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
-        ...workflowTransitionSealMode(params.mode),
-        correspondence: {
-            automationId: params.automationId,
-            occurrenceKey: params.occurrenceKey,
-        },
-        opaqueContext: { conversationId: "workflow-transition-conversation" },
-    }));
-}
-
-function buildWorkflowTransitionFailureDetailEnvelope(params: Readonly<{
-    mode: "plain" | "e2ee";
-    automationId: string;
-    runId: string;
-}>): string {
-    return JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
-        ...workflowTransitionSealMode(params.mode),
-        correspondence: {
-            automationId: params.automationId,
-            runId: params.runId,
-        },
-        detail: "workflow transition failure detail",
+        }),
     }));
 }
 
@@ -966,6 +827,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-automation-account-encryption-runs-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -985,331 +847,6 @@ describe("Automation account-encryption Run migration (integration)", () => {
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
-    });
-
-    it("rejects mode-incompatible inherited Workflow Run content before mutating either origin", async () => {
-        const results: Array<{ status: string }> = [];
-        for (const [fromMode, toMode] of [
-            ["plain", "e2ee"],
-            ["e2ee", "plain"],
-        ] as const) {
-            const account = await db.account.create({
-                data: fromMode === "plain"
-                    ? { encryptionMode: "plain" }
-                    : { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
-                select: { id: true },
-            });
-            const automation = await db.automation.create({
-                data: {
-                    accountId: account.id,
-                    name: `Workflow transition ${fromMode}`,
-                    enabled: false,
-                    targetType: "new_session",
-                    templateCiphertext: fromMode === "plain"
-                        ? buildPlainTemplate("workflow transition")
-                        : buildEncryptedTemplate("workflow-transition-template"),
-                    templateVersion: 1,
-                },
-                select: { id: true },
-            });
-            const baseEvidence = buildPlainConversationEvidence();
-            const evidenceFor = (index: number) => ({
-                ...baseEvidence,
-                occurrenceId: `${baseEvidence.occurrenceId}-${index}`,
-            });
-            const machineId = `machine-workflow-transition-${fromMode}`;
-            const automationCases = [
-                "triggerEvidenceEnvelope",
-                "occurrenceEvidenceEqualityTag",
-                "executionInputEnvelope",
-                "replyContextEnvelope",
-                "failureDetailEnvelope",
-            ] as const;
-            const runIds = [
-                ...automationCases.map(() => randomUUID()),
-                randomUUID(),
-            ];
-            const sourceAutomationContent = (runId: string, index: number) => {
-                const evidence = evidenceFor(index);
-                const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
-                return {
-                triggerEvidenceEnvelope: fromMode === "plain"
-                    ? JSON.stringify({ t: "plain", v: evidence })
-                    : JSON.stringify({ t: "encrypted", c: "workflow-trigger-evidence" }),
-                occurrenceEvidenceEqualityTag: fromMode === "plain" ? null : E2EE_TAG,
-                executionInputEnvelope: buildWorkflowDefinitionEnvelope(fromMode),
-                workflowAcceptedSnapshotEnvelope: buildWorkflowAcceptedSnapshotEnvelope({
-                    mode: fromMode,
-                    accountId: account.id,
-                    runId,
-                    machineId,
-                    origin: { kind: "automation", automationId: automation.id },
-                }),
-                workflowCheckpointEnvelope: buildWorkflowCheckpointEnvelope({
-                    mode: fromMode,
-                    accountId: account.id,
-                    runId,
-                }),
-                resultEnvelope: buildWorkflowFinalResultEnvelope({
-                    mode: fromMode,
-                    accountId: account.id,
-                    runId,
-                }),
-                replyContextEnvelope: buildWorkflowTransitionReplyContextEnvelope({
-                    mode: fromMode,
-                    automationId: automation.id,
-                    occurrenceKey,
-                }),
-                failureDetailEnvelope: buildWorkflowTransitionFailureDetailEnvelope({
-                    mode: fromMode,
-                    automationId: automation.id,
-                    runId,
-                }),
-                summaryCiphertext: null,
-                };
-            };
-            for (const [index, field] of automationCases.entries()) {
-                const runId = runIds[index]!;
-                const evidence = evidenceFor(index);
-                const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
-                const source = sourceAutomationContent(runId, index);
-                await db.automationRun.create({
-                    data: {
-                        id: runId,
-                        accountId: account.id,
-                        automationId: automation.id,
-                        originKind: "automation",
-                        state: "running",
-                        causeKind: "conversation",
-                        causeOccurredAt: new Date(evidence.occurredAt),
-                        occurrenceKey,
-                        triggerEvidenceEnvelope: source.triggerEvidenceEnvelope,
-                        occurrenceEvidenceEqualityTag: source.occurrenceEvidenceEqualityTag,
-                        executionInputEnvelope: source.executionInputEnvelope,
-                        workflowAcceptedSnapshotEnvelope:
-                            source.workflowAcceptedSnapshotEnvelope,
-                        workflowCheckpointEnvelope: source.workflowCheckpointEnvelope,
-                        workflowCustodyState: "pending",
-                        resultEnvelope: source.resultEnvelope,
-                        replyContextEnvelope: source.replyContextEnvelope,
-                        replyHandoffActionPluginId: "happier.channels",
-                        replyHandoffActionLocalId: "automation/result-deliver-v1",
-                        replyHandoffTargetMachineId: machineId,
-                        replyHandoffTargetMachineInstallationId:
-                            `installation-workflow-transition-${fromMode}`,
-                        replyHandoffTargetMaterializationId:
-                            `materialization-workflow-transition-${fromMode}`,
-                        replyHandoffId: `handoff-${runId}`,
-                        replyHandoffState: "awaitingResult",
-                        errorMessage: source.failureDetailEnvelope,
-                        scheduledAt: new Date(evidence.occurredAt),
-                        dueAt: new Date(evidence.occurredAt),
-                    },
-                });
-            }
-            const directRunId = runIds.at(-1)!;
-            const directAcceptedSource = buildWorkflowAcceptedSnapshotEnvelope({
-                mode: fromMode,
-                accountId: account.id,
-                runId: directRunId,
-                machineId,
-                origin: { kind: "direct" },
-            });
-            await db.automationRun.create({
-                data: {
-                    id: directRunId,
-                    accountId: account.id,
-                    automationId: null,
-                    originKind: "direct",
-                    causeKind: null,
-                    state: "running",
-                    executionInputEnvelope: directAcceptedSource,
-                    workflowAcceptedSnapshotEnvelope: directAcceptedSource,
-                    workflowCheckpointEnvelope: buildWorkflowCheckpointEnvelope({
-                        mode: fromMode,
-                        accountId: account.id,
-                        runId: directRunId,
-                    }),
-                    workflowCustodyState: "pending",
-                    resultEnvelope: buildWorkflowFinalResultEnvelope({
-                        mode: fromMode,
-                        accountId: account.id,
-                        runId: directRunId,
-                    }),
-                    scheduledAt: new Date(baseEvidence.occurredAt),
-                    dueAt: new Date(baseEvidence.occurredAt),
-                },
-            });
-            const before = await db.automationRun.findMany({
-                where: { id: { in: runIds } },
-                orderBy: { id: "asc" },
-                select: {
-                    id: true,
-                    revision: true,
-                    triggerEvidenceEnvelope: true,
-                    occurrenceEvidenceEqualityTag: true,
-                    executionInputEnvelope: true,
-                    workflowAcceptedSnapshotEnvelope: true,
-                    workflowCheckpointEnvelope: true,
-                    resultEnvelope: true,
-                    replyContextEnvelope: true,
-                    errorMessage: true,
-                },
-            });
-            const inspected = await inTx(async (tx) =>
-                await inspectAutomationAccountEncryptionTransitionInTx({
-                    tx,
-                    accountId: account.id,
-                    sourceMode: fromMode,
-                }),
-            );
-            expect(inspected.status).toBe("complete");
-            if (inspected.status !== "complete") {
-                throw new Error("Expected a complete Workflow Run transition census");
-            }
-            const runItems = new Map(inspected.page.items
-                .filter((item) => item.kind === "run")
-                .map((item) => [item.runId, item]));
-            for (const [index, field] of automationCases.entries()) {
-                const runId = runIds[index]!;
-                const evidence = evidenceFor(index);
-                const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
-                const item = runItems.get(runId);
-                if (
-                    !item
-                    || item.kind !== "run"
-                    || item.origin.kind !== "automation"
-                    || !("cause" in item)
-                ) {
-                    throw new Error(`Missing Automation Workflow Run ${runId}`);
-                }
-                const target = sourceAutomationContent(runId, index);
-                const targetModeContent = {
-                    ...target,
-                    triggerEvidenceEnvelope: toMode === "plain"
-                        ? JSON.stringify({ t: "plain", v: evidence })
-                        : JSON.stringify({ t: "encrypted", c: "target-workflow-trigger-evidence" }),
-                    occurrenceEvidenceEqualityTag: toMode === "plain" ? null : E2EE_TAG,
-                    executionInputEnvelope: buildWorkflowDefinitionEnvelope(toMode),
-                    workflowAcceptedSnapshotEnvelope: buildWorkflowAcceptedSnapshotEnvelope({
-                        mode: toMode,
-                        accountId: account.id,
-                        runId,
-                        machineId,
-                        origin: { kind: "automation", automationId: automation.id },
-                    }),
-                    workflowCheckpointEnvelope: buildWorkflowCheckpointEnvelope({
-                        mode: toMode,
-                        accountId: account.id,
-                        runId,
-                    }),
-                    resultEnvelope: buildWorkflowFinalResultEnvelope({
-                        mode: toMode,
-                        accountId: account.id,
-                        runId,
-                    }),
-                    replyContextEnvelope: buildWorkflowTransitionReplyContextEnvelope({
-                        mode: toMode,
-                        automationId: automation.id,
-                        occurrenceKey,
-                    }),
-                    failureDetailEnvelope: buildWorkflowTransitionFailureDetailEnvelope({
-                        mode: toMode,
-                        automationId: automation.id,
-                        runId,
-                    }),
-                };
-                const invalidTarget = { ...targetModeContent, [field]: target[field] };
-                results.push(await inTx(async (tx) =>
-                    await applyAutomationAccountEncryptionTransitionStageInTx({
-                        tx,
-                        accountId: account.id,
-                        fromMode,
-                        toMode,
-                        items: [{
-                            kind: "run",
-                            runId,
-                            origin: item.origin,
-                            expectedRevision: item.revision,
-                            cause: item.cause,
-                            source: item.source,
-                            target: invalidTarget,
-                        }],
-                    }),
-                ).catch(() => ({ status: "threw" })));
-            }
-            const directItem = runItems.get(directRunId);
-            if (
-                !directItem
-                || directItem.kind !== "run"
-                || directItem.origin.kind !== "direct"
-                || "cause" in directItem
-            ) {
-                throw new Error(`Missing direct Workflow Run ${directRunId}`);
-            }
-            const directAcceptedTarget = buildWorkflowAcceptedSnapshotEnvelope({
-                mode: toMode,
-                accountId: account.id,
-                runId: directRunId,
-                machineId,
-                origin: { kind: "direct" },
-            });
-            results.push(await inTx(async (tx) =>
-                await applyAutomationAccountEncryptionTransitionStageInTx({
-                    tx,
-                    accountId: account.id,
-                    fromMode,
-                    toMode,
-                    items: [{
-                        kind: "run",
-                        runId: directRunId,
-                        origin: directItem.origin,
-                        expectedRevision: directItem.revision,
-                        source: directItem.source,
-                        target: {
-                            triggerEvidenceEnvelope: null,
-                            occurrenceEvidenceEqualityTag: null,
-                            // Direct Runs bind this inherited physical field to
-                            // the accepted-snapshot purpose, not a generic blob.
-                            executionInputEnvelope: directAcceptedSource,
-                            workflowAcceptedSnapshotEnvelope: directAcceptedTarget,
-                            workflowCheckpointEnvelope: buildWorkflowCheckpointEnvelope({
-                                mode: toMode,
-                                accountId: account.id,
-                                runId: directRunId,
-                            }),
-                            resultEnvelope: buildWorkflowFinalResultEnvelope({
-                                mode: toMode,
-                                accountId: account.id,
-                                runId: directRunId,
-                            }),
-                            replyContextEnvelope: null,
-                            failureDetailEnvelope: null,
-                            summaryCiphertext: null,
-                        },
-                    }],
-                }),
-            ).catch(() => ({ status: "threw" })));
-            await expect(db.automationRun.findMany({
-                where: { id: { in: runIds } },
-                orderBy: { id: "asc" },
-                select: {
-                    id: true,
-                    revision: true,
-                    triggerEvidenceEnvelope: true,
-                    occurrenceEvidenceEqualityTag: true,
-                    executionInputEnvelope: true,
-                    workflowAcceptedSnapshotEnvelope: true,
-                    workflowCheckpointEnvelope: true,
-                    resultEnvelope: true,
-                    replyContextEnvelope: true,
-                    errorMessage: true,
-                },
-            })).resolves.toEqual(before);
-        }
-        expect(results).toEqual(Array.from({ length: 12 }, () => ({
-            status: "invalid_content",
-        })));
     });
 
     it("fails closed before clearing Automations for an inconsistent E2EE Account", async () => {
@@ -1352,6 +889,76 @@ describe("Automation account-encryption Run migration (integration)", () => {
             where: { id: automation.id },
             select: { id: true },
         })).resolves.toEqual({ id: automation.id });
+    });
+
+    it("rewrites one batch of retained Workflow Runs and their keys with a fixed statement count", async () => {
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY: "1" });
+        const measure = async (count: number) => {
+            const account = await db.account.create({
+                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
+            });
+            const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                suite: "self",
+                purpose: "workflow-run",
+                contentRoot: new Uint8Array(32).fill(7),
+                dataKey: WORKFLOW_TRANSITION_RUN_DATA_KEY,
+                randomBytes: workflowTransitionRandomBytes,
+            }));
+            const runs = [];
+            for (let index = 0; index < count; index += 1) {
+                const runId = randomUUID();
+                const scope = { accountId: account.id, runId };
+                const snapshot = (mode: "e2ee" | "plain") => buildWorkflowAcceptedSnapshotEnvelope({
+                    ...scope, mode, machineId: "retained-workflow-machine", origin: { kind: "direct" },
+                });
+                const sourceAcceptedSnapshotEnvelope = snapshot("e2ee");
+                const acceptedSnapshotEnvelope = snapshot("plain");
+                const run = await db.automationRun.create({
+                    data: {
+                        id: runId, accountId: account.id, linkedAccountId: account.id, originKind: "direct",
+                        causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+                        workflowAcceptedSnapshotEnvelope: sourceAcceptedSnapshotEnvelope,
+                        scheduledAt: new Date(0), dueAt: new Date(0),
+                    },
+                });
+                await db.workflowRunDataKeyEnvelope.create({
+                    data: { runId, recipientAccountId: account.id, encryptedDataKey, recipientContentPublicKeyFingerprint: "fixture" },
+                });
+                runs.push({
+                    runId, expectedRunRevision: run.revision, executionInputEnvelope: null,
+                    triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, resultEnvelope: null,
+                    replyContextEnvelope: null, failureDetailEnvelope: null,
+                    workflow: {
+                        sourceAcceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
+                        sourceCheckpointEnvelope: null, checkpointEnvelope: null,
+                        expectedDataEncryptionKey: encryptedDataKey.toString("base64"), recipientKeyEnvelopes: [], invocations: [],
+                    },
+                });
+            }
+            const directive = AccountEncryptionMigrateAutomationsDirectiveSchema.parse({ action: "migrate", templates: [], runs });
+            const migration = await captureSqlTelemetry(() => inTx(tx => migrateAutomationAccountEncryptionInTx({
+                tx, accountId: account.id, toMode: "plain", directive,
+            })));
+            expect(migration.result).toEqual({ status: "applied" });
+            const migrated = await db.automationRun.findMany({
+                where: { accountId: account.id },
+                select: { id: true, revision: true, workflowAcceptedSnapshotEnvelope: true },
+            });
+            expect(migrated).toHaveLength(count);
+            const targets = new Map<string, (typeof runs)[number]>(runs.map(run => [run.runId, run]));
+            for (const row of migrated) {
+                const target = targets.get(row.id);
+                if (!target) throw new Error(`Unexpected migrated Workflow Run: ${row.id}`);
+                expect(row.revision).toBe(target.expectedRunRevision + 1);
+                expect(row.workflowAcceptedSnapshotEnvelope).toBe(target.workflow.acceptedSnapshotEnvelope);
+            }
+            expect(await db.workflowRunDataKeyEnvelope.count({ where: { recipientAccountId: account.id } })).toBe(0);
+            expect(migration.summary?.sqlCount).toBeGreaterThan(0);
+            return migration.summary!.sqlCount;
+        };
+        const four = await measure(4);
+        const sixteen = await measure(16);
+        expect(sixteen, `SQL statements for four Runs: ${four}, sixteen Runs: ${sixteen}`).toBe(four);
     });
 
     it("atomically migrates every retained Run-cause private envelope and converts a predecessor result", async () => {
@@ -2251,7 +1858,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "migration_incomplete" });
+        )).rejects.toBeInstanceOf(AutomationAccountEncryptionMigrationConflictError);
 
         await expect(db.automation.findUniqueOrThrow({
             where: { id: seeded.eventAutomation.id },
@@ -2266,7 +1873,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         })).resolves.toEqual(seeded.eventRun);
     });
 
-    it("rejects a retained Run inventory larger than the signed request transport bound without mutation", async () => {
+    it("refuses an incomplete directive for 501 retained Runs without mutation", async () => {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },
             select: { id: true, encryptionMode: true },
@@ -2302,7 +1909,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
         if (!scheduleTrigger) throw new Error("Missing exact oversized schedule trigger");
         await db.automationRun.createMany({
             data: Array.from({
-                length: ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+                length: 501,
             }, (_, index) => ({
                 id: `run-account-encryption-too-large-${index}`,
                 automationId: automation.id,
@@ -2342,7 +1949,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "migration_too_large" });
+        )).rejects.toBeInstanceOf(AutomationAccountEncryptionMigrationConflictError);
 
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
@@ -2358,500 +1965,8 @@ describe("Automation account-encryption Run migration (integration)", () => {
         await expect(db.automationRun.count({
             where: { accountId: account.id },
         })).resolves.toBe(
-            ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS + 1,
+            501,
         );
-    });
-
-    it("includes failure-detail-only Runs in the transition census without treating legacy error text as private content", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const automation = await db.automation.create({
-            data: {
-                accountId: account.id,
-                name: "Failure-detail-only transition census",
-                enabled: false,
-                targetType: "new_session",
-                templateCiphertext: buildPlainTemplate("failure-detail-only census"),
-                templateVersion: 1,
-            },
-            select: { id: true },
-        });
-        const occurredAt = new Date("2026-08-27T10:00:00.000Z");
-        const failureOnlyRunId = "run-failure-detail-only-census";
-        const failureDetailEnvelope = JSON.stringify(
-            sealAutomationRunFailureDetailStoredEnvelopeV1({
-                mode: "plain",
-                correspondence: {
-                    automationId: automation.id,
-                    runId: failureOnlyRunId,
-                },
-                detail: "private failure detail without another Run envelope",
-            }),
-        );
-        await db.automationRun.createMany({
-            data: [
-                {
-                    id: failureOnlyRunId,
-                    accountId: account.id,
-                    automationId: automation.id,
-                    state: "failed",
-                    causeKind: "manual",
-                    causeOccurredAt: occurredAt,
-                    errorCode: "worker_failed",
-                    errorMessage: failureDetailEnvelope,
-                    scheduledAt: occurredAt,
-                    dueAt: occurredAt,
-                    finishedAt: occurredAt,
-                },
-                {
-                    id: "run-legacy-public-error-census",
-                    accountId: account.id,
-                    automationId: automation.id,
-                    state: "failed",
-                    causeKind: "manual",
-                    causeOccurredAt: occurredAt,
-                    errorCode: "legacy_failure",
-                    errorMessage: "released V2 public error text",
-                    scheduledAt: occurredAt,
-                    dueAt: occurredAt,
-                    finishedAt: occurredAt,
-                },
-            ],
-        });
-
-        const inspected = await inTx(async (tx) =>
-            await inspectAutomationAccountEncryptionTransitionInTx({
-                tx,
-                accountId: account.id,
-                sourceMode: "plain",
-            }),
-        );
-
-        expect(inspected.status).toBe("complete");
-        if (inspected.status !== "complete") {
-            throw new Error("Expected failure-detail-only census inspection to complete");
-        }
-        const runItems = inspected.page.items.filter((item) => item.kind === "run");
-        expect(runItems).toHaveLength(1);
-        expect(runItems[0]).toMatchObject({
-            runId: failureOnlyRunId,
-            source: { failureDetailEnvelope },
-        });
-        expect(inspected.page.runCount).toBe(1);
-        expect(inspected.page.nextCursor).toBeUndefined();
-    });
-
-    it("pages more than 500 current retained Runs and reapplies exact Event and Conversation evidence witnesses", async () => {
-        const account = await db.account.create({
-            data: {
-                id: "account-encryption-transition-current-pages",
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-            },
-            select: { id: true },
-        });
-        const eventAutomationId = "automation-encryption-transition-current-pages-event";
-        const eventTriggerId = "trigger-encryption-transition-current-pages-event";
-        const eventAutomation = await db.automation.create({
-            data: {
-                id: eventAutomationId,
-                accountId: account.id,
-                name: "Current Event source page",
-                enabled: false,
-                triggers: {
-                    create: {
-                        id: eventTriggerId,
-                        kind: "pluginEvent",
-                        eventPluginId: "com.example.github",
-                        eventLocalId: "repository-event",
-                        sourceSelectorId: SOURCE_SELECTOR_ID,
-                        sourceContractVersion: 1,
-                        observationTransport: "checkpointedPull",
-                        definitionEnvelope: buildTriggerDefinitionEnvelope({
-                            automationId: eventAutomationId,
-                            triggerId: eventTriggerId,
-                            triggerRevision: 0,
-                            mode: "e2ee",
-                        }),
-                    },
-                },
-                targetType: "new_session",
-                templateCiphertext: buildEncryptedTemplate("current-page-event-template"),
-                templateVersion: 1,
-            },
-            select: { id: true, triggers: { select: { id: true, revision: true } } },
-        });
-        const eventTrigger = eventAutomation.triggers.find(
-            (candidate) => candidate.id === eventTriggerId,
-        );
-        if (!eventTrigger) throw new Error(`Missing exact Event trigger ${eventTriggerId}`);
-        const conversationAutomation = await db.automation.create({
-            data: {
-                id: "automation-encryption-transition-current-pages-conversation",
-                accountId: account.id,
-                name: "Current Conversation source page",
-                enabled: false,
-                // Conversation admission remains direct and creates no trigger row.
-                targetType: "new_session",
-                templateCiphertext: buildEncryptedTemplate("current-page-conversation-template"),
-                templateVersion: 1,
-            },
-            select: { id: true },
-        });
-        const occurredAt = new Date("2026-08-12T00:00:00.000Z");
-        const eventEvidence = JSON.stringify({
-            t: "encrypted",
-            c: "exact-event-evidence-witness-bytes",
-        });
-        const conversationEvidence = JSON.stringify({
-            t: "encrypted",
-            c: "exact-conversation-evidence-witness-bytes",
-        });
-        // A SHA-256 base64url tag's final sextet has four significant bits.
-        // Keep this witness distinct from E2EE_TAG while retaining canonical
-        // base64url encoding.
-        const conversationTag = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
-        const eventFailureDetail = JSON.stringify(
-            sealAutomationRunFailureDetailStoredEnvelopeV1({
-                mode: "e2ee",
-                correspondence: {
-                    automationId: eventAutomation.id,
-                    runId: "run-current-page-event-witness",
-                },
-                detail: "exact current-page failure detail",
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
-                randomBytes: (length) => new Uint8Array(length).fill(8),
-            }),
-        );
-        await db.automationRun.createMany({
-            data: [
-                ...Array.from({ length: 499 }, (_, index) => ({
-                    id: `run-current-page-event-${String(index).padStart(3, "0")}`,
-                    accountId: account.id,
-                    automationId: eventAutomation.id,
-                    state: "queued" as const,
-                    triggerId: eventTrigger.id,
-                    causeKind: "trigger" as const,
-                    causeTriggerKind: "pluginEvent" as const,
-                    causeTriggerRevision: eventTrigger.revision,
-                    causeEventPluginId: "com.example.github",
-                    causeEventLocalId: "repository-event",
-                    causeOccurredAt: new Date(occurredAt.getTime() + index),
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
-                        triggerId: eventTrigger.id,
-                        evidence: {
-                            ...buildPlainEventEvidence(),
-                            occurrenceId: `current-page-event-${index}`,
-                        },
-                    }),
-                    occurrenceEvidenceEqualityTag: E2EE_TAG,
-                    causeSourceSelectorId: SOURCE_SELECTOR_ID,
-                    triggerEvidenceEnvelope: JSON.stringify({
-                        t: "encrypted",
-                        c: `current-page-event-evidence-${index}`,
-                    }),
-                    executionInputEnvelope: buildStrictEncryptedExecutionInput({
-                        runId: `run-current-page-event-${String(index).padStart(3, "0")}`,
-                        templateVersion: 1,
-                        retainsOccurrenceEvidence: true,
-                    }),
-                    scheduledAt: occurredAt,
-                    dueAt: occurredAt,
-                })),
-                {
-                    id: "run-current-page-event-witness",
-                    accountId: account.id,
-                    automationId: eventAutomation.id,
-                    state: "queued" as const,
-                    triggerId: eventTrigger.id,
-                    causeKind: "trigger" as const,
-                    causeTriggerKind: "pluginEvent" as const,
-                    causeTriggerRevision: eventTrigger.revision,
-                    causeEventPluginId: "com.example.github",
-                    causeEventLocalId: "repository-event",
-                    causeOccurredAt: occurredAt,
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
-                        triggerId: eventTrigger.id,
-                        evidence: {
-                            ...buildPlainEventEvidence(),
-                            occurrenceId: "current-page-event-witness",
-                        },
-                    }),
-                    occurrenceEvidenceEqualityTag: E2EE_TAG,
-                    causeSourceSelectorId: SOURCE_SELECTOR_ID,
-                    triggerEvidenceEnvelope: eventEvidence,
-                    executionInputEnvelope: buildStrictEncryptedExecutionInput({
-                        runId: "run-current-page-event-witness",
-                        templateVersion: 1,
-                        retainsOccurrenceEvidence: true,
-                    }),
-                    errorMessage: eventFailureDetail,
-                    scheduledAt: occurredAt,
-                    dueAt: occurredAt,
-                },
-                {
-                    id: "run-current-page-conversation-witness",
-                    accountId: account.id,
-                    automationId: conversationAutomation.id,
-                    state: "queued" as const,
-                    triggerId: null,
-                    causeKind: "conversation" as const,
-                    legacyManualIdempotencyKey: null,
-                    causeOccurredAt: occurredAt,
-                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
-                        ...buildPlainConversationEvidence(),
-                        occurrenceId: "current-page-conversation-witness",
-                    }),
-                    occurrenceEvidenceEqualityTag: conversationTag,
-                    triggerEvidenceEnvelope: conversationEvidence,
-                    executionInputEnvelope: buildStrictEncryptedExecutionInput({
-                        runId: "run-current-page-conversation-witness",
-                        templateVersion: 1,
-                        retainsOccurrenceEvidence: true,
-                    }),
-                    replyContextEnvelope: JSON.stringify({
-                        t: "encrypted",
-                        c: "current-page-conversation-reply-context",
-                    }),
-                    replyHandoffActionPluginId: "happier.channels",
-                    replyHandoffActionLocalId: "automation/result-deliver-v1",
-                    replyHandoffTargetMachineId: "machine-account-encryption-migration",
-                    replyHandoffTargetMachineInstallationId: "installation-account-encryption-migration",
-                    replyHandoffTargetMaterializationId: "materialization-account-encryption-migration",
-                    replyHandoffId: "handoff-current-page-conversation-witness",
-                    replyHandoffState: "awaitingResult" as const,
-                    scheduledAt: occurredAt,
-                    dueAt: occurredAt,
-                },
-            ],
-        });
-
-        const first = await inTx(async (tx) => (
-            await inspectAutomationAccountEncryptionTransitionInTx({
-                tx,
-                accountId: account.id,
-                sourceMode: "e2ee",
-            })
-        ));
-        expect(first.status).toBe("complete");
-        if (first.status !== "complete" || !first.page.nextCursor) {
-            throw new Error("Expected the first retained Run source page to continue");
-        }
-        expect(first.page.runCount).toBe(498);
-        expect(first.page.nextCursor.kind).toBe("run");
-
-        const second = await inTx(async (tx) => (
-            await inspectAutomationAccountEncryptionTransitionInTx({
-                tx,
-                accountId: account.id,
-                sourceMode: "e2ee",
-                cursor: first.page.nextCursor,
-            })
-        ));
-        expect(second.status).toBe("complete");
-        if (second.status !== "complete") {
-            throw new Error("Expected the second retained Run source page to complete");
-        }
-        expect(second.page.runCount).toBe(3);
-        expect(second.page.nextCursor).toBeUndefined();
-
-        const currentRuns = [
-            ...first.page.items,
-            ...second.page.items,
-        ].filter((item) => item.kind === "run");
-        expect(currentRuns).toHaveLength(501);
-        const eventWitness = currentRuns.find(
-            (item) => item.runId === "run-current-page-event-witness",
-        );
-        const conversationWitness = currentRuns.find(
-            (item) => item.runId === "run-current-page-conversation-witness",
-        );
-        if (!eventWitness || !conversationWitness) {
-            throw new Error("Expected both retained Event and Conversation witnesses");
-        }
-        if (
-            eventWitness.origin.kind !== "automation"
-            || conversationWitness.origin.kind !== "automation"
-            || !("cause" in eventWitness)
-            || !("cause" in conversationWitness)
-        ) {
-            throw new Error("Expected Automation-origin retained Run witnesses");
-        }
-        expect(eventWitness.source).toMatchObject({
-            triggerEvidenceEnvelope: eventEvidence,
-            occurrenceEvidenceEqualityTag: E2EE_TAG,
-            failureDetailEnvelope: eventFailureDetail,
-        });
-        expect(conversationWitness.source).toMatchObject({
-            triggerEvidenceEnvelope: conversationEvidence,
-            occurrenceEvidenceEqualityTag: conversationTag,
-        });
-        const rekeyedEventFailureDetail = JSON.stringify(
-            sealAutomationRunFailureDetailStoredEnvelopeV1({
-                mode: "e2ee",
-                correspondence: {
-                    automationId: eventAutomation.id,
-                    runId: "run-current-page-event-witness",
-                },
-                detail: "rekeyed current-page failure detail",
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
-                randomBytes: (length) => new Uint8Array(length).fill(9),
-            }),
-        );
-        const stageItems = [eventWitness, conversationWitness].map((item) => ({
-            kind: "run" as const,
-            runId: item.runId,
-            origin: item.origin,
-            expectedRevision: item.revision,
-            cause: item.cause,
-            source: item.source,
-            target: {
-                triggerEvidenceEnvelope: item.source.triggerEvidenceEnvelope,
-                occurrenceEvidenceEqualityTag:
-                    item.source.occurrenceEvidenceEqualityTag,
-                executionInputEnvelope: item.source.executionInputEnvelope,
-                workflowAcceptedSnapshotEnvelope:
-                    item.source.workflowAcceptedSnapshotEnvelope,
-                workflowCheckpointEnvelope:
-                    item.source.workflowCheckpointEnvelope,
-                resultEnvelope: item.source.resultEnvelope,
-                replyContextEnvelope: item.source.replyContextEnvelope,
-                failureDetailEnvelope:
-                    item.runId === eventWitness.runId
-                        ? rekeyedEventFailureDetail
-                        : item.source.failureDetailEnvelope,
-                summaryCiphertext: null,
-            },
-        }));
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "e2ee",
-                toMode: "e2ee",
-                items: stageItems,
-            })
-        ))).resolves.toEqual({ status: "validated" });
-        await expect(inTx(async (tx) => (
-            await applyAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "e2ee",
-                toMode: "e2ee",
-                items: stageItems,
-            })
-        ))).resolves.toEqual({ status: "applied" });
-        const retainedWitnesses = await db.automationRun.findMany({
-            where: { id: { in: stageItems.map((item) => item.runId) } },
-            orderBy: { id: "asc" },
-            select: {
-                id: true,
-                triggerEvidenceEnvelope: true,
-                occurrenceEvidenceEqualityTag: true,
-                errorMessage: true,
-            },
-        });
-        expect(retainedWitnesses).toEqual([
-            {
-                id: "run-current-page-conversation-witness",
-                triggerEvidenceEnvelope: conversationEvidence,
-                occurrenceEvidenceEqualityTag: conversationTag,
-                errorMessage: null,
-            },
-            {
-                id: "run-current-page-event-witness",
-                triggerEvidenceEnvelope: eventEvidence,
-                occurrenceEvidenceEqualityTag: E2EE_TAG,
-                errorMessage: rekeyedEventFailureDetail,
-            },
-        ]);
-
-        const rekeyedEventStageItem = stageItems.find(
-            (item) => item.runId === eventWitness.runId,
-        );
-        if (!rekeyedEventStageItem) {
-            throw new Error("Expected the rekeyed Event stage item");
-        }
-        const plainEventFailureDetail = JSON.stringify(
-            sealAutomationRunFailureDetailStoredEnvelopeV1({
-                mode: "plain",
-                correspondence: {
-                    automationId: eventAutomation.id,
-                    runId: eventWitness.runId,
-                },
-                detail: "plain current-page failure detail",
-            }),
-        );
-        const plainEventEvidenceValue = {
-            ...buildPlainEventEvidence(),
-            occurrenceId: "current-page-event-witness",
-        };
-        const plainEventEvidence = JSON.stringify({
-            t: "plain",
-            v: plainEventEvidenceValue,
-        });
-        const plainEventExecutionInput = buildStrictPlainExecutionInput({
-            templateVersion: 1,
-            prompt: "plain current-page Event execution",
-            evidence: plainEventEvidenceValue,
-            assignmentMachineIds: ["machine-account-encryption-migration"],
-        });
-        const toPlainStageItem = {
-            kind: "run" as const,
-            runId: eventWitness.runId,
-            origin: eventWitness.origin,
-            expectedRevision: eventWitness.revision + 1,
-            cause: eventWitness.cause,
-            source: {
-                ...rekeyedEventStageItem.target,
-                summaryCiphertext: null,
-            },
-            target: {
-                triggerEvidenceEnvelope: plainEventEvidence,
-                occurrenceEvidenceEqualityTag: null,
-                executionInputEnvelope: plainEventExecutionInput,
-                workflowAcceptedSnapshotEnvelope: null,
-                workflowCheckpointEnvelope: null,
-                resultEnvelope: null,
-                replyContextEnvelope: null,
-                failureDetailEnvelope: plainEventFailureDetail,
-                summaryCiphertext: null,
-            },
-        } satisfies AutomationAccountEncryptionTransitionStageItem;
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "e2ee",
-                toMode: "plain",
-                items: [toPlainStageItem],
-            })
-        ))).resolves.toEqual({ status: "validated" });
-        await expect(inTx(async (tx) => (
-            await applyAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "e2ee",
-                toMode: "plain",
-                items: [toPlainStageItem],
-            })
-        ))).resolves.toEqual({ status: "applied" });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: eventWitness.runId },
-            select: {
-                revision: true,
-                triggerEvidenceEnvelope: true,
-                occurrenceEvidenceEqualityTag: true,
-                errorMessage: true,
-            },
-        })).resolves.toEqual({
-            revision: eventWitness.revision + 2,
-            triggerEvidenceEnvelope: plainEventEvidence,
-            occurrenceEvidenceEqualityTag: null,
-            errorMessage: plainEventFailureDetail,
-        });
     });
 
     it("rejects a migration after canonical cancellation advances the Run revision", async () => {
@@ -2888,255 +2003,4 @@ describe("Automation account-encryption Run migration (integration)", () => {
         });
     });
 
-    it("exempts verified_webhook_delivery_v1 Run evidence during e2ee <-> plain Account migration and rejects extra keys or target tampering", async () => {
-        const account = await db.account.create({
-            data: {
-                ...createSignedAccountContentBinding(),
-                encryptionMode: "e2ee",
-            },
-        });
-        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
-        const runId = randomUUID();
-        const webhookPayload = {
-            kind: "verified_webhook_delivery_v1" as const,
-            deliveryId: "wh_del_1",
-            endpointId: "wh_ep_1",
-            routeId: "wh_route_1",
-            pluginId: "com.example.github",
-            verifierKind: "github_hmac_sha256_v1",
-            webhookContributionId: "github-repository-webhook",
-            handlerActionId: "com.example.github/ingest",
-            sourceInstanceId: "github:org/repo",
-            providerDeliveryId: "gh-delivery-1",
-            deliveryIdentityDigest: "sha256:abcdef0123456789",
-            payloadKind: "json",
-            receivedAtMs: 1_724_000_005_000,
-        };
-        const webhookEvidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse({
-            v: 1,
-            kind: "pluginEvent",
-            eventRef: {
-                pluginId: "com.example.github",
-                localId: "repository-event",
-            },
-            sourceSelectorId: SOURCE_SELECTOR_ID,
-            occurrenceId: "webhook-delivery-1",
-            occurredAt: 1_724_000_005_000,
-            payload: webhookPayload,
-        });
-        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-            triggerId,
-            evidence: webhookEvidence,
-        });
-        const plainWebhookEnvelope = JSON.stringify({ t: "plain", v: webhookEvidence });
-        const e2eeExecutionInput = buildStrictEncryptedExecutionInput({
-            runId,
-            templateVersion: 1,
-            retainsOccurrenceEvidence: true,
-        });
-        const plainExecutionInput = buildStrictPlainExecutionInput({
-            templateVersion: 1,
-            prompt: "plain webhook exec",
-            evidence: webhookEvidence,
-            assignmentMachineIds: ["machine-account-encryption-migration"],
-        });
-
-        const automation = await db.automation.create({
-            data: {
-                accountId: account.id,
-                name: "Webhook E2EE Migration",
-                enabled: false,
-                targetType: "new_session",
-                templateCiphertext: buildEncryptedTemplate("e2ee-webhook-template"),
-                templateVersion: 1,
-            },
-        });
-        const run = await db.automationRun.create({
-            data: {
-                id: runId,
-                automationId: automation.id,
-                accountId: account.id,
-                state: "succeeded",
-                scheduledAt: new Date("2026-12-09T00:00:00.000Z"),
-                dueAt: new Date("2026-12-09T00:00:00.000Z"),
-                triggerId,
-                causeKind: "trigger",
-                causeTriggerKind: "pluginEvent",
-                causeTriggerRevision: 1,
-                causeEventPluginId: "com.example.github",
-                causeEventLocalId: "repository-event",
-                causeSourceSelectorId: SOURCE_SELECTOR_ID,
-                occurrenceKey,
-                causeOccurredAt: new Date(webhookEvidence.occurredAt),
-                triggerEvidenceEnvelope: plainWebhookEnvelope,
-                occurrenceEvidenceEqualityTag: null,
-                executionInputEnvelope: e2eeExecutionInput,
-                revision: 1,
-            },
-        });
-
-        const inspectedE2ee = await inTx(async (tx) => (
-            await inspectAutomationAccountEncryptionTransitionInTx({
-                tx,
-                accountId: account.id,
-                sourceMode: "e2ee",
-            })
-        ));
-        expect(inspectedE2ee.status).toBe("complete");
-        if (inspectedE2ee.status !== "complete") throw new Error("expected complete inspection");
-        const e2eeWitness = inspectedE2ee.page.items.find(
-            (item) => item.kind === "run" && item.runId === run.id,
-        );
-        if (!e2eeWitness || e2eeWitness.kind !== "run" || !("cause" in e2eeWitness)) throw new Error("expected run witness");
-
-        const toPlainStageItem = {
-            kind: "run" as const,
-            runId: run.id,
-            origin: e2eeWitness.origin,
-            expectedRevision: e2eeWitness.revision,
-            cause: e2eeWitness.cause,
-            source: e2eeWitness.source,
-            target: {
-                triggerEvidenceEnvelope: plainWebhookEnvelope,
-                occurrenceEvidenceEqualityTag: null,
-                executionInputEnvelope: plainExecutionInput,
-                workflowAcceptedSnapshotEnvelope: null,
-                workflowCheckpointEnvelope: null,
-                resultEnvelope: null,
-                replyContextEnvelope: null,
-                failureDetailEnvelope: null,
-                summaryCiphertext: null,
-            },
-        } satisfies AutomationAccountEncryptionTransitionStageItem;
-
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "e2ee",
-                toMode: "plain",
-                items: [toPlainStageItem],
-            })
-        ))).resolves.toEqual({ status: "validated" });
-
-        await db.account.update({
-            where: { id: account.id },
-            data: { encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
-        });
-        await db.automation.update({
-            where: { id: automation.id },
-            data: { templateCiphertext: buildPlainTemplate("plain-webhook-template") },
-        });
-        await db.automationRun.update({
-            where: { id: run.id },
-            data: { executionInputEnvelope: plainExecutionInput },
-        });
-
-        const inspectedPlain = await inTx(async (tx) => (
-            await inspectAutomationAccountEncryptionTransitionInTx({
-                tx,
-                accountId: account.id,
-                sourceMode: "plain",
-            })
-        ));
-        expect(inspectedPlain.status).toBe("complete");
-        if (inspectedPlain.status !== "complete") throw new Error("expected complete plain inspection");
-        const plainWitness = inspectedPlain.page.items.find(
-            (item) => item.kind === "run" && item.runId === run.id,
-        );
-        if (!plainWitness || plainWitness.kind !== "run" || !("cause" in plainWitness)) throw new Error("expected plain run witness");
-
-        const toE2eeStageItem = {
-            kind: "run" as const,
-            runId: run.id,
-            origin: plainWitness.origin,
-            expectedRevision: plainWitness.revision,
-            cause: plainWitness.cause,
-            source: plainWitness.source,
-            target: {
-                triggerEvidenceEnvelope: plainWebhookEnvelope,
-                occurrenceEvidenceEqualityTag: null,
-                executionInputEnvelope: e2eeExecutionInput,
-                workflowAcceptedSnapshotEnvelope: null,
-                workflowCheckpointEnvelope: null,
-                resultEnvelope: null,
-                replyContextEnvelope: null,
-                failureDetailEnvelope: null,
-                summaryCiphertext: null,
-            },
-        } satisfies AutomationAccountEncryptionTransitionStageItem;
-
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "plain",
-                toMode: "e2ee",
-                items: [toE2eeStageItem],
-            })
-        ))).resolves.toEqual({ status: "validated" });
-
-        // Negative (b): tampering with target.triggerEvidenceEnvelope (even with same occurrenceKey) must be rejected on plain -> e2ee.
-        const tamperedTargetEnvelope = JSON.stringify({
-            t: "plain",
-            v: {
-                ...webhookEvidence,
-                payload: {
-                    ...webhookPayload,
-                    deliveryId: "wh_del_tampered",
-                },
-            },
-        });
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "plain",
-                toMode: "e2ee",
-                items: [{
-                    ...toE2eeStageItem,
-                    target: {
-                        ...toE2eeStageItem.target,
-                        triggerEvidenceEnvelope: tamperedTargetEnvelope,
-                    },
-                }],
-            })
-        ))).resolves.toEqual({ status: "invalid_content" });
-
-        // Negative (a): extra/arbitrary keys in verified_webhook_delivery_v1 must NOT be exempted.
-        const extraKeyEvidence = {
-            ...webhookEvidence,
-            payload: {
-                ...webhookPayload,
-                secretLeak: "should-not-be-plain",
-            },
-        };
-        const extraKeyEnvelope = JSON.stringify({ t: "plain", v: extraKeyEvidence });
-        await db.automationRun.update({
-            where: { id: run.id },
-            data: {
-                triggerEvidenceEnvelope: extraKeyEnvelope,
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: extraKeyEvidence }),
-            },
-        });
-        await expect(inTx(async (tx) => (
-            await validateAutomationAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: account.id,
-                fromMode: "plain",
-                toMode: "e2ee",
-                items: [{
-                    ...toE2eeStageItem,
-                    source: {
-                        ...toE2eeStageItem.source,
-                        triggerEvidenceEnvelope: extraKeyEnvelope,
-                    },
-                    target: {
-                        ...toE2eeStageItem.target,
-                        triggerEvidenceEnvelope: extraKeyEnvelope,
-                    },
-                }],
-            })
-        ))).resolves.toEqual({ status: "invalid_content" });
-    });
 });

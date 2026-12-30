@@ -12,6 +12,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
@@ -75,7 +76,6 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
         : null;
     const [resolvedTargets, setResolvedTargets] = React.useState<ScmHostingRepositoryDescribePublishTargetsResponse | null>(props.publishTargets);
     const [resolvedTargetsScopeKey, setResolvedTargetsScopeKey] = React.useState<string | null>(repoScopeKey);
-    const [loadingTargets, setLoadingTargets] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
     const [errorCode, setErrorCode] = React.useState<string | null>(null);
     const [publishFailure, setPublishFailure] = React.useState<Extract<ScmHostingRepositoryPublishResponse, { success: false }> | null>(null);
@@ -86,7 +86,7 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
     const [remoteUrlKind, setRemoteUrlKind] = React.useState<ScmHostingRepositoryRemoteUrlKind>('https');
     const [remoteConflictStrategy, setRemoteConflictStrategy] = React.useState<ScmHostingRepositoryRemoteConflictStrategy>('fail');
     const [pushCurrentBranch, setPushCurrentBranch] = React.useState(true);
-    const loadingTargetsScopeRef = React.useRef<string | null>(null);
+    const describePublishTargets = useEventCallback(props.onDescribePublishTargets);
 
     const canRender = snapshot?.repo.isRepo === true
         && props.writeEnabled === true
@@ -114,30 +114,18 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
     }, [repoScopeKey]);
 
     React.useEffect(() => {
-        if (!canRender || props.publishTargets || !repoScopeKey) return;
-        if (resolvedTargetsScopeKey === repoScopeKey && resolvedTargets) return;
-        if (loadingTargetsScopeRef.current === repoScopeKey) return;
+        if (!canRender || props.publishTargets || !repoScopeKey || activeResolvedTargets) return;
         let cancelled = false;
-        const scopeKey = repoScopeKey;
-        loadingTargetsScopeRef.current = scopeKey;
-        setLoadingTargets(true);
-        void props.onDescribePublishTargets()
-            .then((response) => {
-                if (!cancelled) {
-                    setResolvedTargetsScopeKey(scopeKey);
-                    setResolvedTargets(response);
-                }
-            })
-            .finally(() => {
-                if (loadingTargetsScopeRef.current === scopeKey) {
-                    loadingTargetsScopeRef.current = null;
-                }
-                if (!cancelled) setLoadingTargets(false);
-            });
+        void describePublishTargets().then((response) => {
+            if (!cancelled) {
+                setResolvedTargetsScopeKey(repoScopeKey);
+                setResolvedTargets(response);
+            }
+        });
         return () => {
             cancelled = true;
         };
-    }, [canRender, props.onDescribePublishTargets, props.publishTargets, repoScopeKey, resolvedTargets, resolvedTargetsScopeKey]);
+    }, [activeResolvedTargets, canRender, describePublishTargets, props.publishTargets, repoScopeKey]);
 
     const successTargets = activeResolvedTargets?.success === true ? activeResolvedTargets as PublishTargetsSuccess : null;
     const targetDiscoveryFailed = activeResolvedTargets?.success === false;
@@ -166,8 +154,8 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
         setRemoteUrlKind((current) => selectedTarget.supportedRemoteUrlKinds.includes(current) ? current : selectedTarget.supportedRemoteUrlKinds[0] ?? 'https');
     }, [selectedTarget]);
 
-    const disabled = props.disabled === true || busy || loadingTargets || !selectedTarget;
-    const remediationDisabled = props.disabled === true || busy || loadingTargets;
+    const remediationDisabled = props.disabled === true || busy || activeResolvedTargets === null;
+    const disabled = remediationDisabled || !selectedTarget;
     const remediation = resolveSourceControlPublishRepositoryRemediation({
         targetsResponse: activeResolvedTargets,
         selectedTarget,
@@ -347,6 +335,11 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
                     {showRemoteConflictRemediation || remediation.remoteConflict ? (
                         <Text style={{ ...Typography.variant('meta'), color: props.theme.colors.text.secondary,  }}>
                             {t('files.sourceControlOperations.update.publishRepository.originConflictRemediation')}
+                        </Text>
+                    ) : null}
+                    {publishFailure && !remediation.action && !remediation.commitRequired && !remediation.remoteConflict && errorCode !== 'UNSAFE_URL' ? (
+                        <Text accessibilityRole="alert" style={{ ...Typography.variant('meta'), color: props.theme.colors.text.secondary }}>
+                            {publishFailure.error || t('files.sourceControlOperations.update.publishRepository.errors.publishFailed')}
                         </Text>
                     ) : null}
                     <SourceControlUpdateButton

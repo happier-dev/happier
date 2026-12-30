@@ -119,6 +119,26 @@ describe('useMessageInlineReferences', () => {
     expect(openPath).not.toHaveBeenCalled();
   });
 
+  it('opens a sent Discussion chip in the Home its message belongs to', async () => {
+    const ref = 'discussion:relay-plan';
+    const token = `[Relay plan](happier-ref:${ref})`;
+    const sent = resolveMessageStructuredReferences({
+      text: `See ${token}`,
+      meta: { happierStructuredInputV1: { v: 1, mentions: [
+        { kind: 'happier.discussion', ref, token, label: 'Relay plan' },
+      ] } },
+    });
+    const navigate = vi.fn();
+    const hook = await renderHookWithSessionTranscriptSource(
+      () => useMessageInlineReferences({ projection: sent, pictures: [], serverId: 'message-home', openPath: () => false }),
+      { source: createTestSessionTranscriptSource({ navigate }) },
+    );
+    await act(async () => {
+      hook.getCurrent().inlineReferences!.onPress?.(ref);
+    });
+    expect(navigate.mock.calls).toEqual([['/discussions/relay-plan?serverId=message-home']]);
+  });
+
   it('shows a loaded picture inside its own chip', async () => {
     const { hook } = await renderInlineReferences();
     expect(

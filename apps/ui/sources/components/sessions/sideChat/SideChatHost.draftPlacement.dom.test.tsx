@@ -4,9 +4,17 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import {
+  deriveSessionRecordAssociationKeyV1, SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema,
+} from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -23,11 +31,14 @@ vi.mock('@/utils/system/sentry', async (importOriginal) => ({
 }));
 
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
+const viewport = vi.hoisted(() => ({ width: 1440 }));
 
-vi.mock('react-native', async () => ({
-  ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-  useWindowDimensions: () => ({ width: 1440, height: 940, scale: 1, fontScale: 1 }),
-}));
+vi.mock('react-native', async () => {
+  const native = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+  const readDimensions = () => ({ width: viewport.width, height: 940, scale: 1, fontScale: 1 });
+  return { ...native, Dimensions: { get: readDimensions, addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions) },
+    useWindowDimensions: readDimensions };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-reanimated', async () => {
@@ -68,7 +79,6 @@ vi.mock('@/sync/store/hooks', async importOriginal => {
   return {
     ...await importOriginal<typeof import('@/sync/store/hooks')>(),
     useSessionDisplayNameSource: () => null,
-    useSessionSelector: () => undefined,
   };
 });
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
@@ -84,16 +94,21 @@ import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/cu
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { readNewSessionDraftProjectionFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createPluginOpenSideChatHostApiHandler } from '@/components/plugins/surfaces/pluginOpenNewSessionHostApi';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { buildComposerSnapshotStructuredInputMetaOverrides } from '@/components/sessions/composer/composerScopeAdapters';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSideChatDeviceState } from '@/sync/domains/session/sideChatDeviceState';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { sync } from '@/sync/sync';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -109,7 +124,7 @@ import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/session
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { restoreServerAccountForTest, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { restoreServerAccountForTest, configureConnectedServerSocketBoundary, deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -121,7 +136,11 @@ import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSp
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerRects } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SideChatHost } from './SideChatHost';
-import { SideChatContext } from './SideChatProvider';
+import { SideChatContext, useSideChatRecordSession } from './SideChatProvider';
+import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+import { openSideChatFromUi } from './openSideChatFromUi';
 import { invokeSideChatAction } from './sideChatActionOwner';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 
@@ -150,12 +169,9 @@ async function openSideChat(
   entry: Entry,
   onScreen: SessionAddress | null,
   params: { draftId: string; path?: string } = { draftId: 'draft-1' },
+  verifyPhoneBack = false,
 ): Promise<Record<string, unknown>> {
   storage.setState({ sessions: { viewed, private: privateFolder }, machines: { 'machine-1': machine } });
-  const location = onScreen
-    ? { pathname: `/session/${onScreen.sessionId}`, params: { id: onScreen.sessionId } }
-    : { pathname: '/', params: {} };
-  setFocusedSessionId(onScreen?.sessionId ?? null, onScreen?.serverId);
   let context: React.ContextType<typeof SideChatContext> = null;
   let readCurrentSessionAddress: (() => SessionAddress | null) | undefined;
   function Capture() {
@@ -167,22 +183,28 @@ async function openSideChat(
   document.body.append(container);
   const root = createRoot(container);
   const account = await activateStorageAccountScope(scope);
+  const showScreen = (address: SessionAddress | null) => act(async () => {
+    const location = address
+      ? { pathname: `/session/${address.sessionId}`, params: { id: address.sessionId } }
+      : { pathname: '/', params: {} };
+    setFocusedSessionId(address?.sessionId ?? null, address?.serverId);
+    root.render(
+      <CurrentRouteLocationProvider value={location}>
+        <MainAppTabStateProvider>
+          <AppPaneProvider>
+            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+              <CurrentUiContextProvider>
+                <SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost>
+              </CurrentUiContextProvider>
+            </PluginSurfaceFocusEligibilityProvider>
+          </AppPaneProvider>
+        </MainAppTabStateProvider>
+      </CurrentRouteLocationProvider>,
+    );
+  });
   try {
-    await act(async () => {
-      root.render(
-        <CurrentRouteLocationProvider value={location}>
-          <MainAppTabStateProvider>
-            <AppPaneProvider>
-              <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                <CurrentUiContextProvider>
-                  <SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost>
-                </CurrentUiContextProvider>
-              </PluginSurfaceFocusEligibilityProvider>
-            </AppPaneProvider>
-          </MainAppTabStateProvider>
-        </CurrentRouteLocationProvider>,
-      );
-    });
+    if (verifyPhoneBack) viewport.width = 390;
+    await showScreen(onScreen);
     expect(readCurrentSessionAddress?.()).toEqual(onScreen);
     if (entry === 'Action draft') {
       await act(async () => { expect(context!.openDraft(scope, { params })).toBe(true); });
@@ -201,6 +223,17 @@ async function openSideChat(
     await act(async () => { await vi.dynamicImportSettled(); });
     const draft = container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
     expect(draft, 'the draft opened').not.toBeNull();
+    if (verifyPhoneBack) {
+      const sheet = draft!.closest<HTMLElement>('[data-testid="side-chat-sheet"]');
+      expect(sheet, 'the phone Side Chat sheet').not.toBeNull();
+      expect(getComputedStyle(sheet!).display).not.toBe('none');
+      await showScreen(null);
+      expect(readCurrentSessionAddress?.()).toBeNull();
+      expect(getComputedStyle(sheet!).display).toBe('none');
+      await showScreen(onScreen);
+      expect(sheet!.querySelector('[data-testid="mock-side-chat-draft"]') === draft).toBe(true);
+      expect(getComputedStyle(sheet!).display).not.toBe('none');
+    }
     return JSON.parse(draft!.dataset.params!);
   } finally {
     try {
@@ -208,9 +241,14 @@ async function openSideChat(
     } finally {
       account.dispose();
       container.remove();
+      viewport.width = 1440;
     }
   }
 }
+
+it('withdraws the Session’s phone Side Chat on Back to Home and restores the same draft on return', async () => {
+  await openSideChat('New Chat', { serverId: 'home', sessionId: 'viewed' }, undefined, true);
+});
 
 describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
   it.each<Entry>(['Action draft', 'New Chat'])('opened from a Session (%s) starts in that Session\'s folder on its Machine', async (entry) => {
@@ -264,7 +302,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
     await act(async () => root.render(
       <CurrentRouteLocationProvider value={{ pathname: '/projects/other', params: { id: 'other' } }}>
         <MainAppTabStateProvider><AppPaneProvider><PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-          <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+          <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost></CurrentUiContextProvider>
         </PluginSurfaceFocusEligibilityProvider></AppPaneProvider></MainAppTabStateProvider>
       </CurrentRouteLocationProvider>,
     ));
@@ -286,7 +324,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         launchInput: { view: 'campaigns' },
         handlers: {
-          executeAction: ({ action }) => {
+          executeAction: ({ action }): JsonValue => {
             const id = typeof action === 'string' ? action : action.localId;
             if (id === 'connectedServices.accounts.list') return {
               accounts: [{ account: { ref: linkedAccount, displayName: 'Alice', status: 'connected' } }],
@@ -296,7 +334,7 @@ it('opens and reopens the saved Campaign Project in Side Chat while another Proj
           },
           openSideChat: async ({ request }) => {
             const refusal = await opens({
-              version: 1, method: 'openSideChat', payload: request, requestId: 'draft-from-campaign',
+              version: 1, method: 'openSideChat', payload: projectNativeJsonValueForTransport(request), requestId: 'draft-from-campaign',
               surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'social-posts',
                 placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
             });
@@ -419,10 +457,13 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
     if (caller === 'Action') {
       await draftSwitch({ minimize: true });
       expect(container.querySelector('[data-testid="side-chat-collapsed-bar"]')).not.toBeNull();
+      await draftSwitch({ placement: 'floating' });
+      expect(container.querySelector('[data-testid="side-chat-collapsed-bar"]')).not.toBeNull();
       await draftSwitch({});
-      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).toBeNull();
       expect(chip()).toBe(away);
       expect(draftText()).toBe(prompt);
+      expect(sideChat!.presentation!.readDevice().placement).toBe(savedPlacement);
     }
   } finally {
     try {
@@ -532,7 +573,7 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
       <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
         <MainAppTabStateProvider><AppPaneProvider>
           <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-            <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+            <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost></CurrentUiContextProvider>
           </PluginSurfaceFocusEligibilityProvider>
         </AppPaneProvider></MainAppTabStateProvider>
       </CurrentRouteLocationProvider>,
@@ -652,10 +693,11 @@ function LifecycleSendControls({ draftScope, draftId }: {
     selectedMachineId: machine.id, selectedMachine: machine, selectedPath: '/Users/tester/project',
     targetServerId: draftScope.serverId, allowedTargetServerIds: [draftScope.serverId],
     setIsCreating, setIsResumeSupportChecking: () => {}, selectedProfileId: null, profileMap: new Map(),
-    recentMachinePaths: [], agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
+    agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
     resumeSessionId: '', agentNewSessionOptions: null,
     machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
-    secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {}, resolveSavedSecretReference,
+    secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+    resolveSavedSecretReference: ref => resolveSavedSecretReference(draftScope, [], ref),
     sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: {},
   });
   return <button type="button" data-testid="lifecycle-send" data-draft-id={draftId} disabled={creating}
@@ -680,12 +722,17 @@ async function withSeedLifecycle(
   accountId: string,
   synced: boolean,
   test: (harness: Awaited<ReturnType<typeof mountSeedLifecycle>>) => Promise<void>,
+  showWorkflowEditor = false,
 ) {
-  const harness = await mountSeedLifecycle(accountId, synced);
+  const harness = await mountSeedLifecycle(accountId, synced, showWorkflowEditor);
   try { await test(harness); } finally { await harness.dispose(); }
 }
 
-async function mountSeedLifecycle(accountId: string, synced: boolean) {
+const otherWorkflow = { kind: 'workflow', id: 'release-workflow-after-update' };
+const initialWorkflow = { kind: 'workflow', id: '00000000-0000-4000-8000-000000000005' };
+const ambientSocialPost = { kind: 'happier.social/scheduled-post', id: 'ambient-post' };
+
+async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkflowEditor: boolean) {
   const homes = createHomeGovernanceHarness();
   installHomeGovernanceBoundaries(homes);
   const serverUrl = `https://${accountId}.test`;
@@ -693,6 +740,35 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
   homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
   const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: synced } } } });
+  let workflowEditor: React.ReactElement | null = null;
+  let onWorkflowRoute = showWorkflowEditor;
+  if (showWorkflowEditor) {
+    const [{ WorkflowEditorHostScreen }, { createWorkflowDefinitionFixture },
+      { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent }, { WorkflowDefinitionArtifactHeaderV1Schema },
+      { tryWriteServerEnabledBitInPlace }] = await Promise.all([
+      import('@/components/workflows/screens/WorkflowEditorHostScreen'),
+      import('@/dev/testkit/fixtures/workflowRunFixtures'),
+      import('@happier-dev/protocol/storage/artifactStoredContent'), import('@happier-dev/protocol/workflows/workflowDefinitionV1'),
+      import('@happier-dev/protocol/features/serverEnabledBit'),
+    ]);
+    if (!tryWriteServerEnabledBitInPlace(features, 'workflows', true)) throw new Error('Undeclared Workflow feature');
+    const definitionId = initialWorkflow.id;
+    homes.artifacts(serverId).replaceStoredRow({
+      id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+        kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+        metadata: { title: 'Release checklist' }, previewSteps: [],
+      })),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+        kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } }),
+      }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+      seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    workflowEditor = <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />;
+  }
   homes.answer(serverId, '/v1/features', { body: features });
   homes.answer(serverId, '/v1/features/authenticated', { body: features });
   const remoteRecords = new Map<string, SessionDraftRecordV2>();
@@ -744,30 +820,49 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
   const draftScope = captureActiveServerAccountScopeLifetime()!.scope;
   expect(draftScope).toEqual({ serverId, accountId });
   let context: React.ContextType<typeof SideChatContext> = null;
-  function Capture() { context = React.useContext(SideChatContext); return null; }
+  let initialWorkflowSession: SessionAddress | null = null;
+  let otherWorkflowSession: SessionAddress | null = null;
+  let currentUiReader: ReturnType<typeof useOptionalCurrentUiContextReader>;
+  let setSocialRecord: React.Dispatch<React.SetStateAction<typeof lifecycleRecord | null>>;
+  function Capture() {
+    context = React.useContext(SideChatContext);
+    currentUiReader = useOptionalCurrentUiContextReader();
+    const [socialRecord, setRecord] = React.useState<typeof lifecycleRecord | null>(
+      accountId === 'social-review-history' ? ambientSocialPost : null,
+    );
+    setSocialRecord = setRecord;
+    initialWorkflowSession = useSideChatRecordSession(context, initialWorkflow);
+    otherWorkflowSession = useSideChatRecordSession(context, otherWorkflow);
+    usePublishCurrentUiContext(React.useMemo(() => socialRecord
+      ? { recordScope: draftScope, recordRef: socialRecord }
+      : { recordScope: draftScope, recordRef: otherWorkflow, entity: { kind: 'workflow', label: 'Updated workflow' } }, [socialRecord]));
+    return null;
+  }
   const container = document.body.appendChild(document.createElement('div'));
   let root = createRoot(container);
-  const heldStart = createDeferred<void>();
+  const heldStart = createDeferred<Awaited<ReturnType<SessionSpawnNewActionExecutor>> | undefined>();
   const submitted: {
     text: string | undefined;
     sessionId: string;
     creationKey: string;
     route: Parameters<SessionSpawnNewActionExecutor>[0]['sideChatUiRouteV1'];
   }[] = [];
+  const createdByKey = new Map<string, string>();
   const spawn: SessionSpawnNewActionExecutor = async input => {
-    const sessionId = `created-from-${accountId}-${submitted.length + 1}`;
+    const previous = createdByKey.get(input.creationKey);
+    const sessionId = previous ?? `created-from-${accountId}-${submitted.length + 1}`;
     submitted.push({ text: input.initialInput?.text, sessionId, creationKey: input.creationKey, route: input.sideChatUiRouteV1 });
-    if (submitted.length === 1) await heldStart.promise;
-    const born = createSessionFixture({ id: sessionId, serverId });
-    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [sessionId]: born }));
-    const endpoint = `/v2/sessions/${sessionId}`;
-    homes.answer(serverId, `GET ${endpoint}`, { select: async () => {
-      const response = sessionHttp.handle(new URL(endpoint, serverUrl), { method: 'GET' });
-      if (!response) throw new Error('Missing created Session fixture');
-      return { status: response.status, body: await response.json() };
-    } });
-    homes.answer(serverId, `GET /v1/sessions/${sessionId}/messages`, { body: { messages: [], hasMore: false } });
-    return { ok: true, result: { type: 'success', disposition: 'created', sessionId,
+    if (submitted.length === 1) {
+      const response = await heldStart.promise;
+      if (response) return response;
+    }
+    if (!previous) {
+      createdByKey.set(input.creationKey, sessionId);
+      registerSession(createSessionFixture({ id: sessionId, serverId, metadata: {
+        path: '/Users/tester/project', host: 'runner', sideChatUiRouteV1: input.sideChatUiRouteV1,
+      } }));
+    }
+    return { ok: true, result: { type: 'success', disposition: previous ? 'rejoined' : 'created', sessionId,
       executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
       initialInput: { status: 'accepted', localId: `input-${sessionId}` } } };
   };
@@ -775,26 +870,29 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
     await prepareLocalSessionDraftScope(draftScope);
     await act(async () => root.render(
       <lifecycleSpawn.Provider value={spawn}>
-        <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <CurrentRouteLocationProvider value={accountId === 'workflow-pin-update'
+          ? { pathname: '/workflows/' + otherWorkflow.id, params: { id: otherWorkflow.id } }
+          : { pathname: onWorkflowRoute ? '/workflows/' + initialWorkflow.id : '/', params: {} }}>
           <MainAppTabStateProvider><AppPaneProvider>
             <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-              <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+              <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot />
+                {onWorkflowRoute && workflowEditor}
+              </SideChatHost></CurrentUiContextProvider>
             </PluginSurfaceFocusEligibilityProvider>
           </AppPaneProvider></MainAppTabStateProvider>
         </CurrentRouteLocationProvider>
       </lifecycleSpawn.Provider>,
     ));
   };
-  const record = lifecycleRecord;
   const editor = () => container.querySelector<HTMLButtonElement>('[data-testid="lifecycle-send"]');
-  const open = async () => {
+  const open = async (seed = lifecycleSeed, record = lifecycleRecord) => {
     const pluginId = 'happier.design';
     const contributionLocalId = 'studio';
     await act(async () => {
       expect(await createPluginOpenSideChatHostApiHandler({
         sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
         pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => record,
-      })({ version: 1, method: 'openSideChat', payload: { kind: 'seed', seed: lifecycleSeed, record },
+      })({ version: 1, method: 'openSideChat', payload: { kind: 'seed', seed, record },
         requestId: 'release-design-14',
         surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
           placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
@@ -842,17 +940,890 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
       container.remove();
     }
   };
+  const registeredSessions: Record<string, ReturnType<typeof createSessionFixture>> = {};
+  const sessionHttp = createSessionMetadataHttpBoundary(() => registeredSessions);
+  const registerSession = (session: ReturnType<typeof createSessionFixture>) => {
+    registeredSessions[session.id] = session;
+    const endpoint = `/v2/sessions/${session.id}`;
+    for (const method of ['GET', 'PATCH'] as const) {
+      homes.answer(serverId, `${method} ${endpoint}`, { select: async input => {
+        if (method === 'GET' && session.access?.level !== 'owner' && session.access) {
+          return { body: createPlainSessionByIdResponseFixture(session) };
+        }
+        const response = sessionHttp.handle(new URL(endpoint, serverUrl), {
+          method, ...(method === 'PATCH' ? { body: JSON.stringify(input) } : {}),
+        })!;
+        return { status: response.status, body: await response.json() };
+      } });
+    }
+    homes.answer(serverId, `GET /v1/sessions/${session.id}/messages`, { body: { messages: [], hasMore: false } });
+    return { sessionId: session.id, serverId };
+  };
+  let recordHistoryResponseHold: Promise<void> | undefined;
+  homes.answer(serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { select: async input => {
+    if (recordHistoryResponseHold) await recordHistoryResponseHold;
+    const { associationKey } = SessionRecordHistoryRequestV1Schema.parse(input);
+    return { body: { sessions: submitted.flatMap(({ sessionId, route }) =>
+      route?.recordPin && deriveSessionRecordAssociationKeyV1({ accountId, record: route.recordPin }) === associationKey
+        ? [{ sessionId, createdAt: 1 }] : []), nextCursor: null } };
+  } });
+  const socialPlugin = { pluginId: 'happier.social', contributionId: 'social-posts-native', surfaceId: 'social-posts',
+    placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+  const openSocialSideChat: NonNullable<PluginUiTestkitHostHandlers['openSideChat']> = async ({ request }) => {
+    const refusal = await createPluginOpenSideChatHostApiHandler({
+      pluginId: socialPlugin.pluginId, contributionLocalId: socialPlugin.contributionId,
+      accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true,
+      sideChat: context!, readRecordRef: () => ambientSocialPost,
+    })({ version: 1, method: 'openSideChat', payload: projectNativeJsonValueForTransport(request),
+      requestId: 'draft-from-scheduled-post', surface: socialPlugin });
+    expect(refusal).toBeNull();
+  };
+  const openExistingFromPlugin = (target: SessionAddress, record: typeof lifecycleRecord) =>
+    createPluginOpenSideChatHostApiHandler({
+      pluginId: 'happier.design', contributionLocalId: 'studio', sideChat: context!,
+      accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true, readRecordRef: () => record,
+    })({ version: 1, method: 'openSideChat', payload: { kind: 'existing', ...target, record }, requestId: 'reopen-design-chat',
+      surface: { pluginId: 'happier.design', contributionId: 'studio', surfaceId: 'design-studio',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } });
+  const existingAction = (target: SessionAddress, record?: typeof lifecycleRecord) => invokeSideChatAction(
+    SIDE_CHAT_ACTION_IDS.open, { target, ...(record ? { record } : {}) },
+    { surface: 'ui', serverId, expectedAccountId: accountId },
+  );
+  const execute = createFrontDoorActionExecute();
+  const openFromSession = (target: SessionAddress, record?: typeof lifecycleRecord) =>
+    openSideChatFromUi(execute, target, { expectedAccountId: accountId }, record);
+  const pushSession = async (changed: ReturnType<typeof createSessionFixture>) => {
+    registeredSessions[changed.id] = changed;
+    const session = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(changed).session);
+    const { ownerMetadata } = session;
+    if (!ownerMetadata) throw new Error('Expected owner metadata for the pushed Session');
+    sessionHttp.replaceSession(changed.id, session);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    await act(async () => sync.consumeSessionRealtimeUpdateForHome({
+      serverId, credentials: account.credentials, encryption: null, isCurrent: () => lifetime.isCurrent(),
+      update: { id: 'record-pin-changed', seq: 2, createdAt: 2,
+        body: { t: 'update-session', id: changed.id, metadataLayoutVersion: 1, archivedAt: session.archivedAt,
+          metadata: { version: session.metadataVersion, value: session.metadata },
+          ownerMetadata: { value: ownerMetadata } } },
+    }));
+  };
+  const deleteSession = async (sessionId: string) => {
+    delete registeredSessions[sessionId];
+    sessionHttp.replaceSession(sessionId);
+    const socket = syncSockets.find(candidate => candidate.id === readSideChatRendererId());
+    if (!socket) throw new Error('Missing current sync socket');
+    await act(async () => deliverServerSocketUpdate(socket, {
+      id: 'session-deleted', seq: 3, createdAt: 3, body: { t: 'delete-session', sid: sessionId },
+    }));
+  };
+  const editWithAgent = () => container.querySelector<HTMLElement>('[data-testid="workflow-editor-edit-with-agent"]');
+  const pressWorkflowEdit = async () => {
+    await vi.waitFor(() => expect(editWithAgent()).toBeTruthy(), { timeout: 5000 });
+    await act(async () => {
+      editWithAgent()!.click();
+      await vi.dynamicImportSettled();
+    });
+  };
   try { await render(); } catch (error) { await dispose(); throw error; }
   return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession, reconnectRenderer,
+    scope: draftScope, registerSession, existingAction, openFromSession, pushSession, deleteSession, container, openSocialSideChat, openExistingFromPlugin,
+    editWithAgent, pressWorkflowEdit,
+    async setWorkflowRoute(isWorkflow: boolean) { onWorkflowRoute = isWorkflow; await render(); },
+    sideChats: () => context?.presentation?.read() ?? [],
+    closeSideChat: (id: string) => act(async () => { context?.presentation?.close(id); }),
+    collapseSession: (id: string) => act(async () => { context?.presentation?.collapse(id); }),
+    publishSocialRecord: (record: typeof lifecycleRecord | null) => setSocialRecord(record),
+    readCurrentRecord: () => currentUiReader?.readCurrentRecordRef?.(draftScope),
+    readHistoryRequests: () => homes.requests.filter(({ path }) => path === SESSION_RECORD_HISTORY_PATH_V1).map(({ input }) => input),
+    holdRecordHistory: (until: Promise<void>) => { recordHistoryResponseHold = until; },
+    selectedWorkflows: () => [initialWorkflowSession?.sessionId ?? null, otherWorkflowSession?.sessionId ?? null],
     expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
+    remoteSessionDraft: (sessionId: string) => remoteRecords.get(canonicalSessionDraftAddressV2({ kind: 'session', sessionId })),
     dispose, reload: async () => {
-      await flushSessionDraftLocally(draftTarget(draftId()));
+      if (editor()) await flushSessionDraftLocally(draftTarget(draftId()));
       await act(async () => root.unmount());
       resetSessionDraftRepositoryForTests();
       root = createRoot(container);
       await render();
     } };
 }
+
+it.each(['accepted', 'refused'] as const)('reopens the Workflow editor’s existing Side Chat while its first Send starts (%s)', async outcome => {
+  await withSeedLifecycle(`workflow-repeat-edit-${outcome}`, false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted).toMatchObject([{ text: editedLifecyclePrompt }]));
+    const waitingEditor = h.editor();
+    const waitingDraftId = h.draftId();
+    expect(waitingEditor?.disabled).toBe(true);
+
+    await h.pressWorkflowEdit();
+
+    expect(h.editor(), 'the same waiting editor is brought forward').toBe(waitingEditor);
+    expect(h.draft(waitingDraftId)?.input).toBe(editedLifecyclePrompt);
+    expect(h.editor()?.disabled).toBe(true);
+    expect(h.submitted).toHaveLength(1);
+    if (outcome === 'refused') {
+      await act(async () => h.heldStart.resolve({ ok: true, result: { type: 'error', code: 'machine_offline', retryable: true } }));
+      await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+      await h.pressWorkflowEdit();
+      expect(h.editor()).toBe(waitingEditor);
+      expect(h.draft(waitingDraftId)?.input).toBe(editedLifecyclePrompt);
+      await h.send();
+      await vi.waitFor(() => expect(h.submitted[1]?.text).toBe(editedLifecyclePrompt));
+    } else {
+      await act(async () => h.heldStart.resolve(undefined));
+    }
+    const sessionId = await h.waitForSession(outcome === 'accepted' ? 0 : 1);
+    await vi.waitFor(() => expect(h.selectedWorkflows()).toEqual([sessionId, null]));
+  }, true);
+}, 30_000);
+
+it.each([false, true])('edits a Workflow again after Send, route return, and reload (sync enabled: %s)', async synced => {
+  await withSeedLifecycle(`workflow-sent-reopen-${synced}`, synced, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    const firstDraftId = h.draftId();
+    const seedPrompt = h.draft()?.input;
+    expect(seedPrompt).toBeTruthy();
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    await act(async () => h.heldStart.resolve(undefined));
+    const firstSessionId = await h.waitForSession(0);
+    expect(h.draft(firstDraftId)?.input ?? '').toBe('');
+    if (synced) expect(h.remoteRecord(firstDraftId)?.content).toBeNull();
+
+    await h.collapseSession(firstSessionId);
+    expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: true }]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+    expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+    expect(h.editor()).toBeNull();
+    expect(h.submitted).toHaveLength(1);
+
+    await h.setWorkflowRoute(false);
+    expect(h.editWithAgent()).toBeNull();
+    await h.collapseSession(firstSessionId);
+    await h.setWorkflowRoute(true);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+    expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+    expect(h.editor()).toBeNull();
+    expect(h.submitted).toHaveLength(1);
+
+    await h.reload();
+    expect(h.sideChats()).toEqual([]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+    expect(h.draft()?.input).toBe(seedPrompt);
+    expect(h.draft()?.launchUserAttemptId ?? null).toBeNull();
+    await h.send();
+    const secondSessionId = await h.waitForSession(1);
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(h.submitted[1]).toMatchObject({ text: seedPrompt!.trim(), route: { recordPin: initialWorkflow } });
+    expect(h.submitted[1]?.creationKey).not.toBe(h.submitted[0]?.creationKey);
+    expect(h.selectedWorkflows()[0]).toBe(secondSessionId);
+  }, true);
+}, 30_000);
+
+it('starts a new authoring chat when another renderer repins the closed Workflow chat', async () => {
+  await withSeedLifecycle('workflow-closed-chat-repinned', false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]).toBeDefined());
+    await act(async () => h.heldStart.resolve(undefined));
+    const sessionId = await h.waitForSession(0);
+    const original = storage.getState().sessions[sessionId]!;
+    expect(readSessionOwnerMetadataView(original)?.sideChatUiRouteV1?.recordPin).toEqual(initialWorkflow);
+    await h.closeSideChat(sessionId);
+    expect(h.sideChats()).toEqual([]);
+
+    const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
+    try {
+      await h.pushSession(createSessionFixture({ ...original, metadataVersion: original.metadataVersion + 1,
+        metadata: { ...original.metadata!, sideChatUiRouteV1: {
+          rendererId: 'other-renderer', recordPin: otherWorkflow,
+        } } }));
+      await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)
+        ?.sideChatUiRouteV1?.recordPin).toEqual(otherWorkflow));
+
+      await h.pressWorkflowEdit();
+
+      expect(h.sideChats()).toEqual([]);
+      await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+      await h.send();
+      const replacementId = await h.waitForSession(1);
+      expect(replacementId).not.toBe(sessionId);
+      expect(h.submitted[1]?.route?.recordPin).toEqual(initialWorkflow);
+      expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1)
+        .toEqual({ rendererId: 'other-renderer', recordPin: otherWorkflow });
+    } finally { release(); }
+  }, true);
+}, 30_000);
+
+it.each(['archived', 'deleted'] as const)('edits a Workflow again when its authoring Session is %s', async state => {
+  await withSeedLifecycle(`workflow-sent-${state}`, false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    const seedPrompt = h.draft()?.input;
+    expect(seedPrompt).toBeTruthy();
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    await act(async () => h.heldStart.resolve(undefined));
+    const firstSessionId = await h.waitForSession(0);
+    const firstSession = storage.getState().sessions[firstSessionId]!;
+
+    if (state === 'archived') {
+      await h.pushSession({ ...firstSession, archivedAt: 2 });
+      await vi.waitFor(() => expect(storage.getState().sessions[firstSessionId]?.archivedAt).toBe(2));
+      await h.collapseSession(firstSessionId);
+      await h.pressWorkflowEdit();
+      await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+      expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+      expect(h.editor()).toBeNull();
+      expect(h.submitted).toHaveLength(1);
+      await h.reload();
+    } else {
+      await h.deleteSession(firstSessionId);
+      await vi.waitFor(() => expect(storage.getState().sessions[firstSessionId]).toBeUndefined());
+    }
+    expect(h.sideChats()).toEqual([]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+    expect(h.draft()?.input).toBe(seedPrompt);
+    expect(h.draft()?.launchUserAttemptId ?? null).toBeNull();
+    await h.send();
+    const secondSessionId = await h.waitForSession(1);
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(h.submitted[1]).toMatchObject({ text: seedPrompt!.trim(), route: { recordPin: initialWorkflow } });
+    expect(h.submitted[1]?.creationKey).not.toBe(h.submitted[0]?.creationKey);
+    expect(h.selectedWorkflows()[0]).toBe(secondSessionId);
+  }, true);
+}, 30_000);
+
+it('pins an unassigned authoring Side Chat to the Workflow on Edit', async () => {
+  await withSeedLifecycle('workflow-edit-unassigned-chat', false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.send();
+    await act(async () => h.heldStart.resolve(undefined));
+    const first = await h.waitForSession(0);
+    await h.closeSideChat(first);
+
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: first }, recordRef: initialWorkflow }]));
+    await h.closeSideChat(first);
+
+    const session = storage.getState().sessions[first]!;
+    const ownerMetadata = readSessionOwnerMetadataView(session)!;
+    const unassignedRoute = { rendererId: readSideChatRendererId()! };
+    const readRoute = () => readSessionOwnerMetadataView(storage.getState().sessions[first]!)?.sideChatUiRouteV1;
+    const release = registerSessionRealtimeTranscriptConsumer(first, h.scope.serverId);
+    try {
+      await h.pushSession({ ...session, metadataLayoutVersion: 1, metadataVersion: session.metadataVersion + 1,
+        ownerMetadataView: { ...ownerMetadata, sideChatUiRouteV1: unassignedRoute },
+      });
+      await vi.waitFor(() => expect(readRoute()).toEqual(unassignedRoute));
+
+      await h.pressWorkflowEdit();
+      await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: first }, recordRef: initialWorkflow }]));
+      expect(readRoute()?.recordPin).toEqual(initialWorkflow);
+      expect(h.editor()).toBeNull();
+      expect(h.submitted).toHaveLength(1);
+    } finally { release(); }
+  }, true);
+}, 30_000);
+
+it('sends attachment review from the selected Social post and reopens its History row with Reclaim', async () => {
+  const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');
+  await withSeedLifecycle('social-review-history', false, async h => {
+    const linkedAccount = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
+    const rows = [
+      { id: ambientSocialPost.id, text: 'Ambient post', machineId: 'other-machine', directory: '/elsewhere' },
+      { id: 'selected-post', text: 'Selected post', machineId: machine.id, directory: '/Users/tester/project' },
+    ].map(({ id, text, machineId, directory }) => ({
+      id, account: linkedAccount, parts: [{ text }], scheduledAt: Date.now() + 86_400_000, outcome: null,
+      automation: { automationId: id, enabled: true, missedSchedules: [], project: { machineId, directory } },
+    }));
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'social-review-history', mountNonce: 'mount-1' },
+      authorPlugin: { id: 'happier.social', version: '0.0.0' },
+      surface: context => socialPosts({ ...context, activity: { active: true } }),
+      surfaceContext: createSurfaceContextFixture({ accountScope: h.scope, locale: 'en-US', platform: 'web' }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: ({ action }): JsonValue => {
+          const id = typeof action === 'string' ? action : action.localId;
+          if (id === 'connectedServices.accounts.list') return {
+            accounts: [{ account: { ref: linkedAccount, displayName: 'Alice', status: 'connected' } }],
+          };
+          return id === 'scheduled-list' ? { items: rows, nextCursor: null } : null;
+        },
+        publishCurrentUiContext: ({ enrichment }) => {
+          const ref = enrichment?.recordRef;
+          h.publishSocialRecord(ref ? { id: ref.id,
+            kind: buildQualifiedPluginContributionKey({ pluginId: 'happier.social', localId: ref.kind }),
+          } : ambientSocialPost);
+        },
+        openSideChat: h.openSocialSideChat,
+      },
+    });
+    try {
+      const press = async (name: string) => page.press(await vi.waitFor(async () => {
+        const buttons = await page.getAllByRole('button');
+        const button = buttons.find(button => button.name?.includes(name));
+        expect(button, `Missing ${name} in ${buttons.map(button => button.name).join(', ')}`).toBeDefined();
+        return button!;
+      }));
+      expect(h.readCurrentRecord()).toEqual(ambientSocialPost);
+      await press('Selected post');
+      await press('Edit post…');
+      await press('Add attachment');
+      const pathField = document.querySelector<HTMLInputElement>('[aria-label="Attachment 1 workspace path"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(pathField, 'screens/cover.png');
+        pathField.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await press('Review with agent');
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(h.draft()).toMatchObject({ selectedMachineId: machine.id, selectedPath: '/Users/tester/project' });
+      await h.send();
+      h.heldStart.resolve(undefined);
+      const sessionId = await h.waitForSession(0);
+      const { recordPin } = h.submitted[0]!.route!;
+      expect(recordPin).toEqual({ kind: 'happier.social/scheduled-post', id: 'selected-post' });
+      expect(h.submitted[0]!.text).toContain('Scheduled post ID: selected-post.');
+      const session = storage.getState().sessions[sessionId]!;
+      expect(h.readCurrentRecord()).toEqual(recordPin);
+      const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
+      try {
+        await h.pushSession(createSessionFixture({ ...session, metadataVersion: session.metadataVersion + 1,
+          metadata: { ...session.metadata!, sideChatUiRouteV1: { rendererId: 'incumbent-window', recordPin } },
+        }));
+        const node = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+        await act(async () => { node('side-chat-window-switcher')!.click(); await vi.dynamicImportSettled(); });
+        await vi.waitFor(() => expect(h.readHistoryRequests()).toContainEqual(expect.objectContaining({
+          associationKey: deriveSessionRecordAssociationKeyV1({ accountId: h.scope.accountId, record: recordPin! }),
+        })));
+        const row = await vi.waitFor(() => {
+          const item = node('side-chat-switcher-record-' + sessionId);
+          expect(item).not.toBeNull();
+          return item!;
+        });
+        await act(async () => { row.click(); });
+        await vi.waitFor(() => expect(node('side-chat-context-unavailable')).not.toBeNull());
+        expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull();
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1?.rendererId)
+          .toBe('incumbent-window');
+      } finally { release(); }
+    } finally { await page.dispose(); }
+  });
+});
+
+it('preserves the occupied route for repeated pinned and unpinned Session Actions until Reclaim succeeds', async () => {
+  await withSeedLifecycle('occupied-route', false, async h => {
+    const target = h.registerSession(createSessionFixture({
+      id: 'existing-side-chat', serverId: h.scope.serverId, metadata: {
+        path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: lifecycleRecord },
+      },
+    }));
+    const refusal = { status: 'unavailable', reason: 'route_claim_refused' };
+    const reclaim = () => h.container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.reclaim')}"]`);
+    const browserOpen = createUiClientActionReverseHandler({ ...h.scope, isCurrent: () => true });
+    const signal = new AbortController().signal;
+    for (const record of [undefined, lifecycleRecord]) {
+      await act(async () => {
+        const { execution } = await browserOpen({
+          v: 1, actionId: SIDE_CHAT_ACTION_IDS.open, input: { target, ...(record ? { record } : {}) },
+          context: { surface: 'ui', authority: 'account_automation' },
+        }, { signal });
+        expect.soft(execution).toEqual({ ok: true, result: refusal });
+      });
+      await vi.waitFor(() => expect(reclaim()).not.toBeNull());
+      await act(async () => { expect.soft(await h.openFromSession(target, record)).toEqual(refusal); });
+      await vi.waitFor(() => expect(reclaim()).not.toBeNull());
+    }
+    const savedRenderer = () => {
+      const session = storage.getState().sessions[target.sessionId];
+      return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.rendererId : undefined;
+    };
+    expect(savedRenderer()).toBe('other-renderer');
+    await act(async () => { reclaim()!.click(); });
+    await vi.waitFor(() => expect(reclaim()).toBeNull());
+    expect(savedRenderer()).toBe(readSideChatRendererId());
+    await act(async () => { expect(await h.existingAction(target)).toEqual({ status: 'applied' }); });
+  });
+});
+
+it('tells a plugin page when its record was not pinned because another window keeps the chat on a different one', async () => {
+  await withSeedLifecycle('occupied-by-other-record', false, async h => {
+    const other = { ...lifecycleRecord, id: 'other-design' };
+    const target = h.registerSession(createSessionFixture({
+      id: 'existing-side-chat', serverId: h.scope.serverId, metadata: {
+        path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: other },
+      },
+    }));
+    for (const attempt of ['first', 'again']) {
+      await act(async () => {
+        expect.soft(await h.openExistingFromPlugin(target, lifecycleRecord), attempt)
+          .toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
+      });
+      // The chat itself is on screen with its own pin and offers to take over.
+      await vi.waitFor(() => expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull());
+      expect(h.sideChats().map(chat => chat.recordRef)).toEqual([other]);
+    }
+    await act(async () => { expect(await h.openExistingFromPlugin(target, other), 'the pinned record').toBeNull(); });
+  });
+});
+
+it('uses the current renderer binding when activating an already open Side Chat', async () => {
+  await withSeedLifecycle('side-chat-renderer-owner', false, async h => {
+    const base = createSessionFixture({ id: 'existing-side-chat', serverId: h.scope.serverId });
+    const target = h.registerSession(base);
+    const release = registerSessionRealtimeTranscriptConsumer(target.sessionId, target.serverId);
+    try {
+      await act(async () => { expect(await h.openFromSession(target, initialWorkflow)).toEqual({ status: 'applied' }); });
+      const session = storage.getState().sessions[target.sessionId]!;
+      await h.pushSession(createSessionFixture({ ...base, metadataVersion: session.metadataVersion + 1,
+        metadata: { path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: initialWorkflow } },
+      }));
+      await vi.waitFor(() => {
+        const updated = storage.getState().sessions[target.sessionId]!;
+        expect(readSessionOwnerMetadataView(updated)?.sideChatUiRouteV1?.rendererId).toBe('other-renderer');
+      });
+      await act(async () => h.reconnectRenderer('reconnected-side-chat-window'));
+      const reclaim = () => h.container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.reclaim')}"]`);
+      await vi.waitFor(() => expect(reclaim()).not.toBeNull());
+
+      const browserOpen = createUiClientActionReverseHandler({ ...h.scope, isCurrent: () => true });
+      const open = async () => (await browserOpen({
+        v: 1, actionId: SIDE_CHAT_ACTION_IDS.open, input: { target },
+        context: { surface: 'ui', authority: 'account_automation' },
+      }, { signal: new AbortController().signal })).execution;
+      await act(async () => {
+        expect(await open()).toEqual({ ok: true, result: { status: 'unavailable', reason: 'route_claim_refused' } });
+      });
+      await act(async () => { reclaim()!.click(); });
+      await vi.waitFor(() => expect(reclaim()).toBeNull());
+      await act(async () => { expect(await open()).toEqual({ ok: true, result: { status: 'applied' } }); });
+    } finally { release(); }
+  });
+});
+
+it.each(['view', 'edit'] as const)('keeps the saved Workflow chat when a recipient with %s access opens another Session', async accessLevel => {
+  await withSeedLifecycle(`workflow-${accessLevel}-recipient-selection`, false, async h => {
+    const writable = h.registerSession(createSessionFixture({ id: 'writable-workflow-chat', serverId: h.scope.serverId }));
+    const recipient = h.registerSession(createSessionFixture({ id: 'shared-chat', serverId: h.scope.serverId, accessLevel }));
+    await act(async () => { expect(await h.openFromSession(writable, initialWorkflow)).toEqual({ status: 'applied' }); });
+    expect(h.selectedWorkflows()[0]).toBe(writable.sessionId);
+    await act(async () => { expect(await h.openFromSession(recipient, initialWorkflow)).toEqual({ status: 'applied' }); });
+    await act(async () => { expect(await h.openFromSession(recipient, initialWorkflow)).toEqual({ status: 'applied' }); });
+    expect(h.sideChats().at(-1)?.address).toEqual(recipient);
+    expect(h.selectedWorkflows()[0]).toBe(writable.sessionId);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats().at(-1)?.address).toEqual(writable));
+    expect(h.editor()).toBeNull();
+  }, true);
+}, 30_000);
+
+it('uses a pushed record pin in the header and the Workflow Session selector', async () => {
+  await withSeedLifecycle('workflow-pin-update', false, async h => {
+    const base = createSessionFixture({ id: 'session-with-updated-pin', serverId: h.scope.serverId });
+    const target = h.registerSession(base);
+    const release = registerSessionRealtimeTranscriptConsumer(target.sessionId, target.serverId);
+    try {
+      await act(async () => { expect(await h.openFromSession(target, initialWorkflow)).toEqual({ status: 'applied' }); });
+      expect(h.selectedWorkflows()).toEqual([target.sessionId, null]);
+      const currentVersion = storage.getState().sessions[target.sessionId]!.metadataVersion;
+      await h.pushSession(createSessionFixture({ ...base, metadataVersion: currentVersion + 1,
+        metadata: { path: '/repo', host: 'runner', sideChatUiRouteV1: {
+          rendererId: readSideChatRendererId()!, recordPin: otherWorkflow,
+        } } }));
+      await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions[target.sessionId]!)?.sideChatUiRouteV1?.recordPin)
+        .toEqual(otherWorkflow));
+      await vi.waitFor(() => expect(h.container.querySelector('[data-testid="side-chat-window-context"]')?.textContent)
+        .toContain('Updated workflow'));
+      expect(h.selectedWorkflows()).toEqual([null, target.sessionId]);
+    } finally { release(); }
+  });
+});
+
+it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain', 'limit'] as const)(
+  'carries the record attachment only from an eligible draft when picking a Recent Session (%s)',
+  async scenario => {
+    const synced = scenario === 'Workflow' || scenario === 'refused';
+    await withSeedLifecycle(`switcher-draft-context-${scenario.toLowerCase()}`, synced, async h => {
+      const session = h.registerSession(createSessionFixture({
+        id: 'existing-chat', serverId: h.scope.serverId,
+        ...(scenario === 'viewer' ? { accessLevel: 'view' as const } : {}),
+        ...(scenario === 'refused' ? { metadata: { path: '/repo', host: 'runner',
+          sideChatUiRouteV1: { rendererId: 'incumbent-window' } } } : {}),
+      }));
+      await act(async () => {
+        expect((await h.openFromSession(session)).status).toBe(scenario === 'refused' ? 'unavailable' : 'applied');
+      });
+      await h.closeSideChat(session.sessionId);
+      const owner = createExistingSessionComposerDocumentOwner({
+        scope: h.scope, ref: { kind: 'session', sessionId: session.sessionId },
+      });
+      const tokenText = '[Issue](happier-ref:vendor:issue-42)';
+      const previousText = `Make this shorter with ${tokenText}`;
+      const previousMention = { kind: 'mention', ref: 'vendor:issue-42', tokenText,
+        start: previousText.indexOf(tokenText), end: previousText.length };
+      const previousAttachment = {
+        v: 1 as const, instanceId: 'earlier-annotation', attachment: { pluginId: 'happier.app-context', localId: 'transcript-annotation' },
+        key: 'earlier-note', value: { quote: 'An earlier note', note: 'For review', source: { kind: 'session',
+          session: { serverId: h.scope.serverId, sessionId: session.sessionId }, messageId: 'message-1' } },
+        presentation: { label: 'Earlier note', typeLabel: 'Annotation' },
+      };
+      await act(async () => owner.replaceDocument({ text: previousText,
+        structuredInputMentions: [previousMention], composerAttachments: scenario === 'limit'
+          ? Array.from({ length: MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 }, (_, index) => ({
+              ...previousAttachment, instanceId: `earlier-annotation-${index}`, key: `annotation-${index}`,
+            }))
+          : [previousAttachment] }));
+      const beforeSwitch = owner.read().document;
+      expect(beforeSwitch.structuredInputMentions).toHaveLength(1);
+      const syncedComposer = () => {
+        const content = h.remoteSessionDraft(session.sessionId)?.content;
+        const document = content?.t === 'plain' ? content.v.document : undefined;
+        return document && 'composer' in document ? document.composer : undefined;
+      };
+      if (synced) {
+        expect(await flushSessionDraft({ scope: h.scope, address: { kind: 'session', sessionId: session.sessionId } }))
+          .toMatchObject({ status: 'clean' });
+        expect(syncedComposer()).toMatchObject({ text: { value: previousText }, attachments: { value: [previousAttachment] } });
+      }
+      const click = async (testId: string) => {
+        const node = await vi.waitFor(() => {
+          const button = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+          expect(button).not.toBeNull();
+          return button!;
+        });
+        await act(async () => { node.click(); await vi.dynamicImportSettled(); });
+      };
+      const chooseRecent = async () => {
+        await click('side-chat-window-switcher');
+        await click('side-chat-switcher-recent-existing-chat');
+        await vi.waitFor(() => expect(h.sideChats().some(chat => chat.address.sessionId === session.sessionId)).toBe(true));
+      };
+      if (scenario === 'Workflow') await h.pressWorkflowEdit();
+      else if (scenario === 'plain') {
+        await click('side-chat-launcher');
+        await click('side-chat-switcher-new');
+      } else await h.open();
+
+      // A chat claimed by another window, or by this one before a reload, still opens: the record goes along.
+      const carriesRecord = scenario === 'Design' || scenario === 'Workflow' || scenario === 'refused';
+      await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+      const draftId = h.draftId();
+      if (scenario === 'limit') await h.edit(editedLifecyclePrompt);
+      const originalDraft = h.draft(draftId);
+      launchAlerts.mockClear();
+      await chooseRecent();
+      if (scenario === 'limit') {
+        expect(beforeSwitch.composerAttachments).toHaveLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1);
+        await vi.waitFor(() => expect(launchAlerts).toHaveBeenCalled());
+        expect(owner.read().document).toEqual(beforeSwitch);
+        const listedDraft = readNewSessionDraftProjectionFromRepository({ scope: h.scope, draftId, listedOnly: true });
+        expect(listedDraft?.draft.input).toBe(editedLifecyclePrompt);
+        return;
+      }
+      const saved = await vi.waitFor(() => {
+        const { document } = owner.read();
+        expect(document.composerAttachments).toHaveLength(carriesRecord ? 2 : 1);
+        return document;
+      });
+      expect(saved.text).toBe(previousText);
+      expect(saved.structuredInputMentions).toEqual(beforeSwitch.structuredInputMentions);
+      expect(saved.composerAttachments[0]).toEqual(previousAttachment);
+      if (synced) {
+        await vi.waitFor(() => {
+          expect(syncedComposer()).toMatchObject({
+            text: { value: previousText }, attachments: { value: saved.composerAttachments },
+          });
+        });
+      }
+
+      if (carriesRecord) {
+        const id = scenario === 'Workflow' ? initialWorkflow.id : lifecycleRecord.id;
+        const label = scenario === 'Workflow' ? 'Release checklist' : 'Release';
+        const structuredInput = buildComposerSnapshotStructuredInputMetaOverrides({
+          text: saved.text, references: [], attachments: saved.composerAttachments,
+        });
+        expect(JSON.stringify(structuredInput)).toContain(id);
+        expect(JSON.stringify(structuredInput)).toContain(label);
+        const listedDraft = readNewSessionDraftProjectionFromRepository({ scope: h.scope, draftId, listedOnly: true });
+        expect(listedDraft?.draft.input).toBe(originalDraft?.input);
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[session.sessionId]!)?.sideChatUiRouteV1?.recordPin)
+          .toBeUndefined();
+
+        await h.closeSideChat(session.sessionId);
+        await chooseRecent();
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="side-chat-switcher-recent-existing-chat"]')).toBeNull());
+        expect(owner.read().document.composerAttachments).toEqual(saved.composerAttachments);
+
+        if (scenario === 'Design') {
+          await h.closeSideChat(session.sessionId);
+          const updated = {
+            ...lifecycleSeed.currentUiContext,
+            navigation: { ...lifecycleSeed.currentUiContext.navigation, title: 'Release · revision 15' },
+            detail: { revision: 15 },
+          };
+          await h.open({ ...lifecycleSeed, currentUiContext: updated });
+          await chooseRecent();
+          const transferred = await vi.waitFor(() => {
+            const document = owner.read().document;
+            expect(document.composerAttachments[1]?.value).toMatchObject({
+              navigation: { title: updated.navigation.title }, detail: { revision: 15 },
+            });
+            return document;
+          });
+          expect(transferred.composerAttachments).toHaveLength(2);
+          expect(transferred.composerAttachments[0]).toEqual(previousAttachment);
+          expect(transferred.text).toBe(previousText);
+          expect(transferred.structuredInputMentions).toEqual(beforeSwitch.structuredInputMentions);
+        }
+      }
+    }, scenario === 'Workflow');
+  },
+);
+
+it('keeps both drafts after opening New Chat twice from the current Switcher', async () => {
+  await withSeedLifecycle('switcher-two-drafts', false, async h => {
+    const startDraft = async (control: string, text: string) => {
+      const trigger = h.container.querySelector<HTMLElement>(`[data-testid="${control}"]`);
+      expect(trigger).not.toBeNull();
+      await act(async () => { trigger!.click(); await vi.dynamicImportSettled(); });
+      const newChat = await vi.waitFor(() => {
+        const button = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-new"]');
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      await act(async () => { newChat.click(); });
+      await vi.waitFor(() => expect(h.editor()).not.toBeNull());
+      await h.edit(text);
+      return h.draftId();
+    };
+    const first = await startDraft('side-chat-launcher', 'First draft from the Switcher');
+    const second = await startDraft('side-chat-window-switcher', 'Second draft from the Switcher');
+    expect(second).not.toBe(first);
+    expect(h.draft(first)?.input).toBe('First draft from the Switcher');
+    expect(h.draft(second)?.input).toBe('Second draft from the Switcher');
+  });
+});
+
+it('refreshes the same Session’s outgoing record target from Recent, Active and For this record', async () => {
+  await withSeedLifecycle('switcher-record-target', false, async h => {
+    await h.open();
+    await h.send();
+    h.heldStart.resolve(undefined);
+    const sessionId = await h.waitForSession(0);
+    const owner = createExistingSessionComposerDocumentOwner({ scope: h.scope, ref: { kind: 'session', sessionId } });
+    const text = 'Tighten this wording';
+    const otherAttachment = {
+      v: 1 as const, instanceId: 'earlier-page', attachment: { pluginId: 'happier.app-context', localId: 'current-screen' },
+      key: 'current-screen', value: { navigation: { area: 'hub', screen: 'home' }, commands: [] },
+      presentation: { label: 'Home', typeLabel: 'Current page' },
+    };
+    await act(async () => owner.replaceDocument({ text, structuredInputMentions: [], composerAttachments: [otherAttachment] }));
+    await h.closeSideChat(sessionId);
+
+    const choose = async (section: 'recent' | 'active' | 'record') => {
+      const draftWindow = h.editor()!.closest('[data-testid="side-chat-window"]');
+      const switcher = draftWindow?.querySelector<HTMLElement>('[data-testid="side-chat-window-switcher"]');
+      expect(switcher).toBeTruthy();
+      await act(async () => { switcher!.click(); await vi.dynamicImportSettled(); });
+      const selector = '[data-testid="side-chat-switcher-' + section + '-' + sessionId + '"]';
+      const row = await vi.waitFor(() => {
+        const match = document.querySelector<HTMLElement>(selector);
+        expect(match).not.toBeNull();
+        return match!;
+      });
+      await act(async () => { row.click(); await vi.dynamicImportSettled(); });
+      await vi.waitFor(() => expect(document.querySelector(selector)).toBeNull());
+    };
+
+    const beforeCancel = owner.read().document;
+    await h.open({ ...lifecycleSeed, currentUiContext: { ...lifecycleSeed.currentUiContext, detail: { revision: 13 } } });
+    const closeDraft = h.editor()!.closest('[data-testid="side-chat-window"]')
+      ?.querySelector<HTMLElement>(`[aria-label="${t('common.close')}"]`);
+    expect(closeDraft).toBeTruthy();
+    await act(async () => { closeDraft!.click(); });
+    expect(h.editor()).toBeNull();
+    expect(owner.read().document).toEqual(beforeCancel);
+
+    for (const [section, nodeId] of [['recent', 'title'], ['active', 'subtitle'], ['record', 'body']] as const) {
+      const currentUiContext = { ...lifecycleSeed.currentUiContext, detail: { revision: 14, target: { nodeId } } };
+      if (section === 'record') await act(async () => h.publishSocialRecord(lifecycleRecord));
+      await h.open({ ...lifecycleSeed, currentUiContext });
+      await choose(section);
+      await vi.waitFor(() => {
+        const saved = owner.read().document;
+        const submitted = readHappierStructuredInputV1FromMeta(buildComposerSnapshotStructuredInputMetaOverrides({
+          text: saved.text, references: [], attachments: saved.composerAttachments,
+        }));
+        expect(saved.text).toBe(text);
+        expect(saved.composerAttachments).toHaveLength(1);
+        expect(submitted?.composerAttachments?.[0]?.value).toMatchObject({
+          entity: { reference: lifecycleRecord.id }, detail: { revision: 14, target: { nodeId } },
+        });
+      });
+      expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1?.recordPin)
+        .toEqual(lifecycleRecord);
+    }
+
+    const saved = owner.read().document;
+    const differentRecord = { ...lifecycleRecord, id: 'other-design' };
+    await h.open({
+      ...lifecycleSeed,
+      currentUiContext: { ...lifecycleSeed.currentUiContext,
+        entity: { ...lifecycleSeed.currentUiContext.entity, reference: differentRecord.id } },
+    }, differentRecord);
+    await choose('record');
+    expect(owner.read().document).toEqual(saved);
+  });
+});
+
+it('keeps a record attachment out of a Session pinned to another record across Switcher sections', async () => {
+  await withSeedLifecycle('switcher-other-pin', false, async h => {
+    await h.open();
+    await h.send();
+    h.heldStart.resolve(undefined);
+    const sessionId = await h.waitForSession(0);
+    const owner = createExistingSessionComposerDocumentOwner({ scope: h.scope, ref: { kind: 'session', sessionId } });
+    const text = 'Tighten this wording';
+    const otherAttachment = {
+      v: 1 as const, instanceId: 'earlier-issue', attachment: { pluginId: 'acme.issues', localId: 'issue' },
+      key: 'issue-42', value: { title: 'Review the wording' }, presentation: { label: 'Issue 42', typeLabel: 'Issue' },
+    };
+    await act(async () => owner.replaceDocument({ text, structuredInputMentions: [], composerAttachments: [otherAttachment] }));
+    const before = owner.read().document;
+    const occupiedRoute = { rendererId: 'incumbent-window', recordPin: { ...lifecycleRecord, id: 'other-design' } };
+    const holdHistory = createDeferred<void>();
+    h.holdRecordHistory(holdHistory.promise);
+    const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
+    try {
+      const session = storage.getState().sessions[sessionId]!;
+      await h.pushSession(createSessionFixture({ ...session, metadataVersion: session.metadataVersion + 1,
+        metadata: { ...session.metadata!, sideChatUiRouteV1: occupiedRoute },
+      }));
+      await h.closeSideChat(sessionId);
+      await act(async () => h.publishSocialRecord(lifecycleRecord));
+      for (const section of ['recent', 'active', 'record'] as const) {
+        if (section === 'record') holdHistory.resolve(undefined);
+        await h.open();
+        const draftWindow = h.editor()!.closest('[data-testid="side-chat-window"]');
+        const switcher = draftWindow?.querySelector<HTMLElement>('[data-testid="side-chat-window-switcher"]');
+        expect(switcher).toBeTruthy();
+        await act(async () => { switcher!.click(); await vi.dynamicImportSettled(); });
+        const row = () => document.querySelector<HTMLElement>(`[data-testid="side-chat-switcher-${section}-${sessionId}"]`);
+        await vi.waitFor(() => expect(row()).not.toBeNull());
+        await act(async () => { row()!.click(); await vi.dynamicImportSettled(); });
+        await vi.waitFor(() => expect(row()).toBeNull());
+        expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull();
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1).toEqual(occupiedRoute);
+        const saved = owner.read().document;
+        expect(saved.text).toBe(text);
+        expect(saved.composerAttachments[0]).toEqual(otherAttachment);
+        const submitted = readHappierStructuredInputV1FromMeta(buildComposerSnapshotStructuredInputMetaOverrides({
+          text: saved.text, references: [], attachments: saved.composerAttachments,
+        }));
+        expect.soft(submitted?.composerAttachments?.map(attachment => attachment.instanceId), section)
+          .toEqual([otherAttachment.instanceId]);
+        await act(async () => owner.replaceDocument(before));
+      }
+    } finally { holdHistory.resolve(undefined); release(); }
+  });
+});
+
+it.each([
+  { placement: 'docked', savedPlacement: 'floating' },
+  { placement: 'floating', savedPlacement: 'docked' },
+] as const)('moves a covered draft to $placement through the placement Action', async ({ placement, savedPlacement }) => {
+  await withSeedLifecycle(`covered-draft-${placement}`, false, async h => {
+    await h.open();
+    const press = async (label: string) => {
+      const control = h.container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+      expect(control).not.toBeNull();
+      await act(async () => { control!.click(); });
+    };
+    await press(t('sideChat.dock'));
+    if (savedPlacement === 'floating') await press(t('sideChat.float'));
+    expect(readSideChatDeviceState(h.scope).placement).toBe(savedPlacement);
+
+    const words = 'Keep these words in the covered draft';
+    await h.edit(words);
+    const draftId = h.draftId();
+    const frame = (kind: 'docked' | 'floating') => kind === 'docked'
+      ? h.editor()?.closest('[data-testid="side-chat-draft-docked"]')?.parentElement
+      : h.editor()?.closest<HTMLElement>('[style*="translate3d"]');
+    expect(getComputedStyle(frame(savedPlacement)!).display).not.toBe('none');
+
+    const covering = h.registerSession(createSessionFixture({ id: 'covering-side-chat', serverId: h.scope.serverId }));
+    await act(async () => { expect(await h.existingAction(covering)).toEqual({ status: 'applied' }); });
+    expect(h.draftId()).toBe(draftId);
+    expect(getComputedStyle(frame(savedPlacement)!).display).toBe('none');
+
+    const actionContext = { surface: 'ui', serverId: h.scope.serverId, expectedAccountId: h.scope.accountId } as const;
+    await act(async () => {
+      expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.switch, {
+        target: { serverId: h.scope.serverId, draft: true }, placement,
+      }, actionContext)).toEqual({ status: 'applied' });
+    });
+    expect(getComputedStyle(frame(placement)!).display).toBe('none');
+    await act(async () => {
+      expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.close, { target: covering }, actionContext))
+        .toEqual({ status: 'applied' });
+    });
+    expect(getComputedStyle(frame(placement)!).display).not.toBe('none');
+    expect(h.draftId()).toBe(draftId);
+    expect(h.draft(draftId)?.input).toBe(words);
+    expect(readSideChatDeviceState(h.scope).placement).toBe(savedPlacement);
+  });
+});
+
+it('raises a Side Chat by click after its draft finishes behind another window', async () => {
+  await withSeedLifecycle('side-chat-send-behind-window', false, async h => {
+    const earlier = h.registerSession(createSessionFixture({ id: 'earlier-side-chat', serverId: h.scope.serverId }));
+    await act(async () => { expect(await h.existingAction(earlier)).toEqual({ status: 'applied' }); });
+    const windowSelector = '[data-testid="side-chat-window"]';
+    const first = h.container.querySelector<HTMLElement>(windowSelector)!;
+    expect(first).not.toBeNull();
+    const frame = (window: HTMLElement) => window.closest<HTMLElement>('[style*="translate3d"]');
+    const order = (window: HTMLElement) => Number(frame(window)!.style.zIndex);
+    const press = async (window: HTMLElement) => {
+      await act(async () => window.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })));
+    };
+
+    await h.open();
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted).toHaveLength(1));
+    await press(first);
+    await act(async () => h.heldStart.resolve(undefined));
+    const sentId = await h.waitForSession(0);
+    const sent = await vi.waitFor(() => {
+      const match = [...h.container.querySelectorAll<HTMLElement>(windowSelector)].find(window => window !== first);
+      expect(match).toBeDefined();
+      return match!;
+    });
+    expect(order(first)).toBeGreaterThan(order(sent));
+
+    await press(sent);
+    expect(order(sent)).toBeGreaterThan(order(first));
+    await press(first);
+    expect(order(first)).toBeGreaterThan(order(sent));
+    await act(async () => {
+      expect(await h.existingAction({ sessionId: sentId, serverId: h.scope.serverId })).toEqual({ status: 'applied' });
+    });
+    expect(order(sent)).toBeGreaterThan(order(first));
+  });
+});
 
 it('sends the first turn to the reconnected renderer with the original record pin', async () => {
   await withSeedLifecycle('side-chat-reconnected-send', false, async h => {
@@ -957,7 +1928,7 @@ it('tells what floats over the window what to keep clear of, floating, docked an
           <MainAppTabStateProvider>
             <AppPaneProvider>
               <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+                <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost></CurrentUiContextProvider>
               </PluginSurfaceFocusEligibilityProvider>
             </AppPaneProvider>
           </MainAppTabStateProvider>
@@ -987,10 +1958,10 @@ it('tells what floats over the window what to keep clear of, floating, docked an
     await press(t('sideChat.minimize'));
     expect(rects).toEqual([]);
     const stack = box('side-chat-bar-stack') as HTMLElement & { __reactLayoutHandler: (event: unknown) => void };
-    await act(async () => { stack.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 460, height: 44 } } }); });
+    await act(async () => { stack.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 460, height: 56 } } }); });
     expect(rects).toHaveLength(1);
-    expect(rects[0]).toMatchObject({ width: 460, height: 44 });
-    expect(1440 - rects[0]!.x - 460).toBe(940 - rects[0]!.y - 44);
+    expect(rects[0]).toMatchObject({ width: 460, height: 56 });
+    expect(1440 - rects[0]!.x - 460).toBe(940 - rects[0]!.y - 56);
     // It lies over the page's bottom corner, so what stands at a page's or pane's foot keeps clear of it.
     expect(pageFootRoom).toBe(940 - rects[0]!.y);
     await act(async () => { stack.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 0, height: 0 } } }); });

@@ -1,6 +1,6 @@
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1, INLINE_REFERENCE_HREF_PREFIX_V1, scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
 
 export type InlineSessionReferenceTarget =
     | Readonly<{ kind: 'session'; sessionId: string }>

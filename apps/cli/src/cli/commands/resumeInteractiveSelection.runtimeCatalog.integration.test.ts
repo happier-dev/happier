@@ -3,6 +3,8 @@ import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node-pty';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -17,6 +19,7 @@ import {
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { reloadConfiguration } from '@/configuration';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createTerminalScreen, loadTerminalScreenModel } from '@/terminal/pty/terminalScreen';
 import { accountSettingsParse, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
 import { buildContinueSelectionModel, buildResumeSelectionModel, formatResumeSelectionFooter } from './resumeInteractiveSelection';
@@ -30,6 +33,83 @@ const credentials: Credentials = {
 const plaintextCredentials: StoredCredentials = { token: 'token-plain', encryption: null };
 
 describe('buildContinueSelectionModel', () => {
+  it('lets the terminal picker select an older running session after a full recent page', async () => {
+    const stopped = createSessionRecordFixture({
+      id: 'sid-stopped', active: false, encryptionMode: 'plain',
+      metadata: JSON.stringify({ host: 'local-host', path: '/p', flavor: 'claude', claudeSessionId: 'vendor-id' }),
+    });
+    const recent = Array.from({ length: 200 }, (_, index) => ({
+      ...stopped, id: `sid-recent-${index}`, updatedAt: stopped.updatedAt - index,
+    }));
+    const terminal = {
+      mode: 'herdr' as const, requested: 'herdr' as const,
+      herdr: { sessionName: 'main', socketPath: '/tmp/herdr.sock', terminalId: 'term-1' },
+    };
+    const running = createSessionRecordFixture({
+      id: 'sid-older-running', active: true, encryptionMode: 'plain', updatedAt: stopped.updatedAt - 200,
+      metadata: JSON.stringify({ host: 'local-host', machineId: 'machine-local', path: '/p', flavor: 'claude', terminal }),
+    });
+    const model = await buildContinueSelectionModel({
+      credentials, accountSettings: accountSettingsParse({}), accountEncryptionMode: 'plain',
+      contributionRegistry: null, currentMachineId: 'machine-local', currentMachineHost: 'local-host',
+      fetchSessionsPageFn: async ({ activeOnly }) => ({
+        sessions: activeOnly ? [running] : recent, nextCursor: null, hasNext: false,
+      }),
+      readTerminalAttachmentInfoFn: async ({ sessionId }) => sessionId === running.id
+        ? { version: 1, sessionId, terminal, updatedAt: Date.now() }
+        : null,
+      isTmuxAvailableFn: async () => true,
+    });
+    expect(model.rows.at(-1)).toMatchObject({ sessionId: running.id, disabled: false });
+
+    const screen = createTerminalScreen(await loadTerminalScreenModel(), { cols: 80, rows: 24 });
+    const child = spawn(process.execPath, [
+      '--conditions=happier-source',
+      '--import', '../../packages/cli-common/registerSourceRuntime.mjs',
+      '--input-type=module', '-e', `
+        import { runSessionActionSelector } from './src/ui/ink/runSessionActionSelector.tsx';
+        const result = await runSessionActionSelector({
+          title: 'Resume a Session', actionVerb: 'resume', rows: JSON.parse(process.argv[1]),
+        });
+        console.log('Selection: ' + result.sessionId);
+      `,
+      JSON.stringify(model.rows),
+    ], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+      // Ink buffers frames in CI mode, but this test drives a live terminal.
+      env: { ...process.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' },
+      name: 'xterm-256color',
+      cols: 80,
+      rows: 24,
+    });
+    const data = child.onData(chunk => screen.write(chunk));
+    let exited = false;
+    const exit = new Promise<number>(resolve => child.onExit(({ exitCode }) => {
+      exited = true;
+      resolve(exitCode);
+    }));
+    const waitFor = async (pattern: RegExp) => {
+      await vi.waitFor(async () => expect((await screen.capture()).text).toMatch(pattern), { timeout: 30_000 });
+    };
+    try {
+      await waitFor(/Use ↑\/↓ to select/);
+      expect.soft((await screen.capture()).text).toMatch(/Showing \d+-\d+ of 201/);
+      child.write('\x1b[A');
+      await waitFor(/Showing \d+-(200|201) of (200|201)/);
+      child.write('\r');
+      expect(await exit).toBe(0);
+      await waitFor(/Selection: sid-/);
+      expect((await screen.capture()).text).toContain(`Selection: ${running.id}`);
+    } finally {
+      if (!exited) {
+        child.kill();
+        await exit;
+      }
+      data.dispose();
+      screen.dispose();
+    }
+  });
+
   it.each([true, false])('reconciles recent active=%s with the active feed without losing older running sessions or stopped eligibility', async (recentActive) => {
     const terminal = {
       mode: 'herdr' as const, requested: 'herdr' as const,

@@ -67,6 +67,7 @@ import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/s
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -676,6 +677,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
       admittedRequests.push(request);
       release = installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport });
       const execution = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId: 'session.spawn_new', envelope: request.envelope, executionAuthorization: request.executionAuthorization,
         principal: { accountId: 'account-admission-test', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
         currentMachineId: machineId, currentServerId: configuration.activeServerId,

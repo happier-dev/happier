@@ -33,6 +33,7 @@ import {
   SystemTaskExecutionError,
   type DaemonServiceStatusSnapshot,
   readLocalCliUpdateFact,
+  readLocalHappierCliVersion,
   type DaemonServiceTaskParams,
   type RelayRuntimeStatusSnapshot,
   type RelayRuntimeTaskParams,
@@ -61,7 +62,10 @@ async function readLiveDaemonServiceStatusSnapshot(_params: DaemonServiceTaskPar
     daemonAccountId: status.auth.accountId ?? null,
     daemonMachineRegistered: typeof status.auth.machineRegistered === 'boolean' ? status.auth.machineRegistered : null,
     daemonAccountLabel: status.auth.accountLabel ?? null,
-    cliUpdate: readLocalCliUpdateFact({ releaseRing: configuration.publicReleaseRing }),
+    cliUpdate: await readLocalCliUpdateFact({
+      releaseRing: configuration.publicReleaseRing,
+      probeVersion: readLocalHappierCliVersion,
+    }),
   };
 }
 
@@ -190,15 +194,18 @@ type SystemTasksRunnerAdapter = Readonly<{
 
 let liveRunnerAdapter: SystemTasksRunnerAdapter | null = null;
 
-export function getLiveSystemTasksRunnerAdapter(params: Readonly<{
+type LiveSystemTasksRunnerOptions = Readonly<{
   personalHomeOperations?: PersonalHomeSystemTaskOperations;
   loadPersonalHomeRelocationDestination?: PersonalHomeTaskKindDeps['loadRelocationDestination'];
   personalHomeRuntime?: Readonly<{
     channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
+    preparedServer?: import('./relayRuntime/liveRelayRuntime').PreparedRelayServer;
   }>;
   setupThisComputer?: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue>;
-}> = {}): SystemTasksRunnerAdapter {
+}>;
+
+export function getLiveSystemTasksRunnerAdapter(params: LiveSystemTasksRunnerOptions = {}): SystemTasksRunnerAdapter {
   const isExplicitInvocation = params.personalHomeOperations !== undefined
     || params.loadPersonalHomeRelocationDestination !== undefined
     || params.personalHomeRuntime !== undefined
@@ -212,15 +219,7 @@ export function getLiveSystemTasksRunnerAdapter(params: Readonly<{
   return adapter;
 }
 
-function createLiveSystemTasksRunnerAdapter(params: Readonly<{
-  personalHomeOperations?: PersonalHomeSystemTaskOperations;
-  loadPersonalHomeRelocationDestination?: PersonalHomeTaskKindDeps['loadRelocationDestination'];
-  personalHomeRuntime?: Readonly<{
-    channel: PublicReleaseRingLabel;
-    mode: 'user' | 'system';
-  }>;
-  setupThisComputer?: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue>;
-}>): SystemTasksRunnerAdapter {
+function createLiveSystemTasksRunnerAdapter(params: LiveSystemTasksRunnerOptions): SystemTasksRunnerAdapter {
   const personalHomeRuntime = params.personalHomeRuntime ?? { channel: 'stable', mode: 'user' } as const;
   const personalHomeOperations = params.personalHomeOperations
     ?? createDeferredPersonalHomeSystemTaskOperations(
@@ -366,9 +365,9 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
       ...createDaemonSshTunnelTaskKinds(),
       'relay.runtime.installOrUpdate.v1': createRelayRuntimeInstallOrUpdateTaskKind({
         reconcilePersonalHomeRestore,
-        installOrUpdate: async (params) => {
+        installOrUpdate: async (taskParams) => {
           const { installOrUpdateLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
-          return await installOrUpdateLiveRelayRuntime(requireLocalRelayRuntimeParams(params));
+          return await installOrUpdateLiveRelayRuntime(requireLocalRelayRuntimeParams(taskParams), params.personalHomeRuntime?.preparedServer);
         },
       }),
       'relay.runtime.start.v1': createRelayRuntimeStartTaskKind({

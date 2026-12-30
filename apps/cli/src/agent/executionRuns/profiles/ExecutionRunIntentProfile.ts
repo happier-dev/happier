@@ -13,7 +13,8 @@ import type {
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
-import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
+import type { CapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import type { ScmCommitTargetCaptureResponse } from '@/scm/types';
 
 export type ExecutionRunProfileDiagnostic = Readonly<{
   code: string;
@@ -104,6 +105,11 @@ export type ExecutionRunProfileBoundedCompleteResult = Readonly<{
   updatedIntentInput?: unknown;
 }>;
 
+type ExecutionRunProfileTerminalResult = Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> & Readonly<{
+  /** The profile recovered usable output from an interrupted turn. */
+  status?: 'succeeded';
+}>;
+
 export type ExecutionRunProfileTurnCompleteParams = ExecutionRunProfileBoundedCompleteParams & Readonly<{
   turnId: string;
   inputIds?: readonly string[];
@@ -171,7 +177,7 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
   /** Runner preparations reach SCM through their retained daemon snapshot. */
   resolveReviewScmScope?: (input: Readonly<{ cwd: string; intentInput?: unknown }>) => Promise<ReviewScmScopeV1>;
   loadScmCommitMessageContext?: (input: ScmCommitMessageContextInput) => Promise<ScmCommitMessageContext>;
-  captureScmCommitTarget?: CaptureScmComparisonInput['captureCommitTarget'];
+  captureScmCommitTarget?: (input: Readonly<{ cwd: string; comparisonRepositoryRoot: string }>) => Promise<ScmCommitTargetCaptureResponse>;
 }>;
 
 export type ExecutionRunIntentProfile = Readonly<{
@@ -186,7 +192,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   /** This one-shot Run takes further messages while it works. A profile without it keeps its one answer. */
   permitsBoundedFollowUp?: (start: ExecutionRunProfileStartParams) => boolean;
   /** The prompt for such a message, when the answer to it must keep the profile's result form. */
-  buildFollowUpPrompt?: (message: string) => string;
+  buildFollowUpPrompt?: (message: string, start: Readonly<{ sessionId: string | null }>) => string;
   buildPrompt: (params: ExecutionRunProfileStartParams) => string;
   /** Optional native response shaping; the ordinary prompt/repair contract still applies. */
   buildNativeOutputSchema?: (params: Pick<ExecutionRunProfileStartParams, 'intentInput'>) =>
@@ -208,8 +214,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled' | 'timeout';
     finishedAtMs: number; rawText?: string; structuredMeta?: ExecutionRunStructuredMeta;
     diagnostic?: ExecutionRunProfileDiagnostic }>) =>
-    Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |
-    Promise<Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null>;
+    ExecutionRunProfileTerminalResult | null | Promise<ExecutionRunProfileTerminalResult | null>;
   /** Valid structured output from a retained turn. Ordinary prose returns null. */
   onTurnComplete?: (params: ExecutionRunProfileTurnCompleteParams) =>
     ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;

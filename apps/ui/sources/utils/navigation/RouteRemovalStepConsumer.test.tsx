@@ -12,6 +12,7 @@ import { createWorkspaceState } from '@/components/appShell/workspace/workspaceS
 const removal = vi.hoisted(() => ({
     enabled: false,
     callback: null as null | ((event: Readonly<{ data: Readonly<{ action: unknown }> }>) => void),
+    publish: null as null | ((callback: (event: Readonly<{ data: Readonly<{ action: unknown }> }>) => void) => void),
 }));
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
@@ -20,6 +21,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
         usePreventRemove: (enabled, callback) => {
             removal.enabled = enabled;
             removal.callback = callback;
+            removal.publish?.(callback);
         },
     });
 });
@@ -28,6 +30,7 @@ describe('RouteRemovalStepConsumer', () => {
     beforeEach(() => {
         removal.enabled = false;
         removal.callback = null;
+        removal.publish = null;
     });
 
     afterEach(() => {
@@ -61,6 +64,30 @@ describe('RouteRemovalStepConsumer', () => {
         expect(participants.get('plugin-tab')?.()).toBe(false);
         await screen.unmount();
         expect(participants.size).toBe(0);
+    });
+
+    it('does not ask about a draft when the declared step keeps its page', async () => {
+        const callbacks: Array<NonNullable<typeof removal.callback>> = [];
+        removal.publish = callback => { callbacks.push(callback); };
+        const requestDecision = vi.fn(async () => 'keepEditing' as const);
+        const consume = vi.fn(() => true);
+        const { RouteRemovalStepConsumer } = await import('./RouteRemovalStepConsumer');
+        const { useUnsavedChangesBeforeRemoveGuard } = await import('./useUnsavedChangesBeforeRemoveGuard');
+        const isDirtyRef = { current: true };
+        function Page() {
+            useUnsavedChangesBeforeRemoveGuard({ isDirty: true, isDirtyRef, requestDecision, onContinue: () => {}, tag: 'page' });
+            return <RouteRemovalStepConsumer active keepsPage consume={consume} />;
+        }
+        await renderScreen(<NavigationContext.Provider value={{ dispatch: vi.fn() } as never}><Page /></NavigationContext.Provider>);
+        const guards = callbacks.slice(-2);
+        // The navigator tells every guard of the page about the same action, the page's own first.
+        const event = { data: { action: { type: 'GO_BACK' } } };
+        await act(async () => { for (const guard of guards) guard(event); });
+        expect(consume).toHaveBeenCalledOnce();
+        expect(requestDecision).not.toHaveBeenCalled();
+        consume.mockReturnValue(false);
+        await act(async () => { for (const guard of guards) guard({ data: { action: { type: 'GO_BACK' } } }); });
+        expect(requestDecision).toHaveBeenCalledOnce();
     });
 
     it('redispatches a same-page replacement without spending the declared Back step', async () => {

@@ -37,7 +37,8 @@ export const SessionTerminalList = React.memo(function SessionTerminalList(props
     focusedTerminalId: string | null;
     onActivateTab: (tabId: string) => void;
     onFocusTerminal: (terminalId: string) => void;
-    onTabMenu: (tabId: string, event: unknown) => void;
+    /** A split's row names its own terminal, which need not be the focused one. */
+    onTabMenu: (tabId: string, event: unknown, terminalId: string) => void;
     /** One sentence above the rows when the list stands in for the terminal and needs saying why. */
     note?: string;
     testIdPrefix?: string;
@@ -60,7 +61,7 @@ export const SessionTerminalList = React.memo(function SessionTerminalList(props
                     selected={tab.tabId === props.activeTabId}
                     nested={false}
                     onPress={() => props.onActivateTab(tab.tabId)}
-                    onMenu={(event) => props.onTabMenu(tab.tabId, event)}
+                    onMenu={(event) => props.onTabMenu(tab.tabId, event, tab.members[0]!.terminalId)}
                     testID={testId(`row-${toTestIdSafeValue(tab.tabId)}`)}
                 />
             ) : (
@@ -76,7 +77,7 @@ export const SessionTerminalList = React.memo(function SessionTerminalList(props
                             selected={tab.tabId === props.activeTabId && member.terminalId === props.focusedTerminalId}
                             nested
                             onPress={() => props.onFocusTerminal(member.terminalId)}
-                            onMenu={(event) => props.onTabMenu(tab.tabId, event)}
+                            onMenu={(event) => props.onTabMenu(tab.tabId, event, member.terminalId)}
                             testID={testId(`row-${toTestIdSafeValue(member.terminalId)}`)}
                         />
                     ))}

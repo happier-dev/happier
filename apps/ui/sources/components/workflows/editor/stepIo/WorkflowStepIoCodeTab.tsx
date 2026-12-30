@@ -11,6 +11,7 @@ import { extractCodeModeToolReferences } from '@happier-dev/protocol/workflows/e
 import type { WorkflowCodeLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
+import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -22,6 +23,7 @@ import {
 } from '../workflowEditorDraftStore';
 import { workflowEditorStyles } from '../workflowEditorStyles';
 import { WorkflowNumberField } from '../WorkflowNumberField';
+import { RepositoryWorkflowSaveBuffers } from '../RepositoryWorkflowSaveBuffers';
 import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 
 const readDraft = (draft: WorkflowEditorDraft) => draft;
@@ -92,6 +94,17 @@ function CodeTabBody(
     }>,
 ): React.ReactElement {
     const { draftStore, block, onChange, editable, placement, machineLabel, testIDPrefix } = props;
+    const buffers = React.useContext(RepositoryWorkflowSaveBuffers);
+    const editor = React.useRef<CodeEditorHandle>(null);
+    const flushCode = React.useCallback(async () => {
+        await editor.current?.flushPendingChange();
+    }, []);
+    React.useLayoutEffect(() => () => {
+        if (buffers?.code.current === flushCode) buffers.code.current = null;
+    }, [buffers, flushCode]);
+    const registerCode = React.useCallback(() => {
+        if (buffers !== null) buffers.code.current = flushCode;
+    }, [buffers, flushCode]);
     const detected = React.useMemo(
         () => extractUiCodeStepToolReferences(block.code),
         [block.code],
@@ -123,6 +136,7 @@ function CodeTabBody(
                 <Text style={styles.sectionLabel}>{t('workflows.page.blocks.codeTitle')}</Text>
                 <View style={styles.editor}>
                     <CodeEditor
+                        {...(buffers === null ? {} : { ref: editor, onReady: registerCode })}
                         resetKey={block.id}
                         value={block.code}
                         language="javascript"

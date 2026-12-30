@@ -3,6 +3,8 @@ import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { readImplementReviewFindingsWorkflowReviewV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ReviewRoundBindingV1Schema, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -10,6 +12,7 @@ import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/acti
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import type { UiActionExecutorContext } from './defaultActionExecutor';
 
 export type AccountActionTransport = (input: Readonly<{
     serverId: string;
@@ -24,6 +27,7 @@ export type AccountActionTransport = (input: Readonly<{
     actionId: ActionId;
     requestId: string;
     invocation: ExternalActionRequesterInvocationV1;
+    acquiredWorkflowComputer?: true;
     /** The requester disclosure the person confirmed for this foreign Workflow start. */
     workflowRequesterDisclosure?: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
     /** The Workflow files the person agreed to for this start, by path. */
@@ -31,12 +35,13 @@ export type AccountActionTransport = (input: Readonly<{
     /** The existing Review this admitted start or new round uses. */
     reviewDiscussionId?: string;
     onTransportIssued?: () => void;
+    nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
 }>) => Promise<unknown>;
 
 export type UiAccountActionExecute = (args: Readonly<{
     actionId: ActionId;
     input: unknown;
-    context: ActionExecutorContext;
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>;
     signal?: AbortSignal;
 }>) => Promise<unknown>;
 
@@ -58,10 +63,16 @@ export function createUiAccountActionTransport(params: Readonly<{
         if (reviewRun) args = { ...args, ...reviewRun };
         const { input, reviewDiscussionId: existingReview } = takeNamedReviewV1(args.actionId, args.input);
         let reviewDiscussionId = existingReview;
-        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context.presentUserConfirmation?.requesterDisclosure) {
-            const parent = readHostReviewedChildOperationV1(args.context, args.actionId, input)?.parent;
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+            const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+            if (reviewDiscussionId === undefined && start.success && start.data.source.kind === 'inline') {
+                const definition = WorkflowDefinitionV1Schema.safeParse(start.data.source.definition);
+                if (definition.success) reviewDiscussionId = readImplementReviewFindingsWorkflowReviewV1(definition.data);
+            }
+            const parent = args.context.presentUserConfirmation?.requesterDisclosure
+                ? readHostReviewedChildOperationV1(args.context, args.actionId, input)?.parent
+                : undefined;
             if (parent?.actionId === REVIEW_START_ACTION_ID_V1) {
-                const start = WorkflowRunStartRequestV1Schema.safeParse(input);
                 const round = ReviewRoundBindingV1Schema.safeParse(start.success ? start.data.inputs?.reviewRound : undefined);
                 if (!round.success) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable', effectAttempted: false };
                 reviewDiscussionId = round.data.reviewId;
@@ -110,8 +121,10 @@ export function createUiAccountActionTransport(params: Readonly<{
             payload: args.input,
             actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance,
             ...(args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterDisclosure ? { workflowRequesterDisclosure: requesterDisclosure } : {}),
+            ...(args.context.acquiredWorkflowComputer ? { acquiredWorkflowComputer: args.context.acquiredWorkflowComputer } : {}),
             ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}),
             ...(reviewDiscussionId ? { reviewDiscussionId } : {}),
+            ...(args.context.nativeServiceStartApproval ? { nativeServiceStartApproval: args.context.nativeServiceStartApproval } : {}),
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),
             ...(signal ? { signal } : {}),
             // Admission may finish after connection/key hydration consumed the

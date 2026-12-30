@@ -17,7 +17,7 @@ import {
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { measureMountedCollections, renderScreenWithHappierUi as renderScreen } from '@/dev/testkit/render/renderInCollectionLayout';
-import { act } from '@/dev/testkit';
+import { act, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -122,6 +122,12 @@ installSettingsViewCommonModuleMocks({
         return { ...router.module, Stack };
     },
     storage: 'real',
+});
+
+// The test renderer has no viewport for the Machine picker's virtualized rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
 });
 
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -280,6 +286,49 @@ describe('ProviderConnectionsSettingsScreen', () => {
             const observed = await run(payload, key);
             return observed ?? await next();
         });
+    });
+
+    it('reads the disabled connection on the share Home while Providers targets another Home', async () => {
+        const { teamCredentialResourceFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const { ProviderConnectionSecurityFingerprintV1Schema } = await import('@happier-dev/protocol/providers/fingerprints');
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        const { TeamCredentialDetailScreen } = await import('@/components/settings/teams/credentials/TeamCredentialDetailScreen');
+        const { ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+        const serverId = await account.addHome({
+            name: 'Share Home', serverUrl: 'https://share-home.test', serverIdentityId: 'srv_share_home',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true,
+            features: createRootLayoutFeaturesResponse({ features: {
+                providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
+            } }),
+        });
+        await account.home.selectHomes([account.serverId, serverId]);
+        const connectionId = ProviderConnectionIdSchema.parse('pc_shared');
+        const connection = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+            source: { kind: 'contribution', contributionKey: 'happier.provider.ollama/ollama' },
+            role: 'named', displayName: 'Shared connection', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1 });
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: {
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+            } },
+        } });
+        account.home.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        account.home.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({
+            custodianAccountId: 'account-ada', sourcePresentation: { kind: 'provider', provider: null },
+            source: { v: 1, kind: 'provider_connection', connectionId, credentialSlotId: 'apiKey',
+                connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse(`connection-security:v1:${'c'.repeat(43)}`) },
+            readiness: { kind: 'source_unavailable', reason: 'shared_connection_off' }, recoveryAction: 'source_owner_action',
+        }) });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-recovery')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-recovery');
+        const route = new URL(routerPush.mock.lastCall![0], 'https://app.test');
+        navigationState.params = { connectionId: route.pathname.split('/').at(-1)!, ...Object.fromEntries(route.searchParams) };
+        const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        await screen.update(<ProviderConnectionRoute />);
+        await waitForHomeGovernance(() => expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
+            .slice(before).map(request => request.serverId)).toEqual([serverId]));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Shared connection'));
     });
 
     it('opens a Team-provided Provider resource on its exact Home route', async () => {
@@ -695,6 +744,21 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(picker.modal.findByTestId('provider-error:agent_error')).toBeNull();
     });
 
+    it('opens Models on the Machine that refused launch with another Machine remembered', async () => {
+        await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
+        await account.selectMachine(account.serverId, 'machine-b');
+        const { NewSessionProviderLaunchError } = await import('@/components/sessions/new/components/NewSessionProviderLaunchError');
+        const { ProviderConnectionModelsRoute } = await import('@/app/(app)/settings/providers/[connectionId]/models');
+        const screen = await renderScreen(<NewSessionProviderLaunchError serverId={account.serverId}
+            error={createProviderErrorV1('provider_model_not_found', { connectionId: 'pc_a', machineId: machine.id })} />);
+        await screen.pressByTestIdAsync('provider-error-action:provider_model_not_found');
+        const route = new URL(routerPush.mock.lastCall![0], 'https://app.test');
+        expect(route.pathname).toBe('/(app)/settings/providers/pc_a/models');
+        navigationState.params = { connectionId: 'pc_a', ...Object.fromEntries(route.searchParams) };
+        await screen.update(<ProviderConnectionModelsRoute />);
+        await waitForHomeGovernance(() => expect(providerConnectionReads().at(-1)?.machineId).toBe(machine.id));
+    });
+
     it('finds Ollama in Add when only the opening route names the Machine', async () => {
         await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
         await account.selectMachine(account.serverId, null);
@@ -741,8 +805,8 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(picker.onClose).not.toHaveBeenCalled();
     });
 
-    it('shows a detected Provider before Connect and asks nothing after it', async () => {
-        // This case retains the Action's default person confirmation in beforeEach.
+    it.each([false, true])('shows a detected Provider before Connect and honors saved Ask (%s)', async requireApproval => {
+        if (requireApproval) await account.home.requireUiApproval(account.serverId, 'providers.connections.enable_detected');
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const candidate = {
             v: 1 as const, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
@@ -767,9 +831,14 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const detail = picker.modal.findAllByType(Item).map(item => `${item.props.title} ${item.props.subtitle}`).join(' ');
         for (const model of models) expect(detail).toContain(model.name);
         await picker.modal.pressByTestIdAsync('providers.add:primary');
-        await vi.waitFor(() => expect(run).toHaveBeenCalledWith(
-            expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }), expect.any(String)));
-        expect(Modal.confirm).not.toHaveBeenCalled();
+        if (requireApproval) {
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await vi.waitFor(() => expect(run).toHaveBeenCalledWith(
+                expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }), expect.any(String)));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+        }
     });
 
     it('closes the Provider picker after successful detected Connect withdraws its found row', async () => {
@@ -798,7 +867,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).toHaveBeenCalledTimes(1);
     });
 
-    it('hands a found server it switched on to the caller that opened the Provider picker', async () => {
+    it.each([false, true])('hands a connected listener to the model picker exactly once (retry=%s)', async retry => {
         const query = state.describeReply as { data: ReturnType<typeof createProviderConnectionsDescribeFixture> };
         query.data = createProviderConnectionsDescribeFixture({ ...query.data, discoveryCandidates: [{
             v: 1, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
@@ -806,19 +875,30 @@ describe('ProviderConnectionsSettingsScreen', () => {
             candidateId: 'discovery-candidate:v1:handed-on', evidence: { kind: 'attributed_listener' },
             ownership: 'adopted', connection: { status: 'enable_default' },
         }] });
+        if (retry) run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable', { machineId: machine.id }) });
         run.mockImplementationOnce((request: { connectionId: string }) => ({ status: 'success', action: 'enableDetected',
             connection: createProviderConnectionViewFixture({ connectionId: request.connectionId }) }));
-        const { openProviderAddModal } = await import('./add/openProviderAddModal');
-        const onCreated = vi.fn();
+        const { openAddProviderForPicker } = await import('@/components/sessions/modelPicker/openAddProviderForPicker');
+        const onAdded = vi.fn();
         const caller = await renderScreen(React.createElement('Pressable', { testID: 'caller-add',
-            onPress: () => { openProviderAddModal({ onCreated }); } }));
+            onPress: () => openAddProviderForPicker({
+                target: { machineId: machine.id, serverIdentityId: 'srv_provider_list' }, onAdded,
+            }),
+        }));
         const picker = await openProviderPicker(caller, 'caller-add');
         const found = () => picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'found');
         await waitForHomeGovernance(() => expect(found()).toBeDefined());
         await picker.select(found().key);
         await picker.modal.pressByTestIdAsync('providers.add:primary');
-        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith(
-            { connectionId: run.mock.calls[0]![0].connectionId, label: 'Ollama' }));
+        if (retry) {
+            const retryId = 'provider-error-action:provider_endpoint_unreachable';
+            await waitForHomeGovernance(() => expect(picker.modal.findByTestId(retryId)).not.toBeNull());
+            expect(onAdded).not.toHaveBeenCalled();
+            await picker.modal.pressByTestIdAsync(retryId);
+            expect(run.mock.calls[1]?.[0]).toEqual(run.mock.calls[0]?.[0]);
+        }
+        await waitForHomeGovernance(() => expect(onAdded).toHaveBeenCalledExactlyOnceWith(
+            { connectionId: run.mock.calls[0]![0].connectionId, label: 'Ollama', added: true }));
         expect(picker.onClose).toHaveBeenCalledTimes(1);
         expect(routerPush).not.toHaveBeenCalled();
     });
@@ -897,7 +977,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('shows Account shown and total catalog counts in the rail without a machine', async () => {
+    it.each(['active', 'peer'] as const)('shows saved %s Home counts in the rail without a machine', async (home) => {
         const connection = ProviderConnectionV1Schema.parse({
             v: 1,
             id: 'pc_a',
@@ -957,14 +1037,28 @@ describe('ProviderConnectionsSettingsScreen', () => {
                 {},
             ),
         ).toMatchObject({ ok: true });
-        // A new Account admits its revision-1 catalog instead of replaying the prior Account's cursor.
+        // The same connection id can have different inventory on the focused Home.
+        const focusedCatalog = home === 'active' ? catalog : ProviderConnectionsCatalogV1Schema.parse({
+            ...catalog,
+            manualModelsByConnectionId: { [connection.id]: [{ id: 'focused-model', addedAt: 1 }] },
+            modelVisibilityByRef: {},
+        });
         await account.restore({
             accountId: 'account-rail-counts',
             machines: [],
-            catalog,
+            catalog: focusedCatalog,
         });
-        await account.home.selectHomes([account.serverId]);
-        await account.selectMachine(account.serverId, null);
+        if (home === 'peer') {
+            const peerServerId = await account.addHome({ name: 'Provider Home', serverUrl: 'https://provider-counts-peer.test',
+                serverIdentityId: 'srv_provider_counts_peer', accountId: 'peer-account', active: false });
+            account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+                body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+            });
+            await account.selectMachine(peerServerId, 'missing-counts-machine');
+        } else {
+            await account.home.selectHomes([account.serverId]);
+            await account.selectMachine(account.serverId, null);
+        }
         providerHarness.state.requests = [];
         const { ProviderConnectionsSettingsScreen } =
             await import('./ProviderConnectionsSettingsScreen');
@@ -1178,9 +1272,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(page.getTextContent().split('settingsProvidersCollection.gateway.managedFromConnectedServices')).toHaveLength(2);
     });
 
-    it('does not leave a dirty editor when another connection is selected until its guard permits navigation', async () => {
+    it('does not replace a dirty editor when another connection is selected until its guard permits navigation', async () => {
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
-        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        navigationState.pathname = '/settings/providers/pc_b';
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen variant="rail" />);
         await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_a')).not.toBeNull());
         const decision = vi.fn<() => Promise<'keepEditing' | 'discard'>>(async () => 'keepEditing');
         setActiveUnsavedChangesGuard({
@@ -1190,10 +1285,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         });
         await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
         expect(decision).toHaveBeenCalledOnce();
-        expect(routerPush).not.toHaveBeenCalled();
+        expect(routerReplace).not.toHaveBeenCalled();
         decision.mockResolvedValueOnce('discard');
         await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
-        expect(routerPush).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
+        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
     });
 
     it('pauses the collection RPC while a narrow detail hides it and reloads when the collection becomes visible', async () => {
@@ -1367,6 +1462,49 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
     });
 
+    it.each([
+        ['stacked', true], ['split', true], ['stacked', false], ['split', false],
+    ] as const)('offers a discovery target on the empty %s Providers landing when discovery is enabled (%s)', async (layout, enabled) => {
+        await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
+        await account.selectMachine(account.serverId, null);
+        await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: {
+            providers: { enabled: true, localDiscovery: { enabled } },
+            localServices: { enabled: true, inventory: { enabled: true } },
+        } }));
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request =>
+            createProviderConnectionsDescribeFixture({ connections: [], discoveryCandidates: [{
+                v: 1, machineId: request.machineId, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
+                endpointTemplateId: 'native', normalizedEndpointUrl: request.machineId === 'machine-b'
+                    ? 'http://127.0.0.1:11435/' : 'http://127.0.0.1:11434/',
+                candidateId: 'discovery-candidate:v1:empty-landing', evidence: { kind: 'attributed_listener' },
+                ownership: 'adopted', connection: { status: 'enable_default' },
+            }] }));
+        const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
+        const screen = await renderScreen(<ProviderSettingsIndex />, layout);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
+        const target = 'settings.providers.administration.target';
+        expect(providerConnectionReads()).toHaveLength(0);
+        if (!enabled) {
+            expect(screen.findByTestId(target + '.chip')).toBeNull();
+            return;
+        }
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(target + '.chip')).not.toBeNull());
+        await withPopoverWebGlobals(async () => {
+            await screen.pressByTestIdAsync(target + '.chip');
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(target + '.picker-list')).not.toBeNull());
+            await screen.pressByTestIdAsync(target + '.picker-option:machine-b');
+        });
+        await waitForHomeGovernance(() => expect(providerConnectionReads().at(-1)?.machineId).toBe('machine-b'));
+        const picker = await openProviderPicker(screen, screen.findByTestId('settings-providers-invitation-add')
+            ? 'settings-providers-invitation-add' : 'settings-providers-add');
+        const foundEndpoints = () => picker.config().catalog.items.flatMap((row: {
+            kind: string; found?: { kind: string; candidate?: { normalizedEndpointUrl: string } };
+        }) => row.found?.kind === 'candidate' ? [row.found.candidate?.normalizedEndpointUrl] : []);
+        await waitForHomeGovernance(() => expect(foundEndpoints()).toEqual(['http://127.0.0.1:11435/']));
+        expect(new Set(providerConnectionReads().map(read => read.machineId))).toEqual(new Set(['machine-b']));
+    });
+
     it('invites a wide collection with nothing to select to add its first provider', async () => {
         const query = state.describeReply as { data: { connections: Array<Record<string, unknown>> } };
         query.data.connections = [];
@@ -1407,6 +1545,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
             await flushHookEffects();
         });
         expect(Modal.alert).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.map(button => button.style)).toEqual(['destructive', 'cancel']);
         await expect(requestDismiss()).resolves.toBe(false);
         expect(Modal.alert).toHaveBeenCalledTimes(1);
         const choose = (style: 'cancel' | 'destructive' | 'default') => vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]
@@ -1686,6 +1825,79 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await React.act(async () => { firstRead.resolve(); await flushHookEffects(); });
         await waitForHomeGovernance(() => expect(loading.findByTestId('settings-providers-invitation')).not.toBeNull());
         expect(loading.findByTestId('settings-providers-skeleton')).toBeNull();
+    });
+
+    it('renders each admitted Machine status before the combined response', async () => {
+        const accountReply = createDeferred<void>();
+        const connectionA = createProviderConnectionViewFixture({ connectionId: 'pc_a', contributionKey: null,
+            role: 'named', displayNameMode: 'custom', displayName: 'Provider A', providerName: 'Provider A' });
+        const connectionB = createProviderConnectionViewFixture({ connectionId: 'pc_b', contributionKey: null,
+            role: 'named', displayNameMode: 'custom', displayName: 'Provider B', providerName: 'Provider B',
+            runtime: { health: 'unreachable', modelCount: 0 } });
+        account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [connectionA, connectionB].map((row, index) => ProviderConnectionV1Schema.parse({
+                    v: 1, id: row.connectionId, role: row.role, displayNameMode: row.displayNameMode,
+                    displayName: row.displayName, revision: row.revision, createdAt: 1, updatedAt: 1,
+                    source: { kind: 'custom', template: buildCustomProviderTemplate({
+                        ...createCustomProviderDraft('openai-chat'), name: row.providerName,
+                        baseUrl: `https://provider-${index}.example.test/v1`, requiresApiKey: false, catalog: 'manual',
+                    }) },
+                })),
+            }) },
+        }, respondAfter: accountReply.promise });
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const open = () => renderScreen(<ProviderConnectionsSettingsScreen variant="rail" />);
+        const expectStatus = (screen: Awaited<ReturnType<typeof open>>, connectionId: string, label: string | null) => {
+            const row = findConnectionRow(screen, connectionId);
+            expect(row).not.toBeNull();
+            expect(row?.props.subtitle?.props?.label).toBe(label === null ? undefined : `settingsProviders.status.${label}`);
+        };
+        const holdCombinedResponse = (early: typeof connectionA, late: typeof connectionB) => {
+            const observationSent = createDeferred<void>();
+            const release = createDeferred<void>();
+            providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request => {
+                // A Machine row for a revision this Account has not admitted cannot replace B.
+                await request.notifyContinuation({ ...late, revision: late.revision + 1 });
+                await request.notifyContinuation(early);
+                observationSent.resolve();
+                await release.promise;
+                return createProviderConnectionsDescribeFixture({ connections: [early, late] });
+            });
+            return { observationSent, release };
+        };
+
+        const first = holdCombinedResponse(connectionA, connectionB);
+        const screen = await open();
+        try {
+            await React.act(async () => { await first.observationSent.promise; });
+            expect(findConnectionRow(screen, 'pc_a')).toBeNull();
+            await React.act(async () => { accountReply.resolve(); await flushHookEffects(); });
+            await waitForHomeGovernance(() => expectStatus(screen, 'pc_a', null));
+            expectStatus(screen, 'pc_b', 'disabled');
+            expect(providerConnectionReads()).toHaveLength(1);
+        } finally {
+            accountReply.resolve();
+            await React.act(async () => { first.release.resolve(); await flushHookEffects(); });
+        }
+        await waitForHomeGovernance(() => expectStatus(screen, 'pc_b', 'unreachable'));
+        await screen.unmount();
+
+        const next = holdCombinedResponse(
+            { ...connectionA, runtime: { ...connectionA.runtime, health: 'partial', checkedAt: 2 } },
+            { ...connectionB, runtime: { ...connectionB.runtime, health: 'available', modelCount: 3, checkedAt: 2 } },
+        );
+        const reopened = await open();
+        try {
+            await React.act(async () => { await next.observationSent.promise; });
+            await waitForHomeGovernance(() => expectStatus(reopened, 'pc_a', 'partial'));
+            expectStatus(reopened, 'pc_b', 'unreachable');
+            expect(providerConnectionReads()).toHaveLength(2);
+        } finally {
+            await React.act(async () => { next.release.resolve(); await flushHookEffects(); });
+        }
+        await waitForHomeGovernance(() => expectStatus(reopened, 'pc_b', null));
     });
 
     it('invites a narrow collection with nothing to list the same way as a wide one (lab PI1p)', async () => {

@@ -1,4 +1,5 @@
 import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPermissionSourceAuthorityV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
   SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -49,7 +50,11 @@ export function readTypedSender(input: StoredInput, ownAccountId: string | null)
   if (other && isSentByAnotherPerson(input.inputAdmissionReceipt, ownAccountId)) return { person: other };
   if (isContinuationLocalId(input.localId)) return null;
   const participant = readRecordProperty(readRecordProperty(input.meta, 'happier'), 'kind');
-  if (participant === 'participant_message.v1' || participant === FILE_REVIEW_NOTE_KIND) return null;
+  if (participant === FILE_REVIEW_NOTE_KIND) return null;
+  if (participant === 'participant_message.v1') {
+    const recipient = readParticipantRecipientRoutingIdentityV1(input.meta, 'stored');
+    if (!recipient || recipient.kind === 'execution_run') return null;
+  }
   const authority = readSessionInputAuthority(input.meta, 'stored');
   if (authority && (authority.v !== 1 || authority.followDeliveryV1 || authority.sourceSession || authority.automation || authority.returnedAnswer)) return null;
   const provenance = readSessionMessageProvenance(input.meta, 'stored');
@@ -69,7 +74,10 @@ export function readRelayedSender({ actionRequestAttributionV1: attribution }: S
  * can name: their work has the limit the owner chose for that Channel.
  */
 export function isWrittenByAnother(input: StoredInput, ownAccountId: string | null): boolean {
-  return readRelayedSender(input, ownAccountId) !== undefined || readSessionPermissionSourceAuthorityV1(input.meta, 'stored') !== null;
+  return readRelayedSender(input, ownAccountId) !== undefined
+    || isSentByAnotherPerson(input.inputAdmissionReceipt, ownAccountId)
+    || SessionInputAdmissionReceiptV1Schema.safeParse(input.inputAdmissionReceipt).data?.followSetByAnotherPerson === true
+    || readSessionPermissionSourceAuthorityV1(input.meta, 'stored') !== null;
 }
 
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
@@ -77,8 +85,11 @@ export function keepsItsSender(input: StoredInput, ownAccountId: string | null):
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;
 }
 
-type StoredMessagesParams = SessionStoredContentCryptoContext & Readonly<{
+type StoredMessagesReadParams = SessionStoredContentCryptoContext & Readonly<{
   token: string; sessionId: string; ownAccountId: string | null; signal?: AbortSignal;
+}>;
+
+type StoredMessagesParams = StoredMessagesReadParams & Readonly<{
   /** Asked only for a message another person sent or caused. Null for a Home without an identity. */
   readServerIdentityId: () => string | null | Promise<string | null>;
 }>;
@@ -132,7 +143,10 @@ export async function readLastStoredOtherSender(params: StoredMessagesParams): P
 
 
 /** Whether anybody but the Session's own Account ever wrote in the Session. */
-export async function readWhetherOthersWrote(params: StoredMessagesParams): Promise<boolean> {
-  for await (const input of readStoredInputs(params)) if (isWrittenByAnother(input, params.ownAccountId)) return true;
+export async function readWhetherOthersWrote(params: StoredMessagesReadParams): Promise<boolean> {
+  // The receipts and relayed authority establish this even when the Home cannot qualify an Account.
+  for await (const input of readStoredInputs({ ...params, readServerIdentityId: () => null })) {
+    if (isWrittenByAnother(input, params.ownAccountId)) return true;
+  }
   return false;
 }

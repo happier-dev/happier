@@ -7,6 +7,7 @@ export const QWEN_UI_DESCRIPTOR = Object.freeze({
     nameKey: 'agentInput.agent.qwen',
     subtitleKey: 'profiles.aiBackend.qwenSubtitleExperimental',
     permissionModeI18nPrefix: 'agentInput.codexPermissionMode',
+    ownDefaultMayBeAuto: true,
     availability: { experimental: true },
     connectedService: { serviceId: null, labelKey: 'agentInput.agent.qwen', connectRoute: null },
     flavorAliases: ['qwen', 'qwen-code'],

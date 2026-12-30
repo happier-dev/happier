@@ -47,8 +47,8 @@ export function resolveNewSessionDraftLaunchState(params: Readonly<{
 }>): NewSessionDraftLaunchState | null {
     if (!params.launchUserAttemptId) return null;
     let failed = false;
-    for (const { snapshot } of params.operations) {
-        if (!isNewSessionDraftLaunchOperation({
+    for (const { snapshot, isUnavailableProjection } of params.operations) {
+        if (isUnavailableProjection || !isNewSessionDraftLaunchOperation({
             accountId: params.accountId,
             launchUserAttemptId: params.launchUserAttemptId,
             operation: snapshot,
@@ -65,11 +65,12 @@ export function isNewSessionDraftLaunchInCustody(params: Readonly<{
     operations: readonly ActionOperationProjection[];
 }>): boolean {
     if (!params.launchUserAttemptId) return false;
-    return params.operations.some(({ snapshot }) => isNewSessionDraftLaunchOperationInCustody({
-        accountId: params.accountId,
-        launchUserAttemptId: params.launchUserAttemptId,
-        operation: snapshot,
-    }));
+    return params.operations.some(({ snapshot, isUnavailableProjection }) =>
+        !isUnavailableProjection && isNewSessionDraftLaunchOperationInCustody({
+            accountId: params.accountId,
+            launchUserAttemptId: params.launchUserAttemptId,
+            operation: snapshot,
+        }));
 }
 
 /** The launches of this Home and Account whose Session exists, as one comparable value. */

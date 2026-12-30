@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { createSourceLanguageServerProtocolOpener } from './sourceProtocol';
+import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createSourceLanguageServerCommands, createSourceLanguageServerProtocolOpener } from './sourceProtocol';
 import { relative, resolve } from 'node:path';
 import { LanguageIntelligenceCommandSchema, type DaemonLspApplyRequest, type DaemonLspApplyResponse, type DaemonLspSyncRequest, type DaemonLspSyncResponse, type DaemonLspQueryRequest, type DaemonLspQueryResponse, type DaemonLspWatchRequest, type DaemonLspWatchResponse, type DaemonLspRestartRequest, type DaemonLspRestartResponse, type LanguageIntelligenceCapabilities, type LanguageIntelligenceDiagnostic, type LanguageIntelligenceDiagnosticsEntry, } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { WorkspaceFileEditSetFile, DaemonWorkspaceFileReplaceApplyResponse } from '@happier-dev/protocol/machines/workspaceFiles';
@@ -14,7 +14,7 @@ import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 import { logger } from '@/ui/logger';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
-import { createLanguageServerDefinitions, type LanguageServerDefinition } from './languageServerDefinitions';
+import { createLanguageServerDefinitions, readLanguageServerCommandNames, type LanguageServerDefinition } from './languageServerDefinitions';
 import type { ReadLanguageServerInitializationOptions } from './managedProtocol';
 import { createServerSession, LanguageServerSessionError, normalizeLanguageServerDocumentVersion, type OpenLanguageServerProtocol, type ServerSession, type ServerSessionAnswer } from './serverSession';
 import { applyWorkspaceFileTextEdits, LspDocumentTextError, readDocumentLine, resolveDocumentPosition } from './documentText';
@@ -116,7 +116,11 @@ async function mergeEditSets(rootPath: string, platform: NodeJS.Platform, files:
 }
 export function createLanguageServerHost(options: LanguageServerHostOptions = {}): LanguageServerHost {
     const platform = options.platform ?? process.platform;
-    const definitions = createLanguageServerDefinitions({ readCurrentContributionRegistry: options.readCurrentContributionRegistry ?? readCurrentContributionRegistry });
+    const readRegistry = options.readCurrentContributionRegistry ?? readCurrentContributionRegistry;
+    const definitions = createLanguageServerDefinitions({ readCurrentContributionRegistry: readRegistry });
+    const targetCommands = (source: WorkspaceSource) => source.kind === 'target'
+        ? createSourceLanguageServerCommands(source, (pluginId, executable) => readLanguageServerCommandNames(readRegistry(), pluginId, executable))
+        : undefined;
     const openProtocol: OpenLanguageServerProtocol = options.openProtocol ?? (async (input) => (await import('./managedProtocol')).openLanguageServerProtocol(input));
     const projectChecker = options.projectChecker ?? { run: runLanguageServerProjectCheck, readProcessRoots: readLanguageServerProjectCheckProcessRoots };
     const roots = new Map<string, RootState>();
@@ -180,6 +184,15 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
         } finally {
             if (hosted.closing === closing) hosted.closing = undefined;
         }
+    }
+    async function closeTransientDocuments(documents: ReadonlyArray<{ id: string; session: ServerSession; path: string }>): Promise<void> {
+        await Promise.all(documents.map(async ({ id, session, path }) => {
+            try {
+                await closeDocument(id, session, path);
+            } catch (error) {
+                logger.debug('[LSP] Transient cleanup failed', { error });
+            }
+        }));
     }
     function localPath(session: ServerSession, root: RootState, path: string): string {
         const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, path);
@@ -275,9 +288,11 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
             hosted = sessions.get(id);
         }
         if (!hosted) {
+            const target = targetCommands(source);
             const session = createServerSession({ definition, rootPath: nativeRoot, workspaceRoot: nativeRoot, platform,
+                commandPaths: target?.source.commandPaths,
                 // This Machine keeps the managed Exec owner; a target starts the server through its source.
-                openProtocol: source.kind === 'local' ? openProtocol : createSourceLanguageServerProtocolOpener(source),
+                openProtocol: target ? createSourceLanguageServerProtocolOpener(target) : openProtocol,
                 readInitializationOptions: options.readInitializationOptions,
                 requesterWorkAttributionV1: context?.requesterWorkAttributionV1,
                 onRetired: () => { void session.dispose().then(() => retireSession(id, session),
@@ -503,7 +518,6 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     || input.kind === 'codeActions' && !input.range || input.kind === 'callHierarchy' && (!input.hierarchy || input.hierarchy.direction === 'prepare')) && !position)
                     return { status: 'error', errorCode: 'invalid_position' };
                 if ((input.kind === 'rangeFormatting' || input.kind === 'inlayHint') && !input.range
-                    || (input.kind === 'formatting' || input.kind === 'rangeFormatting') && !input.formattingOptions
                     || input.kind === 'workspaceSymbol' && input.query === undefined
                     || input.kind === 'completionResolve' && (!input.itemId || !input.serverId)
                     || input.kind === 'semanticTokens' && (!input.range && (!input.previousResultId || !input.serverId))
@@ -516,10 +530,12 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                         await session.start();
                         if (!session.capabilities().workspaceDiagnostics && session.definition.projectCheck) {
                             const before = session.status().generation;
-                            const processOwner = session.readProcessRoots()[0]?.owner;
-                            if (!processOwner) throw new LanguageServerSessionError('session_unavailable');
+                            const target = targetCommands(currentWorkspaceSource());
+                            const processOwner = target ? undefined : session.readProcessRoots()[0]?.owner;
+                            if (!target && !processOwner) throw new LanguageServerSessionError('session_unavailable');
                             const check = await projectChecker.run({ definition: session.definition, rootPath: session.workspaceRoot,
-                                processOwner,
+                                path: localPath(session, root, input.path),
+                                ...(target ? { target } : { processOwner: processOwner! }),
                                 signal: context?.signal ?? new AbortController().signal, platform,
                                 requesterWorkAttributionV1: context?.requesterWorkAttributionV1 });
                             if (check.status === 'cancelled') throw new LanguageServerSessionError('cancelled');
@@ -569,12 +585,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 return errorResponse(error);
             }
             finally {
-                await Promise.all(transient.map(async ({ id, session, path }) => { try {
-                    await closeDocument(id, session, path);
-                }
-                catch (error) {
-                    logger.debug('[LSP] Transient cleanup failed', { error });
-                } }));
+                await closeTransientDocuments(transient);
             }
         },
         async apply(input, context) {
@@ -606,13 +617,31 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                                 try { path = localPath(session, root, result.path); } catch { continue; }
                                 const held = session.document(path);
                                 if (held && !held.unsaved) {
-                                    context?.signal?.throwIfAborted();
-                                    const text = (await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, result.path))).toString('utf8');
-                                    context?.signal?.throwIfAborted();
-                                    await session.snapshot({ ...held, text, version: held.version + 1 });
+                                    try {
+                                        context?.signal?.throwIfAborted();
+                                        const text = (await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, result.path))).toString('utf8');
+                                        context?.signal?.throwIfAborted();
+                                        await session.snapshot({ ...held, text, version: held.version + 1 });
+                                    } catch (error) {
+                                        context?.signal?.throwIfAborted();
+                                        logger.debug('[LSP] Could not update the server after a file edit', { serverId: session.definition.id, error });
+                                    }
                                 }
                             }
-                            if (renamed.length) await session.didRenameFiles(renamed.map(file => ({ path: localPath(session, root, file.path), renameTo: localPath(session, root, file.renameTo) })));
+                            const sessionRenames = renamed.flatMap(file => {
+                                try { return [{ path: localPath(session, root, file.path), renameTo: localPath(session, root, file.renameTo) }]; }
+                                catch (error) {
+                                    if (!(error instanceof LspWorkspacePathError)) throw error;
+                                    return [];
+                                }
+                            });
+                            if (sessionRenames.length) {
+                                try { await session.didRenameFiles(sessionRenames); }
+                                catch (error) {
+                                    context?.signal?.throwIfAborted();
+                                    logger.debug('[LSP] Could not notify the server after a file move', { serverId: session.definition.id, error });
+                                }
+                            }
                         }
                     }
                     return response;
@@ -660,7 +689,8 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                       context?.signal?.throwIfAborted();
                       await session.executeCommand(command, async edit => {
                         context?.signal?.throwIfAborted();
-                        const files = await normalizeWorkspaceEdit({ rootPath: root.path, platform, edit, document: path => heldDocument(root, path) });
+                        const files = await normalizeWorkspaceEdit({ rootPath: root.path, platform, commandPaths: currentWorkspaceSource().commandPaths,
+                            edit, document: path => heldDocument(root, path) });
                         const applied = await applyFiles(files);
                         return applied.ok && !applied.truncated && applied.results.every(result => result.status === 'replaced' && result.reason === undefined);
                       }, context?.signal);
@@ -672,7 +702,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 if (results.length) return { ok: true, results: [...results, { path: input.path, status: 'failed', reason: context?.signal?.aborted ? 'cancelled' : error instanceof LanguageServerSessionError ? error.code : 'request_failed' }], ...(context?.signal?.aborted ? { cancelled: [input.path] } : {}) };
                 return errorResponse(error);
             } finally {
-                await Promise.all(retained.map(({ id, session, path }) => closeDocument(id, session, path)));
+                await closeTransientDocuments(retained);
             }
         },
         async watch(input, context) {
@@ -726,7 +756,8 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
         generation: string;
         fileHash?: string;
     }>, input: DaemonLspQueryRequest): Promise<QueryOk> {
-        const normalize = (edit: unknown) => normalizeWorkspaceEdit({ rootPath: root.path, platform, edit,
+        const uriContext = { rootPath: root.path, platform, commandPaths: currentWorkspaceSource().commandPaths };
+        const normalize = (edit: unknown) => normalizeWorkspaceEdit({ ...uriContext, edit,
             document: path => heldDocument(root, path) });
         if (kind === 'completion') {
             return { ...provenance, kind, items: ready.flatMap(({ session, answer }) => {
@@ -753,8 +784,8 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     const actions = readLspList(answer.value).map(readLspObject).filter(action => action && action.disabled === undefined);
                     const selected = actions.find(action => action?.isPreferred === true) ?? actions[0];
                     native = selected?.edit ?? null;
-                } else native = { changes: { [workspacePathToUri({ rootPath: root.path, platform }, input.path)]: readLspList(answer.value) } };
-                edits.push(...await normalizeWorkspaceEdit({ rootPath: root.path, platform, edit: native,
+                } else native = { changes: { [workspacePathToUri(uriContext, input.path)]: readLspList(answer.value) } };
+                edits.push(...await normalizeWorkspaceEdit({ ...uriContext, edit: native,
                     document: path => heldDocument(root, path), text: input.text === 'disk' ? 'disk' : 'held' }));
             }
             return { ...provenance, kind, files: await mergeEditSets(root.path, platform, edits, input.text === 'disk' ? undefined : path => heldDocument(root, path)?.text) };
@@ -777,11 +808,11 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
         if (kind === 'semanticTokens') return { ...provenance, kind, tokens: ready.flatMap(({ session, answer }) => answer.value === null ? [] : [normalizeSemanticTokens(session.definition.id, answer.value)]) };
         if (kind === 'callHierarchy') {
             const direction = input.hierarchy?.direction ?? 'prepare';
-            const items = direction === 'prepare' ? ready.flatMap(({ session, answer }) => readLspList(answer.value).map(raw => normalizeCallHierarchyItem({ rootPath: root.path, platform }, session.definition.id, raw))) : [];
+            const items = direction === 'prepare' ? ready.flatMap(({ session, answer }) => readLspList(answer.value).map(raw => normalizeCallHierarchyItem(uriContext, session.definition.id, raw))) : [];
             const calls = direction === 'prepare' ? [] : ready.flatMap(({ session, answer }) => readLspList(answer.value).map(raw => {
                 const call = readLspObject(raw);
                 if (!call) throw new Error('Invalid hierarchy call');
-                return { item: normalizeCallHierarchyItem({ rootPath: root.path, platform }, session.definition.id, call[direction === 'incoming' ? 'from' : 'to']), ranges: readLspList(call.fromRanges).map(readLspRange) };
+                return { item: normalizeCallHierarchyItem(uriContext, session.definition.id, call[direction === 'incoming' ? 'from' : 'to']), ranges: readLspList(call.fromRanges).map(readLspRange) };
             }));
             return { ...provenance, kind, direction, items: unique(items, item => JSON.stringify([item.path, item.selectionRange, item.name])),
                 calls: unique(calls, call => JSON.stringify([call.item.path, call.item.selectionRange, call.ranges])) };
@@ -789,7 +820,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
         if (kind === 'workspaceSymbol') return { ...provenance, kind, symbols: unique(ready.flatMap(({ session, answer }) => readLspList(answer.value).map(raw => {
             const symbol = readLspObject(raw), location = readLspObject(symbol?.location);
             if (!symbol || typeof symbol.name !== 'string' || !Number.isInteger(symbol.kind) || typeof location?.uri !== 'string') throw new Error('Invalid workspace symbol');
-            return { serverId: session.definition.id, name: symbol.name, kind: Number(symbol.kind), ...workspaceUriToPath({ rootPath: root.path, platform }, location.uri),
+            return { serverId: session.definition.id, name: symbol.name, kind: Number(symbol.kind), ...workspaceUriToPath(uriContext, location.uri),
                 range: readLspRange(location.range), ...(typeof symbol.containerName === 'string' ? { containerName: symbol.containerName } : {}) };
         })), symbol => JSON.stringify([symbol.path, symbol.range, symbol.name, symbol.kind])), hasMore: false };
         if (kind === 'prepareRename') return { ...provenance, kind, targets: ready.flatMap(({ session, answer }) => {
@@ -841,7 +872,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     for (const raw of report.items) {
                         const item = readLspObject(raw);
                         if (!item || typeof item.uri !== 'string' || item.kind !== 'full') throw new Error('Invalid project diagnostic report');
-                        const target = workspaceUriToPath({ rootPath: root.path, platform }, item.uri);
+                        const target = workspaceUriToPath(uriContext, item.uri);
                         if (target.outsideWorkspace) continue;
                         for (const diagnostic of normalizeLspDiagnostics(session.definition.id, target.path, item.items)) diagnostics.push(diagnostic);
                     }
@@ -854,6 +885,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
             }
             return { ...provenance, kind, diagnostics: unique(diagnostics, item => JSON.stringify([item.path, item.range, item.severity, item.code, item.message])), hasMore: false };
         }
+        const closedReferenceTexts = kind === 'references' ? new Map<string, string>() : undefined;
         const locations: Array<{
             serverId: string;
             path: string;
@@ -870,13 +902,18 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 const uri = location.uri ?? location.targetUri;
                 if (typeof uri !== 'string')
                     throw new Error('Invalid language-server location URI');
-                const target = workspaceUriToPath({ rootPath: root.path, platform }, uri), range = readLspRange(location.range ?? location.targetSelectionRange ?? location.targetRange);
-                if (kind === 'references' && target.outsideWorkspace)
-                    continue;
+                const target = workspaceUriToPath(uriContext, uri), range = readLspRange(location.range ?? location.targetSelectionRange ?? location.targetRange);
                 let lineText = '';
-                if (kind === 'references') {
-                    const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, target.path), held = session.document(relative(session.workspaceRoot, absolute).replaceAll('\\', '/'));
-                    lineText = readDocumentLine(held?.text ?? (await currentWorkspaceSource().readFile(absolute)).toString('utf8'), range.start.line);
+                if (closedReferenceTexts) {
+                    if (target.outsideWorkspace) continue;
+                    const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, target.path);
+                    const held = session.document(relative(session.workspaceRoot, absolute).replaceAll('\\', '/'));
+                    let text = held?.text ?? closedReferenceTexts.get(absolute);
+                    if (text === undefined) {
+                        text = (await currentWorkspaceSource().readFile(absolute)).toString('utf8');
+                        closedReferenceTexts.set(absolute, text);
+                    }
+                    lineText = readDocumentLine(text, range.start.line);
                 }
                 locations.push({ serverId: session.definition.id, ...target, range, lineText });
             }

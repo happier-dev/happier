@@ -250,7 +250,8 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
         'session.roles.apply_to_reports': ['agent'] } } };
     const settings = accountSettingsParse(rawSettings);
     onTestFinished(installAxiosRequestMethodAdapter());
-    const scopeKey = runWithServerHttpBaseUrl(base, () => resolveAccountSettingsScopeKey(credentials));
+    const home = { serverId: 'workflow-home-profile', serverApiUrl: base };
+    const scopeKey = runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials));
     setActiveAccountSettingsSnapshot({ scopeKey, source: 'network',
       settings, rawSettings, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
@@ -339,15 +340,17 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
       // Home's assignment admission and the authenticated relay are real boundaries.
       if (revokeOnDelivery) return { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' };
       if (request.sessionId === child) throw new Error('Unsupported Workflow copy reached a recipient');
-      return await rpc.handleRequest({ method: `${misbindDelivery ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
-        callerAuthority: 'account_automation', callerInputAuthorization: request.executionAuthorization });
+      return await runWithServerHttpBaseUrl(home, () => rpc.handleRequest({
+        method: `${misbindDelivery ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
+        callerAuthority: 'account_automation', callerInputAuthorization: request.executionAuthorization,
+      }));
     };
     const rpc = new RpcHandlerManager({ scopePrefix: origin, encryptionMode: 'plain', logger: () => {} });
     const unexpectedTranscriptWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
     // Use the real runner registration for supported Role/Notes mutations;
     // authenticated Home/Session transports are the boundaries.
-    const originRegistration = registerSessionClientRuntimeHandlers({ rpcHandlerManager: rpc, sessionId: origin,
-      token: credentials.token, serverId: 'workflow-home-profile', serverUrl: base,
+    const originRegistration = runWithServerHttpBaseUrl(home, () => registerSessionClientRuntimeHandlers({ rpcHandlerManager: rpc, sessionId: origin,
+      token: credentials.token, serverId: home.serverId, serverUrl: home.serverApiUrl,
       readOwnerAccountCredentials: async () => credentials,
       metadataPath: metadata.path, metadata, getSessionMetadata: () => metadata,
       readRoleSources: createRoleSourceReaderV1({}),
@@ -360,12 +363,12 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
       sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
       getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
       persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
-    });
+    }));
     onTestFinished(() => originRegistration.dispose());
     // HTTP and the authenticated RPC relay are genuine system boundaries; both
     // credentialed composition and receiving Role/admission/outbox owners stay real.
     const executor = createCliActionExecutorFromCredentials({ credentials,
-      serverId: 'workflow-home-profile', serverApiUrl: base, serverIdentityId: homeId,
+      ...home, serverIdentityId: homeId,
       externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: signing.secretKey,
       actionsSettingsProvider: provider, workflowAcceptedAuthorizationCurrentness: isAcceptedAuthorizationCurrent,
       sessionActionRpcTransport,

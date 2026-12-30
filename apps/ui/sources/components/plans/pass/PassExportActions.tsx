@@ -50,6 +50,7 @@ export function PassExportActions(
 ) {
   const style = useLocalSetting('supporterPassStyle');
   const finish = useLocalSetting('supporterPassFinish');
+  const [googleSaveUrl, setGoogleSaveUrl] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<Action | null>(null);
   const [failed, setFailed] = React.useState<'export' | 'wallet' | null>(null);
   const { card, editionLabel, identity, captureTarget } = props;
@@ -133,7 +134,8 @@ export function PassExportActions(
           });
         } else {
           const saveUrl = await postSupporterGooglePass(card);
-          if (!(await openExternalUrl(saveUrl)))
+          if (web) setGoogleSaveUrl(saveUrl);
+          else if (!(await openExternalUrl(saveUrl)))
             throw new Error('Google Wallet link did not open');
         }
       } catch (error) {
@@ -145,7 +147,7 @@ export function PassExportActions(
         setBusy(null);
       }
     },
-    [baseName, captureTarget, card, editionLabel, finish, identity, style],
+    [baseName, captureTarget, card, editionLabel, finish, identity, style, web],
   );
 
   const showApple =
@@ -195,7 +197,13 @@ export function PassExportActions(
           testID="plan-pass-wallet-apple"
         />
       ) : null}
-      {showGoogle ? (
+      {showGoogle && googleSaveUrl ? (
+        <View style={styles.links}>
+          <a href={googleSaveUrl} target="_blank" rel="noopener noreferrer">
+            <Text style={styles.walletLink}>{t('planSurface.walletAddGoogle')}</Text>
+          </a>
+        </View>
+      ) : showGoogle ? (
         <RoundButton
           size="small"
           display="secondary"
@@ -234,6 +242,11 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     columnGap: theme.space.s20,
     rowGap: theme.space.s8,
+  },
+  walletLink: {
+    ...Typography.variant('body'),
+    color: theme.colors.text.link,
+    textDecorationLine: 'underline',
   },
   error: {
     ...Typography.variant('body'),

@@ -1,4 +1,4 @@
-import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V6 } from '@happier-dev/protocol/clientCompatibility/primitives';
 
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { isReleasedServerV021CompatibilitySnapshot } from '@/sync/api/capabilities/releasedServerV021Compatibility';
@@ -13,6 +13,11 @@ export type PendingInputServerWireMode =
 
 export function shouldSchedulePendingOutboxTransportRetry(mode: PendingInputServerWireMode): boolean {
     return mode !== 'indeterminate';
+}
+
+export function supportsPendingNativeAnswers(snapshot: ServerFeaturesSnapshot): boolean {
+    return snapshot.status === 'ready'
+        && (snapshot.features.capabilities.session.pendingInput?.protocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V6;
 }
 
 // Compatibility seam provenance: immutable server-v0.2.1 commit 4913c1e.

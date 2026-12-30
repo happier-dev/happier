@@ -440,7 +440,7 @@ async function main() {
     }
     const { readStackEnvObject } = await import('./stack/stack_environment.mjs');
     const { resolveControlledQaBrowserTarget } = await import('./utils/dev_targets/service_placement.mjs');
-    const { resolveQaBrowserUrl, runQaBrowserSession } = await import('./utils/dev_targets/qa_browser.mjs');
+    const { resolveQaBrowserUrl, runQaBrowserSession } = await import('./utils/dev_targets/qa_browser_session.mjs');
     const { env: stackEnv } = await readStackEnvObject(stackName);
     const browserEnv = { ...process.env, ...stackEnv };
     const controlled = await resolveControlledQaBrowserTarget({ stackName, targetName, env: browserEnv });

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import * as agentCliRuntimeModule from './runtime.js';
-import { getProviderCliManualInstallSummaryLines } from './providerCliInstallGuidance.js';
 import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from '../generated/bundledAgentDefinitions.js';
 import { AGENT_IDS } from '../types.js';
 import { LEGACY_CONFIGURED_BACKEND_SENTINEL_ID } from '../compat/legacyConfiguredBackend.js';
@@ -14,7 +13,6 @@ import {
   AGENT_CLI_RUNTIME_SPECS,
 } from './runtime.js';
 import * as legacyCustomAcpCompat from '../compat/customAcp.js';
-import { getAgentCliRuntimeSpecForLookupId } from './runtimeLookup.js';
 
 function getAgentCliRuntimeSpec(id: AgentCliRuntimeSpec['id']): AgentCliRuntimeSpec {
   const spec = readAgentCliRuntimeSpec(id);
@@ -33,7 +31,7 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
     }
   });
 
-  it('projects the official Cursor install recipes and copyable Windows guidance', () => {
+  it('projects the official Cursor install recipes', () => {
     const cursor = getAgentCliRuntimeSpec('cursor');
     expect(cursor.knownEnvironmentBinDirs).toContainEqual({ envVar: 'LOCALAPPDATA', relativeDir: 'cursor-agent' });
     expect(cursor.nativeUpdate).toEqual({ args: ['update', '--channel', 'cursor'],
@@ -47,9 +45,6 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
         cmd: 'bash', args: ['-lc', 'curl -fsSL https://cursor.com/install | bash'],
       });
     }
-    expect(getProviderCliManualInstallSummaryLines('cursor')).toContain(
-      "  Windows (PowerShell): irm 'https://cursor.com/install?win32=true' | iex",
-    );
   });
 
   it('uses the explicit unified stable Grok channel for fresh installs and existing vendor installs', () => {
@@ -284,10 +279,6 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
       acceptsJavaScriptFileOverride: false,
       docsUrl: null,
     });
-    expect(getAgentCliRuntimeSpecForLookupId(LEGACY_CONFIGURED_BACKEND_SENTINEL_ID)).toEqual(
-      legacyCustomAcpCompat.getLegacyCustomAcpAgentCliRuntimeSpec(),
-    );
-    expect(getAgentCliRuntimeSpecForLookupId('codex')).toEqual(getAgentCliRuntimeSpec('codex'));
   });
 
   it('derives the setup-supported provider list from installable runtime specs', () => {

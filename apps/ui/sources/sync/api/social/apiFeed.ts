@@ -1,7 +1,7 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
-import { FeedResponseSchema, FeedItem } from '@/sync/domains/social/feedTypes';
+import { FeedResponseSchema, type FeedItem, parseFeedCursorCounter } from '@/sync/domains/social/feedTypes';
 import { log } from '@/log';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import {
@@ -86,7 +86,7 @@ export async function fetchFeed(
         // Add counter field from cursor
         const itemsWithCounter: FeedItem[] = parsed.data.items.map(item => ({
             ...item,
-            counter: parseInt(item.cursor.substring(2), 10) // Extract counter from cursor format "0-{counter}"
+            counter: parseFeedCursorCounter(item.cursor)
         }));
 
         const result: FeedResult = {

@@ -53,12 +53,24 @@ it.each(['approve', 'reject', 'cancel', 'cancel during consent', 'Session ends d
     const control = createBrowserSidecarCdpControlAdapter({
         browserSessionId: sessionId, sidecarId: 'capture-sidecar',
         transport: {
-            async openPage() { return { targetId: String(++pageOpens) }; },
+            async openPage() {
+                const targetId = String(++pageOpens);
+                return { targetId, sessionId: targetId };
+            },
             async dispatchBrowserCommand({ method }) {
                 if (method === 'Target.closeTarget') closed.resolve();
                 return { success: true };
             },
-            async dispatchPageCommand() { return {}; },
+            async dispatchPageCommand({ method, params }) {
+                if (method === 'Page.getFrameTree') {
+                    return { frameTree: { frame: { id: 'main', loaderId: 'capture-loader', url: input.target.url } } };
+                }
+                if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
+                    return { result: { value: 'complete' } };
+                }
+                return {};
+            },
+            subscribeCdpEvents: () => () => undefined,
         },
     });
     const broker = createBrowserDaemonControlBroker();

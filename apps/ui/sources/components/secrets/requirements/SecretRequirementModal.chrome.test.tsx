@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import {
@@ -8,8 +9,13 @@ import {
     pressTestInstanceAsync,
 } from '@/dev/testkit';
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
+import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { applySecretRequirementResult } from '@/utils/secrets/secretRequirementApply';
+import type { MachinePreviewEnvResult } from '@/sync/ops/machines';
 import { SecretRequirementModal } from './SecretRequirementModal';
+import { SecretRequirementScreen } from './SecretRequirementScreen';
 
 const sharedEntries = [{
     ref: 'happier:shared-secret:v1:shared-a', source: 'shared_resource', relationship: 'recipient',
@@ -34,17 +40,25 @@ vi.mock('react-native-safe-area-context', async () =>
 
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/serverProfiles')).createPartialServerProfilesModuleMock(importOriginal, {
-        overrides: { getActiveServerId: () => '' },
+        overrides: { getActiveServerId: () => 'focused-home' },
     }));
 
-vi.mock('@/hooks/machine/useMachineEnvPresence', () => ({
-    useMachineEnvPresence: () => ({
-        isLoading: false,
-        isPreviewEnvSupported: false,
-        meta: {},
-    }),
+vi.mock('@/sync/ops', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops')>(),
+    machinePreviewEnv: async (_machineId: string, _request: unknown, options?: { serverId?: string }): Promise<MachinePreviewEnvResult> => {
+        if (!machineEnv.ready) return { supported: false };
+        const isSet = machineEnv.onlyOn === null || machineEnv.onlyOn === options?.serverId;
+        return { supported: true, response: {
+            policy: 'redacted',
+            values: { OPENAI_API_KEY: {
+                isSet, value: null, display: isSet ? 'redacted' : 'unset',
+                isSensitive: true, isForcedSensitive: true, sensitivitySource: 'forced',
+            } },
+        } };
+    },
 }));
 
+const machineEnv = vi.hoisted(() => ({ ready: false, onlyOn: null as string | null }));
 const machineState = vi.hoisted(() => ({ value: null as null | { id: string; metadata: Record<string, unknown> } }));
 const renderedItemTitles = vi.hoisted(() => [] as string[]);
 
@@ -103,7 +117,7 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
         for (const item of props.items ?? []) {
             if (typeof item.title === 'string') renderedItemTitles.push(item.title);
         }
-        return null;
+        return React.createElement('DropdownMenu', props);
     },
 }));
 
@@ -130,6 +144,110 @@ vi.mock('@/components/ui/text/Text', () => ({
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('SecretRequirementModal', () => {
+    it.each([
+        { entry: 'native screen', Picker: SecretRequirementScreen },
+        { entry: 'web dialog', Picker: SecretRequirementModal },
+    ])('offers the launch Home Machine environment in the $entry', async ({ entry, Picker }) => {
+        const profile = AIBackendProfileSchema.parse({
+            id: 'p-cross-home', name: 'Profile', envVarRequirements: [{ name: 'OPENAI_API_KEY', required: true, kind: 'secret' }],
+        });
+        machineEnv.ready = true;
+        machineEnv.onlyOn = 'launch-home';
+        const onResolve = vi.fn();
+        try {
+            const screen = await renderScreen(<Picker machineServerId="launch-home"
+                profile={profile}
+                secretEnvVarName="OPENAI_API_KEY"
+                machineId={`cross-home-machine-${entry}`}
+                accountScope={{ serverId: 'focused-home', accountId: 'saved-secrets-account' }}
+                defaultSecretId={null}
+                strictLaunch
+                onResolve={onResolve}
+                onClose={() => {}}
+            />);
+            const menu = () => screen.tree.find(node => String(node.type) === 'DropdownMenu');
+            await vi.waitFor(() => {
+                const choices = menu().props.items as ReadonlyArray<{ id: string; disabled?: boolean }>;
+                expect(choices.find(choice => choice.id === 'machine')?.disabled).toBe(false);
+            });
+            await React.act(async () => menu().props.onSelect('machine'));
+            expect(onResolve).toHaveBeenCalledWith({ action: 'useMachine', envVarName: 'OPENAI_API_KEY' });
+            await screen.unmount();
+        } finally {
+            machineEnv.ready = false;
+            machineEnv.onlyOn = null;
+        }
+    });
+
+    it.each([
+        { name: 'chooses a saved reference', defaultSecretId: null, machineReady: false, machineChoice: false },
+        { name: 'uses the Machine fallback', defaultSecretId: null, machineReady: true, machineChoice: true },
+        { name: 'shows the saved binding when the Machine also has a value', defaultSecretId: 'personal-record', machineReady: true, machineChoice: false },
+    ])('$name for a Machine start', async ({ defaultSecretId, machineReady, machineChoice }) => {
+        machineEnv.ready = machineReady;
+        const profile = AIBackendProfileSchema.parse({
+            id: 'p1', name: 'Profile', envVarRequirements: [{ name: 'OPENAI_API_KEY', required: true, kind: 'secret' }],
+        });
+        const defaultBindings: Record<string, string> = defaultSecretId ? { OPENAI_API_KEY: defaultSecretId } : {};
+        const selectedSecretIds: Record<string, string> = defaultSecretId ? { OPENAI_API_KEY: '' } : {};
+        const onResolve = vi.fn<React.ComponentProps<typeof SecretRequirementModal>['onResolve']>();
+        try {
+            const screen = await renderScreen(<SecretRequirementModal
+                profile={profile}
+                secretEnvVarName="OPENAI_API_KEY"
+                machineId={`machine-1-${machineReady}`}
+                machineServerId="focused-home"
+                defaultSecretId={defaultSecretId}
+                selectedSecretIdByEnvVarName={selectedSecretIds}
+                strictLaunch
+                onResolve={onResolve}
+                onClose={() => {}}
+            />);
+            const menu = await vi.waitFor(() => {
+                const dropdown = screen.tree.find(node => String(node.type) === 'DropdownMenu');
+                expect(dropdown.props.selectedId).toBe(machineChoice ? 'machine' : 'saved');
+                return dropdown;
+            });
+            const choices = menu.props.items as ReadonlyArray<{ id: string; disabled?: boolean }>;
+            expect(choices.map(choice => choice.id)).not.toContain('once');
+            if (defaultSecretId) expect(choices.map(choice => choice.id)).not.toContain('machine');
+            expect(menu.props.selectedId).toBe(machineChoice ? 'machine' : 'saved');
+
+            if (machineChoice) {
+                expect(choices.find(choice => choice.id === 'machine')?.disabled).toBe(false);
+                await React.act(async () => menu.props.onSelect('machine'));
+                expect(onResolve).toHaveBeenCalledWith({ action: 'useMachine', envVarName: 'OPENAI_API_KEY' });
+            } else {
+                expect(observedListProps.selectedId).toBe(defaultSecretId ?? '');
+                await React.act(async () => {
+                    (observedListProps.onSelectId as (id: string) => void)('personal-record');
+                });
+                expect(onResolve).toHaveBeenCalledWith({
+                    action: 'selectSaved', envVarName: 'OPENAI_API_KEY', secretId: 'personal-record', setDefault: false,
+                });
+            }
+            const applied = applySecretRequirementResult({
+                profileId: profile.id,
+                result: onResolve.mock.calls[0]![0],
+                selectedSecretIdByProfileIdByEnvVarName: { [profile.id]: selectedSecretIds },
+                sessionOnlySecretValueByProfileIdByEnvVarName: {},
+                secretBindingsByProfileId: { [profile.id]: defaultBindings },
+            });
+            expect(resolveStrictV2ProfileSecretReadiness({
+                profile,
+                defaultBindings: applied.nextSecretBindingsByProfileId[profile.id],
+                selectedSecretIds: applied.nextSelectedSecretIdByProfileIdByEnvVarName[profile.id],
+                sessionOnlyValues: applied.nextSessionOnlySecretValueByProfileIdByEnvVarName[profile.id],
+                machineEnvReadyByName: { OPENAI_API_KEY: machineReady },
+                resolveSavedSecretReference: ref => resolveSavedSecretReference(null, catalogPersonalSecrets, ref),
+            })).toEqual(defaultSecretId || machineChoice ? { ok: true } : {
+                ok: true, secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'personal-record' } } },
+            });
+        } finally {
+            machineEnv.ready = false;
+        }
+    });
+
     it('shows unavailable rather than absence or a raw Machine id when the environment cannot be checked', async () => {
         machineState.value = { id: 'f98b860d-63e0-436e', metadata: {} };
         renderedItemTitles.length = 0;

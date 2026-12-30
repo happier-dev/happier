@@ -298,9 +298,11 @@ export class WorkspaceSyncSidecarLifecycle {
   }
 
   async command(command: MutagenControlCommandV1, signal?: AbortSignal, operationId?: string): Promise<unknown> {
-    await this.start();
+    // Effects can own queues needed by restart reconciliation. Dispatch only
+    // against a broker already available to this caller.
+    const ready = this.reconciliationContext.getStore() === true ? this.authenticated : this.ready;
     const broker = this.activeBroker;
-    if (!broker) throw engineUnavailable(new Error('sidecar broker is unavailable'));
+    if (this.stopping || !ready || !broker) throw engineUnavailable(new Error('sidecar broker is unavailable'));
     return await broker.command(command, signal, operationId);
   }
 

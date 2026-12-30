@@ -233,6 +233,15 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     await screen.update(<Matching filter={normalizeSessionListFilterV1({ ...filter })} />);
     expect(previewReads()).toHaveLength(settled);
     expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules')).toHaveLength(1);
+
+    const missingRequestedFact = normalizeSessionListFilterV1({
+      ...filter, sections: { include: [], exclude: [{ serverId, sectionId: 'unknown-section' }] },
+    });
+    await screen.update(<Matching filter={missingRequestedFact} />);
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('unavailable:');
+      expect(screen.findByTestId('session-list-stored-filter-done')?.props.disabled).toBe(true);
+    });
   });
 
   it('writes an Ask that returns here when the person picks Siblings, and closes', async () => {
@@ -313,9 +322,103 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     expect(writes).toEqual([]);
   });
 
+  it.each(['keyboard', 'touch', 'empty'] as const)('keeps only the failed Discussion state actionable (%s)', async (activation) => {
+    seedRelations();
+    const discussion = {
+      id: 'release-thread', ownerAccountId: 'alice', encryptionMode: 'plain', access: 'owner',
+      keyReadiness: true, dataEncryptionKey: null, anchor: { kind: 'session', sessionId: 'api' },
+      creationLocalId: null, titleContent: { t: 'plain', v: { v: 1, title: 'Release discussion' } },
+      latestMessage: { id: 'release-root', localId: null, seq: 1, authorAccountId: 'alice',
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: ['alice'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    };
+    const first = createDeferred<void>();
+    let reads = 0;
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+      if (new URL(request.url).searchParams.get('anchorSessionId') !== 'api') return { body: { discussions: [], nextCursor: null } };
+      reads++;
+      if (reads === 1 && activation !== 'empty') return { respondAfter: first.promise, status: 503, body: { error: 'unavailable' } };
+      return { respondAfter: first.promise, body: { discussions: activation === 'empty' ? [] : [discussion], nextCursor: null } };
+    } });
+    const { screen } = await renderPicker();
+    await screen.pressByTestIdAsync('session-talk-target:discussion');
+    const stateId = 'session-talk-discussion-state';
+    const stateRow = () => screen.findHostByTestId(stateId);
+    try {
+      await vi.waitFor(() => expect(reads).toBe(1));
+      expect(stateRow()?.props.onPress).toBeUndefined();
+      expect(stateRow()?.props.tabIndex).toBeUndefined();
+    } finally {
+      first.resolve();
+    }
+    if (activation === 'empty') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.participants.talk.noDiscussions'));
+      expect(stateRow()?.props.onPress).toBeUndefined();
+      expect(stateRow()?.props.tabIndex).toBeUndefined();
+      expect(reads).toBe(1);
+      return;
+    }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.retry'));
+    if (activation === 'keyboard') {
+      expect(stateRow()?.props.tabIndex).toBe(0);
+      await act(async () => stateRow()?.props.onKeyDown({ key: ' ', preventDefault() {} }));
+    } else {
+      const press = stateRow()?.props.onPress;
+      expect(press).toBeTypeOf('function');
+      await act(async () => press({}));
+    }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release discussion'));
+    expect(reads).toBe(2);
+  });
+
+  it('can choose a Discussion from a later active page', async () => {
+    seedRelations();
+    const discussion = {
+      id: 'release-thread', ownerAccountId: 'alice', encryptionMode: 'plain', access: 'owner',
+      keyReadiness: true, dataEncryptionKey: null, anchor: { kind: 'session', sessionId: 'api' },
+      creationLocalId: null, titleContent: { t: 'plain', v: { v: 1, title: 'Release discussion' } },
+      latestMessage: { id: 'release-root', localId: null, seq: 1, authorAccountId: 'alice',
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: ['alice'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    };
+    const later = { ...discussion, id: 'later-thread', titleContent: { t: 'plain', v: { v: 1, title: 'Later discussion' } } };
+    homes.answer(serverId, 'GET /v1/discussions/later-thread', { body: { discussion: later } });
+    homes.answer(serverId, 'GET /v1/discussions/later-thread/participants', { body: {
+      discussionId: 'later-thread', ownerAccountId: 'alice', access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'session', sessionId: 'ui' }, answerPolicy: 'when_addressed', createdAt: 1 }],
+    } });
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+      const query = new URL(request.url).searchParams;
+      if (query.get('anchorSessionId') !== 'api') return { body: { discussions: [], nextCursor: null } };
+      return { body: query.get('cursor') === 'page-2'
+        ? { discussions: [later], nextCursor: null }
+        : { discussions: [discussion], nextCursor: 'page-2' } };
+    } });
+    const { screen, writes } = await renderPicker();
+    await screen.pressByTestIdAsync('session-talk-target:discussion');
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-talk-discussion:release-thread')).not.toBeNull());
+    expect(screen.findHostByTestId('session-talk-discussion:later-thread')).toBeNull();
+    await screen.pressByTestIdAsync('session-talk-discussion-more');
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-talk-discussion:later-thread')).not.toBeNull());
+    expect(screen.findHostByTestId('session-talk-discussion-more')).toBeNull();
+    await screen.pressByTestIdAsync('session-talk-discussion:later-thread');
+    await vi.waitFor(() => expect(writes.at(-1)).toMatchObject({ target: { selector: 'discussion', discussionId: 'later-thread' } }));
+  });
+
   it('chooses Matching sessions with the shared filter editor in the same picker and writes the selector, not the rows', async () => {
     seedRelations();
-    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    const requestedFilter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId] });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [
+      { ruleId: 'unrelated', receiver: { kind: 'session', sessionId: 'elsewhere' }, version: 1,
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'quiet' },
+          filter: { ...requestedFilter, sections: { include: [{ serverId, sectionId: 'unknown-section' }], exclude: [] } } } } },
+    ] } });
     const { screen, writes, closes } = await renderPicker();
     // The canonical preview decides "My work" from the viewer's own facts: answer as the owner from here on.
     const owned = ['lead', 'api', 'ui'].map((id) => {

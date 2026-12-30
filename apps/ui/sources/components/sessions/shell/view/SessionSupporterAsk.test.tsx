@@ -32,7 +32,9 @@ it('waits for a quiet window after a live completion on this Home and renders th
     const askRequests: string[] = [];
     setRuntimeFetch(async (input) => {
         if (String(input).endsWith('/v1/account/asks')) askRequests.push(String(input));
-        return Response.json({ due: 'supporter_prompt' });
+        return Response.json(String(input) === 'https://stats.happier.dev/finances.json'
+            ? { schemaVersion: 1, months: [{ month: '2026-10' }], goals: [{ id: 'everything', coveredPercent: 8 }] }
+            : { due: 'supporter_prompt' });
     });
     const presence = createConstantSessionSurfacePresenceSignal({
         focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true,
@@ -50,6 +52,7 @@ it('waits for a quiet window after a live completion on this Home and renders th
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         expect(askRequests).toHaveLength(1);
         expect(screen.findAllByTestId('session-supporter-ask').length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).toContain('October: 8% of costs covered');
         // A question to this person has its buttons where the card floats: the card makes room until it is answered.
         const now = Date.now();
         const publish = (revision: number, open: boolean) => actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ version: 1 as const,
@@ -112,7 +115,9 @@ it('stops reading a star closed on another device and still shows a second Accou
     });
     const renderAs = async (accountId: string) => {
         const binding = await activateStorageAccountScope({ serverId, accountId });
-        getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata: { machineId: null } })]);
+        getStorage().getState().applySessions([createSessionFixture({
+            id: sessionId, serverId, metadata: { path: '/Users/tester/project', host: 'tester.local' },
+        })]);
         const screen = await renderScreen(<SessionSupporterAsk sessionId={sessionId} serverId={serverId} presence={presence} />);
         return { screen, dispose: async () => {
             await screen.unmount();

@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, type ComponentType, type CSSProperties } from 'react';
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
+import { useCallback, useLayoutEffect, useRef, type ComponentType, type CSSProperties } from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { WelcomeEntryView, type WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
@@ -8,7 +10,7 @@ import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTi
 import { resolveViewportClass } from '@/utils/platform/viewportClass';
 import type { StepBuildResult } from '@/components/ui/motion/stepMotion/stepMotionTypes';
 
-import { FirstOpenOwnsWelcomePaint, FirstOpenWelcomeEpoch } from './FirstOpenWelcomeModelContext';
+import { FirstOpenContentLayout, FirstOpenOwnsWelcomePaint, FirstOpenWelcomeEpoch } from './FirstOpenWelcomeModelContext';
 import { buildFirstOpenDestination, type FirstOpenPlacement } from './FirstOpenScene';
 import { openingClimbSeconds } from './openingTimeline';
 
@@ -23,13 +25,16 @@ export const FirstOpenOverlayReplica: ComponentType<Readonly<{
     windowRect: FirstOpenPlacement['windowRect'];
     epoch: number;
     welcome: WelcomeEntryViewModel;
+    /** The scene's planet lands where this Welcome's own column leaves room, as in the real window. */
+    onMinLimb: (minLimb: number | undefined) => void;
     onSettled: (outcome: StepBuildResult) => void;
-}>> = function FirstOpenOverlayReplica({ windowRect, epoch, welcome, onSettled }) {
+}>> = function FirstOpenOverlayReplica({ windowRect, epoch, welcome, onMinLimb, onSettled }) {
     const { x, y, width, height } = windowRect;
     const frame = useRef<HTMLDivElement>(null);
     const backdrop = useRef<HTMLDivElement>(null);
     const { theme } = useUnistyles();
     const compact = resolveViewportClass(windowRect) === 'compact';
+    const onContentLayout = useCallback((_event: LayoutChangeEvent, _pose?: WelcomePlanetState, minLimb?: number) => onMinLimb(minLimb), [onMinLimb]);
     const maskedFrame: CSSProperties = {
         position: 'absolute', left: x, top: y, width, height,
         borderRadius: cornerRadius, overflow: 'hidden', pointerEvents: 'none',
@@ -73,13 +78,15 @@ export const FirstOpenOverlayReplica: ComponentType<Readonly<{
             <div ref={backdrop} aria-hidden="true" style={{ ...maskedFrame, backgroundColor: theme.colors.background.canvas }} />
             <div ref={frame} inert aria-hidden="true"
                 style={{ ...maskedFrame, zIndex: 1, display: 'flex', flexDirection: 'column' }}>
-                <FirstOpenWelcomeEpoch.Provider value={epoch}>
-                    <FirstOpenOwnsWelcomePaint.Provider value={replicaPaint}>
-                        <UnauthenticatedSplitShell frameWidth={width} transparentCanvas stepId="welcome" isWelcomeStep warmStepMotion={false}>
-                            <WelcomeEntryView model={welcome} compact={compact} />
-                        </UnauthenticatedSplitShell>
-                    </FirstOpenOwnsWelcomePaint.Provider>
-                </FirstOpenWelcomeEpoch.Provider>
+                <FirstOpenContentLayout.Provider value={onContentLayout}>
+                    <FirstOpenWelcomeEpoch.Provider value={epoch}>
+                        <FirstOpenOwnsWelcomePaint.Provider value={replicaPaint}>
+                            <UnauthenticatedSplitShell frameWidth={width} transparentCanvas stepId="welcome" isWelcomeStep warmStepMotion={false}>
+                                <WelcomeEntryView model={welcome} compact={compact} />
+                            </UnauthenticatedSplitShell>
+                        </FirstOpenOwnsWelcomePaint.Provider>
+                    </FirstOpenWelcomeEpoch.Provider>
+                </FirstOpenContentLayout.Provider>
             </div>
         </>
     );

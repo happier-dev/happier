@@ -1,6 +1,6 @@
 import { signExternalOAuthFinalize } from "@/app/api/routes/connect/testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { generateKeyPairSync, createSign } from "node:crypto";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -611,6 +611,43 @@ describe("OIDC offboarding refresh (integration)", () => {
         await app.close();
     });
 
+    it("keeps an existing eligible Cloud identity signed in without renewing its legacy token", async () => {
+        applyOidcOffboardingEnv([{
+            id: "okta",
+            type: "oidc",
+            displayName: "Acme Okta",
+            issuer: oidcIssuer,
+            clientId: "oidc_client",
+            clientSecret: "oidc_secret",
+            redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
+            storeRefreshToken: true,
+            scopes: "openid profile email offline_access",
+            allow: { groupsAny: ["eng"] },
+        }]);
+        enforceRefreshTokenRotation = true;
+        const { app, accountId } = await authenticateAccount(11);
+        const identity = await db.accountIdentity.findFirstOrThrow({
+            where: { accountId, provider: "okta" },
+            select: { id: true, token: true },
+        });
+        expect(identity.token).not.toBeNull();
+        await db.accountIdentity.update({
+            where: { id: identity.id },
+            data: { eligibilityNextCheckAt: new Date(0) },
+        });
+        applyEnvValues({ HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        refreshGrantCount = 0;
+
+        await expect(enforceLoginEligibility({ accountId, readEnv: async () => process.env, now: new Date() }))
+            .resolves.toEqual({ ok: true });
+        expect.soft(refreshGrantCount).toBe(0);
+        await expect(db.accountIdentity.findUnique({
+            where: { id: identity.id },
+            select: { token: true },
+        })).resolves.toEqual({ token: identity.token });
+        await app.close();
+    });
+
     it("persists a rotated refresh token when the grant carries no current claims", async () => {
         applyOidcOffboardingEnv([{
             id: "okta",
@@ -795,24 +832,40 @@ describe("OIDC offboarding refresh (integration)", () => {
         const arrived = new Promise<void>(resolve => {
             holdNextRefreshGrant = { arrived: resolve, release: new Promise<void>(done => { release = done; }) };
         });
-        // Each check stands for its own server: it starts once the other one can no longer share its answer.
-        let bothReading!: () => void;
-        const reading = new Promise<void>(resolve => { bothReading = resolve; });
-        let second!: ReturnType<typeof check>;
-        const first = check(async () => {
-            await new Promise(resolve => setImmediate(resolve));
-            invalidateLoginEligibilityPositiveCache();
-            second = check(async () => { bothReading(); return process.env; });
-            await reading;
-            return process.env;
-        });
-        await reading;
-        const checks = [first, second];
-        await arrived;
-        expect(await Promise.race(checks)).toEqual(other);
-        release();
-        expect(await Promise.all(checks)).toEqual(expect.arrayContaining([other, { ok: true }]));
-        expect(refreshGrantCount).toBe(1);
+        // Neither check goes on to its claim before both have read the row as due.
+        let bothRead!: () => void;
+        const read = new Promise<void>(resolve => { bothRead = resolve; });
+        let dueReads = 0;
+        const readIdentity = db.accountIdentity.findFirst.bind(db.accountIdentity);
+        const identityReads = vi.spyOn(db.accountIdentity, "findFirst").mockImplementation((async (args: Parameters<typeof readIdentity>[0]) => {
+            const row = await readIdentity(args);
+            if (args?.select?.eligibilityNextCheckAt && args.select.token) {
+                dueReads += 1;
+                if (dueReads === 2) bothRead();
+                await read;
+            }
+            return row;
+        }) as never);
+        try {
+            // Each check stands for its own server: it starts once the other one can no longer share its answer.
+            let started!: (second: ReturnType<typeof check>[]) => void;
+            const secondStarted = new Promise<ReturnType<typeof check>[]>(resolve => { started = resolve; });
+            const first = check(async () => {
+                await new Promise(resolve => setImmediate(resolve));
+                invalidateLoginEligibilityPositiveCache();
+                started([check()]);
+                return process.env;
+            });
+            const checks = [first, ...await secondStarted];
+            await arrived;
+            expect(await Promise.race(checks)).toEqual(other);
+            release();
+            expect(await Promise.all(checks)).toEqual(expect.arrayContaining([other, { ok: true }]));
+            expect(dueReads).toBe(2);
+            expect(refreshGrantCount).toBe(1);
+        } finally {
+            identityReads.mockRestore();
+        }
     });
 
     // The claim loser answers from the stored result while the winner still holds the grant, so a

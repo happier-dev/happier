@@ -1,9 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { logger } from '@/ui/logger';
 
 import { createGitScmBackendRuntimeRegistration } from '../../../../packages/plugins/scm-git/src/backend';
 import { createGithubScmHostingProviderAdapter } from '../../../../packages/plugins/scm-github/src/adapter';
@@ -23,6 +25,21 @@ import {
     createScmContractTempDirectory,
     runScmExecutable,
 } from '@/testkit/scm/scmBackendContractFixtures';
+
+const cleanupBoundary = vi.hoisted(() => ({ beforeRemoveMarker: undefined as ((marker: string) => void) | undefined }));
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        rm: async (...args: Parameters<typeof actual.rm>) => {
+            const path = args[0];
+            if (typeof path === 'string' && basename(path).startsWith('scm-transport-') && path.endsWith('.owner.json')) {
+                cleanupBoundary.beforeRemoveMarker?.(path);
+            }
+            return actual.rm(...args);
+        },
+    };
+});
 
 // These prepared real-process regressions use a synthetic custodian-readable
 // sentinel. They do not claim to provision the separate Agent identity or to
@@ -176,6 +193,61 @@ describe.skipIf(process.platform === 'win32')('repository-controlled code at the
         expect(runScmExecutable(repository.rootPath, 'git', ['rev-parse', `refs/remotes/origin/${repository.branchName}`]))
             .toBe(repository.headCommit);
         expect(existsSync(markerPath)).toBe(false);
+    });
+
+    it('reports scratch cleanup separately after the push Action publishes the remote ref', async () => {
+        const { repository } = createFixture();
+        const remote = createBareGitRemoteFixture('happier-git-cleanup-remote-');
+        directories.push(remote.remotePath);
+        const remoteRef = join(remote.remotePath, 'refs', 'heads', repository.branchName);
+        runScmExecutable(repository.rootPath, 'git', ['remote', 'add', 'origin', remote.remotePath]);
+        const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        cleanupBoundary.beforeRemoveMarker = marker => {
+            expect(readFileSync(remoteRef, 'utf8').trim()).toBe(repository.headCommit);
+            unlinkSync(marker);
+            mkdirSync(marker);
+            directories.push(marker);
+        };
+        try {
+            const result = await executeScmActionOperation({ actionId: 'scm.remote.push',
+                input: { cwd: repository.rootPath, remote: 'origin', branch: repository.branchName },
+                registry, workingDirectory: repository.rootPath,
+            });
+            expect(readFileSync(remoteRef, 'utf8').trim()).toBe(repository.headCommit);
+            expect(result).toMatchObject({ success: true });
+            expect(warn).toHaveBeenCalledWith('[SCM] Git push scratch cleanup failed');
+        } finally {
+            cleanupBoundary.beforeRemoveMarker = undefined;
+            warn.mockRestore();
+        }
+    });
+
+    it('updates only the configured default push remote when the Action omits its destination', async () => {
+        const { repository } = createFixture();
+        const upstream = createBareGitRemoteFixture('happier-git-upstream-');
+        const publication = createBareGitRemoteFixture('happier-git-publication-');
+        directories.push(upstream.remotePath, publication.remotePath);
+        const git = (...args: string[]) => runScmExecutable(repository.rootPath, 'git', args);
+        const ref = `refs/heads/${repository.branchName}`;
+        git('remote', 'add', 'origin', upstream.remotePath);
+        git('remote', 'add', 'publication', publication.remotePath);
+        git('push', '-u', 'origin', repository.branchName);
+        git('push', 'publication', repository.branchName);
+        git('config', 'push.default', 'current');
+        git('config', 'remote.pushDefault', 'publication');
+        writeFileSync(join(repository.rootPath, repository.trackedPath), 'ready to publish\n');
+        git('commit', '-am', 'publish work');
+
+        const result = await executeScmActionOperation({ actionId: 'scm.remote.push',
+            input: { cwd: repository.rootPath }, registry, workingDirectory: repository.rootPath,
+        });
+
+        expect(result).toMatchObject({
+            success: true,
+            outcome: { effect: { kind: 'remote', remote: 'publication', branch: repository.branchName } },
+        });
+        expect(runScmExecutable(upstream.remotePath, 'git', ['rev-parse', ref])).toBe(repository.headCommit);
+        expect(runScmExecutable(publication.remotePath, 'git', ['rev-parse', ref])).toBe(git('rev-parse', 'HEAD'));
     });
 
     it.each(['admitted', 'denied', 'retired after push'] as const)('preserves credentialed set-upstream custody (%s)', async availability => {

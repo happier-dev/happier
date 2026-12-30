@@ -4,6 +4,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { executeExternalAction } from './executeExternalAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const home = `srv_${'c'.repeat(32)}`;
 
@@ -27,7 +28,7 @@ async function receiveKeptStart(accountEncryptionMode: 'plain' | 'e2ee', holdsKe
     currentServerHttpBaseUrl: 'https://kept-start.test', currentInstallationId: 'installation-1',
     externalActionMachineRequestPrivateKey: new Uint8Array(64),
     // As the daemon does it: its own sign-in decides whether it takes "not encrypted" from the Home.
-    admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
+    receivingCustody: { ...testAccountActionCustody, admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); } },
     verifyExecutionAuthorization: async () => ({ ok: true }), resolveTarget: async () => target,
     executor: { execute }, signal: new AbortController().signal,
     machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId: 'installation-1', role: 'manage', encryptionMode: 'plain' },

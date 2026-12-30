@@ -3,8 +3,13 @@ import { z } from 'zod/mini';
 import { SessionSpawnNewInputV2Schema as BeforeCommitObservationInputSchema } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation';
 
 import type { ActionSpec } from '@happier-dev/protocol';
-import { getActionSpec, listActionCliCommandDeclarations } from '@happier-dev/protocol';
+import { createActionExecutor, getActionSpec, listActionCliCommandDeclarations } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { resolveActionDynamicOptionsForCliCompletion } from '@/cli/commands/completionDynamicOptions';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import {
   compileActionCliCommandSet,
@@ -105,6 +110,48 @@ it('advertises the Session grant permission choices in projected help', () => {
   }));
 });
 
+it('advertises current folder levels and still sends an explicit legacy folder grant', async () => {
+  const actionId = SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant;
+  const path = actionId.split('.');
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing folder grant command');
+  const principal = { kind: 'account', accountId: 'recipient' };
+  const parsed = parseActionCliCommandInput(command, [...path, '--folder-id', 'folder-1',
+    '--principal-json', JSON.stringify(principal), '--access-level', 'comment']);
+  if (!parsed.ok) throw new Error(parsed.message);
+  expect(composeActionCliInput({
+    parsed, canonicalSchema: command.spec.inputSchema, callerSchema: command.callerSchema,
+    wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+    context: { actionId, invocationId: 'legacy-folder-grant', commandPath: path },
+  })).toMatchObject({ ok: true, input: { folderId: 'folder-1', principal, accessLevel: 'comment' } });
+  expect(command.fields.find(field => field.path === 'accessLevel')?.choices).toEqual(['view', 'edit', 'admin']);
+  const { printPublishedActionCliHelp } = await import('./publishedHelp');
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await printPublishedActionCliHelp(path, { exactOnly: true })).toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('Access level (view | edit | admin)'));
+  } finally {
+    output.mockRestore();
+  }
+});
+
+it('documents --yes in the Workflow start command help', async () => {
+  const path = ['workflow', 'run', 'start'];
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing compiled Workflow start command');
+  expect(buildActionCliHelpModel(command).cliOptions).toContainEqual(
+    expect.objectContaining({ label: '--yes' }),
+  );
+  const { printPublishedActionCliHelp } = await import('./publishedHelp');
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await printPublishedActionCliHelp([...path, '--help'], { exactOnly: true })).toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('--yes'));
+  } finally {
+    output.mockRestore();
+  }
+});
+
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {
   const command = findCompiledActionCliCommand(['machines', 'managed', 'delete'])!;
   const spec = getActionSpec('machines.managed.delete');
@@ -122,6 +169,20 @@ it('admits explicit managed Delete flags with the required dependency confirmati
   expect(compose('--intent', 'delete')).toMatchObject({ ok: false });
   expect(compose('--intent', 'delete', '--no-reviewed-dependencies')).toMatchObject({ ok: false });
   expect(compose('--intent', 'stop', '--reviewed-dependencies')).toMatchObject({ ok: false });
+});
+
+it('still takes the seat approval a form leaves to the Seats page', () => {
+  const command = findCompiledActionCliCommand(['teams', 'members', 'add'])!;
+  expect(parseActionCliCommandInput(command, [...command.path, '--approve-seat', '--role', 'member', '--team-id', 'team',
+    '--account-id', 'account', '--history-access', 'from_membership'])).toMatchObject({ ok: true, callerOverlay: { approveSeat: true } });
+});
+
+it('reads a switched-off flag that only accepts true as left out', () => {
+  const command = findCompiledActionCliCommand(['deployments', 'environments', 'list'])!;
+  const parse = (flag: string) => parseActionCliCommandInput(command, [...command.path, flag]);
+  expect(parse('--include-deleted')).toMatchObject({ ok: true, callerOverlay: { includeDeleted: true } });
+  const off = parse('--no-include-deleted');
+  expect(off.ok && off.callerOverlay).toEqual({});
 });
 
 it('keeps generated Session creation CLI fields and whole JSON safe for the strict pre-observation reader', () => {
@@ -380,6 +441,27 @@ describe('compileActionCliCommands', () => {
       } });
     }
   });
+  it('combines a JSON resource policy patch with target flags and refuses both patch spellings', () => {
+    const command = findCompiledActionCliCommand(['machines', 'resources', 'policy', 'set'], listCompiledActionCliCommands())!;
+    const patch = { processes: { allProcessesVisible: false } };
+    const target = ['--machine-id', 'machine-1', '--expected-revision', '7'];
+    const compose = (args: string[]) => {
+      const parsed = parseActionCliInput(command, [...target, ...args]);
+      if (!parsed.ok) throw new Error(parsed.message);
+      return composeActionCliInput({
+        parsed, canonicalSchema: command.spec.inputSchema, wholeInputSchema: command.wholeInputSchema,
+        callerSchema: command.callerSchema, bindInput: command.spec.cli?.bindInput,
+        context: { actionId: command.actionId, invocationId: 'projection-test', output: 'human' },
+      });
+    };
+    expect(compose(['--input-json', JSON.stringify({ patch })])).toMatchObject({
+      ok: true, input: { machineId: 'machine-1', expectedRevision: 7, patch },
+    });
+    expect(compose(['--patch-json', JSON.stringify(patch), '--all-processes-visible'])).toMatchObject({ ok: false });
+    expect(compose(['--input-json', JSON.stringify({ patch }), '--all-processes-visible'])).toMatchObject({ ok: false });
+    expect(compose([])).toMatchObject({ ok: false });
+  });
+
   it('projects the declared detached Machine selector through the shared help, completion and argv policy', () => {
     const commands = listCompiledActionCliCommands();
     const command = findCompiledActionCliCommand(['session', 'run', 'start'], commands)!;
@@ -604,6 +686,8 @@ describe('compileActionCliCommands', () => {
       ['description', '--description', 'string'],
       ['audience', '--audience', 'json'],
       ['routing', '--routing', 'enum'],
+      ['maximumCpuBusyPercent', '--maximum-cpu-busy-percent', 'integer'],
+      ['minimumFreeMemoryPercent', '--minimum-free-memory-percent', 'integer'],
       ['members', '--members', 'json'],
     ]);
   });
@@ -922,13 +1006,18 @@ describe('one descriptor feeds parsing, help and completion', () => {
     expect(flags).toContain('--recipient-json');
   });
 
-  it('stops suggesting a scalar flag once supplied but keeps a repeatable one', () => {
+  it('offers a second list value without offering an incompatible JSON source', () => {
     const commands = compileFixture();
     const candidates = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--run', 'run-1', '--tags', 'a'], prefix: '--', commands,
     });
     expect(candidates).not.toContain('--run');
-    expect(candidates).toContain('--tags');
+    const repeatedFlag = candidates.find(flag => flag === '--tags');
+    expect(repeatedFlag).toBe('--tags');
+    expect(candidates).not.toContain('--tags-json');
+    expect(parseActionCliCommandInput(commands[0]!, [
+      'session', 'send', '--run', 'run-1', '--tags', 'a', repeatedFlag!, 'b',
+    ])).toMatchObject({ ok: true, callerOverlay: { tags: ['a', 'b'] } });
 
     const afterListJson = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--tags-json', '["a"]'], prefix: '--', commands,
@@ -1178,6 +1267,66 @@ describe('parseActionCliInput without a declared command path', () => {
     });
   }
 
+  it('passes configured Agent completion values unchanged to Run Start and List', async () => {
+    const items = ['writer', 'reviewer'].map(definitionId => ({
+      targetKey: buildBackendTargetKeyV2({
+        kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId,
+      }),
+      label: definitionId,
+      enabled: true,
+    }));
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      agentsBackendsList: async () => ({ items }),
+    });
+    const candidates = await resolveActionDynamicOptionsForCliCompletion({
+      actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys', optionsSourceId: 'execution.backends.enabled',
+      draftInput: {}, query: '', committedArgv: [], acceptsServerId: false,
+    }, {
+      readCredentialsFn: async () => ({ token: 'test-token', encryption: null, credentialProvenance: 'stored_session' }),
+      getServerProfileFn: async () => ({
+        id: 'profile-b', name: 'B', serverUrl: 'https://b.example', webappUrl: 'https://b.example',
+        createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+      }),
+      createExecutorFn: () => ({
+        execute: executor.execute,
+        resolveSessionTarget: async () => { throw new Error('Session resolution is unnecessary for this inventory'); },
+      }),
+    });
+    expect(candidates).toEqual(items.map(item => item.targetKey));
+    const inputs = [
+      ...candidates.map((value, index) => ({ value, id: items[index]!.label })),
+      { value: buildBackendTargetKey({ kind: 'configuredAcpBackend', backendId: 'legacy' }), id: 'legacy' },
+    ];
+    for (const [operation, flags] of [['start', ['--intent', 'review']], ['list', []]] as const) {
+      for (const { value, id } of inputs) {
+        expect(composeCompiled(['session', 'run', operation], ['session_1', ...flags, '--agent', value]), value)
+          .toMatchObject({
+            ok: true,
+            input: { sessionId: 'session_1', backendTarget: { kind: 'backend', backendId: id, configuredBackendId: id, sourceKind: 'configured' } },
+          });
+      }
+    }
+  });
+
+  it.each([
+    ['--mentioned-account-ids', 'account-a'],
+    ['--message-local-id', 'flag-retry-id'],
+  ])('refuses %s when canonical Discussion JSON already supplies the first message', (flag, value) => {
+    const firstMessage = {
+      localId: 'json-retry-id',
+      content: { v: 1, parts: [{ t: 'text', text: 'Review the release.' }] },
+      mentionedAccountIds: [],
+    };
+    expect(composeCompiled(['discussions', 'create'], [
+      '--input-json', JSON.stringify({ title: 'Release review', firstMessage }), flag, value,
+    ])).toMatchObject({
+      ok: false,
+      code: 'invalid_arguments',
+      message: expect.stringContaining('firstMessage either with friendly arguments or with --input-json'),
+    });
+  });
+
   it('preserves declared settings JSON types and the optional page filter through the real parser', () => {
     for (const value of [true, 1.1, 'compact', null, { nested: true }]) {
       expect(composeCompiled(['settings', 'set'], [
@@ -1256,6 +1405,18 @@ describe('parseActionCliInput without a declared command path', () => {
     expect(composeCompiled(['session', 'send'], [
       '--input-json', JSON.stringify({ sessionId: 'sess-1', localId: 'retry-1' }), '--message', 'Hello',
     ])).toMatchObject({ ok: true, input: { localId: 'retry-1', message: 'Hello' } });
+  });
+
+  it.each([
+    { name: 'flags', tokens: ['session_1', '--intent', 'delegate', '--crew-row-id', 'checker', '--instructions', 'Check the release'] },
+    { name: 'JSON and flags', tokens: ['--input-json', JSON.stringify({ sessionId: 'session_1', crewRowId: 'checker' }),
+      '--intent', 'delegate', '--instructions', 'Check the release'] },
+  ])('leaves the permission of a Crew row to the row unless the person names one ($name)', ({ tokens }) => {
+    const chosen = composeCompiled(['session', 'run', 'start'], tokens);
+    expect(chosen).toMatchObject({ ok: true, input: { crewRowId: 'checker', intent: 'delegate' } });
+    expect(chosen).not.toHaveProperty('input.permissionMode');
+    expect(composeCompiled(['session', 'run', 'start'], [...tokens, '--permission-mode', 'workspace_write']))
+      .toMatchObject({ ok: true, input: { crewRowId: 'checker', permissionMode: 'workspace_write' } });
   });
 
   it('validates canonical JSON before binding and rejects transformed canonical overlap', () => {

@@ -188,6 +188,7 @@ describe('Private hosted preset enrollment', () => {
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
             let cleanupConfirmed = guestState !== 'refused';
             const brokerCalls = vi.fn(async (url: URL, init: RequestInit) => {
+                expect(init.method).toBe('POST');
                 expect(new Headers(init.headers).get('authorization')).toBe('Bearer worker-submit-token');
                 const request = JSON.parse(String(init.body));
                 // Account erasure's deployment_access step: the Broker acknowledges the Account close.
@@ -212,7 +213,15 @@ describe('Private hosted preset enrollment', () => {
                 }
                 return Response.json({ state: request.operation === 'managed.lifecycle' ? 'started' : 'completed' });
             });
-            vi.stubGlobal('fetch', brokerCalls);
+            vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit) => {
+                // The worker inventories the Home's separately connected compute providers on startup.
+                const address = new URL(url);
+                const inventory = address.origin === 'https://api.e2b.app' && address.pathname === '/v2/sandboxes'
+                    && init.method === 'GET'
+                    && new URLSearchParams(address.searchParams.get('metadata') ?? '').get('happier-home-id') === homeId;
+                if (inventory) return Response.json([]);
+                return brokerCalls(address, init);
+            });
             const workerErrors: unknown[] = [];
             const worker = startHostedPresetWorker({
                 serverRole: 'all', onError: error => workerErrors.push(error), now: pool.now,

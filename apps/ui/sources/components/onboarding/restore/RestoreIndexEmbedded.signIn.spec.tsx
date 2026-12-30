@@ -43,7 +43,8 @@ vi.mock('@/utils/platform/qrScannerSupport', () => ({
 // The camera scanner and the QR display are their own owners, each with camera or pairing-transport
 // boundaries beneath; this spec is about which ways the pairing-link step offers, so they render as markers.
 vi.mock('@/components/account/restore/RestoreScanComputerQrView', () => ({
-  RestoreScanComputerQrView: () => React.createElement('scan'),
+  RestoreScanComputerQrView: (props: { renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>) => React.ReactNode }) =>
+    React.createElement('scan', null, props.renderPairingLinkEntry?.(async () => true)),
 }));
 vi.mock('@/components/account/restore/RestoreQrView', () => ({
   RestoreQrView: () => React.createElement('qr'),
@@ -137,6 +138,77 @@ describe('RestoreIndexEmbedded — the pairing-link step', () => {
       expect(tree.root.findAllByType('qr' as never)).toHaveLength(1);
     } finally {
       act(() => tree.unmount());
+    }
+  });
+
+  it.each([
+    ['https://home.example.test', false],
+    ['http://192.168.1.20:3005', true],
+  ])('says why no QR code can be shown for a Home opened over HTTPS that names %s', async (canonicalServerUrl, differs) => {
+    camera.available = false;
+    viewport.current = DESKTOP;
+    const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const { StepMotionLayer, FIRST_RUN_WORKFLOW_LAYER } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
+    const { t } = await import('@/text');
+    process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `restore-ways-${differs}`;
+    setRuntimeFetch(async () => Response.json(createRootLayoutFeaturesResponse({
+      capabilities: { serverIdentity: { serverIdentityId: 'srv_restore_ways' } },
+      homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_restore_ways', canonicalServerUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: 'https://other.example.test' }] },
+    })));
+    const saved = await profiles.upsertServerProfile({ serverUrl: 'https://home.example.test', source: 'url' });
+    await profiles.setActiveServerId(saved.id);
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      expect((await getServerFeaturesSnapshot({ serverId: saved.id, force: true })).status).toBe('ready');
+      await act(async () => {
+        tree = renderer.create(
+          <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+            <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={vi.fn()} onOpenSecretKeyLogin={vi.fn()} />
+          </StepMotionLayer>,
+        );
+      });
+      const shown = JSON.stringify(tree.toJSON());
+      expect(shown.includes(t('connect.requesterHomeAddressDiffersBody'))).toBe(differs);
+      expect(shown.includes(t('connect.signInPairingLinkNeedsHttps'))).toBe(!differs);
+    } finally {
+      act(() => tree?.unmount());
+      resetRuntimeFetch();
+      resetServerFeaturesClientForTests();
+      profiles.resetServerProfilesRuntimeForTests();
+    }
+  });
+
+  it('names no Home when none is chosen yet', async () => {
+    camera.available = false;
+    viewport.current = DESKTOP;
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const { StepMotionLayer, FIRST_RUN_WORKFLOW_LAYER } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
+    const { t } = await import('@/text');
+    process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = 'restore-ways-no-home';
+    // An alpha build names no Home of its own.
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+    profiles.resetServerProfilesRuntimeForTests();
+    expect(profiles.getActiveServerSnapshot().serverUrl).toBe('');
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await act(async () => {
+        tree = renderer.create(
+          <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+            <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={vi.fn()} onOpenSecretKeyLogin={vi.fn()} />
+          </StepMotionLayer>,
+        );
+      });
+      const shown = JSON.stringify(tree.toJSON());
+      expect(shown).toContain(t('connect.signInPairingLinkHelp'));
+      expect(shown).not.toContain(t('connect.signInPairingLinkNeedsHttps'));
+    } finally {
+      act(() => tree?.unmount());
+      vi.unstubAllEnvs();
+      profiles.resetServerProfilesRuntimeForTests();
     }
   });
 

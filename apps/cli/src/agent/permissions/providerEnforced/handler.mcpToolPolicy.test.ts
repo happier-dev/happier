@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -73,6 +74,12 @@ const fromChat = (sourceRef = 'binding:ops') => ({ turnId: 'turn', causalPermiss
   kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const, sourceAuthority: { kind: 'mediatedExternal' as const,
     mediatorPluginId: 'happier.channels', sourceRef, sourceRevisionOrEpoch: '42',
     admittedPermissionCeiling: 'default' as const, remoteApprovalMaxScope: 'session' as const } } });
+const readOnlyWriteRefusal = {
+  decision: 'denied',
+  reasonCode: 'permission_exceeds_ceiling',
+  storedRefusalReason: READ_ONLY_WRITE_REFUSED_REASON_V1,
+} as const;
+
 describe('live MCP policy at the session permission owner', () => {
   it('Off beats full access and an existing session grant', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
@@ -149,18 +156,26 @@ describe('live MCP policy at the session permission owner', () => {
       const { requirementId } = f.session.__getAgentState().requests!.first!.nativeChoices!;
       await f.answer('first', { nativeChoice: { requirementId, choiceId: 'approved_for_session' } });
       await first;
-      for (const mode of ['read-only', 'plan'] as const) {
-        f.handler.setPermissionMode(mode);
-        void ask(mode);
-        expect(f.session.__getAgentState().requests?.[mode], mode).toBeDefined();
+      f.handler.setPermissionMode('read-only');
+      for (const choiceId of ['approved', 'denied'] as const) {
+        const id = `read-only-${choiceId}`;
+        const pending = ask(id);
+        const choices = f.session.__getAgentState().requests?.[id]?.nativeChoices;
+        expect(choices).toBeDefined();
+        await f.answer(id, { nativeChoice: { requirementId: choices!.requirementId, choiceId } });
+        await expect(pending).resolves.toMatchObject({ decision: choiceId, nativeChoice: { choiceId } });
       }
+
+      f.handler.setPermissionMode('plan');
+      void ask('plan');
+      expect(f.session.__getAgentState().requests?.plan).toBeDefined();
       f.handler.setPermissionMode('default');
       void ask('guest', guest);
       expect(f.session.__getAgentState().requests?.guest).toBeDefined();
       await expect(ask('back')).resolves.toMatchObject({ decision: 'approved_for_session' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
-  it("asks again while the Agent itself is in its Plan mode, and uses the Session answer again in Build", async () => {
+  it("refuses a write in the Agent's Plan mode and resumes asking for new writes in Build", async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const setAgentMode = (modeId: string, updatedAt: number) => f.session.__setMetadata(applyAcpSessionModeIntentSessionMetadata(
       { ...createTestMetadata({ flavor: 'opencode' }), allowedTools: [] }, { v: 1, modeId, updatedAt }));
@@ -173,38 +188,71 @@ describe('live MCP policy at the session permission owner', () => {
     try {
       setAgentMode('build', 1);
       const first = ask('first');
+      expect(asks('first')).toBe(true);
       await f.answer('first', { decision: 'approved_for_session' });
-      await first;
+      await expect(first).resolves.toMatchObject({ decision: 'approved_for_session' });
+
       setAgentMode('plan', 2);
-      void ask('plan');
-      expect(asks('plan')).toBe(true);
+      const blocked = ask('plan');
+      expect(asks('plan')).toBe(false);
+      await expect(blocked).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+
       setAgentMode('build', 3);
-      await expect(ask('build')).resolves.toMatchObject({ decision: 'approved_for_session' });
+      const granted = ask('build');
+      expect(asks('build')).toBe(false);
+      await expect(granted).resolves.toMatchObject({ decision: 'approved_for_session' });
+      const newWrite = ask('new-write', 'touch other.txt');
+      expect(asks('new-write')).toBe(true);
+      await f.answer('new-write');
+      await expect(newWrite).resolves.toMatchObject({ decision: 'approved' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it.each([
-    ['Bash', { command: 'touch notes.txt' }, true], ['Patch', { path: 'notes.txt' }, true], ['extra_permissions', {}, true],
-    ['Bash', { command: 'git status' }, false], ['Read', { path: 'notes.txt' }, false],
-  ] as const)('lets a Session answer for %s %j wait while the Session is in Read only: %s', async (tool, input, waits) => {
+    ['Bash', { command: 'touch notes.txt' }],
+    ['Patch', { path: 'notes.txt' }],
+    ['extra_permissions', {}],
+  ] as const)('refuses %s %j in Read only even with a Session grant', async (tool, input) => {
     const f = fixture({ default: 'ask', overrides: {} });
-    const ask = (id: string) => {
+    const call = (id: string) => {
       const result = f.handler.handleToolCall(id, tool, input);
       void result.catch(() => {});
       return result;
     };
-    const asks = (id: string) => f.session.__getAgentState().requests?.[id] !== undefined;
+    const request = (id: string) => f.session.__getAgentState().requests?.[id];
+    try {
+      const first = call('first');
+      expect(request('first')).toBeDefined();
+      await f.answer('first', { decision: 'approved_for_session' });
+      await expect(first).resolves.toMatchObject({ decision: 'approved_for_session' });
+
+      f.handler.setPermissionMode('read-only');
+      const restricted = call('read-only');
+      expect(request('read-only')).toBeUndefined();
+      await expect(restricted).resolves.toMatchObject(readOnlyWriteRefusal);
+
+      f.handler.setPermissionMode('default');
+      const restored = call('default');
+      expect(request('default')).toBeUndefined();
+      await expect(restored).resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it.each([
+    ['Bash', { command: 'git status' }],
+    ['Read', { path: 'notes.txt' }],
+  ] as const)('allows the read %s %j immediately in Read only', async (tool, input) => {
+    const f = fixture({ default: 'ask', overrides: {} });
     try {
       f.handler.setPermissionMode('read-only');
-      // Answered in Read only, the choice settles this request and none beside it that may write.
-      const answered = ask('answered');
-      void ask('beside');
-      await f.answer('answered', { decision: 'approved_for_session' });
-      await expect(answered).resolves.toMatchObject({ decision: 'approved_for_session' });
-      expect(asks('beside')).toBe(waits);
-      void ask('next');
-      expect(asks('next')).toBe(waits);
+      const read = f.handler.handleToolCall('read', tool, input);
+      expect(f.session.__getAgentState().requests?.read).toBeUndefined();
+      await expect(read).resolves.toEqual({ decision: 'approved' });
+
       f.handler.setPermissionMode('default');
-      await expect(ask('default')).resolves.toMatchObject({ decision: 'approved_for_session' });
+      const pending = f.handler.handleToolCall('default', tool, input);
+      void pending.catch(() => {});
+      expect(f.session.__getAgentState().requests?.default).toBeDefined();
+      await f.answer('default');
+      await expect(pending).resolves.toMatchObject({ decision: 'approved' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it.each([undefined, { kind: 'plugin' as const, pluginId: 'happier.agent.claude', runtimeId: 'claude' }])(
@@ -230,8 +278,9 @@ describe('live MCP policy at the session permission owner', () => {
       // Only what the owner allowed, and never beyond what the chat itself may do.
       void ask('chat-other', 'touch b.txt', 'chat');
       expect(waits('chat-other')).toBe(true);
-      void ask('chat-read-only', 'touch a.txt', 'chat', 'read-only');
-      expect(waits('chat-read-only')).toBe(true);
+      const blocked = ask('chat-read-only', 'touch a.txt', 'chat', 'read-only');
+      expect(waits('chat-read-only')).toBe(false);
+      await expect(blocked).resolves.toMatchObject(readOnlyWriteRefusal);
       // The owner's answer to a chat request, given in the App, is a Session answer too.
       await f.answer('chat-other', { turnId: 'turn', decision: 'approved_for_session' });
       await expect(ask('owner-after', 'touch b.txt', 'owner')).resolves.toMatchObject({ decision: 'approved_for_session' });
@@ -281,7 +330,7 @@ describe('live MCP policy at the session permission owner', () => {
       await expect(ask(chat, fromChat(chat))).resolves.toMatchObject({ decision: 'approved_for_session' });
     }
   });
-  it("lets a chat person's Session answer wait while the Session is in Read only", async () => {
+  it("refuses a chat write in Read only and resumes using the chat person's Session grant in Default", async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const handler = new ProviderEnforcedPermissionHandler(f.session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow',
       isMediatorPluginCurrent: () => true, isMediatorContributionCurrent: () => true });
@@ -317,8 +366,12 @@ describe('live MCP policy at the session permission owner', () => {
       void handler.handleToolCall('owner', 'Bash', { command: 'touch notes.txt' }).catch(() => {});
       expect(f.session.__getAgentState().requests?.owner).toBeDefined();
       handler.setPermissionMode('read-only');
-      void ask('read-only');
-      expect(f.session.__getAgentState().requests?.['read-only']).toBeDefined();
+      const blocked = ask('read-only');
+      expect(f.session.__getAgentState().requests?.['read-only']).toBeUndefined();
+      await expect(blocked).resolves.toMatchObject(readOnlyWriteRefusal);
+
+      handler.setPermissionMode('default');
+      await expect(ask('restored')).resolves.toMatchObject({ decision: 'approved' });
     } finally { await handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it('rereads Off at answer time and never applies the pending Allow', async () => {
@@ -328,12 +381,22 @@ describe('live MCP policy at the session permission owner', () => {
     await f.answer('pending');
     await expect(pending).resolves.toMatchObject({ decision: 'denied' });
   });
-  it('read-only denies an annotated tool unless the server has opted into read classification', () => {
+  it('honors Allow for a classified MCP read and still blocks Off in Read only', async () => {
+    const tool = 'mcp__docs__read_page';
     const f = fixture({ default: 'ask', overrides: { read_page: 'allow' } });
     f.handler.setPermissionMode('read-only');
-    expect(f.handler.getImmediateDecision('restricted', 'mcp__docs__read_page', {})).toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
-    f.change({ default: 'allow_read_only', overrides: {} });
-    expect(f.handler.getImmediateDecision('read', 'mcp__docs__read_page', {})).toEqual({ decision: 'approved' });
+    await expect(f.handler.handleToolCall('unclassified', tool, {}))
+      .resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+
+    f.change({ default: 'allow_read_only', overrides: { read_page: 'allow' } });
+    const allowed = f.handler.handleToolCall('read', tool, {});
+    expect(f.session.__getAgentState().requests?.read).toBeUndefined();
+    await expect(allowed).resolves.toEqual({ decision: 'approved' });
+
+    f.change({ default: 'allow_read_only', overrides: { read_page: 'off' } });
+    const blocked = f.handler.handleToolCall('off', tool, {});
+    expect(f.session.__getAgentState().requests?.off).toBeUndefined();
+    await expect(blocked).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_denied' });
   });
   it('an attached child Ask does not inherit parent yolo but retains explicit parent grants and ceilings', async () => {
     const f = fixture({ default: 'ask', overrides: {} });

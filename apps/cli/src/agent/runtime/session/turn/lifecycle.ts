@@ -40,6 +40,14 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
                     teamCredentialDenial: denial,
                 });
+                else if (evidence?.requestAuthUsageLimit) {
+                    issue = classifyPrimarySessionRuntimeIssue({
+                        provider: params.agentId, cause: 'usage_limit',
+                        error: { details: { usageLimit: evidence.requestAuthUsageLimit },
+                            failureCause: { ...issue.failureCause, phase: 'turn', failureReason: 'usage_limit' } },
+                        occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
+                    });
+                }
                 else if (evidence?.managedGatewayFailure) {
                     const gatewayFailure = evidence.managedGatewayFailure;
                     const grantRefusal = gatewayFailure.actionCause?.phase === 'session.connected_account_grant'
@@ -66,7 +74,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     phase: 'turn', failureReason: 'unknown', ...issue.failureCause,
                     carrierFailure: evidence.carrierFailure,
                 } };
-                const applied = !!denial || !!evidence?.managedGatewayFailure || !!evidence?.providerLimit || !!evidence?.carrierFailure;
+                const applied = !!denial || !!evidence?.managedGatewayFailure || !!evidence?.providerLimit || !!evidence?.requestAuthUsageLimit || !!evidence?.carrierFailure;
                 recordEnrichment(applied ? 'applied' : 'skipped', applied ? undefined : 'evidence_absent');
             } catch {
                 logger.debug('[session-turn] Broker refusal evidence unavailable');

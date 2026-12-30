@@ -3,6 +3,7 @@ export { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/se
 import type { PluginActionInputById, PluginInvocableActionId } from './actions/service.js';
 import type { SessionPermissionChoicesProducerV1, SessionPermissionDecisionRequestV1 } from '@happier-dev/agents';
 import type {
+    ApprovalRequestV2,
     InteractionTransientApprovalAuthorRequestV1,
     InteractionTransientApprovalResultV1,
     InteractionTransientAuthorRequestV1,
@@ -72,6 +73,8 @@ export type ApprovalInteractionOptions = InteractionOptions & Readonly<{
     buildNativeChoices?: SessionPermissionChoicesProducerV1;
     /** Require a current answer even if host policy would normally approve the tool. */
     requireExplicitApproval?: SessionPermissionDecisionRequestV1['requireExplicitApproval'];
+    /** The native runtime confines this helper to its live Plan mode. */
+    nativeSubagentInheritsPlan?: true;
 }>;
 
 export type UiWidget = Readonly<{
@@ -79,13 +82,7 @@ export type UiWidget = Readonly<{
     lines: readonly string[];
 }>;
 
-export type ApprovalRequestStatus =
-    | 'open'
-    | 'approved'
-    | 'rejected'
-    | 'executed'
-    | 'failed'
-    | 'canceled';
+export type ApprovalRequestStatus = ApprovalRequestV2['status'];
 
 export type ApprovalRequest = Readonly<{
     approvalRequestId: string;

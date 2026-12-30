@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TOOL_RENDERING_OVERRIDE_ENTRIES } from './toolRenderingOverrideEntries';
+import { resolveToolRenderingOverrideEntries } from './toolRenderingOverrideEntries';
 
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: () => null,
@@ -16,19 +16,21 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
-describe('TOOL_RENDERING_OVERRIDE_ENTRIES', () => {
+describe('resolveToolRenderingOverrideEntries', () => {
     it('distinguishes independently configurable tools with the same transcript title', () => {
-        const edit = TOOL_RENDERING_OVERRIDE_ENTRIES.find((entry) => entry.toolName === 'Edit');
-        const multiEdit = TOOL_RENDERING_OVERRIDE_ENTRIES.find((entry) => entry.toolName === 'MultiEdit');
+        const entries = resolveToolRenderingOverrideEntries();
+        const edit = entries.find((entry) => entry.toolName === 'Edit');
+        const multiEdit = entries.find((entry) => entry.toolName === 'MultiEdit');
 
         expect(edit).toBeDefined();
         expect(multiEdit).toBeDefined();
         expect(edit?.title).not.toBe(multiEdit?.title);
-        expect(new Set(TOOL_RENDERING_OVERRIDE_ENTRIES.map((entry) => entry.title)).size)
-            .toBe(TOOL_RENDERING_OVERRIDE_ENTRIES.length);
+        expect(new Set(entries.map((entry) => entry.title)).size)
+            .toBe(entries.length);
     });
     it('covers normalized canonical tool names without stale omissions or alias duplicates', () => {
-        expect(TOOL_RENDERING_OVERRIDE_ENTRIES).toEqual(
+        const entries = resolveToolRenderingOverrideEntries();
+        expect(entries).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({ toolName: 'Delete' }),
                 expect.objectContaining({ toolName: 'WorkspaceIndexingPermission' }),
@@ -36,6 +38,6 @@ describe('TOOL_RENDERING_OVERRIDE_ENTRIES', () => {
             ]),
         );
 
-        expect(TOOL_RENDERING_OVERRIDE_ENTRIES.filter((entry) => entry.toolName === 'SubAgent')).toHaveLength(1);
+        expect(entries.filter((entry) => entry.toolName === 'SubAgent')).toHaveLength(1);
     });
 });

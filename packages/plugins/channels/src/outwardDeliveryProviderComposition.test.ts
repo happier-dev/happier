@@ -96,9 +96,9 @@ describe('Channels chunk producer to registered native-handler fixture seam', ()
         const url = new URL(request.url);
         if (url.pathname === '/user') return response({ id: 99, login: 'happier-bot' }, request.url);
         if (url.pathname === '/repos/acme/widgets') return response({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }, request.url);
-        if (url.pathname === '/repos/acme/widgets/issues/comments') return response([], request.url);
-        if (url.pathname === '/repos/acme/widgets/issues/1') return response({ id: 5, number: 1, title: 'Question', state: 'open' }, request.url);
-        if (url.pathname === '/repos/acme/widgets/issues/1/comments' && request.method === 'POST') {
+        if (url.pathname === '/repositories/77/issues/comments') return response([], request.url);
+        if (url.pathname === '/repositories/77/issues/1') return response({ id: 5, number: 1, title: 'Question', state: 'open' }, request.url);
+        if (url.pathname === '/repositories/77/issues/1/comments' && request.method === 'POST') {
           const body = fixtureJsonSchema.parse(JSON.parse(new TextDecoder().decode(request.body)));
           if (body === null || Array.isArray(body) || typeof body !== 'object' || typeof body.body !== 'string') throw new Error('Invalid GitHub POST');
           comments.push(body.body);

@@ -198,6 +198,43 @@ describe('Design registry demand', () => {
         }
     });
 
+    it.each(['registry', 'create'] as const)('recovers the failed catalog for the current search in %s', async flow => {
+        const lists: unknown[] = [];
+        let recovered = false;
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: savedSource, canManage: true };
+            if (id === 'artifact.get') return savedSystemDocument();
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'artifact.list') return { items: [], nextCursor: null };
+            if (id === 'registries.sources.list') return { sources };
+            if (id !== 'registries.items.list') throw new Error(id);
+            lists.push(input);
+            if (recovered && typeof input === 'object' && input !== null && !Array.isArray(input) && input.refresh === true) {
+                return { pages: [page('second', ['Recovered design'], null)] };
+            }
+            return { pages: [page('first', ['Healthy design'], null),
+                { ...page('second', [], null), status: { state: 'unreachable' } }] };
+        };
+        const view = await mount(executeAction, flow);
+        try {
+            if (flow === 'create') await click(view.button('Registry'));
+            await view.fillSearch('design');
+            expect(view.container.querySelector('[role=alert]')?.textContent).toContain('Second catalog');
+            expect(view.container.textContent).toContain('Healthy design');
+            recovered = true;
+            await view.fillSearch('design ');
+            expect(lists).toEqual([{ kind: 'designSystem' }, { kind: 'designSystem', query: 'design' }]);
+            await click(view.button('Try again'));
+            expect(lists.at(-1)).toEqual({ kind: 'designSystem', query: 'design', sourceIds: ['second'], refresh: true });
+            expect(lists).toHaveLength(3);
+            expect(view.container.querySelector('[role=alert]')).toBeNull();
+            expect(view.container.textContent).toContain('Recovered design');
+            expect(view.container.textContent).toContain('Healthy design');
+        } finally {
+            await view.unmount();
+        }
+    });
+
     it('reads source labels once, pages only the selected source, and ignores a superseded search', async () => {
         const lists: { input: unknown; signal: AbortSignal }[] = [];
         let sourceReads = 0;

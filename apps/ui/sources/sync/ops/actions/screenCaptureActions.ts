@@ -5,9 +5,10 @@ import type {
 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { HappyError } from '@/utils/errors/errors';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { resolveCaptureDefaultSelection } from '@/components/screenCapture/main/resolveCaptureDefaultTarget';
-import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { executeNativeScreenCaptureAction } from './screenCaptureNativeActions';
 import { executeScreenCaptureCopy } from './screenCaptureCopyAction';
 import { executeInteractiveScreenCapture } from './screenCaptureAgentActions';
@@ -30,7 +31,7 @@ import type { SessionDraftAppendItem } from '@/components/sessions/composer/appe
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { readScreenSharingPrivacyActive, setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
-import { captureWindowTextAttachment, readCaptureImageForDraft, readPreparedCaptureDelivery, resolveCaptureDelivery,
+import { captureWindowTextAttachment, readPreparedCaptureDelivery, resolveCaptureDelivery,
     type CaptureDeliveryRecord, type StillDelivery, type RecordingDelivery } from './screenCaptureDelivery';
 export { resolveCaptureDelivery, type CaptureDeliveryRecord } from './screenCaptureDelivery';
 
@@ -74,18 +75,15 @@ export async function prepareCaptureDelivery(delivery: StillDelivery | Recording
             : preparation.prepareRecordingDelivery(delivery.recording, options));
         if ('ok' in prepared) return prepared;
         const items: SessionDraftAppendItem[] = prepared.images.map(image => ({ kind: 'image',
-            source: { kind: 'memory', bytes: image.bytes, name: image.name, mimeType: 'image/png', savedFile: image.savedFile }, note: image.note }));
+            source: { kind: 'memory', bytes: image.bytes, name: image.name, mimeType: 'image/png' }, note: image.note }));
         if (prepared.video) items.push({ kind: 'video', source: { kind: 'memory', ...prepared.video } });
         const windowText = captureWindowTextAttachment(prepared.windowText);
         return { items, copyImage: prepared.images[0]!.bytes, ...(windowText ? { windowText } : {}), summary: prepared.summary };
     }
     const image = delivery.image;
-    const staged = image.readForDraft ? await image.readForDraft()
-        : { bytes: 'bytes' in image ? image.bytes : await image.readBytes(), savedFile: image.savedFile };
-    const { bytes, savedFile } = staged;
+    const bytes = 'bytes' in image ? image.bytes : await image.readBytes();
     const windowText = delivery.windowText ?? await delivery.readWindowText?.();
     return { copyImage: bytes, items: [{ kind: 'image', source: { kind: 'memory', bytes, name: delivery.image.name, mimeType: 'image/png',
-        ...(savedFile ? { savedFile } : {}),
         ...(delivery.image.previewUri ? { previewUri: delivery.image.previewUri } : {}) },
         ...(delivery.note ? { note: delivery.note } : {}) }],
         ...(windowText ? { windowText } : {}) };
@@ -141,10 +139,12 @@ async function executeCaptureDelivery(native: ScreenCaptureNativePort,
         // The shared Action executor has already admitted and normalized this input.
         const parsed = input as ReturnType<typeof ScreenCaptureDeliveryInputSchema.parse>;
         const captureRef = instant?.capture.captureRef ?? parsed.captureRef;
-        const record = await native.readDelivery(captureRef, instant ? { freshCapture: instant.capture } : undefined);
-        if ('ok' in record) return record;
-        const delivery = resolveCaptureDelivery(record, context, options);
-        if ('ok' in delivery) return delivery;
+        const sendDraftOnly = actionId === 'screenCapture.send' && options.sendDraftOnly === true;
+        const record = sendDraftOnly ? null
+            : await native.readDelivery(captureRef, instant ? { freshCapture: instant.capture } : undefined);
+        if (record && 'ok' in record) return record;
+        const delivery = record ? resolveCaptureDelivery(record, context, options) : null;
+        if (delivery && 'ok' in delivery) return delivery;
         const target = instant?.target ?? (actionId === 'screenCapture.copy' ? undefined : parsed.session);
         if (target) {
             const state = storage.getState();
@@ -153,8 +153,9 @@ async function executeCaptureDelivery(native: ScreenCaptureNativePort,
             const availability = readSessionImageInputAvailability(session);
             if (!availability.available) return failure(availability.reason);
         }
-        const prepared = actionId === 'screenCapture.send' && options.sendDraftOnly ? null
-            : await prepareCaptureDelivery(delivery, { signal: context.signal, captureWindowPress: options.captureWindowPress });
+        const prepared = delivery
+            ? await prepareCaptureDelivery(delivery, { signal: context.signal, captureWindowPress: options.captureWindowPress })
+            : null;
         if (prepared && 'ok' in prepared) return prepared;
         if (instant) {
             await playCaptureSound(storage.getState().localSettings.screenCaptureSound);
@@ -183,16 +184,24 @@ async function executeCaptureDelivery(native: ScreenCaptureNativePort,
                 ...(prepared.windowText ? { windowText: prepared.windowText } : {}),
             });
             if (appended.status !== 'applied') return failure(appended.status);
-            const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
-            const { sessionAttachmentDraftKey, resolveSessionAttachmentDraftScope } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
-            await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(parsed.session)));
             if (actionId === 'screenCapture.addToDraft') {
-                return settleDeliveredCapture(native, { captureRef: parsed.captureRef, imageNumber: appended.imageNumbers[0],
-                    ...(prepared.summary ? { imageNumbers: appended.imageNumbers, summary: prepared.summary } : {}), waiting: false });
+                const receipt = { captureRef, imageNumber: appended.imageNumbers[0],
+                    ...(prepared.summary ? { imageNumbers: appended.imageNumbers, summary: prepared.summary } : {}), waiting: false };
+                const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+                const { sessionAttachmentDraftKey, resolveSessionAttachmentDraftScope } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+                try {
+                    await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(parsed.session)));
+                } catch (error) {
+                    if (!(error instanceof HappyError) || error.code !== 'attachment_persistence_failed') throw error;
+                    return { ok: false, errorCode: error.code, error: error.message, failureCause: error.failureCause,
+                        effectAttempted: true, details: { captureStaged: true, delivered: receipt } };
+                }
+                return settleDeliveredCapture(native, receipt);
             }
         }
         const { submitSessionDraft } = await import('@/components/sessions/composer/submitSessionDraft');
-        const submitted = await submitSessionDraft({ sessionTarget: parsed.session, signal: context.signal });
+        const submitted = await submitSessionDraft({ sessionTarget: parsed.session, signal: context.signal,
+            retryFailedAttachmentSave: sendDraftOnly });
         if (!submitted.ok) return { ...submitted, details: { captureStaged: true,
             ...(submitted.details === undefined ? {} : { submission: submitted.details }) } };
         return settleDeliveredCapture(native, { captureRef: parsed.captureRef, messageRef: submitted.result.localId,
@@ -217,15 +226,14 @@ export async function readNativeCaptureDelivery(captureRef: string,
             return bytes;
         };
         return { captureRef, inUse: state.inUse, disclosure,
-            image: { kind: 'original', name: leafFolderName(result.path) ?? 'Capture.png', readBytes,
-                readForDraft: async () => { await readBytes(); return readCaptureImageForDraft(captureRef); } },
+            image: { kind: 'original', name: leafFolderName(result.path) ?? 'Capture.png', readBytes },
             readWindowText: async () => captureWindowTextAttachment(await readNativeCaptureWindowText(captureRef)) };
     }
     const windowText = captureWindowTextAttachment(state.windowText);
     return { captureRef, inUse: state.inUse, disclosure: state.disclosure, ...(state.preparedNote ? { note: state.preparedNote } : {}),
         ...(windowText ? { windowText } : {}),
         image: { kind: 'prepared', name: leafFolderName(result.path) ?? 'Capture.png',
-            readBytes: () => readPreparedCapturePng(captureRef), readForDraft: () => readCaptureImageForDraft(captureRef) } };
+            readBytes: () => readPreparedCapturePng(captureRef) } };
 }
 
 /** The native prepared PNG and its disclosure record are shared by every delivery Action. */
@@ -243,10 +251,12 @@ export function createNativeScreenCaptureAction(options: Readonly<{
                 } else {
                     const selection = resolveCaptureDefaultSelection();
                     const { address } = selection;
-                    const scope = address && selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), address.serverId);
-                    if (scope && address) {
-                        targetSession = { ...address, accountId: scope.accountId };
-                        defaultReason = selection.defaultReason;
+                    if (address) {
+                        const resolution = await resolveServerCredentialAccountScope(address.serverId);
+                        if (resolution.kind === 'bound') {
+                            targetSession = { ...address, accountId: resolution.scope.accountId };
+                            defaultReason = selection.defaultReason;
+                        }
                     }
                 }
             }

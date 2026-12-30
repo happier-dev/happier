@@ -245,3 +245,39 @@ it.each([
     expect(execute).toHaveBeenCalledTimes(outcome === 'runs' ? 1 : 0);
     expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: outcome === 'runs' ? { ok: true } : { ok: false, errorCode: 'permission_denied' } });
 });
+
+it.each([2, 20])('reads the Machine role once for %i controls and keeps a guest\'s own buttons', async count => {
+    let manages = true;
+    const canManageActions = vi.fn(() => manages);
+    const controls = createPluginSurfaceActionControls({
+        pluginId: 'example.plugin', surfaceId: 'surfacePlacement:example.plugin:entry',
+        hostAction: { execute: vi.fn<PluginSurfaceHostActionBinding['execute']>() },
+        signal: new AbortController().signal, isCurrent: () => true, isPageFromOwnComputer: () => true,
+        canManageActions, isActionAdmittedWithoutManage: action => action === 'own',
+        captureCurrentBinding: () => () => true,
+    });
+    onTestFinished(() => controls.dispose());
+    expect(controls.getSlotSnapshot()).toEqual([]);
+    expect(canManageActions).not.toHaveBeenCalled();
+    for (let index = 0; index < count; index += 1) {
+        await controls.handleRequest({
+            version: 1, requestId: `req:bind:${index}`, method: 'actionControl',
+            surface: { pluginId: 'example.plugin', contributionId: 'entry', surfaceId: 'surfacePlacement:example.plugin:entry',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+            payload: { kind: 'bind', subscriptionId: `control-${index}`,
+                action: index === 0 ? 'own' : `other-${index}`, presentation: { title: `Control ${index}` } },
+        }, { actionControlSubscription: { retain: () => {}, publish: () => {} } });
+    }
+    const read = () => {
+        canManageActions.mockClear();
+        const ids = controls.getSlotSnapshot().map(control => control.id);
+        expect(canManageActions).toHaveBeenCalledOnce();
+        return ids;
+    };
+    expect(read()).toHaveLength(count);
+    manages = false;
+    expect(read()).toEqual(['control-0']);
+    expect(controls.getSlotSnapshot()).toBe(controls.getSlotSnapshot());
+    manages = true;
+    expect(read()).toHaveLength(count);
+});

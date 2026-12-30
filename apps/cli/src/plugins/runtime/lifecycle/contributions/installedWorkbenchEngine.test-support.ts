@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema,
-    type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/plugin-sdk/database';
-import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+    type DatabaseOperationInputV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, type DatabaseActionIdV1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, type PluginTestkitInvokeActionOptions } from '@happier-dev/plugin-sdk/testing';
 import { expect } from 'vitest';
@@ -28,6 +28,8 @@ type StatementResult = ReturnType<typeof DatabaseOperationResultV1Schema.parse>;
 type StatementOptions = Partial<Pick<DatabaseStatementReadSavedQueryInputV1, 'parameters' | 'demand' | 'pricing' | 'range'>>;
 type ReopenedQuery = Readonly<{
     ref: DatabaseStatementReadSavedQueryInputV1['savedQuery'];
+    descriptor: ReturnType<typeof DatabaseDescriptorV1Schema.parse>;
+    invokeOperation(id: DatabaseActionIdV1, input: Omit<DatabaseOperationInputV1, 'target'> & Record<string, unknown>): Promise<StatementResult>;
     readDefinition(): Promise<ReturnType<typeof SavedDatabaseQueryReadResultV1Schema.parse>>;
     invokeStatement(input?: StatementOptions, requesterId?: string,
         invocation?: Pick<PluginTestkitInvokeActionOptions, 'signal' | 'caller' | 'retainResultAfterCallerCancellation'>): Promise<StatementResult>;
@@ -36,7 +38,7 @@ type ReopenedQuery = Readonly<{
 export async function withReopenedWorkbenchEngineQuery(
     authored: AuthoredEngine,
     fixture: Readonly<{
-        connectionString: string; sql: string;
+        connectionString: string; sql: string; pluginAbsent?: true;
         definition?: Partial<Pick<ReturnType<typeof SavedDatabaseQueryReadResultV1Schema.parse>, 'parameters'>>;
     }>,
     use: (query: ReopenedQuery) => Promise<void>,
@@ -49,7 +51,7 @@ export async function withReopenedWorkbenchEngineQuery(
         await writeFile(manifestPath, JSON.stringify(authored.manifest));
         // Discovery reads the installed metadata. The test runner loads the authored module in its own TS graph.
         await writeFile(join(root, '.happier-plugin-build', 'daemon.js'), 'export function activate() {}');
-        const state = PluginStateFileV1Schema.parse({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins: {
+        const state = PluginStateFileV1Schema.parse({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins: fixture.pluginAbsent ? {} : {
             [id]: {
                 source: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link', resolvedPath: root, manifestPath },
                 compatibility: { status: 'compatible', diagnostics: [] },
@@ -58,7 +60,7 @@ export async function withReopenedWorkbenchEngineQuery(
             },
         } });
         const loadResult = await loadPluginsFromState(state);
-        expect(loadResult.diagnosticsByPluginId[id]).toEqual([]);
+        if (!fixture.pluginAbsent) expect(loadResult.diagnosticsByPluginId[id]).toEqual([]);
         const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({ provenance: 'external', loadResult }));
         const registry = await activatePluginRuntimeRegistry({
             contributes, generation: 1, resolveActivationSource: () => ({
@@ -121,7 +123,7 @@ export async function withReopenedWorkbenchEngineQuery(
                         { label: 'Saved rows', connectionRef, sql: fixture.sql, parameters: [], ...fixture.definition }, invocation);
                     await expect(saving).resolves.toMatchObject({ connectionRef, ...fixture.definition });
                     const { rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(await saving);
-                    return { ref: { ownerAccountId, rowId, revision }, connectionRef };
+                    return { ref: { ownerAccountId, rowId, revision }, connectionRef, descriptor };
                 } finally { await first.dispose(); }
             })();
             const reopened = await open();
@@ -129,7 +131,11 @@ export async function withReopenedWorkbenchEngineQuery(
                 await expect(reopened.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, saved.ref, invocation))
                     .resolves.toMatchObject({ sql: fixture.sql, connectionRef: saved.connectionRef, ...fixture.definition });
                 await use({
-                    ref: saved.ref,
+                    ref: saved.ref, descriptor: saved.descriptor,
+                    async invokeOperation(id, input) {
+                        return DatabaseOperationResultV1Schema.parse(await reopened.invokeAction(databaseActionLocalIdV1(id),
+                            { ...input, target: saved.descriptor.target }, invocation));
+                    },
                     async readDefinition() {
                         return SavedDatabaseQueryReadResultV1Schema.parse(
                             await reopened.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, saved.ref, invocation));

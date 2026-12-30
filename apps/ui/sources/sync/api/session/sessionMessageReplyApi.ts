@@ -1,4 +1,6 @@
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
+    SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
+    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1,
     type SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -45,8 +47,16 @@ async function readOriginalInputProjection<TResult>(params: SessionMessageInputR
 }
 
 /** Explicit exact-input read; the original input owner remains the reply authority. */
-export function readSessionMessageReply(params: SessionMessageInputReadParams): Promise<SessionMessageReplyReadResultV1> {
-    return readOriginalInputProjection<SessionMessageReplyReadResultV1>(params, '/reply', UNAVAILABLE, payload => {
+export function readSessionMessageReply(params: SessionMessageInputReadParams & Readonly<{
+    waitForSettlement?: boolean;
+}>): Promise<SessionMessageReplyReadResultV1> {
+    const suffix = params.waitForSettlement
+        ? `/reply?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}`
+        : '/reply';
+    return readOriginalInputProjection<SessionMessageReplyReadResultV1>(params, suffix, UNAVAILABLE, payload => {
+        const held = params.waitForSettlement ? SessionMessageReplyWaitResultV1Schema.safeParse(payload) : undefined;
+        if (held?.success) return 'reply' in held.data ? held.data.reply : UNAVAILABLE;
+        // A Home that serves the snapshot response can still have a committed answer.
         const parsed = SessionMessageReplyReadResultV1Schema.safeParse(payload);
         return parsed.success ? parsed.data : UNAVAILABLE;
     });

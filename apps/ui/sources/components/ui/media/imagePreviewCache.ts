@@ -25,7 +25,11 @@ export function resolveImagePreviewCacheKey(input: Readonly<{
 }
 
 export type ImagePreviewCacheValue =
-    | Readonly<{ status: 'loaded'; uri: string; cleanup?: (() => void | Promise<void>) | null; byteLength?: number | null; mimeType?: string }>
+    | Readonly<{ status: 'loaded'; uri: string; cleanup?: (() => void | Promise<void>) | null; byteLength?: number | null; mimeType?: string;
+        /** A preview made of text instead of a file; `uri` is then empty. */
+        text?: string;
+        /** A document preview whose renderer consumes its bytes directly. */
+        bytes?: Uint8Array }>
     | Readonly<{ status: 'error'; error: string; errorCode?: string }>;
 
 /** A shared fill's bytes so far; every consumer of the key sees the one transfer's progress. */

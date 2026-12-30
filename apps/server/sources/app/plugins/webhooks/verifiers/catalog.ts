@@ -1,3 +1,4 @@
+import { GithubWebhookPayloadError, normalizeGithubWebhookDelivery } from '@happier-dev/plugins-scm-github';
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readTelegramWebhookRouting } from '@happier-dev/plugins-channel-telegram/hosted';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookSignedVerifierKindV1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -12,6 +13,8 @@ export type PluginWebhookStreamingSignatureVerifierV1 = Readonly<{
     verify(signatureHeader: unknown): boolean;
 }>;
 
+export type PluginWebhookVerificationEvidenceKindV1 = 'signed' | 'shared-token' | 'none';
+
 type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; now: Date }>;
 
 export type VerifiedPluginWebhookSenderV1 =
@@ -21,6 +24,7 @@ export type VerifiedPluginWebhookSenderV1 =
 export type VerifiedWebhookBody =
     | Readonly<{
         providerDeliveryId: string;
+        signedAt?: number;
         installation?: VerifiedBodyInstallationV1;
         sender?: VerifiedPluginWebhookSenderV1;
         telegramStatusNoticeChatId?: string;
@@ -37,14 +41,27 @@ export type VerifiedBodyInstallationV1 = Readonly<{
  * the streaming raw-body signature check. Header names are lowercase, as
  * Fastify presents them.
  */
+export type VerifiedPluginWebhookEventV1 = Readonly<{
+    kind: string;
+    facts: Readonly<Record<string, unknown>>;
+}>;
+
 export type PluginWebhookSignedVerifierV1 = Readonly<{
     kind: PluginWebhookSignedVerifierKindV1;
     signatureHeader: string;
+    evidence: Readonly<{
+        kind: 'signed';
+        signedIdHeader?: string;
+        signedTimeHeader?: string;
+        bodySuppliesSignedId?: true;
+    }> | Readonly<{ kind: 'shared-token' }>;
     eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key" | "linear-event";
+    validateProviderSigningSecret?(secret: string): boolean;
     createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
 }> & Readonly<{
     deliveryIdHeader?: string;
     readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
+    projectEvent?(rawBody: Uint8Array, occurrenceId: string, receivedAtMs: number): VerifiedPluginWebhookEventV1 | null;
 }>;
 
 /** From here on a pairing code is only its fingerprint. */
@@ -178,7 +195,7 @@ function readUnboundedIntegerTimestamp(request: SignatureRequest | undefined, he
 }
 
 function createSlackVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
-    const timestamp = readSignedTimestamp(request, 'x-slack-request-timestamp');
+    const timestamp = readSignedTimestamp(request, slackTimestampHeader);
     const verifier = createHmacSha256HexSignatureVerifierV1(secret, SLACK_SIGNATURE_PATTERN);
     verifier.update(Buffer.from(`v0:${timestamp}:`));
     return { update: verifier.update, verify: (signature) => timestamp !== null && verifier.verify(signature) };
@@ -255,39 +272,53 @@ function createInboundEmailVerifier(secret: string, request?: SignatureRequest):
     return createStandardWebhooksHmacVerifierV1({
         secret,
         request,
-        idHeader: 'svix-id',
-        timestampHeader: 'svix-timestamp',
+        ...svixHeaders,
     });
-}
-
-export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | null {
-    return decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true });
 }
 
 /** The mail service attests that it received an email, not who sent it. Such a delivery waits for a computer that is on. */
 export const PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 = 'inbound_email_webhook_v1' satisfies PluginWebhookSignedVerifierKindV1;
 
 export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
-    return verifierKind === 'inbound_email_webhook_v1';
+    return readPluginWebhookSignedVerifierV1(verifierKind)?.validateProviderSigningSecret !== undefined;
 }
+
+const slackTimestampHeader = 'x-slack-request-timestamp';
+const svixHeaders = { idHeader: 'svix-id', timestampHeader: 'svix-timestamp' };
+const standardHeaders = { idHeader: 'webhook-id', timestampHeader: 'webhook-timestamp' };
 
 const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, PluginWebhookSignedVerifierV1>> = {
     github_hmac_sha256_v1: {
         kind: "github_hmac_sha256_v1",
+        evidence: { kind: 'signed' },
         signatureHeader: "x-hub-signature-256",
         deliveryIdHeader: "x-github-delivery",
         eventHeader: "x-github-event",
+        projectEvent(rawBody, occurrenceId, receivedAtMs) {
+            try {
+                const event = normalizeGithubWebhookDelivery({
+                    rawBody, providerDeliveryId: occurrenceId, receivedAtMs, consumesIssueComments: false,
+                });
+                return { kind: event.eventType, facts: event.automationEvent?.payload ?? {} };
+            } catch (error) {
+                if (error instanceof GithubWebhookPayloadError) return null;
+                throw error;
+            }
+        },
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, PREFIXED_SHA256_SIGNATURE_PATTERN),
     },
     sentry_hmac_sha256_v1: {
         kind: "sentry_hmac_sha256_v1",
+        evidence: { kind: 'signed' },
         signatureHeader: "sentry-hook-signature",
         deliveryIdHeader: "request-id",
         eventHeader: "sentry-hook-resource",
+        validateProviderSigningSecret: (secret) => /^[!-~]+$/.test(secret),
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
     },
     linear_hmac_sha256_v1: {
         kind: 'linear_hmac_sha256_v1',
+        evidence: { kind: 'signed' },
         signatureHeader: 'linear-signature',
         deliveryIdHeader: 'linear-delivery',
         eventHeader: 'linear-event',
@@ -296,12 +327,13 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
             const parsed = LINEAR_VERIFIED_BODY.safeParse(parseVerifiedJson(rawBody));
             if (!parsed.success || !Number.isSafeInteger(parsed.data.webhookTimestamp)
                 || Math.abs(now.getTime() - parsed.data.webhookTimestamp) > 60_000) return null;
-            return { providerDeliveryId: createHash('sha256').update(rawBody).digest('hex'),
+            return { providerDeliveryId: createHash('sha256').update(rawBody).digest('hex'), signedAt: parsed.data.webhookTimestamp,
                 sender: { kind: 'linearActorAllowListV1', senderId: parsed.data.actor.id } };
         },
     },
     gitlab_token_v1: {
         kind: 'gitlab_token_v1',
+        evidence: { kind: 'shared-token' },
         signatureHeader: 'x-gitlab-token',
         deliveryIdHeader: 'x-gitlab-webhook-uuid',
         eventHeader: 'x-gitlab-event',
@@ -309,6 +341,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     },
     telegram_secret_token_v1: {
         kind: 'telegram_secret_token_v1',
+        evidence: { kind: 'shared-token' },
         signatureHeader: 'x-telegram-bot-api-secret-token',
         readVerifiedBody(rawBody) {
             const update = parseVerifiedJson(rawBody);
@@ -326,6 +359,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     },
     slack_events_hmac_v1: {
         kind: 'slack_events_hmac_v1',
+        evidence: { kind: 'signed', signedTimeHeader: slackTimestampHeader, bodySuppliesSignedId: true },
         signatureHeader: 'x-slack-signature',
         createVerifier: createSlackVerifier,
         readVerifiedBody(rawBody) {
@@ -349,7 +383,9 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     },
     inbound_email_webhook_v1: {
         kind: 'inbound_email_webhook_v1',
+        evidence: { kind: 'signed', signedIdHeader: svixHeaders.idHeader, signedTimeHeader: svixHeaders.timestampHeader },
         signatureHeader: 'svix-signature',
+        validateProviderSigningSecret: (secret) => decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true }) !== null,
         createVerifier: createInboundEmailVerifier,
         readVerifiedBody(rawBody) {
             const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));
@@ -365,6 +401,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     },
     bitbucket_hmac_sha256_v1: {
         kind: 'bitbucket_hmac_sha256_v1',
+        evidence: { kind: 'signed' },
         signatureHeader: 'x-hub-signature',
         deliveryIdHeader: 'x-request-uuid',
         eventHeader: 'x-event-key',
@@ -372,13 +409,13 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     },
     standard_webhooks_v1: {
         kind: 'standard_webhooks_v1',
+        evidence: { kind: 'signed', signedIdHeader: standardHeaders.idHeader, signedTimeHeader: standardHeaders.timestampHeader },
         signatureHeader: 'webhook-signature',
-        deliveryIdHeader: 'webhook-id',
+        deliveryIdHeader: standardHeaders.idHeader,
         createVerifier: (secret, request) => createStandardWebhooksHmacVerifierV1({
             secret,
             request,
-            idHeader: 'webhook-id',
-            timestampHeader: 'webhook-timestamp',
+            ...standardHeaders,
         }),
     },
 };
@@ -395,4 +432,43 @@ export function isPluginWebhookRouteVerifierKindV1(kind: string): kind is Plugin
 /** Sole lookup for signed verifier kinds; capability URLs and unknown kinds have none. */
 export function readPluginWebhookSignedVerifierV1(kind: string): PluginWebhookSignedVerifierV1 | null {
     return isPluginWebhookSignedVerifierKindV1(kind) ? SIGNED_VERIFIERS_V1[kind] : null;
+}
+
+export function readPluginWebhookVerificationEvidenceKindV1(kind: PluginWebhookVerifierV1['kind']): PluginWebhookVerificationEvidenceKindV1 {
+    return readPluginWebhookSignedVerifierV1(kind)?.evidence.kind ?? 'none';
+}
+
+/** The request boundary forwards only the headers read by the body signature check. */
+export function readPluginWebhookSignatureHeadersV1(verifier: PluginWebhookSignedVerifierV1, headers: SignatureRequest['headers']) {
+    const evidence = verifier.evidence;
+    const names = evidence.kind === 'signed'
+        ? [verifier.signatureHeader, evidence.signedIdHeader, evidence.signedTimeHeader]
+        : [verifier.signatureHeader];
+    return Object.fromEntries(names.flatMap(name => {
+        if (!name) return [];
+        const value = headers[name];
+        return typeof value === 'string' ? [[name, value]] : [];
+    }));
+}
+
+export function verifyPluginWebhookEvidenceV1(
+    verifier: PluginWebhookSignedVerifierV1, secret: string, rawBody: Uint8Array, request: SignatureRequest,
+): Readonly<{ occurrenceId: string; signedAt?: number }> | null {
+    const { evidence } = verifier;
+    if (evidence.kind !== 'signed') return null;
+    const candidate = verifier.createVerifier(secret, request);
+    candidate.update(rawBody);
+    if (!candidate.verify(request.headers[verifier.signatureHeader])) return null;
+    const body = verifier.readVerifiedBody?.(rawBody, request.now) ?? null;
+    if (verifier.readVerifiedBody && body === null) return null;
+    const id = evidence.signedIdHeader
+        ? request.headers[evidence.signedIdHeader]
+        : evidence.bodySuppliesSignedId && body && 'providerDeliveryId' in body ? body.providerDeliveryId : undefined;
+    const signedTimeHeader = evidence.signedTimeHeader;
+    const signedAt = signedTimeHeader
+        ? Number(request.headers[signedTimeHeader]) * 1000
+        : body && 'signedAt' in body ? body.signedAt : undefined;
+    if (id !== undefined && (typeof id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/u.test(id))) return null;
+    const occurrenceId = id ?? createHash('sha256').update(rawBody).digest('hex');
+    return { occurrenceId, ...(signedAt === undefined ? {} : { signedAt }) };
 }

@@ -18,7 +18,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 export function useSessionHostWidgetDescriptor(
   params: Readonly<{
     serverId: string | null;
-    sessionId: string;
+    sessionId: string | null;
     instance: WidgetInstanceV1 | null;
   }>,
 ): WidgetCandidate | null {

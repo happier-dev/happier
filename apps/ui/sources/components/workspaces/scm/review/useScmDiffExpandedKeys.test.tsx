@@ -121,6 +121,31 @@ describe('useScmDiffExpandedKeys', () => {
         await hook.unmount();
     });
 
+    it('keeps distant manual expansions when the host echoes local folds', async () => {
+        type Props = { resetKey: string; initialCollapsedKeys: readonly string[] };
+        const initialProps: Props = { resetKey: 'both', initialCollapsedKeys: [] };
+        const onCollapsedKeysChange = vi.fn<(keys: string[]) => void>();
+        const hook = await renderHook((props: Props) => useScmDiffExpandedKeys({
+            ...props, allKeys: largeReviewKeys, viewableIndices: noViewableIndices,
+            tooLarge: true, aheadCount: 1, behindCount: 0, onCollapsedKeysChange,
+        }), { initialProps });
+        await act(async () => hook.getCurrent().toggleCollapsed('g'));
+        expect(hook.getCurrent().expandedKeys.has('g')).toBe(true);
+        await act(async () => hook.getCurrent().toggleCollapsed('a'));
+        const echoed = onCollapsedKeysChange.mock.lastCall?.[0] ?? [];
+        expect(echoed).toEqual(['a']);
+        await hook.rerender({ ...initialProps, initialCollapsedKeys: echoed });
+        expect(hook.getCurrent().expandedKeys.has('a')).toBe(false);
+        expect(hook.getCurrent().expandedKeys.has('g')).toBe(true);
+
+        await hook.rerender({ ...initialProps, initialCollapsedKeys: ['b'] });
+        expect([...hook.getCurrent().expandedKeys]).toEqual(['a']);
+        await act(async () => hook.getCurrent().toggleCollapsed('g'));
+        await hook.rerender({ resetKey: 'pending', initialCollapsedKeys: ['b'] });
+        expect([...hook.getCurrent().expandedKeys]).toEqual(['a']);
+        await hook.unmount();
+    });
+
     it('starts large reviews with the initial bounded prefetch window expanded', async () => {
         const hook = await renderHook(() => useScmDiffExpandedKeys({
             allKeys: largeReviewKeys,

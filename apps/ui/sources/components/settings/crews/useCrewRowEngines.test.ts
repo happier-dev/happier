@@ -1,9 +1,14 @@
 import { expect, it } from 'vitest';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { renderHook } from '@/dev/testkit';
+import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { readLastUsedBackendSelection, rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { t } from '@/text';
 
 import { crewRowStarters, projectCrewRows } from './crewRows';
@@ -47,4 +52,28 @@ it('names the Agent a row will really start on', async () => {
     expect(engines({ name: 'Subagents', members: [row('follows', { as: 'subagent' }), row('own', { as: 'subagent', setup: codex })] })).toEqual({
         follows: [null, t('agentInput.agent.sameAsSession')], own: ['codex', 'Codex'],
     });
+});
+
+it('checks file-write support on the starting Session Agent for both kinds of pending row', async () => {
+    const roleEntries = buildRoleCatalog({ overrides: {}, items: [{
+        roleId: 'reviewer', role: BUILT_IN_ROLES_V1.reviewer, shared: false, viewOnly: false, migratedFromV0_2: false,
+    }] });
+    const scope = getActiveServerAccountScope();
+    const previous = readLastUsedBackendSelection(scope);
+    const claude = 'agent:happier.agent.claude/claude';
+    const kilo = 'agent:happier.agent.kilo/kilo';
+    rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: readBackendTargetRefV2(claude), lastUsedAgent: null });
+    const hook = await renderHook(() => useCrewRowEngines({ scope, roleEntries }));
+    try {
+        const { setupProblemForRow } = hook.getCurrent();
+        for (const as of ['session', 'subagent'] as const) {
+            const pending = row(as, { as, roleId: 'reviewer' });
+            expect(setupProblemForRow(pending)).toBeNull();
+            expect(setupProblemForRow(pending, [], kilo)).toEqual({ kind: 'agentChangesFiles' });
+            expect(setupProblemForRow(pending, [], claude)).toBeNull();
+        }
+    } finally {
+        await hook.unmount();
+        rememberLastUsedBackendSelection(scope, previous);
+    }
 });

@@ -12,7 +12,7 @@ const formatBytes = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storag
 export async function confirmTrimOldVersions(input: Readonly<{
     title: string;
     freesBytes?: number;
-    /** The client projects remaining Artifact allowance from quota and the displayed freesBytes. */
+    /** Estimated remaining Artifact allowance when the freed bytes are known to count toward it. */
     limitAfter: Readonly<{ leftBytes: number; limitBytes: number }> | null;
 }>): Promise<boolean> {
     return Modal.confirm(t('artifacts.browser.storageView.confirm.trimTitle', { title: input.title }), undefined, {

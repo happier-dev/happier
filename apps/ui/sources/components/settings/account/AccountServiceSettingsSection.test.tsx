@@ -1,6 +1,11 @@
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
+import { preparePasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
+import { recoverPasswordEnvelopeSecret } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import type { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
+import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { JSDOM } from 'jsdom';
@@ -18,17 +23,21 @@ async function renderScreen(element: React.ReactElement) {
 }
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
+import { createDirectoryHttpFixture, toAccountDirectoryHomeWire } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { TokenStorage, digestAccountDirectoryCredentialToken } from '@/auth/storage/tokenStorage';
 import {
     adoptHomeProfile,
+    getActiveServerSnapshot,
     listServerProfiles,
     removeServerProfile,
+    resolveServerProfileScopeId,
     resolveSelectedAccountServiceEndpoint,
     setAccountServiceEndpoint,
+    setActiveServerId,
     setServerProfileIdentityForUrl,
     upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { t } from '@/text';
 import { Modal } from '@/modal';
@@ -49,6 +58,21 @@ import {
 
 installTokenStorageWebPlatformMocks();
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        hostReadsPolicy: true,
+        prepareBinding: async () => ({ status: 'unbound' }),
+        prepareManagedBinding: async (_origin: string, reference: string, _locked: boolean, _policy: string | null, scope: string) => (
+            scope === 'accountService' && reference === 'service-grant'
+                ? { status: 'ready', bindingId: reference }
+                : { status: 'failed', code: 'client_certificate_unavailable' }
+        ),
+        startEndpoint: async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: bindingId }),
+        stopEndpoint: async () => {},
+        isEndpointListening: async () => true,
+        addListener: () => ({ remove() {} }),
+    },
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -57,6 +81,11 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Account Service settings do not render streaming markdown'); },
 }));
+
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
+import { AuthenticatedAccountEntryRouteSurface } from '@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurface';
+import { parseAuthenticatedAccountEntryRoute, type AuthenticatedAccountEntryHref } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 
 import { AccountServiceSettingsSection } from './AccountServiceSettingsSection';
 
@@ -99,6 +128,44 @@ describe('Account Service settings continuation composition', () => {
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull());
         expect(fixture.state.calls.some(({ path }) => path.includes('login-assertion') || path === '/v1/auth/home-login')).toBe(false);
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
+    });
+
+    it.each([false, true])('shows a Home adoption failure on the matching row (another Home present: %s)', async (includeValidHome) => {
+        const { home } = fixture;
+        const conflictingHome = {
+            ...home,
+            homeServerIdentityId: 'srv_conflicting_home',
+            canonicalServerUrl: 'https://conflicting-home.test',
+            label: 'Conflicting Home',
+            preferred: false,
+            connectionDescriptor: {
+                ...home.connectionDescriptor,
+                homeServerIdentityId: 'srv_conflicting_home',
+                canonicalServerUrl: 'https://conflicting-home.test',
+                endpoints: [{ kind: 'https' as const, url: 'https://conflicting-home.test' }],
+            },
+        };
+        await adoptHomeProfile({
+            descriptor: { ...conflictingHome.connectionDescriptor, homeServerIdentityId: 'srv_saved_at_same_address' },
+            source: 'account-directory',
+        });
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-directory-empty')).not.toBeNull());
+
+        fixture.state.homes = includeValidHome ? [conflictingHome, { ...home, preferred: false }] : [conflictingHome];
+        await screen.pressByTestIdAsync('settings-account-service-homes-refresh');
+
+        const failure = t('settingsAccount.accountServiceHomeConnectionFailed');
+        const rowSubtitle = (id: string) => screen!.findAll((node) => (
+            node.props?.testID === `settings-account-service-home-${id}` && 'subtitle' in node.props
+        ))[0]?.props.subtitle;
+        await vi.waitFor(() => expect(rowSubtitle(conflictingHome.homeServerIdentityId)).toBe(failure));
+        if (includeValidHome) {
+            expect(screen.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+            expect(rowSubtitle(home.homeServerIdentityId)).toBeUndefined();
+        }
     });
 
     it('loads the signed Directory for the managed service without offering a change', async () => {
@@ -211,6 +278,39 @@ describe('Account Service settings continuation composition', () => {
         expect(identity()?.props.subtitle).toContain('@ada');
     });
 
+    it('restores the account name and linked Homes on return from a signed-out service', async () => {
+        const selected = resolveSelectedAccountServiceEndpoint();
+        const other = { url: 'https://other-accounts.test', serverIdentityId: 'srv_other_accounts', source: 'user' as const };
+        boundary.request.mockImplementation((endpoint: string, path: string, init?: RequestInit) => {
+            if (endpoint === other.url && path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: {
+                        serverIdentity: { serverIdentityId: other.serverIdentityId },
+                        server: { canonicalServerUrl: other.url },
+                        accountDirectory: fixture.service.capability,
+                        auth: { keyChallenge: { v2: true } },
+                    },
+                }));
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const expectSignedInDirectory = () => {
+            const identity = screen!.findAll((node) => node.props?.testID === 'settings-account-service-identity' && 'title' in node.props)[0];
+            expect(identity?.props.title).toBe(fixture.state.me.displayName);
+            expect(screen!.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+        };
+        await vi.waitFor(expectSignedInDirectory);
+
+        await act(async () => { await setAccountServiceEndpoint(other); });
+        await vi.waitFor(() => expect(screen!.findByTestId('settings-account-service-method-key_challenge-login-keyed')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-service-identity')).toBeNull();
+        expect(screen.findByTestId('settings-account-service-home-srv_home_b')).toBeNull();
+
+        await act(async () => { await setAccountServiceEndpoint(selected); });
+        await vi.waitFor(expectSignedInDirectory);
+    });
+
     it('keeps showing who is signed in when the service cannot be reached, and says the Homes could not be read', async () => {
         boundary.request.mockImplementation(async (requestEndpoint: string, path: string, init?: RequestInit) => {
             if (requestEndpoint === fixture.service.endpointUrl && path === '/v1/features') throw new TypeError('Failed to fetch');
@@ -237,6 +337,43 @@ describe('Account Service settings continuation composition', () => {
 
         await act(async () => { await setAccountServiceEndpoint({ ...endpoint, source: 'user' }); });
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-notice')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('welcome.signInServiceUnavailableTitle'));
+        boundary.request.mockImplementation(fixture.request);
+        await act(async () => { screen!.findByTestId('settings-account-service-retry')!.props.onPress(); });
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-method-key_challenge-login-keyed')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-service-notice')).toBeNull();
+    });
+
+    it('shows ordinary Home settings when a private HTTP Home advertises self mode', async () => {
+        const homeUrl = 'http://10.200.95.2:3005';
+        const endpoint = { url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+        await TokenStorage.accountDirectoryAuthCredentials.logout({ endpoint: endpoint.url, serverIdentityId: endpoint.serverIdentityId });
+        await setAccountServiceEndpoint({ ...endpoint, source: 'default' });
+        const profile = await upsertServerProfile({ serverUrl: homeUrl, name: 'Local Home' });
+        await setActiveServerId(profile.id);
+        boundary.request.mockImplementation(async (origin: string, path: string) => {
+            if (origin === homeUrl && path === '/v1/features') {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: {
+                        serverIdentity: { serverIdentityId: 'srv_local_home' },
+                        server: { canonicalServerUrl: homeUrl },
+                    } }),
+                    signInService: { v: 1, mode: 'self' },
+                });
+            }
+            throw new TypeError('Failed to fetch');
+        });
+
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { WorkspaceRouteBody: AccountSettingsPage } = await import('@/app/(app)/settings/account');
+        screen = await renderScreen(<ListPresentationProvider value="page"><AccountSettingsPage /></ListPresentationProvider>);
+        await vi.waitFor(() => expect(readKnownServerFeaturesSnapshot({ serverId: resolveServerProfileScopeId(profile) }))
+            .toMatchObject({ status: 'ready', features: { signInService: { mode: 'self' } } }));
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-methods-loading')).toBeNull());
+        expect(Boolean(screen.findByTestId('settings-account-service-notice'))).toBe(false);
+        expect(Boolean(screen.findByTestId('settings-account-service-retry'))).toBe(false);
+        expect(screen.findByTestId('settings-account-service-change-service')).not.toBeNull();
     });
 
     it('keeps checking a slow service instead of calling it unreachable', async () => {
@@ -355,6 +492,62 @@ describe('Account Service settings continuation composition', () => {
         expect(vi.mocked(Modal.show)).toHaveBeenCalledTimes(1);
     });
 
+    it('opens the recovery key with the configured service certificate for both password requests', async () => {
+        onTestFinished(installWebLockManagerMock().restore);
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        vi.stubGlobal('isTauri', true);
+        const browser = new JSDOM('');
+        onTestFinished(() => browser.window.close());
+        vi.stubGlobal('document', browser.window.document);
+        if (typeof window === 'undefined') vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        const runtime = window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown };
+        runtime.__HAPPIER_WEB_RUNTIME_CONFIG__ = { organizationPolicyJson: JSON.stringify({
+            schemaVersion: 4, organization: 'Example Co',
+            accountService: { url: fixture.service.endpointUrl, locked: true,
+                clientCertificate: { reference: 'service-grant', locked: true } },
+        }) };
+        onTestFinished(() => { delete runtime.__HAPPIER_WEB_RUNTIME_CONFIG__; });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set({
+            endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId,
+        }, { token: fixture.directoryToken })).toBe(true);
+        fixture.state.me = { ...fixture.state.me, recoveryKey: 'password_unlock' };
+        const secret = new Uint8Array(32).fill(29);
+        const password = 'right password value';
+        const material = await preparePasswordCredentialMaterialV1({ password, secret });
+        const requests: string[] = [];
+        boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+            const admitted = origin === 'http://127.0.0.1:49151'
+                && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'service-grant';
+            if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1 || path === NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1) {
+                if (!admitted) throw new TypeError('Service requires its client certificate');
+                requests.push(path);
+                return path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1
+                    ? Response.json({ v: 1, kind: 'e2ee_password_unlock', kdf: material.envelope.kdf })
+                    : Response.json({ envelope: material.envelope, expectedAccountId: 'account-a',
+                        challenge: keyChallengeV2Fixture({ challengeId: 'service-recovery', nonce: 'service-nonce' }),
+                    });
+            }
+            return fixture.request(admitted ? fixture.service.endpointUrl : origin, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const viewKey = await vi.waitFor(() => {
+            const action = screen!.findAllByType(ItemRowActions)
+                .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+                .find(item => item.id === 'settings-account-service-view-recovery-key');
+            expect(action?.onPress).toBeDefined();
+            return action!.onPress!;
+        });
+        await act(async () => { viewKey(); });
+        vi.mocked(Modal.show).mockClear();
+        await screen.pressByTestIdAsync('settings-account-service-recovery-key-row-reveal');
+        const modal = vi.mocked(Modal.show).mock.calls[0]?.[0];
+        const props = modal?.props as React.ComponentProps<typeof RecoveryKeyUnlockModal>;
+        await expect(recoverPasswordEnvelopeSecret({
+            email: 'person@example.test', password, request: props.request, readAddress: props.readAddress,
+        })).resolves.toEqual(secret);
+        expect(requests).toEqual([NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1]);
+    });
+
     it('says why a key-only service account has no key to unlock here, with no action', async () => {
         fixture.state.me = { ...fixture.state.me, recoveryKey: 'key_only' };
         screen = await renderScreen(<AccountServiceSettingsSection />);
@@ -430,6 +623,74 @@ describe('Account Service settings continuation composition', () => {
         await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, { serverId: 'srv_home_c' });
     });
 
+    it('retries the failed Home link at its own address after starting another Home link', async () => {
+        const originalFocus = getActiveServerSnapshot().serverId;
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        const homes = ['a', 'b'].map((suffix) => ({
+            ...fixture.home,
+            homeServerIdentityId: `srv_home_${suffix}`,
+            canonicalServerUrl: `https://home-${suffix}.test`,
+        })).map((home) => ({
+            ...home,
+            connectionDescriptor: {
+                ...home.connectionDescriptor,
+                homeServerIdentityId: home.homeServerIdentityId,
+                canonicalServerUrl: home.canonicalServerUrl,
+                endpoints: [{ kind: 'https' as const, url: home.canonicalServerUrl }],
+            },
+        }));
+        for (const home of homes) {
+            await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory' });
+            await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }, { token: fixture.token });
+            onTestFinished(async () => { await TokenStorage.removeCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }); });
+        }
+
+        const writes: string[] = [];
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            const home = homes.find((candidate) => candidate.canonicalServerUrl === endpoint);
+            if (home && (path === '/v1/features' || path === '/v1/features/authenticated')) {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } } }),
+                    homeConnectionDescriptor: home.connectionDescriptor,
+                });
+            }
+            if (home && path === `/v1/account/directory-links/${fixture.service.serverIdentityId}`) {
+                const retrying = writes.includes(endpoint);
+                writes.push(endpoint);
+                if (!retrying) return Response.json({ error: 'directory_unavailable' }, { status: 503 });
+                return Response.json({
+                    v: 1, issuerServerIdentityId: fixture.service.serverIdentityId, issuerSubjectId: fixture.state.me.accountId,
+                    issuerSigningKeyId: fixture.service.capability.homeLoginAssertion.keyId,
+                    issuerSigningPublicKeyBase64Url: fixture.service.capability.homeLoginAssertion.publicKeyBase64Url,
+                });
+            }
+            const linked = homes.find((candidate) => path === buildAccountDirectoryHomeHttpPathV1(candidate.homeServerIdentityId));
+            if (linked && init?.method === 'PUT') {
+                fixture.state.homes.push(linked);
+                return Response.json(toAccountDirectoryHomeWire(linked));
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const retryButton = (id: string) => screen!.findByTestId(`settings-account-service-material-${id}`)
+            ?.findAll((node) => node.props.testID === 'account-service-continuation-failure-action'
+                && typeof node.props.onPress === 'function')[0];
+        for (const home of homes) {
+            const link = `settings-account-service-local-home-${home.homeServerIdentityId}-link`;
+            await vi.waitFor(() => expect(screen!.findByTestId(link)).not.toBeNull());
+            await screen.pressByTestIdAsync(link);
+            await vi.waitFor(() => expect(retryButton(home.homeServerIdentityId)).toBeDefined());
+        }
+        expect(writes).toEqual(homes.map((home) => home.canonicalServerUrl));
+        for (const home of homes) {
+            await act(async () => { await retryButton(home.homeServerIdentityId)!.props.onPress(); });
+            expect(fixture.state.homes.map(({ homeServerIdentityId }) => homeServerIdentityId)).toContain(home.homeServerIdentityId);
+        }
+        expect(writes).toEqual([...homes, ...homes].map((home) => home.canonicalServerUrl));
+        expect(getActiveServerSnapshot().serverId).toBe(originalFocus);
+    });
+
     it.each(['existing', 'tauri'] as const)('offers the advertised ways in, the first OAuth sign-in first, and opens the provider on %s', async (host) => {
         await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,
@@ -492,8 +753,9 @@ describe('Account Service settings continuation composition', () => {
         openURL.mockRestore();
     });
 
-    it('signs in with email and password inline, in place of the strip, and shows the account', async () => {
-        await TokenStorage.accountDirectoryAuthCredentials.logout({
+    it.each(['disconnected', 'expired'] as const)('signs in with email and password inline when %s', async (state) => {
+        if (state === 'expired') fixture.state.directoryStatus = 401;
+        else await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId,
         });
@@ -505,6 +767,7 @@ describe('Account Service settings continuation composition', () => {
                     v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
                     actions: [
                         { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                        ...(state === 'expired' ? [{ kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'GitHub' } }] : []),
                         { kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home', passwordReset: 'email', presentation: { displayName: 'Email and password' } },
                         { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
                     ],
@@ -515,19 +778,25 @@ describe('Account Service settings continuation composition', () => {
                 passwordRequests.push({ path, body });
                 if (path === '/v1/auth/email/prelogin') return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
                 if (path === '/v1/auth/email/login') {
-                    return body?.authKey === await derivePasswordAuthenticationKey('correct password with spaces', { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" })
-                        ? json({ token: fixture.directoryToken })
-                        : json({ error: 'authentication_failed' }, 401);
+                    if (body?.authKey !== await derivePasswordAuthenticationKey('correct password with spaces', { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" })) {
+                        return json({ error: 'authentication_failed' }, 401);
+                    }
+                    fixture.state.directoryStatus = 200;
+                    return json({ token: fixture.directoryToken });
                 }
                 return json({ accepted: true });
             }
             return fixture.request(requestEndpoint, path, init);
         });
         screen = await renderScreen(<AccountServiceSettingsSection />);
+        if (state === 'expired') {
+            await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-expired')).not.toBeNull());
+            expect(screen.findByTestId('settings-account-service-method-github-login-keyless')).not.toBeNull();
+        }
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-method-email_password-login-either')).not.toBeNull());
         const button = (testID: string) => screen!.findAll((node) => node.props?.testID === testID && 'display' in node.props)[0];
-        // No OAuth here: email and password is the primary way in, and creation is by email.
-        expect(button('settings-account-service-method-email_password-login-either')?.props.display).toBe('default');
+        const primary = state === 'expired' ? 'github-login-keyless' : 'email_password-login-either';
+        expect(button(`settings-account-service-method-${primary}`)?.props.display).toBe('default');
         expect(screen.findByTestId('settings-account-service-method-email_password-provision-keyless')).not.toBeNull();
 
         await act(async () => {
@@ -542,7 +811,8 @@ describe('Account Service settings continuation composition', () => {
         await act(async () => { passwordInput().props.onChangeText('wrong password with spaces'); });
         await act(async () => { await passwordInput().props.onSubmitEditing?.(); });
         await vi.waitFor(() => expect(screen?.findAll((node) => node.props?.testID === 'account-service-password-password' && node.props.error)).not.toHaveLength(0));
-        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toBeNull();
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }))
+            .toEqual(state === 'expired' ? { token: fixture.directoryToken } : null);
 
         await act(async () => { passwordInput().props.onChangeText('correct password with spaces'); });
         await act(async () => { await passwordInput().props.onSubmitEditing?.(); });
@@ -553,6 +823,7 @@ describe('Account Service settings continuation composition', () => {
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }))
             .toEqual({ token: fixture.directoryToken });
         expect(router.push).not.toHaveBeenCalled();
+        expect(boundary.request.mock.calls.some(([, path]) => String(path).startsWith('/v1/auth/external/github/'))).toBe(false);
     });
 
     it('creates an account by proving the mailbox first, with a link marked for this service', async () => {
@@ -615,6 +886,84 @@ describe('Account Service settings continuation composition', () => {
             accountServiceIdentity: fixture.service.serverIdentityId,
             accountIntent: JSON.stringify({ kind: 'refresh' }),
         }) }));
+    });
+
+    it('shows the generated key before refreshing an Account Service without Homes and accepts the saved key after disconnect', async () => {
+        const { service, state } = fixture;
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        await TokenStorage.accountDirectoryAuthCredentials.logout(target);
+        state.homes = [];
+        state.preferredHomeServerIdentityId = null;
+        state.me = { ...state.me, encryptionMode: 'e2ee', recoveryKey: 'key_only' };
+        let registeredPublicKey: string | undefined;
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (path === '/v1/auth/entry') return Response.json({
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                ],
+            });
+            if (path === '/v1/auth/account-directory/challenge') return Response.json(keyChallengeV2Fixture({
+                challengeId: 'directory-challenge', nonce: 'nonce',
+                audience: { origin: service.canonicalServerUrl, serverIdentityId: service.serverIdentityId },
+            }));
+            if (path === '/v1/auth/account-directory') {
+                const { proofSuite, publicKey } = JSON.parse(String(init?.body));
+                if (proofSuite !== 'ed25519' || (registeredPublicKey && publicKey !== registeredPublicKey)) {
+                    return Response.json({ error: 'Invalid signature' }, { status: 401 });
+                }
+                registeredPublicKey = publicKey;
+                return Response.json({ token: fixture.directoryToken });
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        const backupModals = () => vi.mocked(Modal.show).mock.calls
+            .map(([config]) => config)
+            .filter(({ component }) => component === SecretKeyBackupModal);
+        vi.mocked(Modal.show).mockClear();
+
+        const openFromSettings = async (action: 'provision' | 'login') => {
+            const testId = `settings-account-service-method-key_challenge-${action}-keyed`;
+            await vi.waitFor(() => expect(screen!.findByTestId(testId)).not.toBeNull());
+            await screen!.pressByTestIdAsync(testId);
+            const { params } = vi.mocked(router.push).mock.lastCall![0] as AuthenticatedAccountEntryHref;
+            await screen!.unmount();
+            screen = await renderScreen(<AuthenticatedAccountEntryRouteSurface request={parseAuthenticatedAccountEntryRoute(params)!}
+                routeParams={params} onExit={() => {}} />);
+            const routeMethod = `account-service-auth-key_challenge-${action}-keyed`;
+            await vi.waitFor(() => expect(screen!.findByTestId(routeMethod)).not.toBeNull());
+            await screen.pressByTestIdAsync(routeMethod);
+        };
+        const connected = 'account-service-continuation-account_connected_no_homes';
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await openFromSettings('provision');
+        await vi.waitFor(() => expect(backupModals().length === 1 || screen!.findByTestId(connected) !== null).toBe(true));
+        expect(backupModals()).toHaveLength(1);
+        expect(screen.findByTestId(connected)).toBeNull();
+        expect(state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
+
+        const backup = backupModals()[0];
+        const props = backup.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+        const savedKey = formatRecoveryKeyForDisplay(props.secret);
+        await act(async () => { await props.onSaved!(); });
+        expect(await TokenStorage.getRecoveryKeyReminderDismissed({
+            kind: 'account_service', serverIdentityId: service.serverIdentityId,
+        })).toBe(true);
+        await vi.waitFor(() => expect(screen!.findByTestId(connected)).not.toBeNull());
+
+        await screen.unmount();
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const disconnect = () => screen!.findAllByType(ItemRowActions)
+            .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+            .find(action => action.id === 'settings-account-service-disconnect')?.onPress;
+        await vi.waitFor(() => expect(disconnect()).toBeDefined());
+        await act(async () => { disconnect()!(); });
+        await openFromSettings('login');
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', savedKey); });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await vi.waitFor(() => expect(screen!.findByTestId(connected)).not.toBeNull());
+        expect(backupModals()).toHaveLength(1);
     });
 
     it('automatically resumes a visible exact pending enrollment through the shared scheduler', async () => {

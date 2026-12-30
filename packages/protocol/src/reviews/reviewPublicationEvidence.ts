@@ -2,6 +2,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { ReviewFindingExtensionsSchema } from './findingExtensions.js';
 import { ReviewQuestionSchema } from './ReviewQuestion.js';
+import { ReviewTryItReportV1Schema } from './reviewTryItV1.js';
 import { ReviewAssumptionSchema } from './ReviewAssumption.js';
 import { ExecutionRunStructuredRunRefSchema } from '../messages/structured/executionRunStructuredRunRef.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -10,6 +11,18 @@ import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.
 import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
 import type { ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+
+/** Compare the observed PR head with the sealed head of the round. */
+export function projectReviewHeadCurrentnessV1(
+  reviewedHead: string | undefined, observedHead: string | undefined,
+): 'unknown' | 'current' | 'changed' {
+  if (!reviewedHead || !observedHead) return 'unknown';
+  if (reviewedHead === observedHead) return 'current';
+  const normalized = reviewedHead.toLowerCase();
+  return normalized === observedHead.toLowerCase() && ScmCommitOidSchema.safeParse(normalized).success
+    ? 'current' : 'changed';
+}
 
 /** Reviewer narrative, questions, assumptions and result evidence shown by Review detail. */
 export const ReviewQuestionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,6 +78,8 @@ export const ReviewReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictObject(
   outcome: z.enum(['completed', 'failed', 'cancelled', 'launch_failed']),
   reviewOutcome: z.optional(z.enum(['complete', 'partial', 'failed', 'unavailable'])),
   quality: z.optional(ReviewQualityV1Schema),
+  /** What this reviewer tried in the running app, when it was a tester. */
+  tryIt: z.optional(ReviewTryItReportV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   error: z.optional(ActionExecuteFailureSchema.shape.error),
   requestId: ActionExecuteFailureSchema.shape.requestId,
@@ -90,7 +105,7 @@ export function projectReviewRunReasonV1(
   return {
     errorCode: error.code,
     ...(error.message?.trim() ? { error: error.message } : {}),
-    failureCause: error.failureCause,
+    ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
     ...(error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(error.runtimeIssueV1) } : {}),
   };
 }

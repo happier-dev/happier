@@ -1,13 +1,16 @@
 import { existsSync, lstatSync, readlinkSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { promoteVersionedPayload } from '@happier-dev/cli-common/firstPartyRuntime';
+import { installVersionedPayload, promoteVersionedPayload, readDefaultManagedReleaseChannel } from '@happier-dev/cli-common/firstPartyRuntime';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { spawnTestProcess } from '@/testkit/process/spawn';
 import type {
     InstalledDaemonServiceEntry,
     discoverInstalledDaemonServiceEntries,
@@ -21,6 +24,23 @@ const { spawnHappyCLIMock, discoverInstalledDaemonServiceEntriesMock } = vi.hois
         async () => [] as readonly InstalledDaemonServiceEntry[],
     ),
 }));
+
+const fsFault = vi.hoisted(() => ({ destination: '' }));
+
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return {
+        ...actual,
+        linkSync: (...args: Parameters<typeof actual.linkSync>) => {
+            if (args[1] === fsFault.destination) throw Object.assign(new Error('link refused'), { code: 'EPERM' });
+            return actual.linkSync(...args);
+        },
+        copyFileSync: (...args: Parameters<typeof actual.copyFileSync>) => {
+            if (args[1] === fsFault.destination) throw Object.assign(new Error('copy refused'), { code: 'EPERM' });
+            return actual.copyFileSync(...args);
+        },
+    };
+});
 
 vi.mock('node:readline', async () => {
     const { EventEmitter } = await import('node:events');
@@ -50,6 +70,7 @@ vi.mock('@/daemon/service/discoverInstalledDaemonServiceEntries', async () => {
 
 const DAEMON_SERVICE_ENV_KEYS = [
     'HAPPIER_HOME_DIR',
+    'HAPPIER_FIRST_PARTY_INSTALL_HOME',
     'HAPPIER_DAEMON_SERVICE_PLATFORM',
     'HAPPIER_DAEMON_SERVICE_USER_HOME_DIR',
     'HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR',
@@ -60,6 +81,7 @@ function configureDaemonServiceDiscovery(homeDir: string) {
     const scope = createEnvKeyScope(DAEMON_SERVICE_ENV_KEYS);
     scope.patch({
         HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_FIRST_PARTY_INSTALL_HOME: homeDir,
         HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
@@ -91,9 +113,24 @@ async function createStagedPayload(rootDir: string, versionId: string, contents:
     const stagedPayloadPath = join(rootDir, `stage-${versionId}`);
     await mkdir(stagedPayloadPath, { recursive: true });
     await mkdir(join(stagedPayloadPath, 'package-dist'), { recursive: true });
-    await writeFile(join(stagedPayloadPath, 'happier'), contents, 'utf8');
+    await writeFile(join(stagedPayloadPath, process.platform === 'win32' ? 'happier.exe' : 'happier'), contents, 'utf8');
     await writeFile(join(stagedPayloadPath, 'package-dist', 'index.mjs'), `export default ${JSON.stringify(versionId)};\n`, 'utf8');
     return stagedPayloadPath;
+}
+
+async function prepareWindowsChannelSwitch(homeDir: string): Promise<void> {
+    await installVersionedPayload({
+        componentId: 'happier-cli',
+        channel: 'stable',
+        versionId: '1.0.0',
+        payloadRoot: await createStagedPayload(homeDir, '1.0.0', 'old binary'),
+    });
+    await installVersionedPayload({
+        componentId: 'happier-cli',
+        channel: 'preview',
+        versionId: '2.0.0',
+        payloadRoot: await createStagedPayload(homeDir, '2.0.0', 'new binary'),
+    });
 }
 
 function setTtyMode(stdinIsTTY: boolean, stdoutIsTTY: boolean): () => void {
@@ -126,6 +163,78 @@ describe('happier self release-channel command', () => {
         discoverInstalledDaemonServiceEntriesMock.mockReset();
         discoverInstalledDaemonServiceEntriesMock.mockResolvedValue([]);
         promptAnswers.length = 0;
+    });
+
+    it('restores the launcher and channel after Windows replacement fails and can retry', async () => {
+        await withTempDir('happier-channel-rollback-', async (homeDir) => {
+            const env = configureDaemonServiceDiscovery(homeDir);
+            const restorePlatform = setProcessPlatform('win32');
+            const output = captureConsoleLogAndMuteStdout();
+            try {
+                await prepareWindowsChannelSwitch(homeDir);
+                const { handleSelfReleaseChannelCommand } = await import('./self/handleSelfReleaseChannelCommand');
+                const happierShim = join(homeDir, 'bin', 'happier.exe');
+                const previewShim = join(homeDir, 'bin', 'hprev.exe');
+                expect(await readDefaultManagedReleaseChannel()).toBe('stable');
+                expect(await readFile(happierShim, 'utf8')).toBe('old binary');
+
+                // Fail the second replacement after the default launcher was already rewritten.
+                fsFault.destination = previewShim;
+                await expect(handleSelfReleaseChannelCommand(['use', 'preview'])).rejects.toThrow('copy refused');
+                expect.soft(await readDefaultManagedReleaseChannel()).toBe('stable');
+                await expect.soft(readFile(happierShim, 'utf8')).resolves.toBe('old binary');
+                await expect.soft(readFile(previewShim, 'utf8')).resolves.toBe('new binary');
+
+                fsFault.destination = '';
+                await handleSelfReleaseChannelCommand(['use', 'preview']);
+                expect(await readDefaultManagedReleaseChannel()).toBe('preview');
+                expect(await readFile(happierShim, 'utf8')).toBe('new binary');
+            } finally {
+                fsFault.destination = '';
+                output.restore();
+                restorePlatform();
+                env.restore();
+            }
+        });
+    });
+
+    it.runIf(process.platform === 'win32')('switches with the installed Windows launcher still running', async () => {
+        await withTempDir('happier-channel-running-', async (homeDir) => {
+            const env = configureDaemonServiceDiscovery(homeDir);
+            const output = captureConsoleLogAndMuteStdout();
+            try {
+                await prepareWindowsChannelSwitch(homeDir);
+                const happierShim = join(homeDir, 'bin', 'happier.exe');
+                await rm(happierShim);
+                await copyFile(process.execPath, happierShim);
+                const child = spawnTestProcess(happierShim, ['-e', 'process.send("ready"); process.on("message", () => process.exit(0))'], {
+                    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+                });
+                const exit = once(child, 'exit');
+                try {
+                    const [message] = await Promise.race([
+                        once(child, 'message'),
+                        exit.then(([code, signal]) => {
+                            throw new Error(`The test launcher exited before it was ready (${code ?? signal}).`);
+                        }),
+                    ]);
+                    expect(message).toBe('ready');
+                    const { handleSelfReleaseChannelCommand } = await import('./self/handleSelfReleaseChannelCommand');
+                    await handleSelfReleaseChannelCommand(['use', 'preview']);
+                    expect(child.exitCode).toBeNull();
+                    expect(await readDefaultManagedReleaseChannel()).toBe('preview');
+                    expect(await readFile(happierShim, 'utf8')).toBe('new binary');
+                    child.send('exit');
+                    expect(await exit).toEqual([0, null]);
+                } finally {
+                    if (child.exitCode === null && child.signalCode === null) child.kill();
+                    await exit;
+                }
+            } finally {
+                output.restore();
+                env.restore();
+            }
+        });
     });
 
     it('prints JSON status and list envelopes for the managed default release-channel inventory', async () => {
@@ -356,7 +465,7 @@ describe('happier self release-channel command', () => {
             expect(spawnHappyCLIMock).not.toHaveBeenCalled();
             const out = output.logs.join('\n');
             expect(out).toContain('Default release channel set to preview.');
-            expect(out).toContain('happier service restart');
+            expect(out).toContain('hprev service restart');
             expect(out).toContain('preview release-channel');
         } finally {
             output.restore();

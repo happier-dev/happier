@@ -14,10 +14,11 @@ import {
     SESSION_RETENTION_LEAVING_KEEP_PATH_V1,
     SessionLeavingCompactRowV1Schema,
     SessionLeavingKeepInputV1Schema,
-    SessionLeavingKeepPinRefusalV1Schema,
+    SessionLeavingKeepRefusalV1Schema,
     SessionLeavingKeepResultV1Schema,
 } from '@happier-dev/protocol/retention/sessionLeavingV1';
 import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { accountLeavingSessionWhere, latestActivityMs, readAccountLeavingNoticeInTx } from '@/app/retention/sessionRetentionNoticeProjection';
@@ -530,7 +531,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 200: SessionLeavingKeepResultV1Schema,
                 403: z.union([AccountRouteAuthenticationForbiddenResponseSchema, ERROR_SCHEMA]),
                 404: ERROR_SCHEMA,
-                409: SessionLeavingKeepPinRefusalV1Schema,
+                409: SessionLeavingKeepRefusalV1Schema,
                 503: ERROR_SCHEMA,
             },
         },
@@ -554,6 +555,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         if (kept.error === SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1) {
             return reply.code(409).send({ error: kept.error, details: { limit: kept.limit } });
         }
+        if (kept.error === SESSION_MANAGED_TARGET_BUSY_CODE) return reply.code(409).send({ error: kept.error });
         if (kept.error === 'session-not-found') return reply.code(404).send({ error: kept.error });
         return reply.code(kept.error === 'team_authentication_unavailable' ? 503 : 403).send({ error: kept.error });
     });

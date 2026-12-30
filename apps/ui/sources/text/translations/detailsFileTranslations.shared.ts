@@ -5,6 +5,9 @@ export type DetailsFileTranslations = Readonly<{
     areaStaged: string;
     areaBoth: string;
     areaLabel: string;
+    notShownUnstaged: (params: Readonly<{ count: number }>) => string;
+    notShownStaged: (params: Readonly<{ count: number }>) => string;
+    showAllAreas: string;
     preview: string;
     viewLabel: string;
     compare: string;
@@ -31,6 +34,9 @@ export const detailsFileTranslationsEnglish = { en: {
         areaStaged: 'Staged',
         areaBoth: 'Both',
         areaLabel: 'Changes',
+        notShownUnstaged: ({ count }) => (count === 1 ? 'Unstaged changes in 1 file not shown' : `Unstaged changes in ${count} files not shown`),
+        notShownStaged: ({ count }) => (count === 1 ? 'Staged changes in 1 file not shown' : `Staged changes in ${count} files not shown`),
+        showAllAreas: 'Show all',
         preview: 'Preview',
         viewLabel: 'View',
         compare: 'Compare',

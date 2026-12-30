@@ -1,8 +1,6 @@
 import { dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 
-import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from '../../stack/identity_daemon_reload.mjs';
-import { resolveCliHomeDirForIdentity } from '../stack/cli_identities.mjs';
 import { syncSharedDepsForSourceDev } from '../proc/pm.mjs';
 import { getAccountCountForServerComponent, prepareDaemonAuthSeedIfNeeded } from '../stack/startup.mjs';
 import { startLocalDaemonWithAuth } from '../../daemon.mjs';
@@ -58,7 +56,7 @@ export async function prepareDevDaemonSourceRuntime({
 } = {}) {
   if (isDirectSourceRuntimeMode(env)) {
     logger.log('[local] daemon: running checkout source directly (no bundle)');
-    return await prepareDirectSourceDaemonLaunch({ ...sourceRuntimeOptions, env });
+    return await prepareDirectSourceDaemonLaunch({ ...sourceRuntimeOptions, env, logger });
   }
   if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
   const { committed, stackBaseDir, signal, requireRetainedRecovery } = sourceRuntimeOptions ?? {};
@@ -414,14 +412,8 @@ export function createHappyCliReloadExecutor({
     },
   };
 
+  /** Replaces the Stack's own daemon. A named one stays on the code it was started with until somebody restarts it. */
   async function launchPreparedDaemon() {
-    const skipped = [];
-    const failures = [];
-    const identities = runtimeStatePath && cliIdentity === 'default'
-      ? await readRunningStackIdentityDaemons({
-        runtimeState: await readStackRuntimeStateFileImpl(runtimeStatePath), cliHomeDir, skipped, failures,
-        stackName, serverUrl: internalServerUrl, env,
-      }) : [];
     const settleReplacement = async result => {
       if (result.restarted) {
         running = successor;
@@ -429,16 +421,6 @@ export function createHappyCliReloadExecutor({
           logger.warn(`[local] daemon replaced; source selection publication failed (${error.code ?? error.name})`);
         });
       }
-      await restartStackIdentityDaemons({ stackName, identities, skipped, failures,
-        stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
-        startIdentityDaemonImpl: identity => launchSuccessor({
-          cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
-          cliIdentity: identity,
-          env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity },
-          forceRestart: true, preserveSessionsOnRestart: true,
-          refreshSelectedSource: true,
-        }),
-      });
       return result;
     };
     const ping = await pingDaemonImpl({

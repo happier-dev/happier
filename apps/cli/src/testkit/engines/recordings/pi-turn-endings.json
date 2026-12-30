@@ -1,0 +1,135 @@
+{
+  "cli": "1.12.0",
+  "madeWith": "RPC events against a scripted local model.",
+  "cases": {
+    "a rejected credential": {
+      "status": "failed",
+      "personReads": "The Provider rejected the credential[.]",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credentials\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credentials\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credentials\"}}"}], "willRetry": false},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    },
+    "a billing refusal": {
+      "status": "failed",
+      "personReads": "refused this for billing",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "402 {\"type\":\"error\",\"error\":{\"type\":\"billing_error\",\"message\":\"Your credit balance is too low.\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "402 {\"type\":\"error\",\"error\":{\"type\":\"billing_error\",\"message\":\"Your credit balance is too low.\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "402 {\"type\":\"error\",\"error\":{\"type\":\"billing_error\",\"message\":\"Your credit balance is too low.\"}}"}], "willRetry": false},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    },
+    "a throttled endpoint after native retries": {
+      "status": "failed",
+      "personReads": "rate limited",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 2, "maxAttempts": 3, "delayMs": 4000, "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 3, "maxAttempts": 3, "delayMs": 8000, "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"}], "willRetry": false},
+        {"type": "auto_retry_end", "success": false, "attempt": 3, "finalError": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"}}"},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    },
+    "capacity exhausted after native retries": {
+      "status": "failed",
+      "personReads": "Overloaded|at capacity",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 2, "maxAttempts": 3, "delayMs": 4000, "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 3, "maxAttempts": 3, "delayMs": 8000, "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}], "willRetry": false},
+        {"type": "auto_retry_end", "success": false, "attempt": 3, "finalError": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    },
+    "a dropped connection after native retries": {
+      "status": "failed",
+      "personReads": "Connection error",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 2, "maxAttempts": 3, "delayMs": 4000, "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}], "willRetry": true},
+        {"type": "auto_retry_start", "attempt": 3, "maxAttempts": 3, "delayMs": 8000, "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"},
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Connection error.: other side closed (UND_ERR_SOCKET)"}], "willRetry": false},
+        {"type": "auto_retry_end", "success": false, "attempt": 3, "finalError": "Connection error.: other side closed (UND_ERR_SOCKET)"},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    },
+    "an unavailable model": {
+      "status": "failed",
+      "personReads": "model: fixture-model|model (was not found|does not exist)",
+      "frames": [
+        {"type": "agent_start"},
+        {"type": "turn_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: fixture-model\"}}"}},
+        {"type": "turn_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: fixture-model\"}}"}, "toolResults": []},
+        {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: fixture-model\"}}"}], "willRetry": false},
+        {"type": "agent_settled", "aborted": false}
+      ]
+    }
+  }
+}

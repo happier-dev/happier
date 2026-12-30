@@ -131,6 +131,7 @@ export type InstallAgentCliResult =
         | 'rate-limited'
         | 'verification-failed'
         | 'termination-failed'
+        | 'in_use'
         | 'update-not-available';
       errorMessage: string;
       failureCause?: ActionFailureCauseV1;
@@ -295,6 +296,8 @@ export async function installAgentCliForRuntime(params: Readonly<{
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
   deps?: InstallAgentCliDeps;
+  /** Checks live use before promoting a retained configured pin. */
+  canReplaceExistingCurrent?: () => boolean;
 }>): Promise<InstallAgentCliResult> {
   params.signal?.throwIfAborted();
   const runtimeSpec = params.runtimeSpec;
@@ -382,6 +385,7 @@ export async function installAgentCliForRuntime(params: Readonly<{
     intent: params.intent,
     allowVendorRecipeExecution: params.allowVendorRecipeExecution,
     sourcePolicy: params.sourcePolicy,
+    canReplaceExistingCurrent: params.canReplaceExistingCurrent,
     deps,
   });
 }

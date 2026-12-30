@@ -174,7 +174,14 @@ describe('streaming Markdown incremental splitting cost contracts', () => {
                     streamingMode: 'streaming',
                     streamingRepair: 'prepared',
                 });
-                expect(incremental).toEqual(fresh);
+                const projectPositions = ({ sourceOffset, ...segment }: MarkdownRenderSegment) => ({
+                    ...segment,
+                    positions: sourceOffset && Array.from(
+                        { length: segment.markdown.length + 1 },
+                        (_, offset) => sourceOffset(offset),
+                    ),
+                });
+                expect(incremental.map(projectPositions)).toEqual(fresh.map(projectPositions));
                 previous = incremental;
             }
         }

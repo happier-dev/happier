@@ -5,6 +5,7 @@ import { Image as ExpoImageImport } from 'expo-image';
 import { isRenderableElementType } from '@/components/ui/icons/isRenderableElementType';
 import { flattenWebStyle } from '@/utils/web/flattenWebStyle';
 import { loadHomeCertificateImage, needsHomeCertificateForImage } from './homeCertificateImage';
+import { supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
 
 export type SafeExpoImageContentFit = 'contain' | 'cover' | 'fill' | 'none' | 'scale-down';
 
@@ -16,6 +17,8 @@ export type SafeExpoImageProps = Readonly<
     Omit<ReactNativeImageProps, 'resizeMode' | 'source'> & {
         source?: ReactNativeImageProps['source'] | SafeExpoImageUriSource | SafeExpoImageUriSource[];
         contentFit?: SafeExpoImageContentFit;
+        /** Which edge stays in sight when `cover` cuts the picture. */
+        contentPosition?: 'center' | 'top';
         resizeMode?: ReactNativeImageProps['resizeMode'];
         placeholder?: Readonly<{ thumbhash: string }> | null;
         tintColor?: string;
@@ -73,12 +76,12 @@ function normalizeReactNativeSource(source: SafeExpoImageProps['source']): React
 }
 
 export const SafeExpoImage = React.memo(function SafeExpoImage(props: SafeExpoImageProps) {
-    return Platform.OS !== 'web' && isSafeExpoImageUriSource(props.source) && props.source.uri?.startsWith('https:')
-        ? <PhoneRemoteImage {...props} source={props.source} key={props.source.uri} /> : <PlatformImage {...props} />;
+    return supportsHomeClientCertificateTransport && isSafeExpoImageUriSource(props.source) && props.source.uri?.startsWith('https:')
+        ? <CertificateRemoteImage {...props} source={props.source} key={props.source.uri} /> : <PlatformImage {...props} />;
 });
 
 /** A Home behind a client certificate refuses the platform's own picture request, so the App reads it instead. */
-function PhoneRemoteImage(props: Omit<SafeExpoImageProps, 'source'> & Readonly<{ source: SafeExpoImageUriSource }>) {
+function CertificateRemoteImage(props: Omit<SafeExpoImageProps, 'source'> & Readonly<{ source: SafeExpoImageUriSource }>) {
     const { source, onError } = props;
     const uri = source.uri!;
     const [picture, setPicture] = React.useState<string | null | undefined>(() => needsHomeCertificateForImage(uri) ? undefined : null);
@@ -108,6 +111,7 @@ function PlatformImage(props: SafeExpoImageProps) {
     const {
         source,
         contentFit,
+        contentPosition: _contentPosition,
         resizeMode,
         placeholder: _placeholder,
         tintColor,

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { UpdatesSnapshotResultSchema } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { act } from 'react-test-renderer';
 import { createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook } from '@/dev/testkit';
@@ -85,7 +86,8 @@ async function installOwner() {
     let items: readonly UpdateItem[] = [cli];
     const groups = (): UpdatesGroup[] => [{ id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio',
         online: true, lastSeenAt: null, items }];
-    unregister = registerUpdatesActionOwner(() => ({ scope, groups: groups(), check: async () => {},
+    const check = vi.fn(async () => {});
+    unregister = registerUpdatesActionOwner(() => ({ scope, groups: groups(), check,
         executeItem: async item => { await runMachineItemUpdate(item, { scope }); } }));
     rpc.mockImplementation(async ({ method }) => {
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
@@ -94,12 +96,24 @@ async function installOwner() {
         if (method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected Updates RPC: ${method}`);
         return { ok: true, result: {} };
     });
-    return { scope, replaceItems: (next: readonly UpdateItem[]) => { items = next; } };
+    return { scope, check, replaceItems: (next: readonly UpdateItem[]) => { items = next; } };
 }
 const starts = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE
     || request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
 
 describe('Updates Actions through current UI update owners', () => {
+    it('checks for updates once from an app press without asking', async () => {
+        const { scope, check } = await installOwner();
+        const presentUserActionConfirmation = vi.fn(async () => false);
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation });
+        const result = await executor.execute('updates.check', {}, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: scope.serverId, expectedAccountId: scope.accountId,
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(check).toHaveBeenCalledOnce();
+        expect(presentUserActionConfirmation).not.toHaveBeenCalled();
+    });
     it('reads the mounted model, admits a selected batch, and stops after the in-flight machine task', async () => {
         const { scope } = await installOwner();
         unregister?.(); unregister = undefined;
@@ -155,6 +169,70 @@ describe('Updates Actions through current UI update owners', () => {
                 .toEqual([[scope.serverId, scope.accountId, machine.id, RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]]);
         } finally { releaseUpdate(); await act(() => hook.unmount()); }
     });
+    it.each([false, true])('waits for the admitted Agent job before restarting the CLI (Stop: %s)', async (stop) => {
+        const { scope, replaceItems } = await installOwner();
+        const agent: UpdateItem = { ...cli, id: 'studio:agent-cli:codex', subject: { kind: 'agent-cli', agentId: 'codex' } };
+        replaceItems([cli, agent]);
+
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const release = createDeferred<void>();
+        const observing = createDeferred<void>();
+        const jobId = 'agent-update-job';
+        const completed = {
+            ok: true, steps: [], progress: [], events: [], nextCursor: 0, done: true,
+            outcome: { kind: 'succeeded', version: '1.1.0' },
+        };
+        const boundary = rpc.getMockImplementation()!;
+        rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) return { ok: true, jobId };
+            if (request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST) return { ok: true, jobs: [] };
+            if (request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ) {
+                expect(request.payload.jobId).toBe(jobId);
+                observing.resolve();
+                await release.promise;
+                return completed;
+            }
+            return boundary(request);
+        });
+        homes.answer(scope.serverId, '/v1/actions/machines.agents.install.status', { select: async body => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            expect(request.input).toMatchObject({ machineId: 'studio', jobId });
+            observing.resolve();
+            await release.promise;
+            return { body: { v: 1, actionId: 'machines.agents.install.status', requestId: request.requestId,
+                execution: { ok: true, result: completed } } };
+        } });
+
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
+        const artifactId = await createUiApprovalRequest({
+            serverId: scope.serverId, actionId: 'updates.batch.start',
+            actionInput: { groupId: stop ? 'machine:studio' : null, itemIds: [cli.id, agent.id] },
+            actionRequestId: 'agent-update-batch',
+        });
+        const replay = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+        const snapshot = () => executor.execute('updates.get', {}, context);
+        try {
+            expect(await Promise.race([
+                observing.promise.then(() => 'observing'),
+                replay.then(result => ({ settled: result })),
+            ])).toBe('observing');
+            expect(await snapshot()).toMatchObject({ ok: true, result: { batch: { done: 0, total: 2, stopping: false } } });
+            expect(starts()).toEqual([]);
+            if (stop) {
+                expect(await executor.execute('updates.batch.stop', {}, context)).toMatchObject({ ok: true });
+                expect(await snapshot()).toMatchObject({ ok: true, result: { batch: { done: 0, total: 2, stopping: true } } });
+            }
+        } finally {
+            release.resolve();
+            await replay;
+        }
+        expect(await replay).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(await snapshot()).toMatchObject({ ok: true, result: { batch: null } });
+        expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START)).toHaveLength(1);
+        expect(starts().map(([request]) => request.method)).toEqual(stop ? [] : [RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]);
+    });
+
     it('keeps a helper update and its batch busy through the fresh daemon facts', async () => {
         const { scope } = await installOwner();
         const helper: UpdateItem = { ...cli, id: 'studio:installable:gh', subject: { kind: 'installable', key: 'gh' } };

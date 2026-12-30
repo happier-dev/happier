@@ -1,9 +1,12 @@
+import { DeploymentServiceCopiesInputV1Schema } from './deploymentServiceCopiesV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
 import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1,
     readDeploymentRolloutRecoveryInputDigestV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -30,12 +33,17 @@ import { DeploymentPromoteInputV1Schema, DeploymentPromoteIntentInputV1Schema } 
 import { DeploymentBackupRestoreConfirmInputV1Schema, DeploymentNativeSnapshotOfferV1Schema } from './deploymentBackupRestoreV1.js';
 import { DeploymentTeardownInputV1Schema, DeploymentTeardownActionInputV1Schema, DeploymentTeardownStepV1Schema } from './deploymentTeardownRequestV1.js';
 import { matchesDeploymentDomainPreparedInputV1, DeploymentDomainNativeAdmissionV1Schema, computeDeploymentDomainAuthoredMetadataDigestV1,
-    isDeploymentDomainNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
+    isDeploymentDomainNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
 export { isDeploymentChildRootActionIdV1, isDeploymentChildEffectActionIdV1, deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1,
     isDeploymentDomainChildActionIdV1, isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1,
     type DeploymentRootOperationV1, type DeploymentDomainChildActionIdV1 } from './deploymentActionIdsV1.js';
 
 const placement = { v: z.literal(1), machineId: id, installationId: id };
+export const DeploymentBackupSourcePrepareChildV1Schema = lazyZodSchema(() => z.strictObject({
+    ...placement, kind: z.literal('prepare'), actionId: z.literal('deployments.environments.update'),
+    input: z.strictObject({ serverId: id, environmentId: id, expectedRevision: revision,
+        ...DeploymentArtifactContentReferenceV1Schema.shape, mode: z.literal('preview'), defaultsFor: z.literal('backups') }),
+}));
 /** The restore root retains the private reviewed offer; routing projects only admission references. */
 export const DeploymentSnapshotChildRpcV1Schema = lazyZodSchema(() => z.strictObject({
     ...placement, kind: z.literal('snapshot'), actionId: z.literal('deployments.backups.restore'),
@@ -80,6 +88,7 @@ export const DeploymentDomainChildRoutingV1Schema = lazyZodSchema(() => z.strict
     && (value.actionOperationId === undefined || value.actionOperationId === value.capture.placement.actionOperationId))));
 export const DeploymentDomainChildRpcV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentDomainChildRoutingV1Schema, {
     topology: z.optional(DeploymentDomainTopologyV1Schema),
+    environmentOwner: z.optional(ArtifactOwnerV1Schema),
     /** Private admitted Account result; removal includes it only after the
      * Domain parent's existing last-consumer decision. */
     cloudflareConnector: z.optional(z.strictObject({ tunnelId: id,
@@ -167,7 +176,16 @@ const root = lazyZodSchema(() => z.discriminatedUnion('actionId', [
 ]));
 
 /** Private finite child work. Content, authority and acceptance remain with their canonical owners. */
+export const DeploymentServiceCopiesChildRpcV1Schema = lazyZodSchema(() => z.strictObject({
+    ...placement, kind: z.literal('serviceCopies'), actionId: z.literal(DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1),
+    input: DeploymentServiceCopiesInputV1Schema, targetLinkId: id, deploymentId: id, actionOperationId: id,
+    checkOnly: z.optional(z.literal(true)),
+}));
+export type DeploymentServiceCopiesChildRpcV1 = z.infer<typeof DeploymentServiceCopiesChildRpcV1Schema>;
+
 export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
+    DeploymentServiceCopiesChildRpcV1Schema,
+    DeploymentBackupSourcePrepareChildV1Schema,
     DeploymentSnapshotChildRpcV1Schema,
     DeploymentDataRoleChildRpcV1Schema,
     DeploymentTeardownReviewChildRpcV1Schema,
@@ -183,6 +201,30 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
 ]).check(z.refine(value => value.kind !== 'member' || value.phase !== 'cleanup' || value.selectedDeploymentId === value.deploymentId)));
 export type DeploymentChildRpcV1 = z.infer<typeof DeploymentChildRpcV1Schema>;
 
+/** The one name of the Deploy that a reviewed pull request preview Create runs. */
+export const deploymentPreviewDeployRequestKeyV1 = (createRequestKey: string): string => `${createRequestKey}-deploy`;
+
+/** Catalog and preview Creates name their first Deploy after the captured Environment key, independently of the
+ * Action request ID; every other Create uses that request ID. Two missing keys never match. */
+export function matchesDeploymentCreateChildRequestKeyV1(root: Readonly<{ requestId?: string;
+    deploymentPreparationAdmission?: DeploymentPreparationAdmissionV1 }>, requestKey: string | undefined): boolean {
+    const admission = root.deploymentPreparationAdmission;
+    const expected = admission?.operation !== 'create' ? root.requestId
+        : admission.preview ? deploymentPreviewDeployRequestKeyV1(admission.requestKey)
+            : admission.catalogApp ? admission.requestKey : root.requestId;
+    return expected !== undefined && requestKey === expected;
+}
+
+export function matchesDeploymentBackupSourcePrepareRootV1(
+    binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+    child: z.infer<typeof DeploymentBackupSourcePrepareChildV1Schema>,
+): boolean {
+    const native = binding?.deploymentNativeAdmission;
+    return binding?.actionId === child.actionId && binding.serverIdentityId === child.input.serverId
+        && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.mode === 'preview' && native.defaultsFor === 'backups'
+        && native.environmentId === child.input.environmentId && native.expectedRevision === child.input.expectedRevision;
+}
+
 /** Input derivation is separate from admission: Home and the receiver must still
  * prove the current parent receipt, operation, candidate and installed role. */
 export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
@@ -193,6 +235,15 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     rootReviewedChildPlan?: ExternalActionExecutionAuthorizationBindingV1['deploymentReviewedChildPlan'];
 }>): boolean {
     const child = input.child;
+    if (child.kind === 'serviceCopies') {
+        return input.rootBinding
+            ? input.rootBinding.serverIdentityId === child.input.serverId
+                && sameStrictJsonValue(input.rootBinding.deploymentNativeAdmission, projectDeploymentNativeAdmissionV1(child.actionId, child.input))
+            : input.rootActionId === child.actionId && sameStrictJsonValue(input.rootInput, child.input);
+    }
+    if (child.kind === 'prepare' && child.actionId === 'deployments.environments.update') {
+        return matchesDeploymentBackupSourcePrepareRootV1(input.rootBinding, child);
+    }
     if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId) {
         return input.rootBinding !== undefined && child.input.serverId === input.rootBinding.serverIdentityId
             && readDeploymentRolloutRecoveryChildV1(input.rootBinding, input.reviewedChild) === child.input.environmentId
@@ -311,14 +362,20 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
         // A reviewed child is admitted only on an exact entry of the signed root's plan.
         const root = { deploymentReviewedChildPlan: input.rootReviewedChildPlan };
         if (child.actionId === 'deployments.deploy') {
-            if (input.reviewedChild) return readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId) !== undefined
-                && input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input);
+            if (input.reviewedChild) {
+                if (!readDeploymentReviewedChildV1(root, input.reviewedChild, child.actionId)) return false;
+                if (input.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(child.actionId, child.input)) return true;
+                // A preview Deploy is reviewed while its proof still names the intent, before the stored candidate.
+                if (child.kind !== 'review') return false;
+            }
             // Read-only preparation precedes the final candidate revision. Home
-            // binds its allocated Environment; the original request names this attempt.
+            // binds its allocated Environment.
+            // A receiver that cannot open the encrypted root consumes its signed binding.
             const original = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input.rootInput);
-            return (child.kind === 'prepare' || child.kind === 'review') && original.success
-                && original.data.serverId === child.input.serverId && input.rootRequestId !== undefined
-                && child.input.requestKey === input.rootRequestId;
+            const serverId = input.rootInput === undefined ? input.rootBinding?.serverIdentityId : original.data?.serverId;
+            return (child.kind === 'prepare' || child.kind === 'review') && serverId === child.input.serverId
+                && matchesDeploymentCreateChildRequestKeyV1({ requestId: input.rootRequestId,
+                    deploymentPreparationAdmission: input.rootPreparationAdmission }, child.input.requestKey);
         }
         const reviewed = input.reviewedChild;
         if (!reviewed || child.actionId !== 'deployments.domains.add'

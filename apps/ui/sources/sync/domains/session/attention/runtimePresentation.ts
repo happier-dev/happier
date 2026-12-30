@@ -6,7 +6,7 @@ import { SESSION_AWARENESS_OPTIMISTIC_PENDING_INPUT_MS, SESSION_AWARENESS_RUNTIM
 import { normalizeAwarenessTimestampV1 } from '@happier-dev/protocol/sessions/awareness/inputV1';
 import { projectSessionAwarenessOperationalV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { SessionRuntimeActivityState, SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { hasPendingSessionRuntimeScheduledWake, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { readSessionRuntimeObservation } from '../sessionRuntimeObservation';
 
 /**
@@ -102,12 +102,6 @@ export type SessionRuntimePresentationState = import('@happier-dev/protocol/sess
 export type SessionRuntimePresenceFields = Readonly<{
     thinking: boolean;
     thinkingAt: number;
-}>;
-
-export type SessionRuntimeFreshnessSignal = Readonly<{
-    timestamp: number;
-    budgetMs: number;
-    expiresAtMs: number;
 }>;
 
 export function isFreshTimestamp(
@@ -251,49 +245,43 @@ export function projectUiSessionRuntimeAwareness(
     };
 }
 
-export function readSessionRuntimePresentationFreshnessTimestamps(
-    input: SessionRuntimePresentationInput,
+export function readSessionRuntimeScheduledWakeDeadline(
+    scheduledWake: SessionRuntimeScheduledWake | undefined,
     nowMs: number,
-): readonly number[] {
-    return readSessionRuntimePresentationFreshnessSignals(input, nowMs).map((signal) => signal.timestamp);
+): number | null {
+    const pendingUntil = scheduledWake?.pendingUntil;
+    return typeof pendingUntil === 'number' && hasPendingSessionRuntimeScheduledWake(scheduledWake, nowMs)
+        ? pendingUntil
+        : null;
 }
 
 export function readSessionRuntimePresentationFreshnessExpirations(
     input: SessionRuntimePresentationInput,
     nowMs: number,
 ): readonly number[] {
-    return readSessionRuntimePresentationFreshnessSignals(input, nowMs).map((signal) => signal.expiresAtMs);
-}
-
-export function readSessionRuntimePresentationFreshnessSignals(
-    input: SessionRuntimePresentationInput,
-    nowMs: number,
-): readonly SessionRuntimeFreshnessSignal[] {
     input = readSessionRuntimeObservation(input);
     const runtimePresentation = projectUiSessionRuntimeAwareness({ ...input, nowMs });
-    const signals: SessionRuntimeFreshnessSignal[] = [];
-    const addFreshnessSignal = (timestamp: number | null | undefined, budgetMs: number) => {
+    const expirations: number[] = [];
+    const addTimestampExpiration = (timestamp: number | null | undefined, budgetMs: number) => {
         const normalizedTimestamp = normalizeRuntimeStatusTimestamp(timestamp);
         if (normalizedTimestamp === null) return;
         if (!isFreshTimestamp(normalizedTimestamp, nowMs, budgetMs)) return;
-        signals.push({
-            timestamp: normalizedTimestamp,
-            budgetMs,
-            expiresAtMs: normalizedTimestamp + budgetMs,
-        });
+        expirations.push(normalizedTimestamp + budgetMs);
     };
 
     if (!runtimePresentation.live) {
         // The runtime is lost only after the last observation is older than the freshness window.
-        addFreshnessSignal(runtimePresentation.lastObservedAtMs, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1);
+        addTimestampExpiration(runtimePresentation.lastObservedAtMs, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1);
     }
     if (runtimePresentation.freshThinking) {
-        addFreshnessSignal(input.thinkingAt, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS);
+        addTimestampExpiration(input.thinkingAt, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS);
     }
     if (runtimePresentation.freshOptimisticPendingInput) {
-        addFreshnessSignal(input.optimisticThinkingAt, SESSION_OPTIMISTIC_PENDING_THINKING_MS);
+        addTimestampExpiration(input.optimisticThinkingAt, SESSION_OPTIMISTIC_PENDING_THINKING_MS);
     }
-    return signals;
+    const wakeDeadline = readSessionRuntimeScheduledWakeDeadline(input.runtimeActivityScheduledWake, nowMs);
+    if (wakeDeadline !== null) expirations.push(wakeDeadline);
+    return expirations;
 }
 
 export function resolveSessionRuntimePresenceFields(

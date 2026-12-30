@@ -23,7 +23,6 @@ const MIGRATED_CLI_FILES = [
   "src/session/services/sessionLaunchCredentialReadiness.ts",
   "src/session/services/updateSessionStateFieldForTarget.ts",
   "src/agent/runtime/identity/metadata/updater.ts",
-  "src/agent/runtime/identity/publication/runtimeDescriptor.ts",
   "src/agent/runtime/state/bridge.ts",
   "src/agent/runtime/state/registeredFieldDurability.ts",
   "src/agent/runtime/state/writeSessionStateFieldWithMetadataPort.ts",
