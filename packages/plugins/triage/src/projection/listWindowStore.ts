@@ -1469,11 +1469,10 @@ function openListWindowScope(
     ): void {
         const previous = lanes.get(sourceInstanceId);
         if (previous !== undefined) {
+            if (!activeCycleIsAppend) continuations.delete(sourceInstanceId);
             lanes.set(sourceInstanceId, {
                 ...previous,
-                lane: previous.lane.health.kind === 'failed'
-                    ? Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false })
-                    : previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
+                lane: Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false }),
                 observations: retainObservations(previous.observations, admitted),
                 error: laneError,
             });

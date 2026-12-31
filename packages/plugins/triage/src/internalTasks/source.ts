@@ -59,6 +59,7 @@ const UNAVAILABLE = INTERNAL_TASK_DATA_UNAVAILABLE_V1;
 const INVALID_ADDRESS = { class: 'unsupportedContract', code: 'invalidTaskAddress' } as const;
 
 export const INTERNAL_TASK_SORT_FIELDS_V1 = Object.freeze(['updated', 'created', 'status', 'due'] as const);
+export const INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1 = 'internalTasksFoldedSuffix' as const;
 /** Fields this adapter maps to internal task writes; the contribution advertises this same subset. */
 export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'howTested', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy', 'discussion'] as const);
 type InternalTaskStatePresentation = TriageEntryStateV1 & Readonly<{ nativeLabel: string }>;
@@ -354,6 +355,13 @@ export function projectInternalTaskHeadingV1(task: Pick<Task, 'id' | 'title' | '
     truncated: title.truncated };
 }
 
+/** How the reader is involved in a Task: this decides whether it stands under Mine. */
+function involvementOf(task: Task, list: Pick<TaskList, 'scope'>): ('assignee' | 'author' | 'shared')[] {
+  return [...(task.owner === list.scope.accountId ? ['assignee' as const] : []),
+    ...(task.createdBy === list.scope.accountId ? ['author' as const] : []),
+    ...(task.sharedByName === true ? ['shared' as const] : [])];
+}
+
 function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskChildren,
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const dueDate = taskDueDate(task);
@@ -387,9 +395,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
         } } : {}) },
       ...(heading.truncated ? { projectionTruncated: true } : {}),
     },
-    viewer: { involvement: [...(assignee === list.scope.accountId ? ['assignee' as const] : []),
-      ...(task.createdBy === list.scope.accountId ? ['author' as const] : []),
-      ...(task.sharedByName === true ? ['shared' as const] : [])], sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
+    viewer: { involvement: involvementOf(task, list), sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
   };
 }
 
@@ -432,9 +438,9 @@ export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList
     return task !== undefined && (completedSinceMs === undefined || task.state !== 'completed'
       || task.completedAt !== undefined && task.completedAt >= completedSinceMs);
   });
-  if (sort === undefined) {
+  const inJob = sort === undefined ? projectInternalTaskJobsV1(list) : undefined;
+  if (inJob !== undefined) {
     // A job's row stands for the Tasks inside it, so the first page goes to jobs and Tasks of their own.
-    const inJob = projectInternalTaskJobsV1(list);
     const isPiece = (id: string) => inJob.has(byId.get(id)!);
     ids = [...ids.filter(id => !isPiece(id)), ...ids.filter(isPiece)];
   }
@@ -472,10 +478,17 @@ export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList
     return task ? [observation(task, list, childrenByParent.get(id))] : [];
   });
   const unavailableCount = list.unavailableTasks?.length ?? 0;
+  const listed = new Set(ids);
+  // Only a job that stands in this list, and under Mine, speaks for the Tasks inside it.
+  const remainingAreFoldedPieces = inJob !== undefined && ids.slice(start + limit).every(id => {
+    const job = inJob.get(byId.get(id)!)?.task;
+    return job !== undefined && listed.has(keyOf(job)) && involvementOf(job, list).length > 0;
+  });
   return start + limit >= ids.length
     ? { kind: 'complete', observations: page, evidence: unavailableCount === 0 ? { kind: 'walkFinished' }
       : { kind: 'partial', reason: 'taskContentUnavailable' } }
-    : { kind: 'page', observations: page, evidence: { kind: 'partial', reason: 'pageLimit' },
+    : { kind: 'page', observations: page, evidence: { kind: 'partial',
+      reason: remainingAreFoldedPieces ? INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1 : 'pageLimit' },
       continuation: { v: 1, token: JSON.stringify({ after: ids[start + limit - 1], limit,
         ...(completedSinceMs === undefined ? {} : { completedSinceMs }),
         ...(sortKey === undefined ? {} : { sortKey }) }) } };

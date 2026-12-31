@@ -6560,6 +6560,121 @@ function delayGraphDeletion(graph: TaskGraphFixture, id: string) {
     return { started, release: answer.resolve, calls };
 }
 
+it('rereads healthy Tasks on a nameless signal, reports refused refresh, and recovers on the next signal', async () => {
+    const graph = await graphFixture();
+    try {
+        const refusedHostReads = new Set<string>();
+        const watchers = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId, title: 'Existing job' };
+        const page = await mountShell({
+            taskGraph: graph, taskInventory: true, sharedTask: true, accountData: true,
+            noScannedEntries: true, refusedHostReads,
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') watchers.add(listener);
+                return { dispose() { watchers.delete(listener); } };
+            },
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: null }),
+        });
+        await measureFillRegion(1440);
+        const snapshot = () => readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+        const reads = () => graph.requests.filter(request => request.startsWith('GET /v1/tasks?') || request === 'GET /v1/tasks').length;
+        await vi.waitFor(() => {
+            expect(snapshot().window?.coverage).toBe('complete');
+            expect(watchers.size).toBeGreaterThan(0);
+        });
+        const reconnect = async () => {
+            await act(async () => { for (const watcher of watchers) watcher(undefined); });
+        };
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId, title: 'Changed Task' };
+        const beforeHealthyReconnect = reads();
+        await reconnect();
+        await vi.waitFor(() => expect(reads()).toBe(beforeHealthyReconnect + 1));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Changed Task'));
+
+        refusedHostReads.add(TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1);
+        await act(async () => {
+            await refreshTriageListWindow('manual', page.context.hostApi, currentHarness!.ephemeralSharedScope);
+        });
+        await vi.waitFor(() => expect(snapshot().freshness).toBe('stale'));
+        const taskLane = () => snapshot().window?.lanes.find(lane =>
+            lane.source.pluginId === graph.ref('old').source.pluginId
+                && lane.source.localId === graph.ref('old').source.localId);
+        expect(taskLane()?.health.kind).toBe('unavailable');
+        expect(snapshot().unreadableSources?.map(source => source.sourceInstanceId)).toContain(taskLane()?.sourceInstanceId);
+        await vi.waitFor(() => {
+            const review = document.querySelector('[aria-label$="source needs attention"], [aria-label$="sources need attention"]');
+            expect(review?.getAttribute('aria-label') ?? document.body.textContent).toMatch(/needs? attention|sources could not be reached/i);
+        });
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+
+        refusedHostReads.clear();
+        const beforeRecovery = reads();
+        await reconnect();
+        await vi.waitFor(() => expect(snapshot().window?.coverage).toBe('complete'));
+        expect(reads()).toBe(beforeRecovery + 1);
+    } finally { await graph.kit.dispose(); }
+});
+
+
+function seedTaskJobs(graph: TaskGraphFixture, jobCount: number, piecesPerJob: number): void {
+    const { parentId: _parent, ...task } = graph.readStored('old');
+    graph.rows.clear();
+    for (let job = 1; job <= jobCount; job++) {
+        const id = `job-${job}`;
+        graph.rows.set(`todo.${id}`, { version: 1, value: {
+            ...task, id, group: true, title: `Small job Task ${job}`, createdBy: graph.viewer.accountId,
+        } });
+        for (let piece = 1; piece <= piecesPerJob; piece++) {
+            const childId = `${id}-piece-${piece}`;
+            graph.rows.set(`todo.${childId}`, { version: 1, value: {
+                ...task, id: childId, parentId: id, title: `Piece ${job}.${piece}`, createdBy: graph.viewer.accountId,
+            } });
+        }
+    }
+}
+
+it('treats a five-job page with only folded pieces left as complete', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 5, 33);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true });
+        await measureFillRegion(1440);
+        await page.findByRole('heading', { name: 'Small job Task 1' });
+        await vi.waitFor(() => page.getByText('5 loaded'));
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps Load more with search and loads a matching folded piece', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 5, 33);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true, query: 'Piece 2.19' });
+        await measureFillRegion(1440);
+        const more = await page.findByRole('button', { name: 'Load more' });
+        await act(async () => { await page.press(more); });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Piece 2.19'));
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps Load more across more than one page of jobs until the last job', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 60, 0);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true });
+        await measureFillRegion(1440);
+        await page.findByRole('heading', { name: 'Small job Task 1' });
+        await vi.waitFor(async () => expect(await page.queryByRole('button', { name: 'Load more' })).toBeDefined());
+        const more = await page.findByRole('button', { name: 'Load more' });
+        await act(async () => { await page.press(more); });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('60 loaded'));
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+
 function watchGraphChanges(graph: TaskGraphFixture) {
     const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
     const watchAccountData: PluginUiDataClient['watchAccountData'] = async (selection, listener) => {

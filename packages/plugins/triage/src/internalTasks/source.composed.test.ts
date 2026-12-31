@@ -849,6 +849,21 @@ describe('registered internal Happier task source', () => {
       expect(scan.kind === 'complete' && scan.observations.map(row => row.localRef.entryId)).toEqual(['active', 'recent']);
     }, { status: 'ok', scope, todos, undoneOrder: ['active'], completedOrder: ['recent', 'old', 'unknown'] });
   });
+  it.each([
+    ['its job stands in the list', {}, 'internalTasksFoldedSuffix'],
+    ['its job finished before the shown time', { state: 'completed', done: true, completedAt: 1 }, 'pageLimit'],
+    ['its job is not the reader\u2019s own', { createdBy: 'someone-else' }, 'pageLimit'],
+  ] as const)('says that only Tasks inside a listed job are left when %s', async (_name, jobFacts, reason) => {
+    const mine = { ...predecessor, state: 'unstarted', createdBy: scope.accountId };
+    const todos = [{ ...mine, id: 'single' }, { ...mine, id: 'job', group: true, ...jobFacts },
+      { ...mine, id: 'piece-1', parentId: 'job' }, { ...mine, id: 'piece-2', parentId: 'job' }, { ...mine, id: 'piece-3', parentId: 'job' }];
+    await withSource(async kit => {
+      const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
+        v: 1, instance, completed: { kindIds: ['task'], sinceMs: 100 }, page: { kind: 'initial', limit: 2 },
+      }));
+      expect(scan).toMatchObject({ kind: 'page', evidence: { kind: 'partial', reason } });
+    }, { status: 'ok', scope, todos, undoneOrder: [], completedOrder: [] });
+  });
   it('projects personal due/completion facts and the declared one-step completion through registered scan admission', async () => {
     await withSource(async kit => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {

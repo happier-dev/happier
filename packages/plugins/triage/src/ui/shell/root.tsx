@@ -138,7 +138,7 @@ import {
   isTriageBulkSessionsPhaseRunningV1,
   canRetryTriageBulkSessionsForSelectionV1,
 } from '../list/useBulkEntrySessions.js';
-import { planTriageListContinuationV1, readTriageWindowStatementV1 } from '../list/continuation.js';
+import { planTriageListContinuationV1, readTriageWindowStatementV1, shouldSuppressTriageTaskFoldContinuationV1 } from '../list/continuation.js';
 import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.js';
 import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionActivitySources.js';
 import { usePersonalTaskOrder } from '../list/usePersonalTaskOrder.js';
@@ -804,8 +804,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const pinsLoadMore = marks.loadMore;
   const loadMoreEntries = window.loadMore;
   const loadMorePins = marks.loadMorePins;
+  const suppressFoldContinuation = shouldSuppressTriageTaskFoldContinuationV1({
+    window: window.snapshot.window, lens: windowLens, audience: taskAudience,
+  });
   const collectionWindow = React.useMemo<HappierCollectionWindow>(() => {
-    const entries = planTriageListContinuationV1({ section: 'entries', state: windowLoadMore, text });
+    const entries = planTriageListContinuationV1({ section: 'entries', state: windowLoadMore, text, suppressAvailable: suppressFoldContinuation });
     const pins = planTriageListContinuationV1({ section: 'pins', state: pinsLoadMore, text });
     const continuations = [
       ...(entries.actionLabel === undefined ? [] : [{
@@ -824,7 +827,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       }]),
     ];
     return continuations.length === 0 ? HAPPIER_COLLECTION_WINDOW_COMPLETE : { kind: 'partial', continuations };
-  }, [loadMoreEntries, loadMorePins, marks.more, pinsLoadMore, text, windowLoadMore]);
+  }, [loadMoreEntries, loadMorePins, marks.more, pinsLoadMore, suppressFoldContinuation, text, windowLoadMore]);
 
   /**
    * The rows and the one grouping axis (`ui/list/sections.ts`).
@@ -3107,7 +3110,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     window: listWindow?.body ?? null,
     configuredSources: window.snapshot.configuredSources,
     readSourceName: (source) => readSourceDescriptor(source)?.displayName,
-    entries: planTriageListContinuationV1({ section: 'entries', state: windowLoadMore, text }),
+    entries: planTriageListContinuationV1({ section: 'entries', state: windowLoadMore, text, suppressAvailable: suppressFoldContinuation }),
+    noVisibleEntries: suppressFoldContinuation,
     pins: marks.more || pinsLoadMore?.kind === 'failed' || pinsLoadMore?.kind === 'unresumable'
       ? planTriageListContinuationV1({ section: 'pins', state: pinsLoadMore, text })
       : null,
