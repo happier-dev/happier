@@ -70,6 +70,11 @@ it('says a review comment changed after the request, keeping its code', () => {
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });
 });
 
+it.each(['plugin_settings_revision_conflict', 'plugin_secret_revision_conflict'])('says a setting changed after the request, keeping %s as its code', code => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: code, error: code });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code });
+});
+
 it.each(['switch', 'start', 'stored start'] as const)('says a refused Provider %s once, in the person’s language', kind => {
     const refusal = createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_work', machineId: 'studio' });
     const failure = ActionExecuteFailureSchema.parse({ ok: false, error: describeProviderRefusalV1(refusal), ...(kind === 'switch'

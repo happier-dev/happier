@@ -124,7 +124,8 @@ export function presentApprovalFailure(
     // An approval draws Technical details with the code, so its sentence may point there.
     if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
-    if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
+    if (code === 'review_comment_conflict' || code === 'plugin_settings_revision_conflict'
+        || code === 'plugin_secret_revision_conflict') return { reason: t('approvals.conflictFailure'), code };
     // The file guard refused before writing; work that already wrote something says so and keeps its own words.
     if (FILESYSTEM_WRITE_GUARD_ERROR_CODES.some(guard => guard === code)
         && !(typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === true)) {
