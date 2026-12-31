@@ -4212,7 +4212,7 @@ async function runHostedSessionRuntime(
   hookRuntime.setSelfStartedTurnLimit?.(turnRequester.limit, turnId => startOwnTurn(turnRequester.typedInTerminal(turnId)), async turnId => {
     const whose = await turnRequester.withoutCause(turnId);
     return whose && startOwnTurn(whose);
-  });
+  }, turnRequester.onlyOwnerWorked);
   connectedServiceApplicationSettledHandler =
     typeof hookRuntime.connectedServiceApplicationSettled === 'function'
       ? hookRuntime.connectedServiceApplicationSettled.bind(hookRuntime)

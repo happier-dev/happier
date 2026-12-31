@@ -3,6 +3,7 @@ import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import type { ScmCommandRunner } from '@/scm/runtime';
 
 export type {
+    OnlyOwnerWorked,
     PluginRuntimePromptAcceptedHandler,
     PluginRuntimePromptDeliveryOutcome,
     SelfStartedTurnLimit,

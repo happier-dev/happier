@@ -84,6 +84,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { DefaultTransport } from '@/agent/transport';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '@/agent/acp/sessionUpdateHandlers';
 import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 import type { AcpReplayHistorySessionClient, AcpReplaySidechainSessionClient } from '@/agent/acp/sessionClient';
 import type { SendAgentSessionMediaCommittedRequest } from '@/api/session/client/transcript/sessionMediaBridge';
@@ -2354,8 +2355,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       && options.definition?.permissions?.unattributedLateApproval ? {
       readUnattributedLateApprovalSignal: () => {
         if (runtimeEnded || disposed) return undefined;
+        const read = (admission?: UnattributedApproval) => admission && admission !== 'refuse' ? admission : undefined;
         const admission = dependencies.interactions.readUnattributedApproval?.('idle');
-        return admission && admission !== 'refuse' ? admission : undefined;
+        return admission instanceof Promise ? admission.then(read) : read(admission);
       },
     } : {}),
     ...(options.definition?.modelConfigOptionId

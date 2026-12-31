@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { readAccountChangeRefusalV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import type { UserMessage } from '@/api/types';
+import { nativePendingVerifiedPresentWriter, type UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import type { StoredSender } from '@/session/services/transcript/typedSender';
@@ -15,11 +15,13 @@ const askedBy = (accountId: string, requestRef: string): ActionRequestAttributio
 
 /** The real intake and queue of a Session of `owner`; only its connection to the Home is replaced. */
 function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false,
-  didOthersWrite: () => Promise<boolean> = async () => false, getServerIdentityId: () => string | undefined = () => 'home') {
+  didOthersWrite: () => Promise<boolean> = async () => false, getServerIdentityId: () => string | undefined = () => 'home',
+  opened: Readonly<{ goal?: string; grants?: readonly object[] }> = {}) {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
-  const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
-    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId } });
+  const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata(opened.goal ? { sessionWorkStateV1: {
+    v: 1, backendId: 'codex', updatedAt: 1, items: [{ id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: opened.goal, updatedAt: 1 }] } } : {}),
+    overrides: { ...(opened.grants ? { readSessionAccessGrants: async () => ({ visibility: 'complete', owner: { accountId: 'owner' }, grants: opened.grants }) as never } : {}), onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
@@ -38,11 +40,54 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     typedInTerminal: state.turnRequester.typedInTerminal,
     withoutCause: state.turnRequester.withoutCause,
     goalSet: state.turnRequester.goalSet,
+    onlyOwnerWorked: async () => (await state.turnRequester.onlyOwnerWorked())?.aborted === false,
+    readOwnerSignal: state.turnRequester.onlyOwnerWorked,
     resolve: state.turnRequester.resolve,
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
     } };
 }
+
+it.each([
+  { history: 'only the owner wrote', others: async () => false, onlyOwner: true },
+  { history: 'another person wrote', others: async () => true, onlyOwner: false },
+  { history: 'Home does not answer', others: async () => { throw new Error('offline'); }, onlyOwner: false },
+])('says after reopening whether only the owner worked: $history', async ({ others, onlyOwner }) => {
+  expect(await openSession(undefined, false, others).onlyOwnerWorked()).toBe(onlyOwner);
+});
+
+it.each([
+  { who: 'only the owner may set one', grants: [], onlyOwner: true },
+  { who: 'another person may set one without a message', onlyOwner: false,
+    grants: [{ grant: { accessLevel: 'edit', canApprovePermissions: false, subject: { kind: 'account', accountId: 'guest' } } }] },
+])('says after reopening with a Goal whether only the owner worked: $who', async ({ grants, onlyOwner }) => {
+  const session = openSession(undefined, false, undefined, undefined, { goal: 'Finish the report', grants });
+  expect(await session.onlyOwnerWorked()).toBe(onlyOwner);
+  expect(await session.onlyOwnerWorked()).toBe(onlyOwner);
+});
+
+it('keeps the owner’s own typing, rights and Goal apart from work somebody or something else sent', async () => {
+  const own = (localId: string, message: Partial<UserMessage> = {}) => ({ localId, message: { meta: {}, actionRequestAttributionV1: askedBy('owner', localId),
+    [nativePendingVerifiedPresentWriter]: 'owner', ...message } as Partial<UserMessage> });
+  const starts = (use: (session: ReturnType<typeof openSession>) => void) => {
+    const session = openSession(undefined, true);
+    const signal = session.readOwnerSignal() as AbortSignal;
+    use(session);
+    return !signal.aborted;
+  };
+  const send = ({ localId, message }: ReturnType<typeof own>) => (session: ReturnType<typeof openSession>) => { session.send(localId, message); };
+  expect(starts(send(own('typed')))).toBe(true);
+  expect(starts(send(own('lower-rights', { meta: { permissionMode: 'read-only' } })))).toBe(true);
+  expect(starts(session => { session.typedInTerminal('typed-turn'); })).toBe(true);
+  expect(starts(session => { session.goalSet('owner'); })).toBe(true);
+  expect(starts(session => { session.goalSet('guest'); })).toBe(false);
+  expect(starts(session => { session.typed('guest', 'guest-typed'); })).toBe(false);
+  expect(starts(session => { session.typed('owner', 'without-presence'); })).toBe(false);
+  expect(starts(send(own('from-a-host', { meta: { happierProvenanceV1: fromHost } as never })))).toBe(false);
+  const session = openSession(undefined, true);
+  await session.turnOf({ text: '', localId: 'step', hostContextOnly: {} as never });
+  expect(await session.onlyOwnerWorked()).toBe(false);
+});
 
 it('holds a Goal continuation through a typed answer and lets separately admitted work continue', async () => {
   const session = openSession();

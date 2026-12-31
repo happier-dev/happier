@@ -62,7 +62,7 @@ import {
 } from './nativeSessionInput.js';
 import { projectNativeSkillCatalog } from './nativeSkillCatalog.js';
 import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js';
-import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
+import type { NativeSessionGoalOptions, NativeSessionOperations, OnlyOwnerWorked, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause, UnattributedApproval } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -315,9 +315,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     bindActiveTurnReaders?: (
         readAdmissionWitness: () => NativeAgentNewTurnAdmissionWitness | null,
         readObservedActiveTurnId: () => string | null,
-        readUnattributedApproval: (phase?: 'idle') => AbortSignal | 'refuse' | null,
+        readUnattributedApproval: (phase?: 'idle') => UnattributedApproval | Promise<UnattributedApproval>,
     ) => void;
-    freshOwnerSession?: boolean;
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver;
     runtimeIncarnationId?: string;
 }>): Readonly<{ operations: NativeSessionOperations; activeControlUnavailable: () => boolean }> {
@@ -388,12 +387,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const toolExecutionKey = (turnId: string, callId: string): string =>
         `${turnId.length}:${turnId}${callId}`;
     let activeTurnAuthority: NativeTurnAuthority | null = null;
-    // A resumed runtime can hear from work admitted before this host opened.
-    let unattributedHistory: 'empty' | 'uncertain' | AbortController = params.freshOwnerSession ? 'empty' : 'uncertain';
-    const invalidateUnattributedHistory = (): void => {
-        const previous = unattributedHistory;
-        unattributedHistory = 'uncertain';
-        if (typeof previous !== 'string') previous.abort();
+    // Stop withdraws the open questions of work without a known starter. Between turns it refuses them from then on:
+    // a helper of the stopped turn may still ask. A turn the Agent begins by itself later may ask its own.
+    const idleStop = new AbortController();
+    let wakeStop = new AbortController();
+    const stopUnattributed = (): void => {
+        idleStop.abort();
+        wakeStop.abort();
     };
     let autonomousWakeTurnId: string | null = null;
     /** Kept apart: a message sent meanwhile already holds the authority of its own later turn. */
@@ -401,6 +401,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
     let typedInTerminal: TurnTypedInTerminal | undefined;
     let turnWithoutCause: TurnWithoutCause | undefined;
+    let onlyOwnerWorked: OnlyOwnerWorked | undefined;
     let selfStartedTurn: Readonly<{ turnId: string; limit: ReturnType<SelfStartedTurnLimit>; own?: true }> | null = null;
     /** The daemon holds one admission. This one is of a turn that began by itself, or of a message that waited for its end. */
     let laterAdmission: Readonly<{ turnId: string; abort: AbortController }> | null = null;
@@ -559,7 +560,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (phase === 'idle' ? activeTurnId !== null : activeTurnId === null || activeTurnId !== autonomousWakeTurnId) return null;
         if (disposeStarted || runtimeEnded || controls.signal.aborted) return 'refuse';
         if (activeTurnId === null && activeTurnAuthority !== null) return null;
-        return typeof unattributedHistory === 'string' ? 'refuse' : unattributedHistory.signal;
+        const stop = (phase === 'idle' ? idleStop : wakeStop).signal;
+        const admit = (owner: AbortSignal | null): UnattributedApproval => owner && !owner.aborted && !stop.aborted
+            && invariant.read().activeTurnId === activeTurnId ? AbortSignal.any([owner, stop]) : 'refuse';
+        const owner = stop.aborted ? null : onlyOwnerWorked?.() ?? null;
+        return owner instanceof Promise ? owner.then(admit) : admit(owner);
     });
     const prepareInputCorrelation = (inputId: string): void => {
         // Definitive refusal ends this provider attempt. The durable Pending
@@ -842,14 +847,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!correlation || !matchesNativeAgentInput(correlation, event)) return;
         if (acceptedInputIds.has(correlation.inputId) && event.kind !== 'input-delivery-failed') return;
         if (rejectedInputIds.has(correlation.inputId) && event.kind !== 'input-rejected') return;
-        if (unattributedHistory !== 'uncertain') {
-            if (event.kind === 'input-accepted') {
-                if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
-                else if (unattributedHistory === 'empty') unattributedHistory = new AbortController();
-            } else if (event.kind !== 'input-rejected' && !correlation.followsSessionPolicy) {
-                invalidateUnattributedHistory();
-            }
-        }
         if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
             uncertainInputIds.add(correlation.inputId);
             if (
@@ -1061,10 +1058,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             const autonomousWake = event.providerWake === true && (continuation != null
                 || (event.continuationId === undefined && event.causedByTurnId === undefined && unclaimedProviderTurn));
             autonomousWakeTurnId = autonomousWake && !goalSetter ? event.turnId : null;
-            if (goalSetter || (unclaimedProviderTurn && !autonomousWake && !continuation)
-                || (autonomousWake && continuation && !continuation.witness.followsSessionPolicy)) {
-                invalidateUnattributedHistory();
-            }
+            if (autonomousWakeTurnId && wakeStop.signal.aborted) wakeStop = new AbortController();
             if (continuation || goalLimit) {
                 const witness: NativeAgentNewTurnAdmissionWitness = continuation?.witness ?? {
                     inputId: `goal:${event.turnId}`,
@@ -1098,10 +1092,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (event.kind === 'turn-progress' && event.typedInTerminal) {
             if (autonomousWakeTurnId === event.turnId) autonomousWakeTurnId = null;
-            invalidateUnattributedHistory();
             if (typedInTerminal && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, typedInTerminal(event.turnId));
         }
-        if (event.kind === 'turn-cancelled') invalidateUnattributedHistory();
+        if (event.kind === 'turn-cancelled') stopUnattributed();
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
             directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null, event.replacesProviderSessionId);
@@ -2080,7 +2073,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (turnCompletion) turnCompletion.cancelRequested ??= true;
         if (!turnId) {
-            if (reason === 'user') invalidateUnattributedHistory();
+            if (reason === 'user') stopUnattributed();
             compactionStop.abort();
             compactionStop = new AbortController();
             if (unstarted) {
@@ -2100,7 +2093,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleUnstartedTurn();
             return 'requested';
         }
-        invalidateUnattributedHistory();
+        stopUnattributed();
         return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options?.waitForStart) ?? 'requested';
     }
 
@@ -2127,7 +2120,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 input.signal.removeEventListener('abort', dispose);
                 controller.abort();
             };
-            invalidateUnattributedHistory();
             nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose });
             input.signal.addEventListener('abort', dispose, { once: true });
             if (input.signal.aborted) dispose();
@@ -2557,7 +2549,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         throw createRuntimeTurnFailureAlreadySurfacedError({ message: error instanceof Error ? error.message : 'Native Agent refused the prompt' });
                     }
                     if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
-                        if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
                         uncertainInputIds.add(correlation.inputId);
                         if (
                             activeTurnAuthority?.admitted.inputId
@@ -2666,7 +2657,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 });
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
-                    if (!correlation.followsSessionPolicy) invalidateUnattributedHistory();
                     uncertainInputIds.add(correlation.inputId);
                     emitDeliveryOutcome({
                         type: 'input-custody-unknown',
@@ -2787,10 +2777,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         setOnPromptDeliveryOutcome(handler) {
             deliveryOutcomeHandler = handler;
         },
-        setSelfStartedTurnLimit(limit, readTypedInTerminal, readTurnWithoutCause) {
+        setSelfStartedTurnLimit(limit, readTypedInTerminal, readTurnWithoutCause, readOnlyOwnerWorked) {
             limitSelfStartedTurn = limit;
             typedInTerminal = readTypedInTerminal;
             turnWithoutCause = readTurnWithoutCause;
+            onlyOwnerWorked = readOnlyOwnerWorked;
         },
         async updateSessionRuntimeConfig(update) {
             const reportOutcome = (

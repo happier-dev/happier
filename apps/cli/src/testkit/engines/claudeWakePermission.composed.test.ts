@@ -9,7 +9,7 @@ import { openSession } from './host';
 it.each([
   { label: 'owner approval', answer: 'approved' },
   { label: 'owner denial with automatic approvals enabled', answer: 'denied', initialPermission: 'yolo' },
-  { label: 'an independently limited starting turn', limited: true },
+  { label: 'owner approval after a starting turn with their own lower rights', answer: 'approved', limited: true },
   { label: 'Read only', permission: 'read-only' },
   { label: 'Plan', mode: 'plan' },
 ] as const)('handles Claude’s provider-started Bash request after background completion with $label', testCase => withClaudeEngine(async engine => {

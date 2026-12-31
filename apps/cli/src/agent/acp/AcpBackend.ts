@@ -438,7 +438,7 @@ export interface AcpBackendOptions {
     permissionContext: NonNullable<import('./permissions/acpPermissionHandler').AcpPermissionCallContext['occurrencePermissionContext']>;
     signal: AbortSignal;
   }> | undefined;
-  readUnattributedLateApprovalSignal?(): AbortSignal | undefined;
+  readUnattributedLateApprovalSignal?(): AbortSignal | undefined | Promise<AbortSignal | undefined>;
 
   /** Declarative ACP config-option id used instead of legacy session/set_model. */
   modelConfigOptionId?: string;
@@ -1480,9 +1480,12 @@ export class AcpBackend implements CatalogAcpBackend {
       }),
       getActiveSessionId: () => this.acpSessionId,
       beforePermissionRequest: async (sessionId, toolCallId, toolApproval) => {
-        if (sessionId === this.acpSessionId) return this.providerTurns?.catchUp(
-          toolCallId, this.options.readUnattributedLateApprovalSignal ? toolApproval : undefined,
-        );
+        if (sessionId !== this.acpSessionId) return undefined;
+        const readLateApproval = this.options.readUnattributedLateApprovalSignal;
+        const ownership = await this.providerTurns?.catchUp(toolCallId, readLateApproval ? toolApproval : undefined);
+        // The first question after reopening waits for the Session's stored messages; the capture reads what they said.
+        if (toolApproval) await readLateApproval?.();
+        return ownership;
       },
       capturePermissionRequest: (sessionId, toolCallId, permissionKind) => {
         const toolApproval = permissionKind !== undefined;
@@ -1500,9 +1503,10 @@ export class AcpBackend implements CatalogAcpBackend {
           && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
         const outlivedItsTurn = () => acpSessionId === this.acpSessionId && this.permissionsRetainedPastTurn.has(toolCallId);
         const childApproval = child && toolApproval ? this.options.readNativeChildApproval?.(sessionId) : undefined;
-        const unattributed = toolApproval && !this.disposed && acpSessionId !== null
+        const lateApproval = toolApproval && !this.disposed && acpSessionId !== null
           && sessionId === acpSessionId && (journalUnattributed || !ownsTurn()) && this.options.permissionHandler
           ? this.options.readUnattributedLateApprovalSignal?.() : undefined;
+        const unattributed = lateApproval instanceof AbortSignal ? lateApproval : undefined;
         const occurrencePermissionContext = childApproval?.permissionContext ?? (unattributed
           ? { causalPermissionAuthority: null, requireExplicitApproval: true as const, lifetime: 'occurrence' as const } : undefined);
         const isCurrent = () => acpSessionId === this.acpSessionId && !this.disposed

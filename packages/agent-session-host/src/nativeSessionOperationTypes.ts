@@ -61,6 +61,13 @@ export type TurnWithoutCause = (
     turnId: string,
     event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>,
 ) => TurnWithoutMessage | null | Promise<TurnWithoutMessage | null>;
+/**
+ * Whether only the Session's own Account can be behind work that names no starter. The signal aborts once somebody
+ * else's work arrives; `null` means that such work was there or that it can't be known.
+ */
+export type OnlyOwnerWorked = () => AbortSignal | null | Promise<AbortSignal | null>;
+/** A signal shows the question to the owner, who must answer it. `null` leaves it to the turn's own admission. */
+export type UnattributedApproval = AbortSignal | 'refuse' | null;
 
 type CommittedSessionGoalEditV1 =
     import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge').CommittedSessionGoalEditV1;
@@ -121,7 +128,8 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     setOnPromptDeliveryOutcome: (
         handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,
     ) => void;
-    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause) => void;
+    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause,
+        onlyOwnerWorked?: OnlyOwnerWorked) => void;
     setOnPromptTerminallyRejectedBeforeProvider?: (handler: PluginRuntimePromptAcceptedHandler | null) => void;
     clearTerminalComposer?: PluginRuntimeClearTerminalComposer;
     interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;

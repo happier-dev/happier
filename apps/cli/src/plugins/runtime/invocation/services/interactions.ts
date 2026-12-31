@@ -1,3 +1,4 @@
+import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import { createUnavailableInteractions, createUnavailablePresentation, throwUiError } from '@happier-dev/agent-session-host/pluginServices';
 import { randomUUID } from 'node:crypto';
 
@@ -119,7 +120,7 @@ type InvocationPresentationParams = Omit<InvocationInteractionParams, 'isOccurre
 export function readActiveTurnPermissionContext(
     params: Pick<InvocationInteractionParams, 'readActiveTurnAdmissionWitness'>,
     readObservedActiveTurnId?: () => string | null,
-    unattributed?: ReturnType<NonNullable<CurrentSessionUiServices['readUnattributedApproval']>>,
+    unattributed?: UnattributedApproval,
 ): Pick<NonNullable<HostSessionInteractionOptions['permissionContext']>,
     'turnId' | 'causalPermissionAuthority' | 'callerPermissionMode' | 'actionRequestAttributionV1'
     | 'requireExplicitApproval' | 'followsSessionPolicy'> | undefined {
@@ -189,9 +190,8 @@ export function createPluginInteractionsService(
     const operationOptions = (
         options?: ApprovalInteractionOptions,
         childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
-        toolApproval = false,
+        unattributed?: UnattributedApproval,
     ): HostSessionInteractionOptions => {
-        const unattributed = toolApproval && !childPermissionContext ? currentSession?.readUnattributedApproval?.() : null;
         const approvalSignal = unattributed && unattributed !== 'refuse' ? unattributed : null;
         const signal = options?.signal && approvalSignal
             ? AbortSignal.any([options.signal, approvalSignal]) : options?.signal ?? approvalSignal;
@@ -251,8 +251,10 @@ export function createPluginInteractionsService(
             return approvalUnavailable(fallbackRequestId);
         }
         try {
+            const read = childPermissionContext ? null : currentSession.readUnattributedApproval?.();
+            const unattributed = read instanceof Promise ? await read : read;
             assertCurrent();
-            const options = operationOptions(interactionOptions, childPermissionContext, true);
+            const options = operationOptions(interactionOptions, childPermissionContext, unattributed);
             const offer = options.permissionContext?.requireExplicitApproval === true && request.allowSessionPersistence
                 ? { ...request, allowSessionPersistence: false }
                 : request;

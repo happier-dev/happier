@@ -27,6 +27,7 @@ import type { PluginSessionHandleCapabilities } from './pluginSessionsInventory'
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import { readActiveTurnPermissionContext } from '@/plugins/runtime/invocation/services/interactions';
+import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { CurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isAgentStructuredQuestionToolName } from '@/agent/permissions/requestKind';
@@ -42,7 +43,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   isCurrent?: () => boolean;
   readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
   readObservedActiveTurnId?(): string | null;
-  readUnattributedApproval?(phase?: 'idle'): AbortSignal | 'refuse' | null;
+  readUnattributedApproval?: HostCurrentSessionUiServices['readUnattributedApproval'];
 }>;
 
 export type PluginSessionCapabilityCaller = Readonly<{
@@ -319,7 +320,8 @@ export function createPluginSessionHandleCapabilitiesFactory(
         if (!live?.permissionHandler || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_unavailable');
         }
-        const unattributed = isAgentStructuredQuestionToolName(request.toolName ?? '') ? null : live.readUnattributedApproval?.();
+        const read = isAgentStructuredQuestionToolName(request.toolName ?? '') ? null : live.readUnattributedApproval?.();
+        const unattributed = read instanceof Promise ? await read : read;
         const signal = operationSignal(live, options?.signal);
         const result = await requestNativePermissionDecision({
           permissionHandler: live.permissionHandler, owner, request,

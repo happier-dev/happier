@@ -1,3 +1,4 @@
+import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import type {
     InteractionTransientApprovalAuthorRequestV1,
     InteractionTransientApprovalResultV1,
@@ -77,7 +78,7 @@ export type HostNativeChildPermissionContext = Readonly<{
 }>;
 
 export interface HostCurrentSessionInteractionsService {
-    readUnattributedApproval?(phase: 'idle'): AbortSignal | 'refuse' | null;
+    readUnattributedApproval?(phase: 'idle'): UnattributedApproval | Promise<UnattributedApproval>;
     captureNativeChildPermissionContext?(turnId: string): HostNativeChildPermissionContext | undefined;
     request(request: HostSessionApprovalRequest, options?: HostSessionInteractionOptions): Promise<HostSessionApprovalResult>;
     request(request: HostSessionQuestionsRequest, options?: HostSessionInteractionOptions): Promise<HostSessionQuestionsResult>;
@@ -128,7 +129,7 @@ export type HostCurrentSessionUiServices = Readonly<{
     interactions: HostCurrentSessionInteractionsService;
     presentation?: HostCurrentSessionPresentationService;
     readObservedActiveTurnId?(): string | null;
-    readUnattributedApproval?(phase?: 'idle'): AbortSignal | 'refuse' | null;
+    readUnattributedApproval?(phase?: 'idle'): UnattributedApproval | Promise<UnattributedApproval>;
 }>;
 
 /** Host-local name for the exact public service bag carried into Agent code. */

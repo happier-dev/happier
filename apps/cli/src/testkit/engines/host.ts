@@ -778,7 +778,7 @@ export async function openSession(
     readStructuredInputDispatchServices: () => ({ sessionId: session.sessionId,
       reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input) }),
   } });
-  operations.setSelfStartedTurnLimit?.(queue.turnRequester.limit);
+  operations.setSelfStartedTurnLimit?.(queue.turnRequester.limit, undefined, undefined, queue.turnRequester.onlyOwnerWorked);
   // A message of which nobody knows whether it arrived starts no turn; the person sees it on the message itself.
   operations.setOnPromptDeliveryOutcome?.(outcome => {
     accepted.observeProviderInputOutcome(outcome);
@@ -891,9 +891,16 @@ export async function openSession(
     send, sendWhileBusy,
     async answer(answer, feedback) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
-      const result = await rpc.handlers.get('permission')!(nativeChoice
+      const response = nativeChoice
         ? { id, nativeChoice: { ...nativeChoice, ...(feedback === undefined ? {} : { feedback }) } }
-        : { id, approved: answer !== 'denied' && answer !== 'abort', decision: answer });
+        : { id, approved: answer !== 'denied' && answer !== 'abort', decision: answer };
+      const result = homeSession ? await homeSession.client.rpcHandlerManager.handleRequest({
+        method: `${homeSession.client.sessionId}:permission`, callerAuthority: 'present_user', params: response,
+        // Home stamps who answers.
+        authorization: { kind: 'session.permission.respond', sessionId: homeSession.client.sessionId,
+          actor: { kind: 'accountUser', accountId: homeSession.client.ownAccountId!, relationship: 'owner' } },
+      })
+        : await rpc.handlers.get('permission')!(response);
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
