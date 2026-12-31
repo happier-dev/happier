@@ -79,7 +79,8 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let framePending: Promise<void> | null = null;
   type Viewer = { fps: number | undefined; paused: boolean; ready: boolean; nextFrameAt: number;
-    nowMs(): number; emit(png: Uint8Array, original: Buffer): void; emitStatus(status: string): void; fail(reason: string): void };
+    nowMs(): number; emit(png: Uint8Array, original: Buffer, encodeBase64: (useOriginal: boolean) => string): void;
+    clearLastFrame(): void; emitStatus(status: string): void; fail(reason: string): void };
   const viewers = new Set<Viewer>();
   let lastPublishedStatus: string | undefined;
 
@@ -92,16 +93,32 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     const serialized = JSON.stringify(status());
     if (serialized === lastPublishedStatus) return;
     lastPublishedStatus = serialized;
-    for (const viewer of viewers) viewer.emitStatus(serialized);
+    if (viewers.size === 0) return;
+    const payloadBase64 = Buffer.from(serialized).toString('base64');
+    for (const viewer of viewers) viewer.emitStatus(payloadBase64);
   }
 
   function publish(capture: Pick<Capture, 'png' | 'geometry' | 'nativeGeometry'>): void {
     latest = capture;
     let frame: Uint8Array | undefined;
+    let frameBase64: string | undefined;
+    let originalBase64: string | undefined;
+    const encodeBase64 = (useOriginal: boolean): string => {
+      if (useOriginal) {
+        return originalBase64 ??= capture.png.toString('base64');
+      }
+      if (frameBase64 === undefined) {
+        const bytes = frame!;
+        frameBase64 = bytes === capture.png
+          ? (originalBase64 ??= capture.png.toString('base64'))
+          : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+      }
+      return frameBase64;
+    };
     for (const viewer of viewers) {
       if (viewer.paused || !viewer.ready || viewer.nowMs() < viewer.nextFrameAt) continue;
       frame ??= capture.nativeGeometry ? withComputerPngNativeGeometry(capture.png, capture.nativeGeometry) : capture.png;
-      viewer.emit(frame, capture.png);
+      viewer.emit(frame, capture.png, encodeBase64);
     }
   }
   async function observe(requestedBy: 'agent' | 'human' = 'agent', signal?: AbortSignal): Promise<Capture> {
@@ -219,34 +236,48 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       const captureAdapter = createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['image.frame.v1'], producer: {
         async start({ emitFrame, fail, getPayloadByteLimit, reportInputFailure }) {
           failInput = reportInputFailure;
+          let lastEmittedPng: Uint8Array | null = null;
           const activeViewer: Viewer = { fps: startInput.caps.maxFramesPerSecond, paused: false, ready: true, nextFrameAt: 0,
             nowMs: startInput.nowMs,
-            emit(png, original) {
+            clearLastFrame() { lastEmittedPng = null; },
+            emit(png, original, encodeBase64) {
               if (this.fps === undefined) this.ready = false;
               else this.nextFrameAt = this.nowMs() + 1000 / this.fps;
               const frame = { codecId: 'image.frame.v1', keyframe: true } as const;
               const limit = png === original ? undefined : getPayloadByteLimit(frame);
-              emitFrame({ ...frame, payload: limit !== undefined && png.byteLength > limit ? original : png });
-            }, emitStatus(serialized) {
-              emitFrame({ codecId: 'image.frame.v1', payloadKind: 'metadata', payload: Buffer.from(serialized) });
+              const useOriginal = limit !== undefined && png.byteLength > limit;
+              const payloadBytes = useOriginal ? original : png;
+              // Skip identical static frames only on FPS-paced viewers; uncapped viewers are strictly ack-paced.
+              if (this.fps !== undefined && lastEmittedPng !== null
+                && lastEmittedPng.byteLength === payloadBytes.byteLength
+                && Buffer.compare(lastEmittedPng, payloadBytes) === 0) {
+                return;
+              }
+              lastEmittedPng = payloadBytes;
+              emitFrame({ ...frame, payload: encodeBase64(useOriginal) });
+            }, emitStatus(payloadBase64) {
+              emitFrame({ codecId: 'image.frame.v1', payloadKind: 'metadata', payload: payloadBase64 });
             }, fail };
           viewer = activeViewer;
           viewers.add(activeViewer);
           try { await observeFrame(); } catch (error) { viewers.delete(activeViewer); throw { reasonCode: captureFailureReason(error) }; }
-          activeViewer.emitStatus(JSON.stringify(status()));
-          if (recordingStatus) activeViewer.emitStatus(JSON.stringify({ ...status(), recording: recordingStatus }));
+          activeViewer.emitStatus(Buffer.from(JSON.stringify(status())).toString('base64'));
+          if (recordingStatus) activeViewer.emitStatus(Buffer.from(JSON.stringify({ ...status(), recording: recordingStatus })).toString('base64'));
           schedule();
           return {
             stop() { stopped = true; viewers.delete(activeViewer); if (!viewers.size && timer) { clearTimeout(timer); timer = null; } },
             pause() { activeViewer.paused = true; return { ok: true } as const; },
-            resume() { activeViewer.paused = false; activeViewer.ready = true; schedule(); return { ok: true } as const; },
-            requestKeyframe() { activeViewer.ready = true; schedule(); return { ok: true } as const; },
+            resume() { lastEmittedPng = null; activeViewer.paused = false; activeViewer.ready = true; schedule(); return { ok: true } as const; },
+            requestKeyframe() { lastEmittedPng = null; activeViewer.ready = true; schedule(); return { ok: true } as const; },
           };
         },
       } });
       const result = await captureAdapter.start({ ...startInput, offerFrame(frame) {
         const offered = startInput.offerFrame(frame);
-        if (!offered.ok && offered.reasonCode === 'backpressure_window_exhausted' && viewer) viewer.ready = false;
+        if (!offered.ok && offered.reasonCode === 'backpressure_window_exhausted' && viewer) {
+          viewer.ready = false;
+          viewer.clearLastFrame();
+        }
         return offered;
       } });
       if (!result.ok) return result;
@@ -346,8 +377,9 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
         && recordingStatus.status === recording.status)) return;
       recordingStatus = recording;
       // Preserve the plain control status for readers whose strict schema predates recording fields.
-      const serialized = JSON.stringify({ ...status(), recording, ...(failure ? { recordingFailure: failure } : {}) });
-      for (const viewer of viewers) viewer.emitStatus(serialized);
+      if (viewers.size === 0) return;
+      const payloadBase64 = Buffer.from(JSON.stringify({ ...status(), recording, ...(failure ? { recordingFailure: failure } : {}) })).toString('base64');
+      for (const viewer of viewers) viewer.emitStatus(payloadBase64);
     },
     async readStatus(): Promise<ComputerControlStatusResponseV1> {
       // Retired/quarantined sources cannot read fresh OS grants. Their control
