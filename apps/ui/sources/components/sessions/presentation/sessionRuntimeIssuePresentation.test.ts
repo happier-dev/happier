@@ -765,6 +765,16 @@ describe('closed startup-failure recovery copy', () => {
         expect(presented.message).toContain(t('session.startFailure.teamCredentialBinding.resource_changed'));
     });
 
+    it('says that a switch to a shared model waits for the computer of the person who shared it', () => {
+        const code = 'plugin_connected_account_direct_material_preparing';
+        const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed'), source: 'agent_session_error',
+            failureCause: { phase: 'turn_start', failureReason: 'unknown', code, actionCause: {
+                phase: 'providers.team_credential.readiness', errorClass: 'Error', errorCode: code, httpStatus: null } } });
+        const waiting = t('session.startFailure.teamCredentialBinding.sharedSignInWaiting');
+        expect(presentSessionRuntimeIssue(refused).message).toContain(waiting);
+        expect(presentSessionActivationFailure(undefined, refused)).toEqual({ message: waiting, recovery: 'choose_model' });
+    });
+
     it('names an unavailable model on the failed turn and offers model selection for queued input', () => {
         const refused = issue({
             code: formatSessionModelTransitionFailureCode('apply_failed'),
