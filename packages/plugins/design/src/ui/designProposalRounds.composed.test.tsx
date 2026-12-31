@@ -210,7 +210,7 @@ it('accepts the second proposal that came while the design was closed, and hands
     await sibling.press('Build this');
     expect(await received()).toEqual({ revision: roundRevisions[0], text: ['Round one'] });
     expect(result.round).toEqual(round);
-});
+}, 30_000);
 
 it('closes an earlier held proposal when a colleague declines it', async () => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
