@@ -6905,11 +6905,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (text, required): Key
 - `expectedRevision` (json, required): Expected revision
 - `serving` (json): Serving
+- `originDomains` (json): Origin domains
+- `pageFiles` (json): Page files
 - `content` (json): Content
 - `draft` (json): Draft
-- `originDomains` (json): Origin domains
 - `keepOnPurpose` (boolean): Keep on purpose
-- `pageFiles` (json): Page files
 
 ## `deployment.version.setAudience`
 
@@ -6952,6 +6952,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `endsAtMs` (integer): Ends at ms
 - `ruleId` (text): Rule id
 - `counted` (json): Counted
+- `publication` (json): Publication
+- `content` (json): Content
 
 ## `deployment.version.stop`
 
