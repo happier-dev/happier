@@ -1905,6 +1905,7 @@ export async function executeSpawnSessionRequest(
                 normalizedExistingSessionId: launchExistingSessionId,
                 requestedSessionId,
                 effectiveResume,
+                resumeReachabilityContext: 'session_open',
                 catalogAgentId,
                 candidatePersistedSessionFile: prepared.candidatePersistedSessionFile,
                 credentials: params.credentials,

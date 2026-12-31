@@ -306,5 +306,12 @@ describe('session resume failure presentation', () => {
         expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', details: { errorDetail: {
             kind: 'launch_error', code: 'SESSION_WEBHOOK_TIMEOUT', message: 'Agent native Session startup did not complete' } } },
             'Resume failed')).not.toMatchObject({ recovery: 'continue_from_transcript' });
+        const runnerError = { kind: 'launch_error', code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', message: 'Agent native Session construction failed' };
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorMessage: runnerError.message,
+            ...(source === 'action' ? { details: { errorDetail: runnerError } } : { errorDetail: runnerError }) },
+            'Resume failed')).toEqual({
+            kind: 'alert', message: t('session.resumeConversationUnavailable'), errorCode: 'resume_failed',
+            reasonCode: 'AGENT_RESUME_PROVIDER_STATE_MISSING', recovery: 'continue_from_transcript',
+        });
     });
 });

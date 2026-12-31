@@ -8385,6 +8385,7 @@ export async function startDaemonSessionControlRuntime(
                         }
                       : {}),
                     resumeReachabilityRequired,
+                    resumeReachabilityContext: 'session_open',
                   }, selection => createSessionQualifiedAuthGroupSwitchCoordinator({
                     ...selection,
                     sessionId: input.sessionId ?? null,

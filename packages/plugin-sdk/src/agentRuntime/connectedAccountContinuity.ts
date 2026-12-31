@@ -329,6 +329,8 @@ export type AgentConnectedAccountResumeReachabilityResultV1 =
        * proves nothing about the conversation.
        */
       proof?: 'conversation_gone';
+      /** The Agent can rebuild a new native conversation from the retained Happier summary. */
+      continuesFromSummary?: true;
     }>;
 
 /** Pure native fixed-file adoption; the host retains every filesystem operation. */

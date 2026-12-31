@@ -5,6 +5,7 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { createClaudeForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1473,6 +1474,74 @@ it('reuses the recovery divider when the Claude runner closes before the next me
   }, false, { requireNativeResumeFile: true }));
 
 it.each([
+  { state: 'present', missing: false },
+  { state: 'gone', missing: true },
+])('runs the Claude stand-in recovery journey with the conversation file $state', ({ missing }) =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const nativeEngine = { ...engine, retainedSessionHistory: true, env: { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd } };
+    let conversation = await openSession(nativeEngine, 'Message 1 remember WALNUT');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('First answer.', { input: 20, output: 4 });
+      await vendor.finishTurn();
+      const originalId = vendor.prompts[0]!.conversation;
+      await conversation.send('Message 2');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await conversation.stop();
+      expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+      const transcript = join(engine.cwd, 'projects', 'engine-project', `${originalId}.jsonl`);
+      if (missing) await rm(transcript);
+
+      conversation = await conversation.reopen('Message 3 what did I ask you to remember?');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+      const third = vendor.prompts[2]!;
+      expect(third.resumed).toBe(missing ? null : originalId);
+      const divider = 'Claude no longer has this conversation on this computer, so it continues from a summary.';
+      expect(conversation.shown().split(divider)).toHaveLength(missing ? 2 : 1);
+      const context = missing ? third.text
+        : vendor.prompts.find(prompt => prompt.conversation === third.resumed)?.text;
+      await vendor.say(context?.includes('Message 1 remember WALNUT') ? 'The word was WALNUT.' : 'I do not remember.',
+        { input: 20, output: 4 });
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(conversation.shown()).toContain('The word was WALNUT.'));
+      const nextId = third.conversation;
+      conversation = await conversation.reopen('Message 4');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(4));
+      expect(vendor.prompts[3]).toMatchObject({ conversation: nextId, resumed: nextId });
+      expect(vendor.prompts[3]!.text).toContain('Message 4');
+      expect(conversation.shown()).not.toContain(divider);
+      await vendor.say('Fourth answer.', { input: 20, output: 4 });
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await conversation.dispose(); }
+  }, false, { requireNativeResumeFile: true }));
+
+it('reports the missing conversation when Claude uses its own sign-in and the retained folder differs', () =>
+  withClaudeEngine(async engine => {
+    const env = { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd };
+    const source = await openSession({ ...engine, env, retainedSessionHistory: true }, 'Remember WALNUT');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say('First answer.', { input: 20, output: 4 });
+      await engine.vendor.finishTurn();
+      expect(await source.outcome()).toMatchObject({ status: 'completed' });
+      const id = engine.vendor.prompts[0]!.conversation;
+      await rm(join(engine.cwd, 'projects', 'engine-project', `${id}.jsonl`));
+      const cwd = join(engine.cwd, 'other-folder');
+      await mkdir(cwd);
+      const reopened = await source.reopen('Tell me again.', { cwd, env });
+      try {
+        await vi.waitFor(() => expect(reopened.readInputRefusalIssue()).toMatchObject({
+          code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+        }));
+        expect(engine.vendor.prompts).toHaveLength(1);
+      } finally { await reopened.dispose(); }
+    } finally { await source.dispose(); }
+  }, false, { requireNativeResumeFile: true }));
+
+it.each([
   { model: 'claude-opus-5-5', reset: false, launched: 'claude-opus-5-5' },
   { model: 'default', reset: false, launched: null },
   { model: 'default', reset: true, launched: 'sonnet' },
@@ -1622,3 +1691,149 @@ it('preserves the unavailable Connected Account refusal when the Claude conversa
     finally { await runtime.dispose(); }
   }
 }, false, { requireNativeResumeFile: true }));
+
+it.each([
+  { state: 'present', missing: false, otherFolder: false },
+  { state: 'gone', missing: true, otherFolder: false },
+  { state: 'gone in a different folder', missing: true, otherFolder: true },
+])('opens a saved Claude account through the retained-summary journey when its native conversation file is $state', ({ missing, otherFolder }) => {
+  const launchTokens: (string | undefined)[] = [];
+  return withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const fixtureSessionId = 'claude-saved-account-recovery';
+    const original = await createClaudeForegroundConnectedAccountFixture(['work']);
+    const http = vi.mocked(axios.get);
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: original.runtimeOptions });
+    let releaseOriginal: (() => Promise<void>) | undefined;
+    let releasePrepared: (() => Promise<void>) | undefined;
+    try {
+      await original.dependenciesFor(runtime.registry, engine.cwd);
+      const admission = {
+        catalogAgentId: 'claude' as const,
+        credentials: original.credentials,
+        api: original.api,
+        connectedAccountsOwner: original.owner,
+        activatePurposeBindings: original.owner.activatePurposeBindings,
+        connectedServiceRefreshCoordinator: null,
+        accountSettingsSnapshot: null,
+        activeServerDir: join(engine.cwd, 'server'),
+        connectedServicesMaterializationBaseDir: join(engine.cwd, 'materialized'),
+        processEnv: { HOME: engine.cwd, USERPROFILE: engine.cwd, CLAUDE_CONFIG_DIR: engine.cwd },
+        pluginRuntimeRegistry: runtime.registry,
+      };
+      const initial = await prepareDaemonConnectedServices({
+        ...admission,
+        options: { directory: engine.cwd, connectedServices: original.connectedServices },
+        normalizedExistingSessionId: '', requestedSessionId: fixtureSessionId, effectiveResume: '',
+      });
+      expect(initial).toMatchObject({ ok: true, auth: { env: { ANTHROPIC_OAUTH_TOKEN: 'work-access' } } });
+      if (!initial.ok || !initial.auth) throw new Error('The saved Claude account was not materialized');
+      const firstAuth = initial.auth;
+      releaseOriginal = async () => {
+        try { await firstAuth.cleanupOnExit?.(); }
+        finally { await firstAuth.materializationPurposeLease?.dispose(); }
+      };
+      const source = await openSession({ ...engine, fixtureSessionId, retainedSessionHistory: true,
+        env: { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd, ...firstAuth.env } }, 'Message 1 remember WALNUT');
+      let transcript: string;
+      let runtimeDescriptorV1: NonNullable<ReturnType<typeof readRuntimeDescriptorV1FromMetadata>>;
+      let providerSessionId: string;
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        await vendor.say('First answer.', { input: 20, output: 4 });
+        await vendor.finishTurn();
+        expect(await source.outcome()).toMatchObject({ status: 'completed' });
+        const retained = await vi.waitFor(() => {
+          const descriptor = readRuntimeDescriptorV1FromMetadata(source.readMetadata());
+          const address = descriptor?.nativeExternalTranscriptSource;
+          if (!descriptor || address?.source.kind !== 'claudeConfig' || !address.source.projectId) {
+            throw new Error('The saved Claude transcript source was not retained');
+          }
+          return { descriptor, remoteSessionId: address.remoteSessionId, configDir: address.source.configDir,
+            projectId: address.source.projectId };
+        });
+        runtimeDescriptorV1 = retained.descriptor;
+        providerSessionId = retained.remoteSessionId;
+        transcript = join(retained.configDir, 'projects', retained.projectId, `${providerSessionId}.jsonl`);
+        await source.send('Message 2');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await source.stop();
+        expect(await source.outcome()).toMatchObject({ status: 'cancelled' });
+        if (missing) await rm(transcript);
+        await releaseOriginal?.();
+        releaseOriginal = undefined;
+        const preparedFixture = await createClaudeForegroundConnectedAccountFixture(['work']);
+        await preparedFixture.dependenciesFor(runtime.registry, engine.cwd);
+        const reopenDirectory = otherFolder ? join(engine.cwd, 'other-folder') : engine.cwd;
+        if (otherFolder) await mkdir(reopenDirectory);
+        const prepared = await prepareDaemonConnectedServices({
+          ...admission,
+          credentials: preparedFixture.credentials,
+          api: preparedFixture.api,
+          connectedAccountsOwner: preparedFixture.owner,
+          activatePurposeBindings: preparedFixture.owner.activatePurposeBindings,
+          options: { ...initial.options, directory: reopenDirectory, existingSessionId: fixtureSessionId, connectedServices: preparedFixture.connectedServices, runtimeDescriptorV1 },
+          normalizedExistingSessionId: fixtureSessionId, requestedSessionId: fixtureSessionId,
+          effectiveResume: providerSessionId, candidatePersistedSessionFile: transcript,
+          resumeReachabilityContext: 'session_open',
+        });
+        expect(prepared).toMatchObject({ ok: true, auth: { env: { ANTHROPIC_OAUTH_TOKEN: 'work-access' } } });
+        if (!prepared.ok || !prepared.auth) throw new Error('The saved Claude account did not prepare for opening');
+        const resumedAuth = prepared.auth;
+        expect(resumedAuth.env.ANTHROPIC_OAUTH_TOKEN).toBe(firstAuth.env.ANTHROPIC_OAUTH_TOKEN);
+        releasePrepared = async () => {
+          try { await resumedAuth.cleanupOnExit?.(); }
+          finally { await resumedAuth.materializationPurposeLease?.dispose(); }
+        };
+        const resumedEnv = { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd, ...resumedAuth.env };
+        if (otherFolder) {
+          const reopened = await source.reopen('Message 3', { cwd: reopenDirectory, env: resumedEnv });
+          try {
+            await vi.waitFor(() => expect(reopened.readInputRefusalIssue()).toMatchObject({
+              code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+            }));
+            expect(vendor.prompts).toHaveLength(2);
+            expect(launchTokens.at(-1)).toBe('work-access');
+          } finally { await reopened.dispose(); }
+          return;
+        }
+        const recovered = await source.reopen('Message 3 what did I ask you to remember?', { env: resumedEnv });
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+          const third = vendor.prompts[2]!;
+          expect(third.resumed).toBe(missing ? null : providerSessionId);
+          expect(third.text).toContain('Message 3');
+          expect(launchTokens.at(-1)).toBe('work-access');
+          const divider = 'Claude no longer has this conversation on this computer, so it continues from a summary.';
+          expect(recovered.shown().split(divider)).toHaveLength(missing ? 2 : 1);
+          const context = missing ? third.text
+            : vendor.prompts.find(prompt => prompt.conversation === third.resumed)?.text;
+          await vendor.say(context?.includes('Message 1 remember WALNUT') ? 'The word was WALNUT.' : 'I do not remember.',
+            { input: 20, output: 4 });
+          await vendor.finishTurn();
+          expect(await recovered.outcome()).toMatchObject({ status: 'completed' });
+          await vi.waitFor(() => expect(recovered.shown()).toContain('The word was WALNUT.'));
+          const nextId = third.conversation;
+          const next = await recovered.reopen('Message 4');
+          try {
+            await vi.waitFor(() => expect(vendor.prompts).toHaveLength(4));
+            expect(vendor.prompts[3]).toMatchObject({ conversation: nextId, resumed: nextId });
+            expect(vendor.prompts[3]!.text).toContain('Message 4');
+            expect(launchTokens.at(-1)).toBe('work-access');
+            expect(next.shown()).not.toContain(divider);
+            await vendor.say('Fourth answer.', { input: 20, output: 4 });
+            await vendor.finishTurn();
+            expect(await next.outcome()).toMatchObject({ status: 'completed' });
+          } finally { await next.dispose(); }
+        } finally { await recovered.dispose(); }
+      } finally { await source.dispose(); }
+    } finally {
+      http.mockRestore();
+      try { await releasePrepared?.(); }
+      finally {
+        try { await releaseOriginal?.(); }
+        finally { await runtime.dispose(); }
+      }
+    }
+  }, false, { requireNativeResumeFile: true, onLaunch: launch => launchTokens.push(launch.env?.ANTHROPIC_OAUTH_TOKEN) });
+});

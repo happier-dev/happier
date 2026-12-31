@@ -79,10 +79,11 @@ export const withClaudeEngine = (
     apiKeySource?: string;
     initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
     requireNativeResumeFile?: boolean;
+    onLaunch?: (launch: PluginProtocolClientSpecByKind<'jsonStream'>['launch']) => void;
   }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, ...sessionInit } = init;
+  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, onLaunch, ...sessionInit } = init;
   const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
   let args: readonly string[] = [];
   let sessionId = '';
@@ -221,6 +222,7 @@ export const withClaudeEngine = (
   ): Promise<PluginProtocolClientHandle<K>>;
   async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
     if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
+    onLaunch?.(request.launch);
     nativeConfigDir = requireNativeResumeFile ? request.launch.env?.CLAUDE_CONFIG_DIR ?? cwd : cwd;
     args = request.launch.args ?? [];
     firstProcessWrite = sdk.written.length;

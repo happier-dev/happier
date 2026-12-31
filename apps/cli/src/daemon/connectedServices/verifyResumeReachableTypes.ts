@@ -26,6 +26,12 @@ export type VerifyResumeReachableResult =
     }>
   | Readonly<{ ok: true; proof: 'native_session' }>
   /** `proof` carries the Agent verifier's own `AgentConnectedAccountResumeReachabilityResultV1` proof. */
-  | Readonly<{ ok: false; reason: string; proof?: 'conversation_gone' }>;
+  | Readonly<{
+      ok: false;
+      reason: string;
+      proof?: 'conversation_gone';
+      /** The Agent can rebuild a new native conversation from the retained Happier summary. */
+      continuesFromSummary?: true;
+    }>;
 
 export const REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON = 'reachability_check_not_implemented' as const;

@@ -476,6 +476,7 @@ type EngineSessionConversation = EngineConversation & {
   endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
+  readInputRefusalIssue(): ReturnType<typeof projectSessionProviderInputRuntimeIssue>;
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
   /** Responds to the open form using choice labels or the App’s structured answer. */
   answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
@@ -487,7 +488,7 @@ type EngineSessionConversation = EngineConversation & {
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
-  reopen(text: string | null): Promise<EngineSessionConversation>;
+  reopen(text: string | null, launch?: Partial<Pick<SimulatedEngine, 'cwd' | 'env'>>): Promise<EngineSessionConversation>;
   readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null;
 };
 
@@ -837,7 +838,9 @@ export async function openSession(
   } });
   operations.setSelfStartedTurnLimit?.(queue.turnRequester.limit, undefined, undefined, queue.turnRequester.onlyOwnerWorked);
   // A message of which nobody knows whether it arrived starts no turn; the person sees it on the message itself.
+  let inputRefusal: Extract<HostProviderInputOutcomeEvidence, { type: 'input-rejected' }> | undefined;
   operations.setOnPromptDeliveryOutcome?.(outcome => {
+    if (outcome.type === 'input-rejected') inputRefusal = outcome;
     accepted.observeProviderInputOutcome(outcome);
     if (outcome.type === 'input-custody-unknown') outcomes.push({ status: 'failed', reason: 'It is unknown whether the message arrived' });
   });
@@ -977,10 +980,10 @@ export async function openSession(
       });
       return NativeSubagentControlResultV1Schema.parse(result);
     },
-    async reopen(message) {
+    async reopen(message, launch) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
-      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()), providerHandoff, teamBinding);
+      return await openSession({ ...engine, ...launch }, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()), providerHandoff, teamBinding);
     },
     shown: () => JSON.stringify(written.filter(row => !(row instanceof EngineAppInputRow))),
     readOutcomes: () => outcomes.slice(),
@@ -994,6 +997,10 @@ export async function openSession(
     readMetadataWrites: () => metadataWrites.slice(),
     endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],
+    readInputRefusalIssue() {
+      const outcome = inputRefusal && normalizeHostProviderInputOutcome(inputRefusal);
+      return outcome ? projectSessionProviderInputRuntimeIssue(outcome, Date.now()) : undefined;
+    },
     readTranscriptSources,
     readAppTranscriptSources: readTranscriptSources,
     async answerQuestions(answer) {

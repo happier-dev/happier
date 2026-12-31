@@ -149,6 +149,7 @@ type PrepareDaemonConnectedServicesInput = Readonly<{
     requestedSessionId: string;
     effectiveResume: string;
     candidatePersistedSessionFile?: string | null;
+    resumeReachabilityContext?: 'session_open';
     catalogAgentId: CatalogAgentId | null;
     credentials: SpawnCredentials;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
@@ -436,6 +437,7 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                     ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
                     : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
+                ...(input.resumeReachabilityContext ? { resumeReachabilityContext: input.resumeReachabilityContext } : {}),
                 resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(
                     input, options, input.catalogAgentId, catalogEntry),
                 ...(activatePurposeBindings

@@ -1397,6 +1397,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   vendorResumeId: string | null;
   resumeReachabilityRequired: boolean;
+  resumeReachabilityContext?: 'session_open';
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
 }>): Promise<ConnectedServicesMaterialization | null> {
@@ -1455,6 +1456,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
       candidatePersistedSessionFile: params.candidatePersistedSessionFile,
       // The materializer owns whether authentication relocated native Session storage.
       resumeReachabilityRequired: params.resumeReachabilityRequired && materialized.targetMaterializedRoot !== null,
+      ...(params.resumeReachabilityContext ? { resumeReachabilityContext: params.resumeReachabilityContext } : {}),
       ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
     });
   } catch (error) {
@@ -1516,6 +1518,8 @@ type SpawnAuthInput = Readonly<{
    * launches; when false the spawn is not continuity-gated (e.g. isolated state).
    */
   resumeReachabilityRequired?: boolean;
+  /** A Session open may rely on the runner's retained-summary recovery. */
+  resumeReachabilityContext?: 'session_open';
   /**
    * Host-owned current resume evidence. The strict spawn gate deliberately
    * proves the materialized target instead of exposing this path to the Agent.
@@ -1887,6 +1891,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
         isAccountRuntimeCurrent: params.isAccountRuntimeCurrent,
         vendorResumeId: params.vendorResumeId ?? null,
         resumeReachabilityRequired: params.resumeReachabilityRequired ?? false,
+        ...(params.resumeReachabilityContext ? { resumeReachabilityContext: params.resumeReachabilityContext } : {}),
         ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
       });
       if (materialized === null) return null;
@@ -1942,7 +1947,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
  * shared-state continuity was requested AND a vendor resume reference is present. Proves the target
  * the vendor will actually read (from the REAL materialized env) via the central reachability
  * dispatcher; on a genuine miss it fails closed with a concrete structured reason BEFORE the vendor
- * launches, instead of letting the spawned process crash resuming a missing file.
+ * launches. A Session open may continue when the Agent declares retained-summary recovery for this proof.
  *
  * A fresh (no-resume) spawn and an isolated (no continuity) spawn are not gated. Per D8 the
  * cross-machine fallback is preserved by the provider probe itself (a stale absolute hint degrades to
@@ -1956,6 +1961,7 @@ async function assertSpawnResumeReachable(params: Readonly<{
   cwd: string | null;
   signal?: AbortSignal;
   resumeReachabilityRequired: boolean;
+  resumeReachabilityContext?: 'session_open';
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
 }>): Promise<void> {
@@ -1980,6 +1986,10 @@ async function assertSpawnResumeReachable(params: Readonly<{
     ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
   });
   if (reachability.ok) return;
+  // A Session can rebuild from Happier's retained transcript when the Agent proves its own
+  // native conversation is gone. Runs keep the existing refusal because they have no summary path.
+  if (params.resumeReachabilityContext === 'session_open'
+    && reachability.continuesFromSummary === true) return;
 
   throw new ConnectedServiceSpawnResumeUnreachableError({
     agentId: params.agentId,
