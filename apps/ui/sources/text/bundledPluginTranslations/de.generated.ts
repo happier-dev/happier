@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "Die Automatisierungen für diesen Pull Request konnten nicht geöffnet werden.",
   "plugins.triage.surface.bulk.action": "Aktion",
   "plugins.triage.surface.bulk.cancel": "Stoppen",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Diese Aktion benötigt einen neuen Checkout. Verwende „An neue Session anhängen“, damit du auswählen kannst, wo er erstellt wird.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Diese Aktion muss vor dem Senden geprüft werden. Verwende „An neue Session anhängen“, damit ihr Prompt und ihre Einträge bereitstehen, bevor etwas gestartet wird.",
   "plugins.triage.surface.bulk.dispatch": "Es wurde nichts gestartet: Diese Ansicht konnte die angeforderten Sessions nicht erreichen.",
   "plugins.triage.surface.bulk.instructionMissing": "Diese Aktion benötigt eine Anweisung, bevor sie Arbeit starten kann. Wähle unter „Aktionen konfigurieren“ einen Eintrag aus der Prompt Library aus.",

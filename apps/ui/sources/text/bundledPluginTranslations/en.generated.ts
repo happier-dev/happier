@@ -11396,7 +11396,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "Automations could not open for this pull request.",
   "plugins.triage.surface.bulk.action": "Action",
   "plugins.triage.surface.bulk.cancel": "Stop",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "This action needs a new checkout. Use Attach to New Session so you can choose where to create it.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "This action needs review before sending. Use Attach to New Session so its prompt and entries are ready before anything starts.",
   "plugins.triage.surface.bulk.dispatch": "Nothing was started: this screen could not reach the sessions it asked for.",
   "plugins.triage.surface.bulk.instructionMissing": "This action needs an instruction before it can start work. Choose a Prompt Library entry in Configure actions.",

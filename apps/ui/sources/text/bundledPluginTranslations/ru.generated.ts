@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "Не удалось открыть автоматизации для этого pull request.",
   "plugins.triage.surface.bulk.action": "Действие",
   "plugins.triage.surface.bulk.cancel": "Остановить",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Для этого действия нужна новая рабочая копия. Выберите «Прикрепить к новой сессии», чтобы указать, где её создать.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Это действие нужно проверить перед отправкой. Используйте «Прикрепить к новой сессии», чтобы подготовить запрос и записи до запуска.",
   "plugins.triage.surface.bulk.dispatch": "Ничего не запущено: этот экран не смог обратиться к запрошенным сессиям.",
   "plugins.triage.surface.bulk.instructionMissing": "Для запуска этому действию нужна инструкция. Выберите запись из Prompt Library в разделе «Настроить действия».",

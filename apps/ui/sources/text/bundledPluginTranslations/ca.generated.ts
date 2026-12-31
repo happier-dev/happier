@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "No s’han pogut obrir les automatitzacions d’aquesta pull request.",
   "plugins.triage.surface.bulk.action": "Acció",
   "plugins.triage.surface.bulk.cancel": "Atura",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Aquesta acció necessita una còpia de treball nova. Fes servir Adjunta a una sessió nova per triar on crear-la.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Aquesta acció s’ha de revisar abans d’enviar-la. Fes servir Adjunta a una sessió nova per preparar la indicació i les entrades abans d’iniciar res.",
   "plugins.triage.surface.bulk.dispatch": "No s’ha iniciat res: aquesta pantalla no ha pogut arribar a les sessions demanades.",
   "plugins.triage.surface.bulk.instructionMissing": "Aquesta acció necessita una instrucció abans de començar. Tria una entrada de la biblioteca de prompts a Configura les accions.",

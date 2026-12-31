@@ -11394,7 +11394,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.automateUnavailable'
     | 'plugins.triage.surface.bulk.action'
     | 'plugins.triage.surface.bulk.cancel'
-    | 'plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring'
     | 'plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring'
     | 'plugins.triage.surface.bulk.dispatch'
     | 'plugins.triage.surface.bulk.instructionMissing'
@@ -24075,7 +24074,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.automateUnavailable",
   "plugins.triage.surface.bulk.action",
   "plugins.triage.surface.bulk.cancel",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring",
   "plugins.triage.surface.bulk.dispatch",
   "plugins.triage.surface.bulk.instructionMissing",

@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "無法開啟此拉取請求的自動化。",
   "plugins.triage.surface.bulk.action": "操作",
   "plugins.triage.surface.bulk.cancel": "停止",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。請使用「附加到新工作階段」來選擇建立位置。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "此操作需要在傳送前檢閱。請使用「附加到新工作階段」，以便在啟動前準備好提示和項目。",
   "plugins.triage.surface.bulk.dispatch": "未啟動任何內容：此畫面無法連線到所請求的工作階段。",
   "plugins.triage.surface.bulk.instructionMissing": "此操作需要指令才能開始工作。請在「設定操作」中選擇提示詞庫項目。",

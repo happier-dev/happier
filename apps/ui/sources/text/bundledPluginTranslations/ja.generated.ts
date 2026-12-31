@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "このプルリクエストの自動化を開けませんでした。",
   "plugins.triage.surface.bulk.action": "アクション",
   "plugins.triage.surface.bulk.cancel": "停止",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "このアクションには新しい作業コピーが必要です。作成場所を選ぶには「新規セッションに添付」を使用してください。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "このアクションは送信前に確認が必要です。開始前にプロンプトと項目を準備するには「新規セッションに添付」を使用してください。",
   "plugins.triage.surface.bulk.dispatch": "何も開始されませんでした。この画面は要求したセッションに到達できませんでした。",
   "plugins.triage.surface.bulk.instructionMissing": "このアクションで作業を開始するには指示が必要です。「アクションを設定」でプロンプトライブラリの項目を選択してください。",

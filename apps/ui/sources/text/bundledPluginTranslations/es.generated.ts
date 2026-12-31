@@ -11384,7 +11384,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automateUnavailable": "No se pudieron abrir las automatizaciones de esta pull request.",
   "plugins.triage.surface.bulk.action": "Acción",
   "plugins.triage.surface.bulk.cancel": "Detener",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Esta acción necesita una copia de trabajo nueva. Usa Adjuntar a Nueva sesión para elegir dónde crearla.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Esta acción necesita revisión antes de enviarse. Usa Adjuntar a Nueva sesión para preparar el mensaje y las entradas antes de iniciar nada.",
   "plugins.triage.surface.bulk.dispatch": "No se inició nada: esta pantalla no pudo alcanzar las sesiones solicitadas.",
   "plugins.triage.surface.bulk.instructionMissing": "Esta acción necesita una instrucción antes de empezar a trabajar. Elige una entrada de la biblioteca de prompts en Configurar acciones.",
