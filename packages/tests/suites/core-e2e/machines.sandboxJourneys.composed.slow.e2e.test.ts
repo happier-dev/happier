@@ -13,6 +13,8 @@ import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/app
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -41,6 +43,7 @@ import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databa
 import { shouldUseCliSourceEntrypoint } from '../../src/testkit/process/providerSourcePreparation.mjs';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createTempDirHandle, type TempDirHandle } from '../../src/testkit/fs/tempDir';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -216,7 +219,7 @@ function containerId(managedId: string) {
   return ids[0]!;
 }
 
-async function createPreset(name: string, extra: Partial<ManagedMachinePresetContentV1> = {}, target = controller) {
+async function createPreset(name: string, extra: Partial<ManagedMachinePresetContentV1> = {}, target = controller, authorship: 'signed' | 'legacy' = 'signed') {
   if (!fixture) throw new Error('Fixture not started');
   const id = randomUUID();
   const owner = { kind: 'account' as const, accountId: readAccountIdFromToken(account.credentials.token)! };
@@ -229,9 +232,14 @@ async function createPreset(name: string, extra: Partial<ManagedMachinePresetCon
   if (census.kind !== 'ready') throw new Error(`Preset census refused: ${census.code}`);
   const content: ManagedMachinePresetContentV1 = { v: 1, name, launch: { provider: contribution, schemaVersion: 1, name,
     choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE! } } }, ...extra };
+  const contentRoot = deriveAccountContentRootV2(account.auth.accountSigningSeed);
   const actor = {
     accountId: owner.accountId,
-    readXWingPublicKey: () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(account.auth.accountSigningSeed)),
+    readXWingPublicKey: () => deriveAccountXWingDraft11PublicKey(contentRoot),
+    ...(authorship === 'signed' ? { sealOwnDataKey: async (dataKey: Uint8Array) =>
+      encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+        dataKey, contentRoot, purpose: 'machine-preset', randomBytes,
+      }), 'base64') } : {}),
   };
   const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
     homeId: fixture.serverId, actor, randomBytes: length => new Uint8Array(randomBytes(length)) });
@@ -607,8 +615,8 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
     authoredDefinition: { blocks: [{ id: 'own-unattended-step', document: { text: prompt } }] } });
 });
 
-it('J6 uses the unattended Workflow Sandbox default when the saved trigger has no placement', async () => {
-  const saved = await createPreset('Workflow default');
+it.each(['signed', 'legacy'] as const)('J6 uses the unattended Workflow Sandbox default with a %s Preset', async (authorship) => {
+  const saved = await createPreset('Workflow default', {}, controller, authorship);
   const current = MachineIsolationGetResultV1Schema.parse(await action('machines.isolation.get', machine.target));
   if (current.status !== 'ready') throw new Error(`Isolation read: ${current.status}`);
   expect(await action('machines.isolation.set', { ...machine.target, expectedPolicy: current.policy,
@@ -641,6 +649,33 @@ it('J6 uses the unattended Workflow Sandbox default when the saved trigger has n
     runId: run.id, conditions: ['terminal'],
   }));
   expect(settled.observation).toBe('terminal');
+  if (authorship === 'legacy') {
+    if (!fixture) throw new Error('Fixture not started');
+    const cliResult = await runCliJson({
+      testDir, cliHomeDir: machine.homeDir, label: 'unsigned-preset-workflow-run',
+      serverUrl: fixture.server.baseUrl, webappUrl: fixture.server.baseUrl,
+      env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      args: ['workflow', 'run', 'get', '--run-id', run.id, '--machine-id', machine.target.machineId, '--json'],
+    });
+    expect(cliResult.ok).toBe(true);
+    const detail = WorkflowRunGetResultV1Schema.parse(cliResult.data);
+    expect(settled.run).toMatchObject({ state: 'failed', errorCode: 'saved_content_authorship_required' });
+    expect(detail.failureCause).toMatchObject({
+      errorCode: 'saved_content_authorship_required', details: { savedContentKind: 'preset' },
+    });
+    const { resolveWorkflowRunProblemPresentation } = await import(
+      '../../../../apps/ui/sources/components/workflows/presentation/workflowProblemPresentation'
+    );
+    const cause = detail.failureCause;
+    if (!cause) throw new Error('The Run did not retain the Preset refusal');
+    const message = resolveWorkflowRunProblemPresentation(detail.run, cause)?.message;
+    expect(message).toContain('Preset');
+    console.info('J6 Run wording:', message);
+    console.info('J6 workflow run get:', cause.errorCode, cause.details);
+    expect(await resources(saved.preset.id)).toEqual([]);
+    return;
+  }
   const invocation = WorkflowInvocationListResultV1Schema.parse(await action('workflow.run.invocations.list',
     { runId: run.id, includeContent: true })).invocationDetails?.find(row => row.progress.blockKind === 'step');
   const execution = invocation?.progress.execution;
