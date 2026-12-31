@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchAllMessages } from '../../src/testkit/sessions';
-import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
@@ -43,7 +43,6 @@ describe('core e2e: pending queue v2 daemon materializes into transcript', () =>
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    const secret = auth.accountSigningSeed;
     await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
     writeTestManifestForServer({
@@ -62,22 +61,6 @@ describe('core e2e: pending queue v2 daemon materializes into transcript', () =>
     });
 
     const artifacts = new FailureArtifacts();
-
-    const mkPrompt = (text: string) => {
-      const localId: string = randomUUID();
-      const msg = {
-        role: 'user',
-        content: { type: 'text', text },
-        localId,
-        meta: { source: 'ui', sentFrom: 'e2e' },
-      };
-      const ciphertext = encryptLegacyBase64(msg, secret);
-      return { localId, ciphertext };
-    };
-
-    const a = mkPrompt('pending-a');
-    const b = mkPrompt('pending-b');
-    const c = mkPrompt('pending-c');
 
     const fakeClaudePath = fakeClaudeFixturePath();
 
@@ -125,6 +108,23 @@ describe('core e2e: pending queue v2 daemon materializes into transcript', () =>
 
     artifacts.json('pending.list.json', async () => await listPendingQueueV2({ baseUrl: serverBaseUrl, token: authToken, sessionId, includeDiscarded: true }));
     artifacts.json('transcript.json', async () => await fetchAllMessages(serverBaseUrl, authToken, sessionId));
+
+    const cipher = await readEncryptedSessionFixture({ baseUrl: serverBaseUrl, auth, sessionId });
+    const mkPrompt = (text: string) => {
+      const localId: string = randomUUID();
+      const msg = {
+        role: 'user',
+        content: { type: 'text', text },
+        localId,
+        meta: { source: 'ui', sentFrom: 'e2e' },
+      };
+      const ciphertext = cipher.encrypt(msg);
+      return { localId, ciphertext };
+    };
+
+    const a = mkPrompt('pending-a');
+    const b = mkPrompt('pending-b');
+    const c = mkPrompt('pending-c');
 
     // Now that the daemon-spawned session process is running, enqueue pending items.
     // The agent should observe pending-changed and materialize them into the transcript.
