@@ -55,10 +55,25 @@ const EMPTY_ACTIVITY_PERSONAL_SESSION_MEMBERSHIP: ActivityPersonalSessionMembers
 const ActivityPersonalSessionMembershipContext = React.createContext<ActivityPersonalSessionMembership>(
     EMPTY_ACTIVITY_PERSONAL_SESSION_MEMBERSHIP,
 );
-/** The acquired Follow rules and defaults alone: they keep their identity while membership refreshes. */
+/** The acquired Follow rules and defaults alone: they keep their identity while membership refreshes or a rule's delivery advances. */
 const ActivityFollowRulesContext = React.createContext<ActivityPersonalSessionMembership['followRulesByServerId']>(undefined);
 const EMPTY_ACQUIRED_FOLLOW_RULES: Readonly<Record<string, SessionFollowRulesReadResult>> = Object.freeze({});
 const EMPTY_ACCOUNT_DELIVERY_MUTES: NonNullable<ActivityPersonalSessionMembership['accountDeliveryMutesByServerId']> = Object.freeze({});
+
+/** Accepted delivery progress replaces only each rule's `sources`, which matching never reads. */
+function matchSameSessions(previous: Readonly<Record<string, SessionFollowRulesReadResult>>, next: Readonly<Record<string, SessionFollowRulesReadResult>>): boolean {
+    const serverIds = Object.keys(next);
+    return serverIds.length === Object.keys(previous).length && serverIds.every(serverId => {
+        const before = previous[serverId];
+        const after = next[serverId];
+        if (before === after) return true;
+        if (before?.status !== 'ready' || after?.status !== 'ready') return false;
+        return before.accountId === after.accountId && before.credentialScopeKey === after.credentialScopeKey && before.mode === after.mode
+            && before.defaultPreferences === after.defaultPreferences && before.rules.length === after.rules.length
+            && after.rules.every((rule, index) => rule.ruleId === before.rules[index]!.ruleId
+                && rule.version === before.rules[index]!.version && rule.definition === before.rules[index]!.definition);
+    });
+}
 
 /** One private census per mounted Activity owner, shared by closed badges and open details. */
 function usePersonalFollowInputs(serverIds: readonly string[], enabled: boolean, generation: number) {
@@ -381,11 +396,14 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         receiverRuleEvaluationByServerId, ruleSessionMembershipByServerId }), [personalInputs, receiverRuleEvaluationByServerId, ruleSessionMembershipByServerId, homes, props.enabled, querySource.coverageComplete, querySource.membershipByServerId, activeHomeSessionList, querySource.statesByServerId]);
     // Remember only what was committed; an abandoned render must not become the reference point.
     React.useLayoutEffect(() => { committedMembershipRef.current = value.membershipByServerId; }, [value.membershipByServerId]);
+    const committedRulesRef = React.useRef(personalInputs.rules);
+    const matchedRules = matchSameSessions(committedRulesRef.current, personalInputs.rules) ? committedRulesRef.current : personalInputs.rules;
+    React.useLayoutEffect(() => { committedRulesRef.current = matchedRules; }, [matchedRules]);
 
     return (
         <ActivityFollowCandidatesDemandContext.Provider value={demandCandidates}>
             <ActivityPersonalSessionMembershipContext.Provider value={value}>
-                <ActivityFollowRulesContext.Provider value={personalInputs.rules}>
+                <ActivityFollowRulesContext.Provider value={matchedRules}>
                     {props.children}
                 </ActivityFollowRulesContext.Provider>
             </ActivityPersonalSessionMembershipContext.Provider>

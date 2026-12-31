@@ -28,7 +28,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { getStorage } = await import('@/sync/domains/state/storage');
-const { ActivityPersonalSessionMembershipProvider, useActivityPersonalSessionMembership } = await import('./activityPersonalSessionMembership');
+const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServerId, useActivityPersonalSessionMembership } = await import('./activityPersonalSessionMembership');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const initial = getStorage().getState();
@@ -920,9 +920,11 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
         await hidden.unmount();
     }
     const publications = new Set<ReturnType<typeof useActivityPersonalSessionMembership>>();
+    const ruleChoices = new Set<ReturnType<typeof useActivityFollowRulesByServerId>>();
     const hook = await renderHook(() => {
         const membership = useActivityPersonalSessionMembership();
         publications.add(membership);
+        ruleChoices.add(useActivityFollowRulesByServerId());
         return membership;
     }, {
         wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
@@ -1003,6 +1005,8 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
         expect.soft(record('projection-only echo followed by 60 seconds idle', before)).toEqual({ routes: [], queries: 0 });
 
         before = mark();
+        const choicesBefore = [...ruleChoices].at(-1);
+        ruleChoices.clear();
         readyToDeliver.add(source.id);
         changePage = { nextCursor: 3, changes: [{ kind: 'session', entityId: source.id, cursor: 3, changedAt: 13,
             hint: { metadataVersion: 3, followSourceChanged: false, followSourceUnchangedSinceCursor: 2, followReceiverAvailabilityChanged: false } }] };
@@ -1011,6 +1015,9 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
         await vi.waitFor(() => expect(acceptedEffects).toBe(1));
         await flushHookEffects();
         expect.soft(record('one changed source', before)).toEqual({ routes: [route(source.id)], queries: 0 });
+        // Every Session row reads these choices: an accepted event publishes its progress, not new choices.
+        expect.soft(publications.size).toBeGreaterThan(0);
+        expect.soft([...ruleChoices].every(choices => choices === choicesBefore)).toBe(true);
         const beforeSettledIdle = homes.requests.length;
         await flushHookEffects({ cycles: 1, advanceTimersMs: 60_000 });
         expect(homes.requests.slice(beforeSettledIdle).filter(request =>

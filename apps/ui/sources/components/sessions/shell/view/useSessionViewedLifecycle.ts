@@ -38,7 +38,7 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
     const personalFollowRulesByServerId = useActivityFollowRulesByServerId();
     const ruleSnapshot = readActivityPersonalRuleSnapshot({ personalFollowRulesByServerId }, serverId);
     const readyRuleSnapshot = ruleSnapshot?.status === 'ready' ? ruleSnapshot : undefined;
-    // The snapshot also changes with every accepted event, which must not end this viewing.
+    // Reading the rules again replaces the snapshot, which must not end this viewing.
     const readyRuleSnapshotRef = React.useRef(readyRuleSnapshot);
     readyRuleSnapshotRef.current = readyRuleSnapshot;
     const rulesReady = readyRuleSnapshot !== undefined;

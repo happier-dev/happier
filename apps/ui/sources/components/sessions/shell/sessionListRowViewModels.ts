@@ -340,6 +340,8 @@ type SharedBuildSessionListRowViewModelInput = Readonly<{
     scm?: ReturnType<typeof readSessionListScmFacts>;
     pluginContext?: string | null;
     pluginMark?: string | null;
+    /** Unread by a Follow choice this device matches (`useSessionFollowRuleUnread`); the Home's row can't carry it. */
+    followRuleUnread?: boolean;
 }>;
 
 type SessionListRowOrganizationInput = SessionListOrganizationSource | Readonly<{
@@ -566,7 +568,7 @@ function buildSessionListRowViewModelCore(
             ),
             reminderWakeAtMs,
         ),
-        hasUnreadMessages: session?.hasUnreadMessages === true,
+        hasUnreadMessages: session?.hasUnreadMessages === true || input.followRuleUnread === true,
         activityAt: typeof activityAt === 'number' && activityAt > 0 ? activityAt : null,
         identityDisplay: input.identityDisplay === 'agentLogo' || input.identityDisplay === 'none' ? input.identityDisplay : 'avatar',
         activeColorMode: normalizeSessionListActiveColorMode(input.activeColorMode),
