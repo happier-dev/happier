@@ -2,7 +2,7 @@ import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { presetIconName } from '@/components/profiles/PresetMark';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
@@ -220,7 +220,7 @@ export const ExecutionRunLauncherOptions = React.memo((props: Readonly<{
                     editable={props.editable}
                     resolveFieldOptions={resolveFieldOptions}
                     presentMarkedOptions={presetField !== undefined}
-                    resolveOptionMark={field => field === presetField ? <Icon name={START_AS_ICONS.preset} /> : undefined}
+                    resolveOptionMark={field => field === presetField ? <Icon name={presetIconName()} /> : undefined}
                     onPatch={props.onPatch}
                 />
             ) : null}

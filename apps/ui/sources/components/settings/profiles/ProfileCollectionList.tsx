@@ -4,14 +4,14 @@ import { usePathname, useRouter } from '@/components/appShell/workspace/destinat
 import { useUnistyles } from 'react-native-unistyles';
 
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
-import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { ArtifactCopyRowMenu } from '@/components/artifacts/owner/ArtifactCopyRowMenu';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { usePresetOwnerGroups } from '@/components/profiles/usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
-import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -214,12 +214,14 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                                 key={`${section.id}:${profile.id}`}
                                 testID={`settings.profiles.row.${profile.id}`}
                                 title={getProfileDisplayName(profile)}
+                                // The Preset a new Session starts with when nothing else is chosen.
+                                titleQualifier={profile.id === DEFAULT_SESSION_PRESET_ID ? t('newSession.startAs.default') : undefined}
                                 dimmed={!enabled}
                                 subtitle={joinHappierFacts(owner.describeOwner(profile, section.id), context) || undefined}
                                 rightElement={state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : undefined}
                                 icon={(
                                     <HappierCollectionListMark rowRole="catalogRow" dimmed={!enabled}>
-                                        <ProfileCompatibilityIcon profile={profile} backendEntries={model.resolvedBackendEntries} size={20} />
+                                        <PresetMark presetId={profile.id} size={20} />
                                     </HappierCollectionListMark>
                                 )}
                                 selected={selectedProfileId === profile.id}
@@ -276,7 +278,6 @@ function ProfileRailRow({ store, profile, onCopy, ...props }: React.ComponentPro
 /** The profile being added, at the top of the rail while its editor is open. */
 const ProfileDraftRow = React.memo(function ProfileDraftRow() {
     const titles = useCollectionDraftTitle();
-    const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
             rowRole="item"
@@ -285,7 +286,7 @@ const ProfileDraftRow = React.memo(function ProfileDraftRow() {
             placeholder={t('profilesPage.newProfileTitle')}
             mark={(
                 <HappierCollectionListMark>
-                    <Icon name="sliders-horizontal" size={20} color={theme.colors.text.secondary} />
+                    <PresetMark size={20} />
                 </HappierCollectionListMark>
             )}
         />

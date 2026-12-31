@@ -546,6 +546,8 @@ export type SessionAuthoringControlsProps = Readonly<{
      * (a step's "Workflow defaults" and reset), so the row names the field once.
      */
     fieldMeta?: Readonly<Partial<Record<SessionAuthoringFieldId, React.ReactNode>>>;
+    /** The `fields` presentation: a row's leading mark and what it decides, for a host whose rows carry them. */
+    fieldRows?: Readonly<Partial<Record<SessionAuthoringFieldId, Readonly<{ icon?: React.ReactNode; description?: string }>>>>;
     /**
      * `selects` in a host with its own label track (a workflow's More settings): each field on a row
      * the host draws from the field's canonical title and its field select, as Machine and Folder are.
@@ -903,6 +905,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
                             title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info"
+                            {...(props.fieldRows?.[engineField]?.icon === undefined ? {} : { icon: props.fieldRows[engineField].icon })}
                             {...(props.disabled === true ? { disabled: true } : {})}
                             // A select sits beside its label and moves beneath it on a narrow row (R3-12).
                             accessoryLayout="adaptive" fieldAccessory rightElement={rendered}
@@ -969,7 +972,8 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         title={resolveSessionAuthoringFieldTitle(field, findSessionAuthoringAgentTargetOption(facts.agentTargets, props.values.agentTarget)) ?? field}
                         {...(control.kind === 'options' && control.preserved !== undefined
                             ? { subtitle: control.preserved.repair, subtitleTestID: `${testIDPrefix}-${field}-repair` }
-                            : {})}
+                            : props.fieldRows?.[field]?.description !== undefined ? { subtitle: props.fieldRows[field].description } : {})}
+                        {...(props.fieldRows?.[field]?.icon === undefined ? {} : { icon: props.fieldRows[field].icon })}
                         mode="info"
                         // A select sits beside its label and moves beneath it on a narrow row; a text input, a tool
                         // list or a set of selects needs the row's width (R3-12).

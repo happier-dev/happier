@@ -21206,7 +21206,7 @@ settingsSession: {
           automatic: 'Ustal automatycznie',
           ask: 'Zawsze pytaj',
           fixed: 'Zawsze ta maszyna',
-          directory: 'Katalog',
+          directory: 'Folder',
           directoryPlaceholder: 'Zostaw puste, aby użyć katalogu głównego projektu',
       },
       launchCheckout: {

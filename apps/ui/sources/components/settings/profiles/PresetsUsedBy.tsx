@@ -6,6 +6,7 @@ import { listBuiltInSessionPresets, readBuiltInSessionPreset } from '@happier-de
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { presetIconName } from '@/components/profiles/PresetMark';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -52,5 +53,5 @@ function PresetRow({ preset, testID, onOpen }: Readonly<{ preset: LaunchProfileV
         subtitle={readBuiltInSessionPreset(preset.id) ? t('profilesPage.builtInPreset') : joinHappierFacts(
             t('artifacts.browser.kindOne.launchProfile'), machine, directory?.kind === 'path' ? leafFolderName(directory.path) : null,
             checkout === 'create_worktree' ? t('profilesPage.usedByNewWorktree') : null)}
-        icon={<Icon name="sliders-horizontal" />} mode={onOpen ? undefined : 'info'} onPress={onOpen} />;
+        icon={<Icon name={presetIconName(preset.id)} />} mode={onOpen ? undefined : 'info'} onPress={onOpen} />;
 }

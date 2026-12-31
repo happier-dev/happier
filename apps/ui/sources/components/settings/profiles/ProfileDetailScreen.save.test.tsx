@@ -83,6 +83,9 @@ const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntity
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { discardMountedProfileDraft } = await import('./profileEditorActionRuntime');
 const { ProfileCollectionRail } = await import('./ProfileCollectionList');
+const { PresetMark } = await import('@/components/profiles/PresetMark');
+const { Icon } = await import('@/components/ui/icons/Icon');
+const { Item } = await import('@/components/ui/lists/Item');
 const { ProfileSettingsIndex } = await import('./ProfileSettingsIndex');
 const { CollectionList } = await import('@/components/ui/lists/collection/CollectionList');
 const { default: ProfileEditScreen } = await import('@/app/(app)/new/pick/profile-edit');
@@ -514,6 +517,10 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: 'builtin:work' }} />);
         expect(save.catalogRequests()).toBe(0);
+        // Read only, it says so and names each thing it sets, plus the Agent it leaves to the person.
+        for (const id of ['builtInNote', 'startsAs', 'agent', 'folder', 'toolCalls']) {
+            expect(screen.findByTestId(`settings.profiles.detail.${id}`), id).not.toBeNull();
+        }
         expect(screen.findByTestId('profile-slim-name')).toBeNull();
         expect(screen.findByTestId('settings.profiles.detail.save')).toBeNull();
         await screen.pressByTestIdAsync('settings.profiles.detail.duplicate');
@@ -983,6 +990,11 @@ describe('Profile editor acknowledged save', () => {
             expect(rail.findByTestId(`settings.profiles.row.${preset.id}`)).not.toBeNull();
         }
         expect(rail.tree.findByType(CollectionList).props.count).toBe(1 + builtInPresets.length);
+        // Each of Happier's own Presets is told apart by its mark, and the one a new Session starts with says so.
+        const iconOf = (id: string) => rail.findByTestId(`settings.profiles.row.${id}`)?.findByType(PresetMark).findByType(Icon).props.name;
+        expect([iconOf('builtin:code'), iconOf('builtin:work')]).toEqual(['code', 'briefcase']);
+        expect(rail.findAllByType(Item).filter(row => row.props.titleQualifier).map(row => row.props.testID))
+            .toEqual(['settings.profiles.row.builtin:code']);
     });
 
     it('opens and restores Action-created Presets whose IDs also name static Settings pages', async () => {

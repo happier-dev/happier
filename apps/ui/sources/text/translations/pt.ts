@@ -21351,7 +21351,7 @@ settingsSession: {
           automatic: 'Resolver automaticamente',
           ask: 'Perguntar sempre',
           fixed: 'Sempre esta máquina',
-          directory: 'Diretório',
+          directory: 'Pasta',
           directoryPlaceholder: 'Deixe vazio para a raiz do projeto resolvido',
       },
       launchCheckout: {

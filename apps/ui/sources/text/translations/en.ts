@@ -23787,11 +23787,11 @@ const enProfiles = {
     automatic: 'Resolve automatically',
     ask: 'Always ask',
     fixed: 'Always this machine',
-    directory: 'Directory',
+    directory: 'Folder',
     directoryPlaceholder: 'Leave empty for the resolved project root',
   },
   launchCheckout: {
-    title: 'Working copy',
+    title: 'Checkout',
     footer: 'How a session obtains its checkout when it runs in a project.',
     none: 'No preference',
     reuseWorkspace: 'Reuse the project checkout',

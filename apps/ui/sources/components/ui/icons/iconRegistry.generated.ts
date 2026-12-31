@@ -50,6 +50,7 @@ import { BookmarkIcon } from 'phosphor-react-native/src/icons/Bookmark';
 import { BooksIcon } from 'phosphor-react-native/src/icons/Books';
 import { BracketsCurlyIcon } from 'phosphor-react-native/src/icons/BracketsCurly';
 import { BrainIcon } from 'phosphor-react-native/src/icons/Brain';
+import { BriefcaseIcon } from 'phosphor-react-native/src/icons/Briefcase';
 import { BroomIcon } from 'phosphor-react-native/src/icons/Broom';
 import { BrowsersIcon } from 'phosphor-react-native/src/icons/Browsers';
 import { BugIcon } from 'phosphor-react-native/src/icons/Bug';
@@ -233,6 +234,7 @@ import { ScalesIcon } from 'phosphor-react-native/src/icons/Scales';
 import { ScissorsIcon } from 'phosphor-react-native/src/icons/Scissors';
 import { SealCheckIcon } from 'phosphor-react-native/src/icons/SealCheck';
 import { SealIcon } from 'phosphor-react-native/src/icons/Seal';
+import { SealQuestionIcon } from 'phosphor-react-native/src/icons/SealQuestion';
 import { SelectionIcon } from 'phosphor-react-native/src/icons/Selection';
 import { ShareIcon } from 'phosphor-react-native/src/icons/Share';
 import { ShareNetworkIcon } from 'phosphor-react-native/src/icons/ShareNetwork';
@@ -344,6 +346,7 @@ export const ICON_REGISTRY = {
     get 'books'() { return BooksIcon; },
     get 'brackets-curly'() { return BracketsCurlyIcon; },
     get 'brain'() { return BrainIcon; },
+    get 'briefcase'() { return BriefcaseIcon; },
     get 'broom'() { return BroomIcon; },
     get 'browsers'() { return BrowsersIcon; },
     get 'bug'() { return BugIcon; },
@@ -539,6 +542,7 @@ export const ICON_REGISTRY = {
     get 'share-network'() { return ShareNetworkIcon; },
     get 'shield'() { return ShieldIcon; },
     get 'shield-check'() { return ShieldCheckIcon; },
+    get 'shield-question'() { return SealQuestionIcon; },
     get 'shuffle'() { return ShuffleIcon; },
     get 'sidebar-left-close'() { return SidebarIcon; },
     get 'sidebar-left-open'() { return SidebarSimpleIcon; },

@@ -12,8 +12,6 @@ export type StartAsKind = 'preset' | 'role' | 'crew';
 
 /** The glyph a Preset or Role draws in its row and on the composer's chip. A Crew draws its own mark. */
 export const START_AS_ICONS = {
-    defaultPreset: 'code',
-    preset: 'sliders-horizontal',
     role: 'user-circle',
 } as const satisfies Readonly<Record<string, IconName>>;
 

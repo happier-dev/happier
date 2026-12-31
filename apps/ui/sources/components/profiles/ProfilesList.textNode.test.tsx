@@ -68,10 +68,6 @@ vi.mock('@/components/ui/lists/ItemRowActions', () => ({
     ItemRowActions: () => null,
 }));
 
-vi.mock('@/components/sessions/new/components/ProfileCompatibilityIcon', () => ({
-    ProfileCompatibilityIcon: () => null,
-}));
-
 vi.mock('@/components/profiles/ProfileRequirementsBadge', () => ({
     ProfileRequirementsBadge: () => null,
 }));

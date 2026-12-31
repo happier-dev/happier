@@ -21258,7 +21258,7 @@ settingsSession: {
           automatic: 'Résoudre automatiquement',
           ask: 'Toujours demander',
           fixed: 'Toujours cette machine',
-          directory: 'Répertoire',
+          directory: 'Dossier',
           directoryPlaceholder: 'Laisse vide pour la racine du projet résolu',
       },
       launchCheckout: {

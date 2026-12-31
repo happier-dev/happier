@@ -21387,7 +21387,7 @@ settingsSession: {
           automatic: 'Resolver automáticamente',
           ask: 'Preguntar siempre',
           fixed: 'Siempre esta máquina',
-          directory: 'Directorio',
+          directory: 'Carpeta',
           directoryPlaceholder: 'Déjalo vacío para usar la raíz del proyecto resuelto',
       },
       launchCheckout: {

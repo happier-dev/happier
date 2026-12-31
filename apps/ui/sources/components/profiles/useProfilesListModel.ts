@@ -1,3 +1,5 @@
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import * as React from 'react';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
@@ -22,7 +24,16 @@ import { t } from '@/text';
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
 import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileSubtitle } from './profileListModel';
 
-type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs'>;
+type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'toolCalls'>;
+
+/** What tells a Preset apart after who does the work: "no folder · new worktree · tool calls hidden" (lab presetEditor:a). */
+function presetPlaceFacts(profile: PresentedProfile): string | undefined {
+    const { placement } = profile;
+    return joinHappierFacts(
+        placement && typeof placement === 'object' && 'kind' in placement && placement.kind === 'managed' ? t('profilesPage.factNoFolder') : null,
+        profile.checkout === 'create_worktree' ? t('profilesPage.usedByNewWorktree') : null,
+        profile.toolCalls === 'hidden' ? t('profilesPage.factToolCallsHidden') : null) || undefined;
+}
 
 /**
  * The profiles a list shows, grouped (favorites, your profiles, built-in), with what each row says
@@ -109,7 +120,9 @@ export function useProfilesListModel(params: Readonly<{
             // A Role without its own Agent is named itself: what it starts as is what tells this Preset apart.
             preferredAgentTitle: title ?? (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null) };
     }, [enabledAgentIds, resolvedBackendEntries, rolesById, strings]);
-    const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle(describe(profile)), [describe]);
+    const describeProfile = React.useCallback((profile: PresentedProfile) => profile.id === DEFAULT_SESSION_PRESET_ID
+        ? t('profilesPage.builtInCodeDescription')
+        : getProfileSubtitle({ ...describe(profile), alsoSets: presetPlaceFacts(profile) }), [describe]);
     const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>
         getProfileFacts(describe(profile, preferredAgentTargetKey)), [describe]);
 

@@ -4270,7 +4270,7 @@ export const it: TranslationStructure = {
           automatic: 'Risolvi automaticamente',
           ask: 'Chiedi sempre',
           fixed: 'Sempre questa macchina',
-          directory: 'Directory',
+          directory: 'Cartella',
           directoryPlaceholder: 'Lascia vuoto per la radice del progetto risolto',
       },
       launchCheckout: {

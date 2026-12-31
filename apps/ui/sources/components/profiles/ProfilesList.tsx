@@ -12,7 +12,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { ProfileRequirementsBadge } from '@/components/profiles/ProfileRequirementsBadge';
 import { ignoreNextRowPress } from '@/utils/ui/ignoreNextRowPress';
 import { toggleFavoriteProfileId } from '@/sync/domains/profiles/profileGrouping';
@@ -24,7 +24,6 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import { Typography } from '@/constants/Typography';
 import { hasRequiredSecret } from '@/sync/domains/profiles/profileSecrets';
-import type { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { Text } from '@/components/ui/text/Text';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
@@ -114,7 +113,6 @@ type ProfileRowProps = {
     selectionStore?: ListMultiSelectionStore;
     testID: string;
     profile: AIBackendProfile;
-    backendEntries: ReturnType<typeof getResolvedBackendCatalogEntries>;
     displayName: string;
     isSelected: boolean;
     isFavorite: boolean;
@@ -204,7 +202,7 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
             subtitle={subtitle}
             leftElement={selection.isSelectionMode
                 ? <ListSelectionMark selected={selection.isSelected} />
-                : <ProfileCompatibilityIcon profile={props.profile} backendEntries={props.backendEntries} size={PROFILE_ROW_MARK_PX} />}
+                : <PresetMark presetId={props.profile.id} size={PROFILE_ROW_MARK_PX} />}
             showChevron={props.showChevron}
             selected={selection.isSelectionMode ? selection.isSelected : props.isSelected}
             disabled={props.isDisabled}
@@ -227,7 +225,6 @@ export function ProfilesList(props: ProfilesListProps) {
     const {
         groups,
         describeProfile,
-        resolvedBackendEntries,
     } = useProfilesListModel({
         customProfiles: props.customProfiles,
         favoriteProfileIds: props.favoriteProfileIds,
@@ -430,7 +427,6 @@ export function ProfilesList(props: ProfilesListProps) {
                 selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                 testID={`profiles-list-row:${profile.id}`}
                 profile={profile}
-                backendEntries={resolvedBackendEntries}
                 displayName={displayName}
                 isSelected={isSelected}
                 isFavorite={isFavorite}
@@ -502,7 +498,6 @@ export function ProfilesList(props: ProfilesListProps) {
                                 selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                                 testID={`profiles-list-row:${profile.id}`}
                                 profile={profile}
-                                backendEntries={resolvedBackendEntries}
                                 displayName={displayName}
                                 isSelected={isSelected}
                                 isFavorite={true}
@@ -601,7 +596,6 @@ export function ProfilesList(props: ProfilesListProps) {
                             selectionStore={eligibleKeys?.has(profile.id) ? selectionStore : undefined}
                             testID={`profiles-list-row:${profile.id}`}
                             profile={profile}
-                            backendEntries={resolvedBackendEntries}
                             displayName={displayName}
                             isSelected={isSelected}
                             isFavorite={isFavorite}

@@ -21335,7 +21335,7 @@ settingsSession: {
           automatic: 'Определять автоматически',
           ask: 'Всегда спрашивать',
           fixed: 'Всегда эта машина',
-          directory: 'Каталог',
+          directory: 'Папка',
           directoryPlaceholder: 'Оставьте пустым для корня найденного проекта',
       },
       launchCheckout: {

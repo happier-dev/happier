@@ -4431,7 +4431,7 @@ export const ja: TranslationStructure = {
           automatic: '自動で解決',
           ask: '常に確認する',
           fixed: '常にこのマシン',
-          directory: 'ディレクトリ',
+          directory: 'フォルダー',
           directoryPlaceholder: '空欄にすると解決されたプロジェクトのルートを使います',
       },
       launchCheckout: {

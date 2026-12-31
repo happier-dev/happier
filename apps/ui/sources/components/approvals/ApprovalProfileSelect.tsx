@@ -147,7 +147,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
      * bordered field select of the Session controls' `selects` presentation, naming the choice alone.
      */
     presentation?: 'chips' | 'fields' | 'row' | 'selects';
-    /** The row presentation's glyph, in its section's glyph column. */
+    /** The leading glyph of the `row` and `fields` presentations, in their section's glyph column. */
     icon?: React.ReactNode;
     /** The fields presentation's control placement: `stacked` under the words (default), or `adaptive` beside them. */
     layout?: 'stacked' | 'adaptive';
@@ -238,6 +238,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
                     : t(props.source.unavailable ? 'common.unavailable' : 'common.loading')}
                 disabled={disabled} onPress={toggle} /> : undefined}
             itemTrigger={chip || row ? undefined : { title: t('workflows.triggers.guided.profile.title'),
+                ...(props.icon === undefined ? {} : { icon: props.icon }),
                 subtitle: props.description ?? t('workflows.triggers.guided.profile.description'),
                 showSelectedSubtitle: false,
                 ...(missing ? { detailFormatter: () => t('workflows.triggers.guided.profile.deletedName'), field: { invalid: true } }

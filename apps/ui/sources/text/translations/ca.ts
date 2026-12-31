@@ -20187,7 +20187,7 @@ La meva pregunta: `,
             automatic: 'Resol automàticament',
             ask: 'Pregunta sempre',
             fixed: 'Sempre aquesta màquina',
-            directory: 'Directori',
+            directory: 'Carpeta',
             directoryPlaceholder: 'Deixa-ho buit per a l’arrel del projecte resolt',
         },
         launchCheckout: {

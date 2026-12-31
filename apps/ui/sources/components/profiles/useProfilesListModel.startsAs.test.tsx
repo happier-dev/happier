@@ -1,3 +1,4 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
@@ -18,6 +19,7 @@ vi.mock('@/components/roles/catalog/useRoleCatalog', () => ({
     }),
 }));
 
+const { t } = await import('@/text');
 const { useProfilesListModel } = await import('./useProfilesListModel');
 
 describe('useProfilesListModel', () => {
@@ -27,6 +29,9 @@ describe('useProfilesListModel', () => {
         const model = getCurrent();
         const work = model.groups.builtInProfiles.find(profile => profile.id === 'builtin:work');
         if (!work) throw new Error('the Work preset is not listed');
-        expect(model.describeProfile(work)).toContain(roleDisplayName({ roleId: 'assistant', name: 'Assistant' }));
+        // What it also sets tells it apart; the facts that name its Agent stay without it.
+        expect(model.describeProfile(work)).toBe(joinHappierFacts(roleDisplayName({ roleId: 'assistant', name: 'Assistant' }),
+            t('profilesPage.factNoFolder'), t('profilesPage.factToolCallsHidden')));
+        expect(model.describeProfileFacts(work)).toBe(roleDisplayName({ roleId: 'assistant', name: 'Assistant' }));
     });
 });

@@ -4,6 +4,7 @@ import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibi
 import { buildNewSessionProfilesListProps } from '@/components/sessions/new/components/buildNewSessionProfilesListProps';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { NewSessionStartAsContent } from '@/components/sessions/new/startAs/NewSessionStartAsContent';
+import { presetIconName } from '@/components/profiles/PresetMark';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { t } from '@/text';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -62,8 +63,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 ? { selectionIcon: 'warning-circle' as const, selectionUnavailable: true,
                     selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` }
                 : { selectionIcon: roleSelection?.value ? START_AS_ICONS.role
-                    : !params.profilesProps.selectedProfileId || params.profilesProps.selectedProfileId === DEFAULT_SESSION_PRESET_ID
-                        ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset }),
+                    : presetIconName(params.profilesProps.selectedProfileId || DEFAULT_SESSION_PRESET_ID) }),
         ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
         onRequestOpen: params.profilesProps.openStartAs,
         onRequestClose: params.profilesProps.closeStartAs,

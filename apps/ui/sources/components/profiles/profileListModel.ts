@@ -1,3 +1,4 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { buildProfileGroups, type ProfileGroups } from '@/sync/domains/profiles/profileGrouping';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
@@ -86,6 +87,8 @@ type ProfileDescriptionParams = {
     strings: ProfileListStrings;
     /** The agent the profile starts with, when it names one: it leads the facts. */
     preferredAgentTitle?: string | null;
+    /** What else it sets, after who does the work, in its one line. */
+    alsoSets?: string;
 };
 
 /** What a profile sets ("Claude · 1 variable"), for a page that already shows its description. */
@@ -106,7 +109,7 @@ export function getProfileFacts(params: ProfileDescriptionParams): string {
 /** A profile's one line in a list: the person's own description, else what it sets. */
 export function getProfileSubtitle(params: ProfileDescriptionParams): string {
     const description = params.profile.description?.trim();
-    return description || getProfileFacts(params);
+    return description || joinHappierFacts(getProfileFacts(params), params.alsoSets);
 }
 
 export function buildProfilesListGroups(params: {

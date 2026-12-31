@@ -1,18 +1,16 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
 import {
-  START_AS_ICONS,
   type StartAsFact,
   type StartAsRow,
   type StartAsSource,
@@ -53,7 +51,6 @@ export type StartAsPresetSource = Readonly<{
 export function useStartAsPresetSource(
   params: StartAsPresetSourceParams,
 ): StartAsPresetSource {
-  const { theme } = useUnistyles();
   const model = useProfilesListModel({
     customProfiles: params.profiles,
     favoriteProfileIds: params.favoriteProfileIds,
@@ -104,11 +101,7 @@ export function useStartAsPresetSource(
         ...(tag ? { tag } : {}),
         summary: [describeProfile(profile), describeNote?.(profile)].filter(Boolean).join(' · '),
         mark: (
-          <Icon
-            name={isDefault ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset}
-            size={ICON_SIZE.sm}
-            color={theme.colors.text.secondary}
-          />
+          <PresetMark presetId={profile.id} />
         ),
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
@@ -138,6 +131,5 @@ export function useStartAsPresetSource(
     onEditPreset,
     retry,
     status,
-    theme.colors.text.secondary,
   ]);
 }

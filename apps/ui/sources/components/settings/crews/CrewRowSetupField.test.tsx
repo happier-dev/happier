@@ -502,8 +502,10 @@ it.each([
     expect(f.crewWrites()).toBe(0);
 
     if (reason === 'server_restarting') {
-        await connect('connecting');
-        expect(f.text()).toContain(t(noticeKey));
+        await vi.waitFor(async () => {
+            await connect('connecting');
+            expect(f.text()).toContain(t(noticeKey));
+        });
         expect(f.find('crew.name')).toBeFalsy();
     }
 

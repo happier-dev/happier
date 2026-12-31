@@ -4,6 +4,7 @@ import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { DropdownMenu, type DropdownMenuProps, type DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
@@ -123,6 +124,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
     placement: PlacementPreference;
     onChange: (placement: PlacementPreference) => void;
     inputTestID: string;
+    icon?: React.ReactNode;
     subtitle?: string;
     placeholder?: string;
 }>) {
@@ -131,6 +133,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
     const label = t('profiles.launchPlacement.directory');
     return <Item
         title={label}
+        icon={props.icon}
         subtitle={props.subtitle}
         accessoryLayout="adaptive"
         showChevron={false}
@@ -173,6 +176,7 @@ export function SlimProfilePlacementFields(props: Readonly<{
             rowKind="item"
             itemTrigger={{
                 title: t('machine.machineGroup'),
+                icon: <Icon name="laptop" />,
                 subtitle: missing ? t('machine.removedMachine') : pinned ? undefined : folderNote,
                 field: { quietValue: placementMenu.selectedId === NONE, invalid: missing },
                 showSelectedSubtitle: false,
@@ -180,7 +184,7 @@ export function SlimProfilePlacementFields(props: Readonly<{
             }}
         />
         <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
-            subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
+            icon={<Icon name="folder" />} subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
         <DropdownMenu
             open={checkoutOpen}
             onOpenChange={setCheckoutOpen}
@@ -190,6 +194,7 @@ export function SlimProfilePlacementFields(props: Readonly<{
             selectedId={props.checkout ?? NONE}
             itemTrigger={{
                 title: t('profiles.launchCheckout.title'),
+                icon: <Icon name="git-branch" />,
                 field: { quietValue: props.checkout === undefined },
                 showSelectedSubtitle: false,
                 itemProps: { testID: 'profile-slim-checkout' },

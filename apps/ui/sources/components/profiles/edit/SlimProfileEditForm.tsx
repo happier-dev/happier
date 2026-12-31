@@ -14,9 +14,11 @@ import { SessionAuthoringApprovalProfileField, SessionAuthoringControls, useSess
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { readSetupAuthoringSelection } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
 import { AuthoredLeveledSettings } from '@/components/settings/levels/AuthoredLeveledSettings';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -134,7 +136,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         setSetup(current => applyPresetSetupSelection(current, fields, Date.now())), []);
     const changeField = React.useCallback<SessionAuthoringControlsProps['onChangeField']>((field, value) =>
         changeFields({ [field]: value }), [changeFields]);
-    const inheritedEngineLabel = startsAs ? t('crews.roleDefault') : t('profilesPage.usesDefaults');
+    const inheritedEngineLabel = startsAs ? t('crews.roleDefault') : t('roles.settings.engineYourPick');
     const inheritsEngine = agentTargetKey === undefined;
     const engineLeadingOptions = React.useMemo(() => [{
         option: {
@@ -184,6 +186,11 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }, [bindingSnapshot, createsTeamPreset, currentProfile, draft, edited, notifySaveUnavailable, onSave,
         readPrivateSecretBindingsForSave, requirements.sourceRequirementsByName, reservedEnvironmentVariableNames]);
 
+    // The Agent's own mark leads its rows; until one is chosen, the glyph every Agent choice uses.
+    const agentMark = (agentId: string) => <SessionAgentCatalogIdentityIcon agentId={agentId} machineId={place.machineId} serverId={serverId} size={ICON_SIZE.md} />;
+    const engineRow = { agentTarget: { icon: agent ? agentMark(agent.agentId) : <Icon name="sparkle" /> } };
+    const permissionRow = { permissionMode: { icon: <Icon name="shield" />, description: t('profilesPage.permissionDescription') } };
+
     const readOnly = props.readOnlyContent != null;
     React.useEffect(() => {
         if (readOnly || !props.saveRef) return;
@@ -219,7 +226,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
 
             <ItemGroup title={t('profilesPage.agentSection')}>
                 <SessionAuthoringControls presentation="fields" fields={ENGINE_FIELDS} values={values} facts={facts}
-                    engineFieldTitle={t('agentInput.agent.sectionTitle')} engineFieldDescription={t('profilesPage.agentDescription')}
+                    engineFieldTitle={t(startsAs?.kind === 'crew' ? 'profilesPage.runsOnForLead' : 'profilesPage.runsOn')}
+                    engineFieldDescription={startsAs?.kind === 'crew' ? t('profilesPage.runsOnForLeadDescription') : undefined}
+                    fieldRows={engineRow}
                     engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
                     testIDPrefix="profile-slim-engine" />
             </ItemGroup>
@@ -229,9 +238,10 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 : undefined}>
                 {agentTargetKey
                     ? <SessionAuthoringControls presentation="fields" fields={PERMISSION_FIELDS} values={values} facts={facts}
-                        onChangeField={changeField} testIDPrefix="profile-slim-rules" />
-                    : <Item title={t('settingsSession.permissions.title')} subtitle={t('newSession.chooseAgentFirst')} mode="info" showChevron={false} />}
+                        fieldRows={permissionRow} onChangeField={changeField} testIDPrefix="profile-slim-rules" />
+                    : <Item icon={<Icon name="shield" />} title={t('settingsSession.permissions.title')} subtitle={t('newSession.chooseAgentFirst')} mode="info" showChevron={false} />}
                 <SessionAuthoringApprovalProfileField mode="draft" presentation="fields" layout="adaptive" inherited
+                    icon={<Icon name="shield-question" />}
                     serverId={serverId} machineId={place.machineId} value={values.approvalProfileId}
                     onChange={value => changeField('approvalProfileId', value)} testID="profile-slim-rules-approvalProfileId" />
             </ItemGroup>
@@ -239,7 +249,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             {/* The Tools and Accounts pickers hang from their own fields; this is only their shared overlay anchor. */}
             <View ref={anchorRef} collapsable={false}>
                 <ItemGroup title={t('profilesPage.toolsSection')}>
-                    <Item title={t('profilesPage.toolsTitle')} showChevron={false} mode="info"
+                    <Item icon={<Icon name="puzzle-piece" />} title={t('profilesPage.toolsTitle')} showChevron={false} mode="info"
                         subtitle={agent ? t('profilesPage.toolsDescription') : t('newSession.chooseAgentFirst')}
                         {...(agent && serverId ? { accessoryLayout: 'adaptive' as const, fieldAccessory: true,
                             rightElement: <SessionAuthoringCapabilitiesField agentId={agent.agentId} testID="profile-slim-tools" trigger="field"
@@ -252,7 +262,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 </ItemGroup>
                 {agent && agentTargetKey && agentEntry?.identity && agentEntry.connectedAccounts.length > 0 ? (
                     <ItemGroup title={t('profilesPage.accountsSection')}>
-                        <Item title={agent.title} subtitle={t('profilesPage.accountsDescription')} showChevron={false} mode="info"
+                        <Item icon={agentMark(agent.agentId)} title={agent.title} subtitle={t('profilesPage.accountsDescription')} showChevron={false} mode="info"
                             accessoryLayout="adaptive" fieldAccessory
                             rightElement={<SessionAuthoringConnectedServicesField agentId={agent.agentId} agentIdentity={agentEntry.identity}
                                 connectedAccounts={agentEntry.connectedAccounts} context={facts.connectedServices}
@@ -293,6 +303,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
 
             <ItemGroup title={t('profilesPage.viewSection')}>
                 <SegmentedChoiceItem
+                    icon={<Icon name="wrench" />}
                     title={t('session.toolCallActions.title')}
                     subtitle={props.sourcePresetName && toolCalls && toolCalls === initialProfile.toolCalls
                         ? t('profilesPage.fromPreset', { name: props.sourcePresetName }) : undefined}

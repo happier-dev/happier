@@ -17092,7 +17092,7 @@ settingsSession: {
             automatic: '自動解析',
             ask: '總是詢問',
             fixed: '總是這台機器',
-            directory: '目錄',
+            directory: '資料夾',
             directoryPlaceholder: '留空則使用解析出的專案根目錄',
         },
         launchCheckout: {

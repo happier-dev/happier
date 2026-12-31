@@ -21552,7 +21552,7 @@ settingsSession: {
             automatic: 'Automatisch auflösen',
             ask: 'Immer fragen',
             fixed: 'Immer dieser Rechner',
-            directory: 'Verzeichnis',
+            directory: 'Ordner',
             directoryPlaceholder: 'Leer lassen für das Wurzelverzeichnis des aufgelösten Projekts',
         },
         launchCheckout: {

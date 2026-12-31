@@ -20,7 +20,7 @@ import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTe
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
 import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import {
     isLaunchProfileSaveConflict,
     promptLaunchProfileUnsavedChanges,
@@ -41,9 +41,12 @@ import { useProfilesListModel } from '@/components/profiles/useProfilesListModel
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { presentDocumentShareActionFailure } from '@/components/sharing/documents/useDocumentShareController';
 import { PageHeader, PageHeaderActionButton, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
+import { PageNoteBand } from '@/components/ui/layout/PageNoteBand';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
-import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { PageHeaderMenu, type PageHeaderMenuAction, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Item } from '@/components/ui/lists/Item';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -250,16 +253,31 @@ function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<Return
     return <ItemList>
         <PageHeader testID="settings.profiles.detail.header" alwaysShowTitle
             title={profile.name}
+            meta={[{ key: 'kind', text: t('profilesPage.builtInPreset') }]} markSpan="title"
             description={t(profile.id === DEFAULT_SESSION_PRESET_ID ? 'profilesPage.builtInCodeDescription' : 'profilesPage.builtInWorkDescription')}
-            leading={<PageHeaderMarkSlot><ProfileCompatibilityIcon profile={{ compatibility: {}, compatibilityByTargetKey: profile.compatibilityByTargetKey, isBuiltIn: true }} size={22} /></PageHeaderMarkSlot>}
+            leading={<PageHeaderMarkSlot><PresetMark presetId={profile.id} size={22} /></PageHeaderMarkSlot>}
             primaryAction={{ testID: 'settings.profiles.detail.duplicate', title: t('profiles.actions.duplicateProfile'),
                 onPress: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate') }} />
-        <ItemGroup>
-            {startsAs ? <Item title={t('profilesPage.startsAsSection')} detail={startsAs} showChevron={false} mode="info" /> : null}
-            {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
-                ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
-            {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
+        <PageNoteBand testID="settings.profiles.detail.builtInNote">{t('profilesPage.builtInNote')}</PageNoteBand>
+        {roleId ? <ItemGroup title={t('profilesPage.startsAsSection')}>
+            <Item testID="settings.profiles.detail.startsAs" title={t('crews.role')} subtitle={role ? describeRolePurpose(role) || undefined : undefined} detail={startsAs ?? t('common.loading')}
+                icon={<Icon name={START_AS_ICONS.role} />} showChevron={false} mode="info" />
+        </ItemGroup> : null}
+        {/* A built-in Preset names no Agent: the person's own pick stands, for its Role when it has one. */}
+        <ItemGroup title={t('profilesPage.agentSection')}>
+            <Item testID="settings.profiles.detail.agent" title={startsAs ? t('profilesPage.runsOnForRole', { role: startsAs }) : t('profilesPage.runsOn')}
+                detail={t('roles.settings.engineYourPick')} icon={<Icon name="sparkle" />} showChevron={false} mode="info" />
         </ItemGroup>
+        {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
+            ? <ItemGroup title={t('profilesPage.placeSection')}>
+                <Item testID="settings.profiles.detail.folder" title={t('profiles.launchPlacement.directory')} subtitle={t('profilesPage.managedFolderDescription')}
+                    detail={t('newSession.folder.noFolder')} icon={<Icon name="folder" />} showChevron={false} mode="info" />
+            </ItemGroup> : null}
+        {profile.toolCalls && toolCalls ? <ItemGroup title={t('profilesPage.viewSection')}>
+            <Item testID="settings.profiles.detail.toolCalls" title={t('session.toolCallActions.title')} detail={toolCalls.label}
+                subtitle={profile.toolCalls === 'hidden' ? t('profilesPage.toolCallsHiddenDescription') : undefined}
+                icon={<Icon name="wrench" />} showChevron={false} mode="info" />
+        </ItemGroup> : null}
     </ItemList>;
 }
 
@@ -784,15 +802,15 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
             title={title}
             titleEditor={identity ? { testID: 'profile-slim-name', accessibilityLabel: t('common.name'),
                 placeholder: t('profilesPage.namePlaceholder'), value: identity.name, onChangeText: identity.onChangeName } : undefined}
-            // The profile's mark, as its rail row draws it: the agents it runs, or the profile glyph.
+            // The Preset's mark, as its rail row draws it.
             leading={(
                 <PageHeaderMarkSlot>
-                    <ProfileCompatibilityIcon profile={legacy} size={22} />
+                    <PresetMark presetId={legacy.id} size={22} />
                 </PageHeaderMarkSlot>
             )}
             description={identity ? undefined : props.builtIn ? t('profilesPage.builtInDetailDescription') : t('profilesPage.detailDescription')}
             descriptionEditor={identity ? { testID: 'profile-slim-description', accessibilityLabel: t('profilesPage.descriptionTitle'),
-                placeholder: t('profilesPage.descriptionPlaceholder'), value: identity.description, onChangeText: identity.onChangeDescription } : undefined}
+                placeholder: t(props.isDraft ? 'profilesPage.newPresetHint' : 'profilesPage.descriptionPlaceholder'), value: identity.description, onChangeText: identity.onChangeDescription } : undefined}
             meta={meta}
             primaryAction={props.onSave ? {
                 testID: 'settings.profiles.detail.save',

@@ -37,6 +37,7 @@ import {
   PageHeader,
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
+import { PageNoteBand } from '@/components/ui/layout/PageNoteBand';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import {
   PageHeaderMenu,
@@ -403,9 +404,7 @@ const RoleDetail = React.memo(function RoleDetail(
       {notice ? <SurfaceFreshnessLine testID="settings.roles.detail.offline" glyph="cloud-slash" asOf={since}
         reason={t(notice)} /> : null}
       {entry.source === 'built_in' ? (
-        <View style={styles.builtInNote}>
-          <Text testID="settings.roles.detail.builtInNote" style={styles.builtInNoteText}>{t('roles.settings.builtInNote')}</Text>
-        </View>
+        <PageNoteBand testID="settings.roles.detail.builtInNote">{t('roles.settings.builtInNote')}</PageNoteBand>
       ) : null}
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
@@ -701,19 +700,6 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
 });
 
 const styles = StyleSheet.create((theme) => ({
-  // One plain sentence on a quiet band, on the page's text edges.
-  builtInNote: {
-    marginTop: theme.space.s12,
-    marginHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s10,
-    borderRadius: 12,
-    backgroundColor: theme.colors.surface.inset,
-  },
-  builtInNoteText: {
-    ...Typography.variant('body'),
-    color: theme.colors.text.secondary,
-  },
   // The block sits on the row inset, under its header, inside the Advanced sheet.
   previewBody: {
     paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,

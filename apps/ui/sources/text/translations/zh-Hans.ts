@@ -20894,7 +20894,7 @@ settingsSession: {
           automatic: '自动解析',
           ask: '总是询问',
           fixed: '总是这台机器',
-          directory: '目录',
+          directory: '文件夹',
           directoryPlaceholder: '留空则使用解析出的项目根目录',
       },
       launchCheckout: {
