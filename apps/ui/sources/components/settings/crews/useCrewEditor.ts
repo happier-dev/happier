@@ -6,7 +6,7 @@ import { CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happ
 
 import type { LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { projectCrewBranchDraft, projectCrewRows, updateCrewRow } from './crewRows';
+import { projectCrewBranchDraft, projectCrewRows, toggleCrewRowAs, updateCrewRow } from './crewRows';
 import { readCrewCreation, type CrewEditorActions, type CrewActionFailure, type CrewDetail } from './crewEditorActions';
 import type { PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 
@@ -134,6 +134,7 @@ export function useCrewEditor(
         const change = refusals.get(location)?.change;
         if (change) void commit(location, change);
     });
+    const toggleRowAs = useEventCallback((rowId: string) => commit(rowId, current => toggleCrewRowAs(current, rowId)));
 
     const create = useEventCallback((owner?: ArtifactTeamOwner) => enqueue('identity', async () => {
         const base = acknowledged.current;
@@ -228,6 +229,6 @@ export function useCrewEditor(
         });
     });
 
-    return { current, pending, refusals, reloaded, commit, retry, create, prepareRow, saveBranch, remove, resolveConflict };
+    return { current, pending, refusals, reloaded, commit, retry, toggleRowAs, create, prepareRow, saveBranch, remove, resolveConflict };
 }
 export type CrewEditorModel = ReturnType<typeof useCrewEditor>;
