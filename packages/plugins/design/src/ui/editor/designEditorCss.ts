@@ -94,6 +94,8 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-sh .dce-ib svg{width:14px;height:14px}
 .dce-hr{height:1px;background:var(--dce-divider);margin:8px 4px}
 .dce-repo-notice{display:flex;align-items:start;justify-content:space-between;flex:none;flex-wrap:wrap;gap:8px 16px;padding:8px 12px;border-bottom:1px solid var(--dce-divider);background:var(--dce-base);color:var(--dce-text)}
+.dce-repo-notice.line{align-items:center}
+.dce-repo-notice.line .dce-btn{margin-inline:-8px;padding:0 8px;font-size:var(--dce-body-size)}
 .dce-repo-notice p,.dce-repo-notice ul{margin:2px 0;color:var(--dce-text2)}
 .dce-repo-notice ul{max-height:120px;overflow:auto;padding-inline-start:20px;overflow-wrap:anywhere;user-select:text}
 .dce-repo-notice input{display:block;width:100%;margin-top:4px;padding:5px 8px;color:inherit;background:var(--dce-field);border:1px solid var(--dce-border);border-radius:var(--dce-control-r);font:inherit}

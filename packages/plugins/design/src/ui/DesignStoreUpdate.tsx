@@ -106,7 +106,7 @@ export function DesignStoreUpdate(props: Readonly<{
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {
         const notice = status.state === 'restricted' ? status.reason ?? say('plugins.design.ui.thisListingIsRestricted', 'This listing is restricted.')
             : status.state === 'removed' ? say('plugins.design.ui.thisStoreListingIsUnavailable', 'This Store listing is unavailable.') : say('plugins.design.ui.cantCheckUpdates', 'Can’t check updates.');
-        if (status.state === 'unreachable') return props.children({ notice: <div className="dce-repo-notice">
+        if (status.state === 'unreachable') return props.children({ notice: <div className="dce-repo-notice line">
             <p role="status">{notice}</p>
             <button type="button" className="dce-btn ghost" disabled={pending}
                 onClick={() => { setPending(true); checkAgain(); }}>{say('plugins.design.ui.retry', 'Retry')}</button>
