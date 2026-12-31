@@ -2205,6 +2205,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               )}
               {...(header.linkedSessions.length === 0 ? {} : {
                 session: <TriageSessionPanel sessions={header.linkedSessions} entryRef={row.entryRef} onUnlinked={rereadLinkedSessions}
+                  canUnlink={!isTask || task.edit !== null}
                   sourceInstanceId={selected?.sourceInstanceId}
                   selectedSessionId={selectedSessionId} onSelectSession={selectPanelSession} />,
               })}

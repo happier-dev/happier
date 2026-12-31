@@ -9,7 +9,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { TriageDetailWholeBody } from './sessionPanel.js';
+import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
 
 /**
  * The Triage entry's live Session (plan 05 §4.6). The host's real Session view is app composition,
@@ -96,6 +96,26 @@ describe('Triage entry Session tab', () => {
     await act(async () => { await body.press(await body.getByRole('button', { name: 'Unlink' })); });
     expect(refreshes).toBe(1);
     await expect(body.queryByText('This link could not be removed.')).resolves.toBeUndefined();
+  });
+  it('says why a Session that is gone or not shared cannot be shown, and offers nothing to open', async () => {
+    const body = await mountBody([LINKED[0]!], () => null);
+    await act(async () => { await body.press(await body.getByRole('tab', { name: 'Session' })); });
+    await expect(body.getByText('It may have been deleted, or it isn’t shared with you.')).resolves.toBeDefined();
+    await expect(body.queryByRole('group', { name: 'Session session-linked' })).resolves.toBeUndefined();
+    await expect(body.queryByRole('button', { name: 'Open session' })).resolves.toBeUndefined();
+    // Its link can still be taken off the entry, but not by somebody who may only look.
+    await expect(body.getByRole('button', { name: 'Unlink' })).resolves.toBeDefined();
+    const viewer = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-viewer', mountNonce: 'fixture-mount-viewer' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageSessionPanel sessions={[LINKED[0]!]} entryRef={ENTRY} onUnlinked={async () => {}} canUnlink={false} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ sessions: true, overlays: true }),
+      handlers: { readSession: () => null },
+    });
+    mounted.push(viewer);
+    await expect(viewer.getByText('It may have been deleted, or it isn’t shared with you.')).resolves.toBeDefined();
+    await expect(viewer.queryByRole('button', { name: 'Unlink' })).resolves.toBeUndefined();
   });
   it('never names an unreadable link "Untitled session", and says so only for a Session the host reads as untitled', async () => {
     // Unknown is not untitled: a Session the host cannot (yet) read is "Linked session", never a persisted label or raw id.
