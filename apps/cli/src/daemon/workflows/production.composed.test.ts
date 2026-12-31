@@ -2245,7 +2245,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     const failedRoot = openRoot(failed);
     expect(failedRoot).toMatchObject({ kind: 'available' });
     if (failedRoot.kind === 'available') expect(failedRoot.content).toHaveProperty('checkReading', {
-      at: epoch + 12 * day, outcome: 'failed', reason: 'series_unavailable',
+      at: epoch + 12 * day, outcome: 'failed', reason: 'series_unavailable', told: false,
     });
     const { storage } = await runAt(12, 60, false, 'view-a', 0, false, true);
     expect(send).toHaveBeenCalledTimes(3);
