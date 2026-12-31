@@ -21,7 +21,11 @@ import {
 } from './appServer/catalog/index.js';
 import { createCodexNativeAppServerClient } from './appServer/client.js';
 import { readCodexAppServerPrimaryFailure } from './appServer/startupFailure.js';
-import { isCodexAppServerApplicationRejectionForMethod } from './appServer/compatibility.js';
+import {
+  isCodexAppServerApplicationRejectionForMethod,
+  isCodexAppServerDefinitiveMethodNotFoundError,
+  isCodexAppServerInvalidRequestForMethodError,
+} from './appServer/compatibility.js';
 import {
   createCodexGoalProjection,
   readCodexGoalPayload,
@@ -65,6 +69,18 @@ function goalFailureResult(
   const condition = readGoalRefusalCondition(error, stage);
   const details = projectSessionGoalControlDiagnosticDetails(stage, error);
   context.services.logger?.debug('Codex Goal control failed', { condition, ...details });
+  const settingsMethod = 'thread/settings/update';
+  if (stage === 'thread/goal/set' && (
+    isCodexAppServerDefinitiveMethodNotFoundError(error, settingsMethod)
+    || (error instanceof Error
+      && isCodexAppServerApplicationRejectionForMethod(error, settingsMethod)
+      && isCodexAppServerInvalidRequestForMethodError(error, settingsMethod)
+      && error.message.startsWith('Invalid request: unknown variant `thread/settings/update`'))
+  )) {
+    return { status: 'unsupported' as const,
+      diagnostic: { ...diagnostic('agent_cli_update_required', 'Update Codex to 0.133.0 or later to activate this Goal.'), details },
+      goalControlFailure: { phase } };
+  }
   if (condition === 'goals_disabled') {
     return { status: 'unsupported' as const,
       diagnostic: { ...diagnostic('codex_goals_disabled'), details }, goalControlFailure: { phase } };

@@ -154,9 +154,9 @@ it('restores the Codex thread to untrusted after an owner Default turn', () => w
     await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3));
     expect((await session.outcome()).status).toBe('completed');
     await session.choosePermission('read-only');
+    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3);
     const goal = await engine.vendor.startGoalTurn('another person');
     expect(goal.settings.approvalPolicy).toBe('untrusted');
-    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3);
     await goal.finish();
     await session.send('Read-only App message.', 'read-only');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
@@ -288,6 +288,119 @@ it.each(['new', 'paused', 'refused'] as const)(
     ...(scenario === 'refused' ? { threadSettingsUpdateFailure: { code: -32602, message: 'Thread settings refused' } } : {}),
   }),
 );
+
+it('synchronizes Read only when the agent creates a Codex Goal during a Full turn', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Create a Goal.',
+    undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+    const { threadId } = engine.vendor.permissionRequests('turn/start')[0]!;
+    await engine.vendor.replay!([{ method: 'thread/goal/updated', params: { threadId, goal: {
+      threadId, objective: 'Continue the Goal.', status: 'active',
+      tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+    } } }]);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+
+    const next = await engine.vendor.startGoalTurn();
+    await next.finish();
+    expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('synchronizes Read only when selected before the Codex Goal acknowledgement', () => {
+  const settingGoal = Promise.withResolvers<void>();
+  const releaseGoal = Promise.withResolvers<void>();
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      const set = session.setGoal('Continue the Goal.', { status: 'active' });
+      await settingGoal.promise;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      releaseGoal.resolve();
+      expect(await set).toMatchObject({ status: 'applied' });
+
+      const next = await engine.vendor.startGoalTurn();
+      await next.finish();
+      expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+    } finally {
+      releaseGoal.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    goalSetEcho: true,
+    beforeGoalSetResponse() {
+      settingGoal.resolve();
+      return releaseGoal.promise;
+    },
+  });
+});
+
+it('sends Read only before activating a Codex Goal when an earlier Auto update waited for workspace settings', () => {
+  const readingConfig = Promise.withResolvers<void>();
+  const releaseConfig = Promise.withResolvers<void>();
+  let holdConfig = false;
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      expect(await session.updateConfiguration({ permissionMode: 'safe-yolo' })).toMatchObject({ status: 'applied' });
+      holdConfig = true;
+      const set = session.setGoal('Continue the Goal.', { status: 'active' });
+      await readingConfig.promise;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      releaseConfig.resolve();
+      expect(await set).toMatchObject({ status: 'applied' });
+
+      expect(engine.vendor.permissionRequests('thread/settings/update')[0]).toMatchObject({
+        approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly' },
+      });
+    } finally {
+      releaseConfig.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    beforeConfigReadResponse() {
+      if (!holdConfig) return Promise.resolve();
+      readingConfig.resolve();
+      return releaseConfig.promise;
+    },
+  });
+});
+
+it.each([
+  { code: -32601, message: 'Method not found' },
+  { code: -32600, message: 'Invalid request: unknown variant `thread/settings/update`, expected one of ...' },
+])('asks for a Codex update when Goal activation has no thread settings method ($code)', (failure) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+    undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    expect(await session.setGoal('Continue the Goal.', { status: 'paused' })).toMatchObject({ status: 'applied' });
+    for (const result of [
+      await session.setGoal(undefined, { status: 'active' }),
+      await session.setGoal('Start a new Goal.', { status: 'active' }),
+    ]) {
+      expect.soft(result).toMatchObject({
+        ok: false, errorCode: 'agent_cli_update_required',
+        error: 'Update Codex to 0.133.0 or later to activate this Goal.',
+      });
+    }
+    expect(engine.vendor.permissionRequests('thread/goal/set')).toEqual([expect.objectContaining({ status: 'paused' })]);
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.132.0', threadSettingsUpdateFailure: failure }));
 
 it('syncs the thread before reactivating a usage-limited Codex Goal', () => {
   const limitedGoal = {

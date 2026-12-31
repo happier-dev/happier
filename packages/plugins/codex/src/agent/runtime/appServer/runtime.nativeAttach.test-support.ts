@@ -157,6 +157,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalSetEcho?: boolean;
+  beforeGoalSetResponse?: () => Promise<void>;
   publishWorkState?: ReturnType<AgentSessionRuntimeContext['workState']['publisher']>['publish'];
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   turnStartsOnNotification?: boolean;
@@ -458,6 +459,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         error = options.threadOpenFailure?.(params) ?? error;
       }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
+      if (message.method === 'thread/goal/set') await options.beforeGoalSetResponse?.();
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();
       if (message.method === 'turn/interrupt') await options.beforeTurnInterruptResponse?.();
       if (message.method === 'turn/start' && options.disconnectBeforeTurnStartResponse) {

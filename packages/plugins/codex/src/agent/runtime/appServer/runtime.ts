@@ -1052,13 +1052,22 @@ export function createCodexAppServerRuntime(
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
   let nativeGoalStatus: string | null = null;
-  const recordGoalStatus = (goal: CodexGoalPayload) => {
+  const recordGoalStatus = (goal: CodexGoalPayload): Promise<void> | undefined => {
     if (goal.kind === 'malformed') return;
+    const wasActive = nativeGoalStatus === 'active';
     nativeGoalStatus = goal.kind === 'present' && typeof goal.goal.status === 'string' ? goal.goal.status : null;
+    if (!wasActive && nativeGoalStatus === 'active' && client && threadId) {
+      return sendCurrentPolicyToThread(client, threadId).catch((error: unknown) => {
+        params.host.logger.warn('Codex Goal thread policy update after activation failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
+    }
   };
   const observeGoal = async (goal: CodexGoalPayload): Promise<void> => {
-    recordGoalStatus(goal);
+    const policyUpdate = recordGoalStatus(goal);
     await params.observeGoal?.(goal);
+    await policyUpdate;
   };
   let goalSetNotifications: CodexGoalPayload[] | undefined;
   const observeGoalNotification = (goal: CodexGoalPayload): void => {
@@ -1090,7 +1099,7 @@ export function createCodexAppServerRuntime(
       for (const notification of notifications) {
         if (!isDeepStrictEqual(notification, acknowledged)) observeGoalNotification(notification);
       }
-      if (acknowledged) recordGoalStatus(acknowledged);
+      if (acknowledged) await recordGoalStatus(acknowledged);
     }
   };
   const reactivateUsageLimitedGoalAfterSuccessfulTurn = async (completedThreadId: string): Promise<void> => {
@@ -1317,9 +1326,15 @@ export function createCodexAppServerRuntime(
     targetThreadId: string,
     signal?: AbortSignal,
   ): Promise<void> => {
-    const policy = await resolveCodexAppServerApprovalReviewer(resolveCurrentPolicy(), goalClient);
+    let choice: ReturnType<typeof resolveCurrentPolicy>;
+    let policy: typeof choice;
+    do {
+      choice = resolveCurrentPolicy();
+      await ensureNativeWorkspaceAccess(goalClient, choice);
+      policy = await resolveCodexAppServerApprovalReviewer(choice, goalClient);
+      // The person can choose again while Codex reads its configuration.
+    } while (!isDeepStrictEqual(choice, resolveCurrentPolicy()));
     if (!policy) return;
-    await ensureNativeWorkspaceAccess(goalClient, policy);
     // Codex starts Goal turns from the thread settings without a Happier prompt.
     await goalClient.request('thread/settings/update', {
       threadId: targetThreadId,
