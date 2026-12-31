@@ -1031,14 +1031,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                         { runId, invocationId: first.id },
                         controller.signal,
                         machineContext,
-                    ).catch(error => {
-                        controller.signal.throwIfAborted();
-                        // A failed live recovery read does not erase the failure saved by Home.
-                        const saved = fromHistory ?? retainedFacts?.[first.id]?.opened;
-                        if (!machineContext || !saved?.progress.reason || saved.parentRevision !== observedState.revision
-                            || saved.index.contentRevision !== first.contentRevision) throw error;
-                        return { invocation: { index: saved.index, parentRevision: saved.parentRevision, progress: saved.progress } };
-                    });
+                    );
                     if (opened.index.runId !== runId || opened.index.id !== first.id
                         || opened.parentRevision < pageParentRevision || isWorkflowInvocationFactOlder(opened.index, first)) {
                         throw new WorkflowActionError({ message: 'Failure detail does not match its invocation', rawCode: 'content_unavailable' });
@@ -1598,8 +1591,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return { ...readWorkflowSuiteBasis(visibleAcceptedContext),
             ...(pullRequest === null ? {} : { pullRequest: { title: pullRequest, repository: fact('repository') } }) };
     }, [hasTestBasis, pullRequestEvent, visibleAcceptedContext]);
+    // Complete history at this revision already identifies the failed attempt. Its recorded reason
+    // can explain the interruption while the separate exact read establishes live recovery choices.
+    const historyFailureId = summary?.state === 'interrupted' && firstFailedInvocationResolution !== 'resolved'
+        && invocationWindow?.loaded && invocationWindow.nextCursor === null && invocationWindow.parentRevision === summary.revision
+        ? selectWorkflowRunWindowInvocations(visibleInvocations, 'history').find(row => row.lifecycle === 'failed')?.id
+        : undefined;
     const failureInvocation = selectWorkflowRunFailureInvocation({ invocations: allInvocations, structure: invocationStructure,
-        firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? null, runState: summary?.state })
+        firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? historyFailureId ?? null, runState: summary?.state })
         ?? visibleAttentionInvocations[0] ?? null;
     const failurePresentation = React.useMemo(() => summary === null ? null : projectWorkflowRunFailure({
         run: summary, invocation: failureInvocation,
@@ -1624,8 +1623,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? allInvocations.at(-2) : lastInvocation;
     const resultOnPage = React.useMemo(() => summary?.state === 'succeeded'
         && resolveWorkflowRunReport({ definition: visibleDefinition, result: visibleResult }) !== null, [summary?.state, visibleDefinition, visibleResult]);
-    const openingInvocationId = reviewOverview ? null : openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
-        && firstFailedInvocationResolution !== 'resolved' ? null
+    const awaitingOpeningFailure = firstFailedInvocationResolution !== 'resolved' && summary !== null
+        && (isTerminalWorkflowRunState(summary.state)
+            || (summary.state === 'interrupted' && historyFailureId !== undefined && failurePresentation?.invocationLifecycle === 'failed'));
+    const openingInvocationId = reviewOverview ? null : openingAdmissionReviewId ?? (awaitingOpeningFailure ? null
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).
             ? resultReview?.isResult === true || resultOnPage ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));

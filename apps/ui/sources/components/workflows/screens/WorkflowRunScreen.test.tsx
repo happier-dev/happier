@@ -54,7 +54,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -7742,42 +7742,91 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
-    it('shows the saved delegation refusal when its interrupted Run cannot read live recovery', async () => {
-        Object.assign(platformViewport, { width: 390, height: 900 });
+    it.each([1440, 390])('shows the saved delegation refusal in the interrupted Run header before and after recovery loads (%i)', async (width) => {
+        Object.assign(platformViewport, { width, height: 900 });
         const run = createWorkflowRunSummaryFixture({
-            id: '11111111-1111-4111-8111-111111111111', state: 'interrupted', revision: 1,
-            machineId: 'machine-1', errorCode: 'execution_run_target_unavailable',
+            id: '11111111-1111-4111-8111-111111111111', state: 'interrupted', revision: 16,
+            origin: { kind: 'direct' }, machineId: 'machine-1', errorCode: 'execution_run_target_unavailable',
+            heldCount: 0, invocationAttentionRequired: false,
+        });
+        const root = createWorkflowInvocationIndexFixture({
+            id: '33333333-3333-4333-8333-333333333333', runId: run.id, lifecycle: 'running', contentRevision: '12',
         });
         const failed = createWorkflowInvocationIndexFixture({
-            runId: run.id, lifecycle: 'failed', parentRecordId: 'root',
+            id: '99999999-9999-4999-8999-999999999999', runId: run.id, lifecycle: 'failed',
+            sequence: '4', memberOrdinal: '3', parentRecordId: root.id, contentRevision: '1',
         });
         const opened = {
             index: failed, parentRevision: run.revision,
             progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: failed.attempt,
-                logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'analyze', scope: [] },
+                logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'action-1', scope: [] },
                 reason: { code: 'execution_run_target_unavailable', message: 'Automatic Session resume refused' },
+                execution: { kind: 'action', actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
+                    actionRequestId: 'handoff-request', localInputId: 'handoff-input', input: {} },
                 result: { delegates: [], perEngineOutcome: [{
                     key: 'delegated-agent', outcome: 'launch_failed', errorCode: 'execution_run_target_unavailable',
+                    error: 'Automatic Session resume refused',
                     details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' },
                 }] },
             }),
         };
+        const invocations = [
+            root,
+            ...['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666']
+                .map((id, i) => createWorkflowInvocationIndexFixture({
+                    id, runId: run.id, parentRecordId: root.id, lifecycle: 'completed',
+                    sequence: String(i + 1), memberOrdinal: String(i), contentRevision: String(i + 4),
+                })),
+            failed,
+        ];
+        const failureIndexPage = { invocations: [failed], parentRevision: run.revision };
+        const recoveryDetail = { invocation: {
+            ...opened,
+            recoveryAvailability: {
+                reattach: { kind: 'unavailable', reason: 'invocation_not_recoverable' },
+                retry: { kind: 'unavailable', reason: 'invocation_not_recoverable' },
+                continueSameConversation: { kind: 'unavailable', reason: 'recovery_not_prepared' },
+                continueFreshAgent: { kind: 'unavailable', reason: 'recovery_not_prepared' },
+                restoreWorkspace: { kind: 'unavailable', reason: 'workspace_unavailable' },
+            },
+        } } satisfies WorkflowInvocationGetResultV1;
+        const failureIndexRead = createDeferred<typeof failureIndexPage>();
+        const recoveryRead = createDeferred<WorkflowInvocationGetResultV1>();
         detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {} });
         detailActions.getRun.mockResolvedValue({
             run, definition: DEFINITION, authoredDefinition: DEFINITION, acceptedContext: ACCEPTED_CONTEXT,
             callerAccess: { canEdit: true }, checkpoint: null,
         });
-        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ includeContent?: boolean }>) => ({
-            ...invocationPage([failed]), ...(input.includeContent ? { invocationDetails: [opened] } : {}),
-        }));
-        detailActions.getInvocation.mockRejectedValue(new Error('Machine recovery read unavailable'));
+        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ includeContent?: boolean }>) => (
+            input.includeContent ? {
+                invocations, parentRevision: run.revision, invocationDetails: [
+                    ...invocations.slice(0, -1).map((index, i) => ({
+                        index, parentRevision: run.revision,
+                        progress: WorkflowProgressEnvelopeV1Schema.parse({
+                            kind: 'happier.workflow-progress.v1', blockKind: i === 0 ? 'root' : 'step',
+                            attempt: index.attempt, logicalInvocationRecordId: index.id,
+                            invocationPath: { blockId: ['$root', 'step-1', 'step-3', 'step-4'][i], scope: [] },
+                        }),
+                    })),
+                    opened,
+                ],
+            } : failureIndexRead.promise
+        ));
+        detailActions.getInvocation.mockReturnValue(recoveryRead.promise);
         const screen = await renderScreen(createRunScreenElement());
+        const header = () => screen.findByTestId('workflow-run-failure-reason')?.props.children;
+        await vi.waitFor(() => expect(readContentProps()?.invocationsLoaded).toBe(true));
+        expect(readContentProps()?.selectedInvocationId).toBeNull();
+        expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
 
-        await vi.waitFor(() => {
-            expect(screen.findByTestId('workflow-run-failure-reason')?.props.children)
-                .toBe(t('session.inactiveNotResumableNoticeTitle'));
-        });
+        await act(async () => failureIndexRead.resolve(failureIndexPage));
+        await vi.waitFor(() => expect(detailActions.getInvocation).toHaveBeenCalled());
+        expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
+
+        await act(async () => recoveryRead.resolve(recoveryDetail));
+        await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationResolution).toBe('resolved'));
+        expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
         expect(readContentProps()?.failurePresentation?.recovery.failureCause)
             .toMatchObject({ kind: 'reported_failure', code: 'execution_run_target_unavailable' });
         await screen.unmount();

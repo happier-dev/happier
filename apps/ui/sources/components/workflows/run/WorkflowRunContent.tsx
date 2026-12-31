@@ -1245,10 +1245,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // page keeps the recovery owner's one wait line at every width (FIN-DESIGN-ACCEPT-5 K).
     const besideLifecycle = failureStepBeside ? props.invocations.find(row => row.id === props.selectedInvocationId)?.lifecycle : undefined;
     const failureCardSaysRecovery = besideLifecycle === 'failed' || besideLifecycle === 'outcome_uncertain';
-    // The line says what the attempt recorded and a usage limit's reset, so the page says why without opening
-    // See failures (FIN-DESIGN-C4 R5), once: not again beside the card that says it (WAVE-ACCEPT-1118D c1).
-    // An interrupted Run parked on a failed step says the same retained cause under its status.
-    const runProblem = failurePresentation == null
+    // An interrupted Run keeps the recorded cause under its status, including when the failed step is open.
+    // While its history is loading, the aggregate code cannot explain which attempt stopped it.
+    const interruptedFailurePending = props.run.state === 'interrupted' && props.firstFailedInvocationResolution === 'loading';
+    const runProblem = failurePresentation == null && !interruptedFailurePending
         ? resolveWorkflowRunProblemPresentation(props.run, props.failureCause, props.machineName) : null;
     const stoppedOrigin = props.run.state === 'paused' && failurePresentation?.recovery.failureCause?.kind === 'reported_failure'
         && failurePresentation.recovery.failureCause.code === 'held_by_person';
@@ -1262,7 +1262,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : suiteCounts.failed + suiteCounts.not_set_up > 0 ? null
         : testStop !== null ? failureOpen && !phone ? null : testStop.cause
         : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
-        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
+        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null
+            || (props.run.state === 'failed' && failureStepBeside)
             // A cause this device can't open was still recorded.
             || props.mapUnavailable === 'locked'
             ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));

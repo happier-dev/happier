@@ -4454,7 +4454,7 @@ describe('WorkflowRunContent', () => {
     }
   });
 
-  it("keeps a failed step's cause in its open card, its code under Technical details, and completed steps quiet", async () => {
+  it("keeps an interruption's cause in the header and open card, its code under Technical details, and completed steps quiet", async () => {
     const recordedStorageMessage = 'The Run store could not be written.';
     const retryFreshAgent = vi.fn();
     const notPrepared = { kind: 'unavailable', reason: 'recovery_not_prepared' } as const;
@@ -4510,8 +4510,7 @@ describe('WorkflowRunContent', () => {
       expect.objectContaining({ key: 'failure-code', value: 'storage_unavailable' }),
       expect.objectContaining({ key: 'failure-cause', value: recordedStorageMessage }),
     ]));
-    // The failed step's card beside the Run says the cause; the page does not repeat it (WAVE-ACCEPT-1118D c1).
-    expect(failed.findByTestId('workflow-run-failure-reason')).toBeNull();
+    expect(failed.findByTestId('workflow-run-failure-reason')?.props.children).toBe('workflows.readState.storageTitle');
     await failed.pressByTestIdAsync('workflow-run-invocation-technical.header');
     expect(failed.getTextContent()).toContain('storage_unavailable');
     expect(failed.getTextContent()).toContain(recordedStorageMessage);
