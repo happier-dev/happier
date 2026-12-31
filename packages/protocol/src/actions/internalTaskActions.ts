@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+import { InternalTaskGraphPreviewV1ProtocolSchema, TodoAskChangeV1Schema, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
   TodoOutsideTakeClaimV1ProtocolSchema, TodoOutsideTakeSelectionV1ProtocolSchema, TodoOutsideTakeRefusalV1ProtocolSchema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -137,14 +137,17 @@ export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discrimina
 const internalTaskEditOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, { clearedHold: TodoItemV1Schema.shape.hold }), ...taskMutationFailures,
 ]));
-const claimOwnedByCall = z.optional(z.literal(true));
+const takeReply = {
+  claimOwnedByCall: z.optional(z.literal(true)),
+  beforeTake: z.optional(asProtocolZod(TodoBeforeTakeV1ProtocolSchema)),
+};
 const internalTaskTakeMutationOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.extend(taskMutationApplied, { claimOwnedByCall }), ...taskMutationFailures,
+  z.extend(taskMutationApplied, takeReply), ...taskMutationFailures,
 ]));
 // A failed proposal doesn't change or downgrade the Task write.
 export const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, {
-    claimOwnedByCall,
+    ...takeReply,
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
   }), ...taskMutationFailures,

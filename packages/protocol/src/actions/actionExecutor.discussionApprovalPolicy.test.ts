@@ -76,6 +76,16 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
     } };
 }
 
+describe('Task change request Activity input', () => {
+  it.each(['discussion.post', 'discussion.reply'] as const)('refuses the person-only content mark from a Session on %s', async actionId => {
+    const { executor, publications } = harness('when_addressed');
+    const result = await executor.execute(actionId,
+      { ...input, content: { ...input.content, taskChangeRequest: true } }, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+    expect(publications).toHaveLength(0);
+  });
+});
+
 describe('settled Task Discussion draft', () => {
   const title = 'The title when the work finished';
   const finish = { taskId: 'task-8', expectedVersion: 4, state: 'completed',

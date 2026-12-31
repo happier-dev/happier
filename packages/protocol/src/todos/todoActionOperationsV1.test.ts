@@ -12,7 +12,7 @@ import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInte
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoItemV1, createTodoStateReaderV1,
-  digestTodoWorkerSessionIdV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
+  digestTodoWorkerSessionIdV1, makeTodoGiveBackTakeKeyV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
 import { serializeUsageCostBasis } from '../usage/usageCostFacts.js';
@@ -673,6 +673,42 @@ describe('Internal Task Action revisions', () => {
     expect(reopened).toMatchObject({ status: 'applied', todo: { version: 5 } });
     expect(reopened).not.toHaveProperty('todo.workSpendingLimit');
     expect(reopened).not.toHaveProperty('todo.workSpendingLimitReachedAt');
+  });
+
+  it('returns the pre-Take facts only for the committing call and refuses a stale give-back', async () => {
+    const { port, rows } = planGraphFixture();
+    const previous = { sessionId: 'original' };
+    const assignee = { kind: 'session', sessionId: 'different-assignee' };
+    const attemptBinding = { sessionId: 'new-worker' };
+    rows.set('todo.task', { key: 'todo.task', version: 4, value: {
+      ...createTodoItemV1({ id: 'task', title: 'Returned work' }, 1),
+      state: 'ready_for_review', assignee, settledClaim: { attempt: previous, expectedVersion: 2 },
+    } });
+    const run = (actionId: 'tasks.internal.transition' | 'tasks.internal.edit', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+        port, createId: () => 'unused', requireCurrent() {} });
+    const claim = { kind: 'take', replaceAttempt: previous, attemptBinding, takeKey: makeTodoGiveBackTakeKeyV1('first-press') };
+    const input = { taskId: 'task', expectedVersion: 4, state: 'started', claim };
+    const taken = await run('tasks.internal.transition', input);
+    const beforeTake = { takeKey: claim.takeKey, state: 'ready_for_review', assignee };
+    expect(taken).toMatchObject({ status: 'applied', claimOwnedByCall: true, beforeTake, todo: { version: 5 } });
+    expect(rows.get('todo.task')?.value).not.toHaveProperty('beforeTake');
+    const other = await run('tasks.internal.transition', { ...input, claim: { ...claim, takeKey: 'other-press' } });
+    expect(other).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+    expect(other).not.toHaveProperty('beforeTake');
+    const replay = await run('tasks.internal.transition', input);
+    expect(replay).toMatchObject({ status: 'applied', todo: { version: 5 } });
+    expect(replay).not.toHaveProperty('beforeTake');
+    expect(await run('tasks.internal.transition', { taskId: 'task', expectedVersion: 5, state: 'unstarted',
+      claim: { kind: 'release', attemptBinding, beforeTake: { ...beforeTake, takeKey: makeTodoGiveBackTakeKeyV1('other') } },
+    })).toMatchObject({ status: 'refused', reason: 'task_claim_lost' });
+    expect(await run('tasks.internal.edit', { taskId: 'task', fields: { title: 'Edited after Take' } }))
+      .toMatchObject({ status: 'applied', todo: { version: 6 } });
+    const edited = rows.get('todo.task');
+    expect(await run('tasks.internal.transition', { taskId: 'task', expectedVersion: 5, state: 'unstarted',
+      claim: { kind: 'release', attemptBinding, beforeTake },
+    })).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+    expect(rows.get('todo.task')).toEqual(edited);
   });
 
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {

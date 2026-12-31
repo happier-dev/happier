@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
   Action,
+  Button,
   Card,
   ContentPreview,
   HappierStatusDot,
@@ -20,6 +21,8 @@ import {
 import { PieceMark } from '@happier-dev/plugin-ui/components';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageJobStoryParts } from './job/useJobStory.js';
+import { TriageReturnedStep } from './returnedStep.js';
+import { TriageAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
 
@@ -38,6 +41,8 @@ export function TriageReturnedCard(props: Readonly<{
   said: string;
   children?: React.ReactNode;
   actions: React.ReactNode;
+  /** What the person writes about the work, in place of the steps. */
+  form?: React.ReactNode;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   return (
@@ -53,7 +58,7 @@ export function TriageReturnedCard(props: Readonly<{
           {props.said === '' ? null : <Text variant="meta" tone="secondary" value={props.said} />}
         </Stack>
         {props.children}
-        <Row gap="small" align="center" wrap>{props.actions}</Row>
+        {props.form ?? <Row gap="small" align="center" wrap>{props.actions}</Row>}
       </Stack>
     </Surface>
   );
@@ -63,17 +68,20 @@ export function TriageReturnedCard(props: Readonly<{
  * Task on its own only gets ticked off (lab stories 13, 10 and 11). Where the merge alone completes the Task, nobody is
  * asked to accept it.
  */
-export function TriageTaskCompletion({ complete, acceptance, inJob }: Readonly<{
+export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Readonly<{
   complete: NonNullable<TriageEditTaskPlacementV1['complete']>;
   acceptance: InternalTaskDetailDataV1['acceptance'];
   inJob: boolean;
+  narrow?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const accepts = acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true;
   return <>
-    <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
-      title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
-      disabled={complete.disabled} />
+    <TriageReturnedStep narrow={narrow}>
+      <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
+        title={accepts ? text('plugins.triage.tasks.returned.accept', 'Accept') : text('plugins.triage.tasks.complete', 'Mark as done')}
+        disabled={complete.disabled} />
+    </TriageReturnedStep>
     {complete.changed !== true ? null : <Status tone="warning"
       label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />}
   </>;
@@ -96,11 +104,17 @@ export function TriageTaskReturned(props: Readonly<{
   acceptedBy?: Readonly<{ you: boolean; name?: string }> | undefined;
   /** Its place in a job: who waits for it, and the phase it is the last open Task of. */
   place?: TriageJobStoryParts['place'];
+  /** An agent's work can go back to it with what should change. */
+  ask?: TriageAskForChangeV1;
+  /** The detail is a phone's column. */
+  narrow?: boolean;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const theme = usePluginTheme();
   const complete = props.complete ?? null;
+  const { ask } = props;
+  const sending = ask?.sending ?? null;
   const runLink = props.review?.runLink;
   const earlierResult = props.review?.earlierResult;
   const acceptance = props.review?.acceptance;
@@ -137,11 +151,15 @@ export function TriageTaskReturned(props: Readonly<{
   );
   const returnedBy = props.agentName === undefined ? undefined
     : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName });
-  if (complete === null) {
+  if (complete === null && sending === null) {
+    const notSent = ask?.answer !== 'refused' ? null : <Status tone="warning"
+      label={text('plugins.triage.tasks.returned.notSentGone', 'It wasn’t sent, and the task no longer waits for your answer. Set it back to “{status}” to try again.',
+        { status: text('plugins.triage.status.readyForReview', 'Ready for review') })} />;
     // The link leads to the result; without one, this is the only place to read it.
     const shown = accepted !== null && changesUrl !== undefined ? null : result;
-    return shown === null && accepted === null ? null : (
+    return shown === null && accepted === null && notSent === null ? null : (
       <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
+        {notSent}
         {returnedBy === undefined ? null : <Text variant="meta" tone="secondary" value={returnedBy} />}
         {accepted}
         {shown}
@@ -160,8 +178,18 @@ export function TriageTaskReturned(props: Readonly<{
     acceptance?.asked === true && acceptance.earlier === true
       ? text('plugins.triage.tasks.returned.newer', 'An earlier version was accepted. This one is new.') : undefined,
   ].filter(part => part !== undefined).join(' ');
+  const asking = ask !== undefined && (sending !== null || (ask.offered && accepted === null)) ? ask : null;
+  const shown = sending ?? { waits: props.place?.waits, said, result };
   return (
-    <TriageReturnedCard waits={props.place?.waits} said={said} actions={accepted
-      ?? <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null} />}>{result}</TriageReturnedCard>
+    <TriageReturnedCard waits={shown.waits} said={shown.said}
+      form={asking?.open !== true ? undefined
+        : <TriageAskForChange ask={asking} agentName={props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />}
+      actions={accepted ?? (complete === null ? null : <>
+        <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null} narrow={asking !== null && props.narrow === true} />
+        {asking === null ? null : <TriageReturnedStep narrow={props.narrow}>
+          <Button variant="secondary" title={text('plugins.triage.tasks.returned.askChange', 'Ask for a change')} disabled={complete.disabled}
+            onPress={asking.start} />
+        </TriageReturnedStep>}
+      </>)}>{shown.result}</TriageReturnedCard>
   );
 }

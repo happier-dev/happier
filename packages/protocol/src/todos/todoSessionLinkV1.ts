@@ -97,10 +97,23 @@ const taskHandoff = defineProtocolObject({
   returnVersion: taskVersion.optional(), mergeCommitSha: taskCommit.optional(), deploymentId: taskIdentity.optional(),
   deploymentOutcome: deploymentOutcome.optional(),
 }, { policy: 'closed' });
+export const TodoAssigneeV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('bot'), botId: taskIdentity }, { policy: 'closed' }),
+]);
+export const TodoBeforeTakeV1ProtocolSchema = defineProtocolObject({
+  takeKey: taskIdentity,
+  state: defineProtocolUnion([defineProtocolLiteral('ready_for_review'), defineProtocolLiteral('unstarted'), defineProtocolLiteral('backlog')]),
+  assignee: TodoAssigneeV1ProtocolSchema.optional(),
+  owner: taskIdentity.optional(),
+}, { policy: 'closed' });
+type TodoBeforeTakeV1 = ReturnType<typeof TodoBeforeTakeV1ProtocolSchema.parse>;
 export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
     replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional() }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional() }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
+    beforeTake: TodoBeforeTakeV1ProtocolSchema.optional() }, { policy: 'closed' }),
   taskReturnClaim,
   defineProtocolObject({ kind: defineProtocolLiteral('merge') }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('accept'), returnVersion: taskVersion }, { policy: 'closed' }),
@@ -109,11 +122,6 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type TodoClaimMutationV1 = ReturnType<typeof TodoClaimMutationV1ProtocolSchema.parse>;
-export const TodoAssigneeV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('bot'), botId: taskIdentity }, { policy: 'closed' }),
-]);
 const todoHold = defineProtocolObject({
   at: defineProtocolNumber(), by: TodoAssigneeV1ProtocolSchema, reason: defineProtocolString().optional(),
 }, { policy: 'closed' });
@@ -455,6 +463,41 @@ export function selectTodoStatusSessionsV1<T>(
   return readLinkedSessions();
 }
 
+// Existing Homes accept opaque Take keys. Older strict readers never request the extra reply fields.
+const giveBackTakeKeyPrefix = 'give-back-v1:';
+export function makeTodoGiveBackTakeKeyV1(key: string): string {
+  return giveBackTakeKeyPrefix + key;
+}
+
+export function isTodoGiveBackTakeKeyV1(key: string | undefined): boolean {
+  return key?.startsWith(giveBackTakeKeyPrefix) === true;
+}
+
+export function readTodoBeforeTakeV1(todo: TodoItemV1, takeKey: string): TodoBeforeTakeV1 | undefined {
+  if (todo.attemptBinding) return undefined;
+  const state = resolveTodoStateV1(todo);
+  if (state !== 'ready_for_review' && state !== 'unstarted' && state !== 'backlog') return undefined;
+  const { assignee, owner } = todo;
+  return { takeKey, state, ...(assignee === undefined ? {} : { assignee }),
+    ...(assignee?.kind === 'person' && owner !== undefined ? { owner } : {}) };
+}
+
+export function projectTodoLastReturnV1(settled: TodoItemV1['settledClaim']) {
+  if (!settled) return undefined;
+  return settled.expectedVersion === undefined
+    ? { by: settled.attempt, version: 0, addedAtSave: true as const }
+    : { by: settled.attempt, version: settled.expectedVersion + 1 };
+}
+
+export function readAcceptableTodoReturnV1(todo: Pick<TodoItemV1, 'id' | 'attemptBinding' | 'handoff'>,
+  returned: ReturnType<typeof projectTodoLastReturnV1>, returnVersion: number | undefined) {
+  if (!returned || todo.attemptBinding || returned.version !== returnVersion) return undefined;
+  const handoff = todo.handoff;
+  if (handoff && (handoff.taskId !== todo.id || handoff.returnVersion !== returnVersion
+    || !sameTodoAttempt(handoff.attempt, returned.by))) return undefined;
+  return returned;
+}
+
 /** Bind work that has already been admitted to a Session attempt. */
 export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttemptBindingV1, now: number): TodoItemV1 {
   return { ...transitionTodoItemV1(todo, 'started', now), attemptBinding, claimedAt: now,
@@ -527,7 +570,9 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
     if (state !== 'unstarted' || !todo.attemptBinding) return { ok: false, reason: 'invalid_input' };
     if (claim.attemptBinding && !sameTodoAttempt(claim.attemptBinding, todo.attemptBinding)) return { ok: false, reason: 'task_claim_lost' };
   }
-  const updated = transitionTodoItemV1(todo, state, now);
+  const beforeTake = claim.kind === 'release' ? claim.beforeTake : undefined;
+  if (claim.kind === 'release' && beforeTake && !claim.attemptBinding) return { ok: false, reason: 'invalid_input' };
+  const updated = transitionTodoItemV1(todo, beforeTake?.state ?? state, now);
   delete updated.attemptBinding;
   delete updated.claimedAt;
   delete updated.takeReceipt;
@@ -545,7 +590,20 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
   } else {
     rememberTodoWorker(updated, todo.attemptBinding);
-    clearTodoWorkerAssignee(updated, todo.attemptBinding);
+    if (beforeTake) {
+      if (beforeTake.state === 'ready_for_review') {
+        const returned = projectTodoLastReturnV1(updated.settledClaim);
+        if (!readAcceptableTodoReturnV1(updated, returned, returned?.version)) return { ok: false, reason: 'invalid_input' };
+      }
+      if (beforeTake.assignee === undefined) delete updated.assignee;
+      else updated.assignee = beforeTake.assignee;
+      if (beforeTake.assignee?.kind === 'person') {
+        if (beforeTake.owner === undefined) delete updated.owner;
+        else updated.owner = beforeTake.owner;
+      }
+    } else {
+      clearTodoWorkerAssignee(updated, todo.attemptBinding);
+    }
   }
   return { ok: true, todo: updated };
 }

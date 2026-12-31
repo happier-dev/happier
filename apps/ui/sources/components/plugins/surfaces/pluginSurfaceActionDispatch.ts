@@ -7,7 +7,7 @@ import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/ar
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
-import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
+import { isDiscussionPostActionIdV1, isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
@@ -2950,6 +2950,16 @@ async function executeHostAction(
                 [admittedAccountActionRequester]: lifetime.scope,
                 externalActionTarget: undefined, bypassApprovals: false };
         }
+    }
+    if (lifetime?.isCurrent() && pressedOnOwnPage && caller?.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+        && isDiscussionPostActionIdV1(actionId) && isPluginActionInputRecord(input.input)
+        && input.input.anchorTask !== undefined && isPluginActionInputRecord(input.input.content)
+        && input.input.content.taskChangeRequest === true) {
+        // An active Task detail sends the person's own Activity comment after delivery.
+        context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            [admittedAccountActionRequester]: lifetime.scope,
+            externalActionTarget: undefined, bypassApprovals: false };
     }
     if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)
         && isPluginActionInputRecord(input.input) && input.input.cloudDestination !== undefined

@@ -5,13 +5,14 @@ import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import type { TriageDataActionContext } from '../../actions/dataContext.js';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { buildTriageTaskHandoverFactsV1 } from '../../internalTasks/handover.js';
 import { getInternalTask, INTERNAL_TASK_DRAFT_V1, type TaskList } from '../../internalTasks/source.js';
 
+import type { TriageTaskChangeRequestControlV1 } from './taskChangeRequest.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
 import { TriageTaskReturned } from './taskReturned.js';
@@ -161,6 +162,81 @@ it('leads with Accept in a job, where other work waits for the yes', async () =>
   expect(await fixture.getByRole('button', { name: 'Accept' })).toBeTruthy();
   expect(await fixture.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
   expect(document.body.textContent).toContain('1 waits for it');
+});
+
+type Offered = Extract<TriageTaskChangeRequestControlV1, { offered: true }>;
+/** The page of a Task whose Session takes it back with the words: from then on the Task waits for no answer, until the Session gave its own. */
+function AskedTask({ outcome, sent, comesBack = true, newer, answered }: Readonly<{ outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
+  /** Brings another result while the person writes. */ newer?: { bring?: () => void };
+  /** The Session's answer comes with this. */ answered?: Promise<void> }>) {
+  const [edition, setEdition] = React.useState('first');
+  if (newer) newer.bring = () => setEdition('second');
+  const [taken, setTaken] = React.useState(false);
+  return <TriageTaskStory entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude"
+    review={{ state: taken ? 'in_progress' : 'ready_for_review', earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
+    task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, edition, async send(words) {
+      sent.push(words);
+      setTaken(true);
+      await (answered ?? new Promise(resolve => setTimeout(resolve, 20)));
+      if (outcome.kind !== 'sent' && comesBack) setTaken(false);
+      return outcome;
+    } } }} />;
+}
+async function askForChange(fixture: PluginUiTestkit, words: string) {
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Ask for a change' })); });
+  expect(await fixture.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
+  expect((await fixture.getByRole('button', { name: 'Send it to Claude' })).state?.disabled).toBe(true);
+  await write(words);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Send it to Claude' })); });
+}
+async function write(words: string) {
+  const field = document.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('sends what should change to the agent, and shows the result once while its Session takes the Task', async () => {
+  const sent: string[] = [];
+  let answer = () => {};
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  const fixture = await mountNode(<AskedTask sent={sent} answered={answered} outcome={{ kind: 'sent' }} />, 'asked-sent');
+  await askForChange(fixture, 'Say the date as well.');
+  expect(sent).toEqual(['Say the date as well.']);
+  expect(document.body.textContent!.split('Both emails are written.')).toHaveLength(2);
+  await act(async () => { answer(); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull(); });
+  expect(document.body.textContent!.split('Both emails are written.')).toHaveLength(2);
+});
+
+it('keeps the words of a refused request with the Task that waits again', async () => {
+  const fixture = await mountNode(<AskedTask sent={[]} outcome={{ kind: 'refused', reason: 'session_input_refused' }} />, 'asked-refused');
+  await askForChange(fixture, 'Say the date as well.');
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('It wasn’t sent'); });
+  expect(document.querySelector('textarea')!.value).toBe('Say the date as well.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Cancel' })); });
+  expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
+});
+
+it('says so where the refused Task no longer waits for an answer', async () => {
+  const fixture = await mountNode(<AskedTask sent={[]} comesBack={false} outcome={{ kind: 'refused', reason: 'linkPending' }} />, 'asked-gone');
+  await askForChange(fixture, 'Say the date as well.');
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('no longer waits for your answer'); });
+});
+
+it('sends nothing about a result that came while the person wrote, until they send again', async () => {
+  const sent: string[] = [];
+  const newer: { bring?: () => void } = {};
+  const fixture = await mountNode(<AskedTask sent={sent} newer={newer} outcome={{ kind: 'sent' }} />, 'asked-newer');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Ask for a change' })); });
+  await write('Say the date as well.');
+  await act(async () => { newer.bring!(); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Send it to Claude' })); });
+  expect(sent).toEqual([]);
+  expect(document.body.textContent).toContain('It changed while you were reading.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Send it to Claude' })); });
+  expect(sent).toEqual(['Say the date as well.']);
 });
 
 it('says who accepted it and links the changes in that sentence', async () => {

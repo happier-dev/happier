@@ -32,7 +32,7 @@ import {
     type DiscussionOpenedSummaryV1,
     type DiscussionDetailsResultV1,
 } from '@happier-dev/protocol/discussions/actions';
-import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1,
+import { isDiscussionDocEditProposalContentV1, isDiscussionTaskChangeRequestV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1,
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
 import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -288,6 +288,9 @@ const styles = StyleSheet.create((theme) => ({
     askedRequest: { gap: theme.space.s8, minWidth: 0 },
     outcomeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: theme.space.s8 },
     outcomeText: { flexShrink: 1 },
+    /** The mark stands on the middle of its line's first row. */
+    stepMark: { height: 20, justifyContent: 'center' },
+    stepText: { color: theme.colors.text.secondary },
     // The new page's name field is the header's title, at the title's own step, with no field chrome.
     titleInput: { flex: 1, minWidth: 0, padding: 0, color: theme.colors.text.primary, ...Typography.variant('heading', 'semiBold') },
     // A phone header takes the large title step; the name field follows it.
@@ -2602,6 +2605,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const workflow = resolveDiscussionWorkflowAttribution(message);
     const presentation = resolveDiscussionReplyPresentation(message);
     const notice = presentation.kind === 'notice' ? presentation.outcome : null;
+    // What a person wants changed about a Task's result is a step of the Task, not talk: one line, without a face (lab 13-8).
+    const changeRequest = isDiscussionTaskChangeRequestV1(message);
     const stopped = presentation.kind === 'message' && presentation.stopped;
     // An inbound channel message is posted by its connection's Account, but the outside sender speaks: their
     // self-chosen name shows with the channel mark and where it came from, never a member's face.
@@ -2707,13 +2712,14 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         style={contentWidth}
         {...(hasRowActions ? hover.hoverProps : null)}
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
-        face={props.startsGroup
+        face={changeRequest ? <View style={styles.stepMark}><Icon name="check-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
+            : props.startsGroup
                 ? forwardedGuest ? <GuestFace name={forwardedGuest.name} size={SPEAKER_FACE_PX} testID={`session-discussion-message-face-guest-${message.id}`} />
                 : <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
                     agentId={props.agentId} agentMachineId={props.agentMachineId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
                     testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
                 : null}
-        attribution={props.startsGroup ? <View style={styles.attributionLine}>
+        attribution={props.startsGroup && !changeRequest ? <View style={styles.attributionLine}>
                 <Text testID={`session-discussion-message-actor-${message.id}`} style={styles.messageAuthor} numberOfLines={1}>{speaker}</Text>
                 {/* An unnamed Run already reads "Workflow run"; the tag would only repeat it. */}
                 {producerLabel ? <Text testID={`session-discussion-message-producer-${message.id}`} style={[styles.meta, styles.attributionFact]} numberOfLines={1}>
@@ -2737,7 +2743,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     >
             {/* A continuation has no speaker line to end, so its ⋯ is never drawn over the text: a long press opens the
                 menu and this only places it. */}
-            {phoneActions && !props.startsGroup ? <View pointerEvents="none" style={styles.continuationMenu}>{messageMenu}</View> : null}
+            {phoneActions && (!props.startsGroup || changeRequest) ? <View pointerEvents="none" style={styles.continuationMenu}>{messageMenu}</View> : null}
             {/* Passed, failed or stopped with nothing kept: one quiet line under the speaker's byline (lab T2-A),
                 nothing anyone has to read past. A stopped reply that kept a partial answer reads as the answer it is. */}
             {notice ? <View style={styles.outcomeLine} testID={`session-discussion-outcome-${notice}-${message.id}`}>
@@ -2771,7 +2777,11 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                                     } } : {}) }
                                 : { state: 'unavailable', label: t('session.collaboration.discussion.quote.task'),
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} /> : null}
-            {message.content && isDiscussionDocEditProposalContentV1(message.content)
+            {changeRequest ? <Text testID={`session-discussion-message-change-request-${message.id}`} variant="body" style={styles.stepText}>
+                {message.authorAccountId === props.viewerAccountId
+                    ? t('session.collaboration.discussion.work.youAskedForChange', { words: textOf(message, props.resolveAccountLabel, props.resolveSessionLabel) })
+                    : t('session.collaboration.discussion.work.askedForChange', { name: speaker, words: textOf(message, props.resolveAccountLabel, props.resolveSessionLabel) })}
+            </Text> : message.content && isDiscussionDocEditProposalContentV1(message.content)
                 ? <ArtifactEditProposal testID={`discussion-proposal-${message.id}`} client={props.proposalClient}
                     docRead={props.proposalDocRead}
                     proposalRef={message.messageRef ?? null} proposal={message.content.proposal}

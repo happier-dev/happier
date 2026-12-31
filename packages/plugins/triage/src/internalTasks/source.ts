@@ -1,4 +1,5 @@
 import { isPluginError, PluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
+import { readTriageBeforeTakeV1, type TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
 import { isHostCancellation } from '../hostCancellation.js';
 import {
   hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
@@ -691,7 +692,7 @@ function fieldsFrom(fields: TriageTaskFieldsV1): TaskFields | null {
   };
 }
 
-type InternalTaskWriteResult = TriageTaskWriteResultV1 & Readonly<{ claimOwnedByCall?: true }>;
+type InternalTaskWriteResult = TriageTaskWriteResultV1 & Readonly<{ claimOwnedByCall?: true }> & Pick<TriageTaskClaimReceiptV1, 'beforeTake'>;
 type HostWriteResult = PluginActionResultById['tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.transition'];
 type TaskWriteContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>,
@@ -703,7 +704,8 @@ function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResul
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
   if (result.status === 'applied') return {
     kind: 'applied', observation: observation(result.todo, result),
-    ...('claimOwnedByCall' in result && result.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}),
+    ...('claimOwnedByCall' in result && result.claimOwnedByCall === true
+      ? { claimOwnedByCall: true, ...readTriageBeforeTakeV1(result) } : {}),
   };
   return internalTaskWriteFailureV1(result);
 }

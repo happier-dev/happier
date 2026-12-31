@@ -579,7 +579,7 @@ import {
   AutomationEventActionInputSchemasV1,
 } from '../automations/automationActionSpecsV1.js';
 import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
-import { DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
+import { DiscussionActionIdV1Schema, isDiscussionActionIdV1, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, DiscussionReplyInputV1Schema,
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
 import { DiscussionInitialParticipantsV1Schema, DiscussionPreparedInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
@@ -1741,6 +1741,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     input: unknown,
   ): Extract<ActionExecuteResult, Readonly<{ ok: false }>> | null {
     const caller = ctx.actionCaller?.kind;
+    if (isDiscussionActionIdV1(spec.id) && (!isPresentUserHostInvocation(ctx) || ctx.agentAuthoredContent)) {
+      const message = readRecord(input);
+      if (readRecord(message.content).taskChangeRequest === true
+        || readRecord(readRecord(message.firstMessage).content).taskChangeRequest === true) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+      }
+    }
     // The mounted editor retains its private operands in this Account app. A
     // terminal-authenticated UI cannot act as the person who could resume them.
     if (spec.id === SETTINGS_SET_ACTION_ID_V1

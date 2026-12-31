@@ -1,8 +1,9 @@
 import * as React from 'react';
 import type { ReturnedTaskMergeFailure } from '../useReturnedTaskMerge.js';
-import { Button, PinnedLeadAction, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
 import { TriageReturnedCard } from '../taskReturned.js';
+import { TriageReturnedStep } from '../returnedStep.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { isShortTriageJob, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
@@ -22,7 +23,6 @@ const COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 280, minWi
 const COUNTS = Object.freeze({ flexShrink: 1, minWidth: 0, columnGap: 6 });
 /** Under the words beside the ring. */
 const COUNTS_BELOW = Object.freeze({ paddingLeft: 24 });
-const SHARE = Object.freeze({ flexBasis: 0 });
 const HIDDEN = Object.freeze({ display: 'none' as const });
 
 export type TriageJobTopProps = Readonly<{
@@ -59,9 +59,7 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
   const { text } = words;
   // Where the merge alone finishes it, or the yes is given and the merge is still to come, nobody is asked again.
   const { acceptance } = piece;
-  // In a phone's column the steps share its width.
-  const step = (button: React.ReactElement | null) => button === null || props.narrow !== true ? button
-    : <Stack grow style={SHARE}><PinnedLeadAction>{button}</PinnedLeadAction></Stack>;
+  const step = (button: React.ReactElement | null) => button === null ? null : <TriageReturnedStep narrow={props.narrow}>{button}</TriageReturnedStep>;
   return (
     <TriageReturnedCard title={piece.title} waits={words.pieceReason(piece)} said={[text('plugins.triage.tasks.returned.back', 'It came back.'),
       ...(props.last ? [text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: model.root.title })] : []),

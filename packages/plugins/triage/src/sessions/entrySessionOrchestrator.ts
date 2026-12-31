@@ -532,9 +532,12 @@ async function deliverThenOpen(
             ...(deps.signal ? { signal: deps.signal } : {}),
         }),
     });
+    // A resumed Start already settled the owning call and cannot give the Take back.
+    const retainedClaim = taskClaim === undefined ? undefined : { attempt: taskClaim.attempt, version: taskClaim.version,
+        ...(taskClaim.task === undefined ? {} : { task: taskClaim.task }) };
     return {
         ...result,
-        ...(taskClaim === undefined ? {} : { taskClaim }),
+        ...(retainedClaim === undefined ? {} : { taskClaim: retainedClaim }),
         ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
         ...restart,
         ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),

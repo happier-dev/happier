@@ -6,7 +6,10 @@ import {
   bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
   readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
+  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1,
 } from './todoSessionLinkV1.js';
+
+import { projectTodoLastReturnV1, readTodoReturnAcceptanceV1 } from './todoLinkedTaskV1.js';
 
 describe('stored Todo session linking', () => {
   it('uses the saved Session assignee and Plan origin without treating linked Sessions as leads', () => {
@@ -315,5 +318,61 @@ describe('stored Todo session linking', () => {
       read: async () => ({ value: { id: 'task', title: 'Task', done: 'false', createdAt: 1, updatedAt: 2, retired: true }, version: 1 }),
       compareAndSet: async () => { throw new Error('Malformed rows must not be written'); },
     }, { requireCurrent: () => {} })).rejects.toMatchObject({ code: 'task_link_failed' });
+  });
+});
+
+
+describe('giving back a refused Take', () => {
+  const priorAttempt = { sessionId: 'original' };
+  const handoff = {
+    kind: 'leave_in_review' as const, taskId: 'task', attempt: priorAttempt, returnVersion: 4,
+    prRef: { url: 'https://github.com/example/repo/pull/1' }, requireAccept: true as const,
+  };
+  const hold = { at: 2, by: { kind: 'person' as const, accountId: 'responsible' } };
+  const returned: TodoItemV1 = {
+    ...createTodoItemV1({ id: 'task', title: 'Review the work' }, 1),
+    state: 'ready_for_review', settledClaim: { attempt: priorAttempt, expectedVersion: 3 },
+    report: 'Review this edition', handoff, hold,
+  };
+
+  it.each([
+    { sessionId: 'original', assigneeId: 'B' },
+    { sessionId: 'replacement', assigneeId: 'C' },
+  ])('restores the same review edition after a refusal from $sessionId', ({ sessionId, assigneeId }) => {
+    const attemptBinding = { sessionId };
+    const assignee = { kind: 'session' as const, sessionId: assigneeId };
+    const taken = transitionTodoClaimV1({ ...returned, assignee }, 'started',
+      { kind: 'take', replaceAttempt: priorAttempt }, attemptBinding, { ready: false, reason: 'task_review_pending' }, 5, 'home');
+    if (!taken.ok) throw new Error(taken.reason);
+    const statusOf = (todo: TodoItemV1) => selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(todo),
+      () => Object.keys(todo.linkedSessions ?? {}), hasTodoEarlierWorkV1(todo));
+    expect(statusOf(returned)).toEqual([]);
+    expect(statusOf(taken.todo)).toEqual([sessionId]);
+    const release = { kind: 'release' as const, attemptBinding, beforeTake: { takeKey: 'press', state: 'ready_for_review' as const, assignee } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', { ...release, attemptBinding: { sessionId: 'other' } },
+      undefined, undefined, 6, 'home')).toEqual({ ok: false, reason: 'task_claim_lost' });
+    const released = transitionTodoClaimV1(taken.todo, 'unstarted', release, undefined, undefined, 6, 'home');
+    if (!released.ok) throw new Error(released.reason);
+    expect(statusOf(released.todo)).toEqual([]);
+    expect(released.todo).toMatchObject({ state: 'ready_for_review', assignee, report: returned.report, handoff, hold });
+    expect(readTodoReturnAcceptanceV1({ ...released.todo, lastReturned: projectTodoLastReturnV1(released.todo.settledClaim) }))
+      .toMatchObject({ returnVersion: 4, asked: true });
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', { kind: 'release' }, undefined, undefined, 6, 'home'))
+      .toMatchObject({ ok: true, todo: { state: 'unstarted' } });
+  });
+
+  it.each(['unstarted', 'backlog'] as const)('restores a free %s Task and refuses invented review', state => {
+    const assignee = { kind: 'person' as const, accountId: 'legacy-person' };
+    const owner = 'legacy-owner';
+    const free = { ...createTodoItemV1({ id: 'task', title: 'Free work' }, 1), state, assignee, owner };
+    const taken = transitionTodoClaimV1(free, 'started', { kind: 'take' }, priorAttempt, { ready: true }, 2, 'home');
+    if (!taken.ok) throw new Error(taken.reason);
+    const release = { kind: 'release' as const, attemptBinding: priorAttempt };
+    const inventedReview = { ...release, beforeTake: { takeKey: 'press', state: 'ready_for_review' as const } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', inventedReview, undefined, undefined, 3, 'home'))
+      .toEqual({ ok: false, reason: 'invalid_input' });
+    const giveBack = { ...release, beforeTake: { takeKey: 'press', state, assignee, owner } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', giveBack, undefined, undefined, 3, 'home'))
+      .toMatchObject({ ok: true, todo: { state, assignee, owner } });
   });
 });

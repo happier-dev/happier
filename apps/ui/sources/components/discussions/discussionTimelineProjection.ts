@@ -3,6 +3,7 @@ import {
   type DiscussionExternalSourceV1,
   DiscussionSelectionSourceV1Schema,
   isDiscussionDocEditProposalContentV1,
+  isDiscussionTaskChangeRequestV1,
   normalizeDiscussionForwardedGuestDisplayNameV1,
   readDiscussionForwardedGuestFromMessageV1,
   readDiscussionForwardedGuestV1,
@@ -675,7 +676,8 @@ function discussionMessageProducerClass(
 
 /**
  * Whether a message opens its own speaker group (byline and face). A reply with a stamped outcome
- * always does: it answers one question, and must never read as part of the message before it.
+ * always does: it answers one question, and must never read as part of the message before it. So does a
+ * request to change a Task's result, which is a line of its own.
  */
 export function startsDiscussionMessageGroup(
   message: Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'> & DiscussionExternalSourceCarrier,
@@ -694,6 +696,7 @@ export function startsDiscussionMessageGroup(
     readDiscussionForwardedGuestFromMessageV1(previous) !== null ||
     externalSpeaker(previous) !== externalSpeaker(message) ||
     readStampedOutcome(message) !== null ||
+    isDiscussionTaskChangeRequestV1(message) || isDiscussionTaskChangeRequestV1(previous) ||
     message.authorAccountId === null ||
     previous.authorAccountId === null ||
     previous.authorAccountId !== message.authorAccountId ||

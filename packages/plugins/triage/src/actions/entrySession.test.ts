@@ -114,6 +114,8 @@ import {
 import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema, TriageLinkEntryToSessionInputV1Schema } from './sessionLinksProtocol.js';
 import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1, INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 
@@ -1312,6 +1314,76 @@ describe('the Session-start Action a mounted header can actually press', () => {
 
     });
 
+    it.each(['rejected', 'outcomeUnknown', 'Fix start refused'] as const)('settles a review Take when delivery is %s', async delivery => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const attempt = { sessionId: 'returning-worker' };
+        const assignee = { kind: 'session', sessionId: 'review-assignee' };
+        const rows = new Map<string, AccountJsonKvRow>([
+            ['todo.review', { key: 'todo.review', version: 4, value: {
+                id: 'review', title: 'Review the work', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 2,
+                assignee, settledClaim: { attempt, expectedVersion: 2 }, report: 'The result waiting for review',
+            } }],
+            ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['review'], completedOrder: [] } }],
+        ]);
+        const port = {
+            read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+            list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => {
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { key, value, version: version + 1 });
+                    return { key, version: version + 1 };
+                });
+                return { success: true as const, results };
+            },
+        };
+        const run = (actionId: 'tasks.internal.transition' | 'tasks.internal.read', input: unknown) =>
+            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({
+            spawn: [spawnSuccess({ sessionId: attempt.sessionId })],
+            send: [delivery !== 'outcomeUnknown' ? { status: 'rejected', code: 'session_input_archived' }
+                : { status: delivery, localId: 'pending', code: 'action_outcome_unknown' }],
+        });
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('review') };
+        const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+        const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.transition'
+            ? InternalTaskTransitionOutputSchema.parse(await run(id, input))
+            : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
+        if (delivery === 'Fix start refused') {
+            const link = registeredHandler(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1);
+            const caller = { ...context, requestId: 'fix-press' };
+            const input = { v: 1, entryRef, display, claimSessionId: attempt.sessionId };
+            const taken = TriageLinkEntryToSessionActionResultV1Schema.parse(await link(
+                TriageLinkEntryToSessionInputV1Schema.parse({ ...input, take: { expectedVersion: 4, replaceAttempt: attempt } }), caller));
+            expect(taken.taskClaim?.beforeTake).toMatchObject({ state: 'ready_for_review', assignee });
+            const released = TriageLinkEntryToSessionActionResultV1Schema.parse(await link(
+                TriageLinkEntryToSessionInputV1Schema.parse({ ...input, release: taken.taskClaim }), caller));
+            expect(released).toEqual({ v: 1, status: 'linked', taskClaim: { attempt, version: 6 } });
+        } else {
+            const result = TriageStartEntrySessionResultV1Schema.parse(await registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)(
+                TriageStartEntrySessionInputV1Schema.parse({
+                    ...START_INPUT_BASE, entryRef, display, destination: NEW_DESTINATION, workspaceMode: 'reference_only', finalOpen: 'suppressed',
+                    take: { expectedVersion: 4, replaceAttempt: attempt },
+                    delivery: { kind: 'send', text: 'Work on this.', idempotencyKey: 'retry-review',
+                        attachments: [{ entryRef, display, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, title: 'Review the work' }] },
+                }), context));
+            expect(result).toMatchObject({ type: 'openPending', delivery, retryDelivery: true });
+            expect(result).not.toHaveProperty('taskClaim.beforeTake');
+            const messages = invoker.callsFor('session.message.send');
+            expect(messages).toHaveLength(1);
+            expect(JSON.stringify(messages[0].input)).not.toContain(assignee.sessionId);
+        }
+        const opened = await run('tasks.internal.read', { taskId: 'review' });
+        if (opened.status !== 'applied') throw new Error('Expected to reopen the Task');
+        if (delivery !== 'outcomeUnknown') {
+            expect(opened.todo).toMatchObject({ state: 'ready_for_review', assignee, report: 'The result waiting for review', version: 6 });
+            expect(readTodoReturnAcceptanceV1(opened.todo)).toMatchObject({ returnVersion: 3, asked: true });
+        } else {
+            expect(opened.todo).toMatchObject({ state: 'started', attemptBinding: attempt, version: 5 });
+        }
+    });
+
     it.each([
         { name: 'fresh Take', release: true },
         { name: 'archive failure', release: true, archiveFailure: 'permission_denied' },
@@ -1405,7 +1477,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             if (id === 'tasks.internal.create') {
                 const result = await writer(id, input);
                 if (oldWriter && result.status === 'applied') {
-                    const { claimOwnedByCall: _ownership, ...legacy } = result as typeof result & { claimOwnedByCall?: true };
+                    const { claimOwnedByCall: _ownership, beforeTake: _beforeTake, ...legacy } = result as typeof result & { claimOwnedByCall?: true; beforeTake?: unknown };
                     return legacy;
                 }
                 return result;

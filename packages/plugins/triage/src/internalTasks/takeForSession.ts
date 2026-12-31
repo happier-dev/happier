@@ -1,3 +1,4 @@
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
@@ -20,7 +21,8 @@ export async function releaseInternalTaskForSession(
     const { entryId, collisionScope, kindId } = reference;
     const result = await transitionInternalTask({
         v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef: { entryId, collisionScope, kindId }, transitionId: 'unstarted',
-        expectedVersion: receipt.version, claim: { kind: 'release', attemptBinding: receipt.attempt },
+        expectedVersion: receipt.version, claim: { kind: 'release', attemptBinding: receipt.attempt,
+            ...(receipt.beforeTake === undefined ? {} : { beforeTake: receipt.beforeTake }) },
     }, context);
     if (result.kind !== 'applied') {
         return { kind: 'failed', code: result.kind === 'refused' ? result.reason : result.failure?.code ?? 'action_failed' };
@@ -44,12 +46,13 @@ export async function takeInternalTaskForSession(
     const taken = await transitionInternalTask({
         v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef, transitionId: 'started',
         expectedVersion: take.expectedVersion,
-        claim: { kind: 'take', attemptBinding: attempt, ...(takeKey === undefined ? {} : { takeKey }),
+        claim: { kind: 'take', attemptBinding: attempt, ...(takeKey === undefined ? {} : { takeKey: makeTodoGiveBackTakeKeyV1(takeKey) }),
             ...(take.replaceAttempt === undefined ? {} : { replaceAttempt: take.replaceAttempt }) },
     }, context);
     if (taken.kind === 'applied') {
         const version = taken.observation.snapshot.version;
-        return version === undefined ? { status: 'failed' } : { status: 'linked', taskClaim: { attempt, version },
+        return version === undefined ? { status: 'failed' } : { status: 'linked', taskClaim: { attempt, version,
+            ...(taken.beforeTake === undefined ? {} : { beforeTake: taken.beforeTake }) },
             ...(taken.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) };
     }
     if (taken.kind === 'refused') return { status: 'failed', takeRefusal: taken.reason, failure: { codes: [taken.reason] } };

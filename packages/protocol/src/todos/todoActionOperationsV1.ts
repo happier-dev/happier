@@ -1,5 +1,5 @@
 import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  isTodoBlockerFinishedV1, transitionTodoClaimV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -642,6 +642,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return { status: 'refused' as const, reason, ...(outsideClaim === undefined ? {} : { task: { ownerAccountId, taskId } }) };
     };
     const linkedFact = isTodoLinkedMutationV1(transition?.claim) ? transition.claim : null;
+    const giveBackSupported = acceptedBy.kind === 'person' && isTodoGiveBackTakeKeyV1(callTakeKey);
     const completesTask = transition?.state === 'completed' && transition.claim === undefined;
     const completionAcceptance = (todo: TodoItemV1) => completesTask
       ? readTodoCompletionAcceptanceV1({ ...todo, lastReturned: projectTodoLastReturnV1(todo.settledClaim) })
@@ -803,6 +804,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       const claim = transition?.claim ?? initialTake ?? completionAcceptance(existing);
       const state = initialTake ? 'started' : transition?.state;
+      if (claim?.kind === 'release' && claim.beforeTake !== undefined
+        && (acceptedBy.kind !== 'person' || !claim.attemptBinding || !isTodoGiveBackTakeKeyV1(claim.beforeTake.takeKey)
+          || !matchesTodoTakeIdentityV1({ todo: existing, key: claim.beforeTake.takeKey,
+            requester: args.scope.accountId, attempt: claim.attemptBinding }))) {
+        return { ok: false as const, reason: 'task_claim_lost' as const };
+      }
       let readiness;
       let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
       let parentVisible = true;
@@ -843,7 +850,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ? changeTodoAskV1(todo, 'take', args.scope.accountId, now) : result;
       if (!accepted.ok) return accepted;
       if (claim?.kind === 'take') {
-        return { ok: true as const, parentVisible, ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }), todo: claim.takeKey !== undefined
+        const beforeTake = giveBackSupported && claim.takeKey !== undefined ? readTodoBeforeTakeV1(existing, claim.takeKey) : undefined;
+        return { ok: true as const, parentVisible, ...(beforeTake === undefined ? {} : { beforeTake }),
+          ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }),
+          todo: claim.takeKey !== undefined
           ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId } } : accepted.todo };
       }
       if (claim?.kind !== 'result' || !args.claimant || !state) return accepted;
@@ -920,6 +930,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           writing = false;
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
             ...claimOwnership(result.todo),
+            ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
             ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
             ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
         }
@@ -1049,6 +1060,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
       ...claimOwnership(todo),
+      ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
       ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
       ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
   } catch (error) {

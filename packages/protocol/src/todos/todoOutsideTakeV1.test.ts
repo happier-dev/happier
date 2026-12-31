@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
-import { createTodoItemV1 } from './todoSessionLinkV1.js';
+import { InternalTaskCreateOutputSchema } from '../actions/internalTaskActions.js';
+import { createTodoItemV1, makeTodoGiveBackTakeKeyV1 } from './todoSessionLinkV1.js';
 import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
 import { encodeBase64 } from '../crypto/base64.js';
@@ -93,12 +94,15 @@ describe('taking an outside issue', () => {
 
   it('confirms its own claim after a lost write reply and acknowledges the same claimant on replay', async () => {
     const { port, writes } = planGraphFixture();
+    const takeKey = makeTodoGiveBackTakeKeyV1('worker');
     expect(await start({ ...port, mutate: async mutations => {
       await port.mutate(mutations);
       throw new Error('lost response');
-    } }, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
+    } }, 'worker', takeKey)).toMatchObject({ status: 'applied', claimOwnedByCall: true,
       todo: { id: 'worker', version: 0, about, attemptBinding: { sessionId: 'worker' } } });
-    expect(await start(port, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
+    const replay = await start(port, 'worker', takeKey);
+    expect(replay).not.toHaveProperty('beforeTake');
+    expect(replay).toMatchObject({ status: 'applied', claimOwnedByCall: true,
       todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
     const anotherTake = await start(port, 'worker', 'another-send');
     expect(anotherTake).toMatchObject({ status: 'applied',
@@ -109,6 +113,21 @@ describe('taking an outside issue', () => {
       scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
       input: { taskId: 'worker', fields: { title: 'Updated' } },
     })).toMatchObject({ status: 'applied', todo: { about, title: 'Updated' } });
+  });
+
+  it.each(['person', 'agent', 'older caller'] as const)('projects a fresh create reply for the %s', async caller => {
+    const { port } = planGraphFixture();
+    const attemptBinding = { sessionId: 'worker' };
+    const takeKey = caller === 'older caller' ? 'press' : makeTodoGiveBackTakeKeyV1('press');
+    const result = InternalTaskCreateOutputSchema.parse(await executeInternalTaskAction({
+      actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
+      port, requireCurrent() {}, createId: () => 'worker',
+      ...(caller === 'agent' ? { claimant: attemptBinding } : {}),
+      input: { fields: { title: 'Fix the issue', about }, claim: { kind: 'take', attemptBinding, takeKey } },
+    }));
+    expect(result).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { state: 'started' } });
+    if (caller === 'person') expect(result).toHaveProperty('beforeTake', { takeKey, state: 'unstarted' });
+    else expect(result).not.toHaveProperty('beforeTake');
   });
 
   it('keeps a Run bound to its reporting Session through replay, return and reopen', async () => {

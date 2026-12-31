@@ -1,5 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
 
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
@@ -7,7 +8,7 @@ import type { TriageEntrySessionDepsV1 } from '../sessions/entrySessionOrchestra
 import type { TriageDataActionContext } from './dataContext.js';
 import type { TriageStartEntrySessionInputV1 } from './entrySessionProtocol.js';
 import { createTriageReobserveEntryActionHandler } from './reobserveEntry.js';
-import type { TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
+import { readTriageBeforeTakeV1, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 
 export async function checkTriageOutsideTaskSource(
     input: Pick<TriageStartEntrySessionInputV1, 'entryRef' | 'sourceInstanceId'>,
@@ -50,7 +51,7 @@ export async function takeTriageOutsideTaskForSession(
     const attempt = { sessionId: input.sessionId };
     const request = context.services.actions.execute('tasks.internal.create', {
         fields: { title: input.title, about: input.entryRef },
-        claim: { kind: 'take', attemptBinding: attempt, takeKey, ...(replay === undefined ? {} : { replay }) },
+        claim: { kind: 'take', attemptBinding: attempt, takeKey: makeTodoGiveBackTakeKeyV1(takeKey), ...(replay === undefined ? {} : { replay }) },
     }, context.signal === undefined ? {} : { signal: context.signal });
     let answer: Awaited<typeof request>;
     try {
@@ -71,6 +72,7 @@ export async function takeTriageOutsideTaskForSession(
         ...('task' in answer ? { task: answer.task } : {}) };
     if (answer.todo.version === undefined) return { status: 'uncertain', reason: 'task_receipt_incomplete' } as const;
     return { status: 'taken', receipt: { attempt, version: answer.todo.version,
-        task: { ownerAccountId: answer.todo.ownerAccountId ?? answer.scope.accountId, taskId: answer.todo.id } },
+        task: { ownerAccountId: answer.todo.ownerAccountId ?? answer.scope.accountId, taskId: answer.todo.id },
+        ...('claimOwnedByCall' in answer && answer.claimOwnedByCall === true ? readTriageBeforeTakeV1(answer) : {}) },
         ...('claimOwnedByCall' in answer && answer.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) } as const;
 }

@@ -12,6 +12,8 @@ export {
     InternalTaskGraphPreviewV1ProtocolSchema,
     TodoAcceptanceActorV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
+    TodoBeforeTakeV1ProtocolSchema,
+    makeTodoGiveBackTakeKeyV1,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
     TodoOutsideTakeFailureV1ProtocolSchema,

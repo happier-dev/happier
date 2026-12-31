@@ -1,4 +1,4 @@
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, TodoClaimAttemptBindingV1ProtocolSchema, TodoOutsideTaskAddressV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, TodoBeforeTakeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoOutsideTaskAddressV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskVersionV1Schema } from '@happier-dev/triage-protocol/v1';
 
 export const TriageTakeTaskV1Schema = defineProtocolObject({
@@ -21,5 +21,13 @@ export const TriageTaskClaimReceiptV1Schema = defineProtocolObject({
     attempt: TodoClaimAttemptBindingV1ProtocolSchema,
     version: TriageTaskVersionV1Schema,
     task: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
+    beforeTake: TodoBeforeTakeV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageTaskClaimReceiptV1 = ReturnType<typeof TriageTaskClaimReceiptV1Schema.parse>;
+
+/** Only the host's checked Take reply can supply the facts needed for give-back. */
+export function readTriageBeforeTakeV1(answer: object): Pick<TriageTaskClaimReceiptV1, 'beforeTake'> {
+    if (!('beforeTake' in answer)) return {};
+    const parsed = TodoBeforeTakeV1ProtocolSchema.safeParse(answer.beforeTake);
+    return parsed.success ? { beforeTake: parsed.data } : {};
+}

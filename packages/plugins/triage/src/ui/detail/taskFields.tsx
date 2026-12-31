@@ -50,6 +50,10 @@ import { presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
 import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import {
+  createTriageTaskChangeRequestV1, readTriageTaskChangeRequestOfferV1,
+  type TriageTaskChangeRequestControlV1, type TriageTaskChangeRequestEntryV1,
+} from './taskChangeRequest.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
 import type { TaskExecutableParticipant, TaskParticipantChoice, TriageCreatedTask } from './taskCreatedParticipant.js';
 import { TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/taskReviewProtocol.js';
@@ -1110,6 +1114,7 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   reopen?: Readonly<{ action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
   /** An open Happier Task's "Mark as done" in the menu: the Status menu's own choice. `null` while the page already offers it. */
   markDone?: Readonly<{ label: string; disabled: boolean; action: PluginUiActionBinding<string> }> | null;
+  askForChange?: TriageTaskChangeRequestControlV1;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1228,7 +1233,8 @@ export function TriageEditTaskScope(props: Readonly<{
   startedTaskReadyForReview?: boolean;
   stoppedWord?: string;
   taskVersion?: number;
-  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult' | 'acceptance'>;
+  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance'>;
+  changeRequest?: Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageTaskChangeRequestEntryV1['entryRef'] }>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
    * they wait unseen rather than standing above the tabs and leaving when the story lands (N17, the deep-link frame).
@@ -1267,6 +1273,9 @@ export function TriageEditTaskScope(props: Readonly<{
   const kind = descriptor?.kinds.find((kind) => kind.id === props.row.entryRef.kindId);
   const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
+  const changeRequestPress = React.useRef<Readonly<{
+    version: number; sessionId: string; runId?: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
+  }> | null>(null);
   const [editingDraft, setEditingDraft] = React.useState<TaskEditRead & Readonly<{ writes: readonly TaskWrittenField[] }> | null>(null);
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
@@ -1681,10 +1690,30 @@ export function TriageEditTaskScope(props: Readonly<{
       && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
   const markDone = doneTransition === undefined ? null
     : { label: text('plugins.triage.tasks.complete', 'Mark as done'), disabled: statusDisabled, action: workflow.action<string>(doneTransition) };
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone }, null);
+  const changeRequest = props.changeRequest;
+  const returned = reportDetail?.earlierResult;
+  const edition = readTriageTaskChangeRequestOfferV1(changeRequest !== undefined && !props.disabled,
+    complete !== null || (reportDetail?.state === 'ready_for_review' && reportDetail.claim === undefined
+      && acceptance?.returnVersion === returned?.version), returned, props.taskVersion);
+  const askForChange: TriageTaskChangeRequestControlV1 = edition === null || changeRequest === undefined
+    ? { offered: false }
+    : { offered: true, edition: `${edition.attempt.sessionId}:${edition.attempt.runId ?? ''}:${returned?.version ?? ''}`, async send(words) {
+      const { sessionId, runId } = edition.attempt;
+      let press = changeRequestPress.current;
+      if (press?.version !== edition.version || press.sessionId !== sessionId || press.runId !== runId) {
+        press = { version: edition.version, sessionId, runId,
+          send: createTriageTaskChangeRequestV1(host, { ...edition, ...changeRequest }) };
+        changeRequestPress.current = press;
+      }
+      const result = await press.send(words);
+      // The answer, a newer result and a Task given back are all a new version of it.
+      if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
+      return result;
+    } };
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange },
     { facts: controls, claim: claimFacts });
 }
 

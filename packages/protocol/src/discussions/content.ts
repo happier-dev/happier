@@ -260,6 +260,7 @@ export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strict
   publicReview: z.optional(DiscussionPublicReviewDisplayV1Schema),
   /** Display attribution inside a private post. The guest has no Account identity. */
   forwardedGuest: z.optional(DiscussionForwardedGuestV1Schema),
+  taskChangeRequest: z.optional(z.literal(true)),
 }).check(z.superRefine((value, context) => {
   let hasMeaningfulPart = false;
   for (let index = 0; index < value.parts.length; index += 1) {
@@ -341,6 +342,16 @@ export const DiscussionMessageContentV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DiscussionMessageContentV1 = z.infer<typeof DiscussionMessageContentV1Schema>;
 export const DiscussionMessageContentV1StoredSchema = createStoredReadSchema(DiscussionMessageContentV1Schema);
+
+export function isDiscussionTaskChangeRequestV1(message: Readonly<{
+  content?: DiscussionMessageContentV1 | null;
+  authorAccountId: string | null;
+  producerV1?: Readonly<{ kind: string }> | null;
+}>): boolean {
+  const { content, authorAccountId, producerV1 } = message;
+  return content != null && !('kind' in content) && content.taskChangeRequest === true
+    && authorAccountId !== null && producerV1 === null;
+}
 
 export function isDiscussionDocEditProposalContentV1(content: DiscussionMessageContentV1): content is DiscussionDocEditProposalContentV1 {
   return 'kind' in content && content.kind === 'doc_edit_proposal';

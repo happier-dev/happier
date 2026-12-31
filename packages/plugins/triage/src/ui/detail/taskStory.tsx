@@ -27,6 +27,7 @@ import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
 import { TriageJobPath } from './job/JobPath.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
+import { useAskForChange } from './taskAskChange.js';
 import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type { TaskStep } from './taskSteps.js';
 import { TaskSteps } from './taskStepsView.js';
@@ -157,10 +158,13 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const readyForReview = props.review?.state === 'ready_for_review' || props.startedTaskReadyForReview === true;
   const current = readyForReview || props.review?.state === 'completed';
   const runLink = props.review?.runLink;
-  const shownAbove = readyForReview || (current && runLink !== undefined);
+  const ask = useAskForChange(task.askForChange);
+  // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
+  const shownAbove = ask.sending !== null || readyForReview || (current && runLink !== undefined);
   const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} current={current} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
-  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} mergeFailure={props.mergeFailure ?? null} />;
+  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place}
+    mergeFailure={props.mergeFailure ?? null} ask={ask} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', <>

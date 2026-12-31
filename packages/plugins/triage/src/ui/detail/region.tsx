@@ -162,7 +162,7 @@ import { openTriageLinkedEntry, openTriageTasksList } from '../navigation/openLi
 import { stageTriageOwnTaskDelete, type TriageOwnTaskDeleteArrival } from '../taskDraftHandoff.js';
 import { jobInventoryTaskKey } from './job/jobModel.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
-import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { readTaskGiveClaimV1, readTaskGiveRefusalV1, TaskGiveNotice } from './taskGive.js';
 import { buildTriageTaskHandoverFactsV1, readTriageReturnedTaskReviewOnPress } from '../../internalTasks/handover.js';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
@@ -2369,6 +2369,13 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? readTriageTaskWorkerStopWord(liveSession.state) : undefined}
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
+      {...(!canWriteTask || personTaskRef === null || display === null || actionPresentation === null || selected === null ? {} : {
+        changeRequest: {
+          entry: { entryRef: row.entryRef, display, presentation: actionPresentation,
+            sourceInstance: { source: row.entryRef.source, sourceInstanceId: selected.sourceInstanceId } },
+          anchorTask: { source: row.entryRef.source, ...internalTaskLocalRefV1(personTaskRef.taskId, personTaskRef.ownerAccountId) },
+        },
+      })}
       {...(taskReview === null ? {} : { reportDetail: taskReview })}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
       {...(assignedAgent === undefined ? {} : { assignedAgent })}

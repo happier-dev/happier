@@ -128,7 +128,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     inputSchema: protocol.operations.transition.declaration.input.schema, resultSchema: protocol.operations.transition.declaration.resultSchema,
     run: async (...call: Parameters<typeof transitionInternalTask>) => {
       // Whose take it was is for Triage's own Session start; the published result has no place for it.
-      const { claimOwnedByCall: _ownTake, ...result } = await transitionInternalTask(...call);
+      const { claimOwnedByCall: _ownTake, beforeTake: _beforeTake, ...result } = await transitionInternalTask(...call);
       return result;
     } },
   [INTERNAL_TASK_LINK_SESSION_ACTION_ID_V1]: { ...write, title: { key: 'plugins.triage.text.linkOrUnlinkAHappierTask', fallback: 'Link or unlink a Happier task' },

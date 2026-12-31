@@ -17348,6 +17348,32 @@ describe('mounted Social native Trigger approval', () => {
     });
 });
 
+describe('Task change request posting from a mounted Triage page', () => {
+    it.each(['active', 'agent', 'inactive'] as const)('uses the person’s authority only for the active page (%s)', async invocation => {
+        const { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1: pluginId } = await import('@happier-dev/triage-protocol/v1');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('../../../../../../packages/plugins/triage/src/internalTasks/identity');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
+        const contributionLocalId = 'tasks';
+        const post = vi.fn(async (_input: unknown, context: ActionExecutorContext | undefined) => ({ ok: true as const, result: { authority: context?.authority, caller: context?.actionCaller?.kind } }));
+        const outcome = await dispatchPluginSurfaceAction({
+            action: 'discussion.post',
+            input: { anchorTask: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task', lifetime.scope.accountId) },
+                localId: 'task-change-1', content: { v: 1, parts: [{ t: 'text', text: 'Change the title' }], taskChangeRequest: true } },
+            callerBinding: mountedCallerBinding({ pluginId, contributionLocalId }),
+            callerPluginId: pluginId, callerContributionLocalId: contributionLocalId,
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime,
+            activeMountedUi: invocation !== 'inactive', invocationSurface: invocation === 'agent' ? 'agent' : 'ui',
+            hostAction: { execute: (_action, input, context) => post(input, context),
+                context: { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId } },
+        });
+        if (invocation === 'active') expect(outcome).toMatchObject({ ok: true, result: { authority: 'present_user', caller: 'host' } });
+        else expect(outcome).not.toMatchObject({ ok: true, result: { authority: 'present_user', caller: 'host' } });
+    });
+});
+
 describe('mounted Design browser Account placement', () => {
     it.each(['plain', 'e2ee'] as const)('sends a reply from the Design comment card as the person (%s)', async mode => {
         const { JSDOM } = await import('jsdom');
