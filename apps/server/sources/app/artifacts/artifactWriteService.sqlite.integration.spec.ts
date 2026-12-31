@@ -91,12 +91,14 @@ describe('Artifact writer (SQLite)', () => {
     it('names the place of an unexpected failure in the Home log without its message', async () => {
         const input = content();
         await createArtifact(input);
-        const failing = async () => { throw new TypeError('private-title is not defined'); };
+        const failingGuard = {
+            async admitInTx() { throw new TypeError('private-title is not defined'); },
+        };
         const diagnostic = vi.spyOn(logger, 'error');
         try {
-            expect(await updateArtifact({ actorUserId, artifactId: input.artifactId, mutationGuard: failing,
+            expect(await updateArtifact({ actorUserId, artifactId: input.artifactId, mutationGuard: failingGuard,
                 header: { bytes: plain({ title: 'New' }), expectedVersion: 1 } })).toEqual({ ok: false, error: 'internal' });
-            expect(await createArtifact({ ...content(), mutationGuard: failing })).toEqual({ ok: false, error: 'internal' });
+            expect(await createArtifact({ ...content(), mutationGuard: failingGuard })).toEqual({ ok: false, error: 'internal' });
             for (const event of ['update', 'create']) {
                 expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ module: 'artifact-write', event, errorClass: 'TypeError',
                     stackFrames: expect.arrayContaining([expect.objectContaining({ line: expect.any(Number) })]) }), expect.any(String));

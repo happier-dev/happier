@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@/encryption/base64';
-import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -1441,9 +1441,12 @@ describe('Profile catalog captured Account transport', () => {
                 },
             })).resolves.toBe(true);
             const reactivated = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
-            expect(reactivated).toMatchObject({ secret: historical.secret, encryptionOffAtMs: expect.any(Number) });
-            expect(reactivated?.custody).toBeUndefined();
-            expect(reactivated?.encryptionOffAtMs).toBeGreaterThan(2000);
+            if (!reactivated || !isLegacyAuthCredentials(reactivated)) {
+                throw new Error('Expected reactivated legacy credentials');
+            }
+            expect(reactivated.secret).toBe(historical.secret);
+            expect(reactivated.custody).toBeUndefined();
+            expect(reactivated.encryptionOffAtMs).toBeGreaterThan(2000);
         } finally {
             vi.useRealTimers();
         }

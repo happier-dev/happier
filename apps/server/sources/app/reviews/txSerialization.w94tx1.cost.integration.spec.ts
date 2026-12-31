@@ -258,6 +258,7 @@ describe("W94-TX1: interactive transaction serialization across discussions, rev
                 readDiscussionsRequiringRecipientKeyPreparationInTx(tx, new Map([[discussion.id, {
                         discussionId: discussion.id,
                         ownerAccountId: owner.id,
+                        viewerAccountMode: "e2ee",
                         storageMode: "e2ee",
                         access: { ownerAccountId: owner.id, level: "owner", encryptionMode: "e2ee" },
                         keyReadiness: true,

@@ -4573,7 +4573,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const switchMode = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload: fixture.request });
         const writeAgentState = async (current: SessionMetadataOwnerTupleMutationSnapshotV1<unknown, AgentState>,
             update: (state: AgentState | null) => AgentState) => {
-            const patch = await prepareSessionMetadataTuplePatchV1({
+            const patch = await prepareSessionMetadataTuplePatchV1<unknown, AgentState>({
                 current, mutation: { kind: "agentState", update },
                 crypto: { encryptPayload: async payload => encryptSessionPayload({ ctx, payload }),
                     encodeOwnerMetadata: () => { throw new Error("Agent-state writes keep the exact owner envelope"); } },

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { HappyError } from '@/utils/errors/errors';
 
 const mocks = vi.hoisted(() => ({
@@ -171,7 +172,8 @@ vi.mock('@/sync/api/automations/apiAutomations', async (importOriginal) => ({
 import { convertAccountEncryptionMode } from './convertAccountEncryptionMode';
 
 const credentials = { token: 'token-1', secret: 'a'.repeat(43) } as const;
-const profile = { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] } as const;
+const persistCredentials: Parameters<typeof convertAccountEncryptionMode>[0]['persistCredentials'] =
+    async () => ({ kind: 'completed' });
 const settingsScope = { accountId: 'account-1', serverId: 'server-1' } as const;
 
 function setup() {
@@ -206,12 +208,12 @@ describe('convertAccountEncryptionMode item-read failures', () => {
     it('names the unreadable automation from the conversion owner', async () => {
         await expect(convertAccountEncryptionMode({
             credentials,
-            profile,
+            profile: profileDefaults,
             settingsScope,
             accountEncryptionMode: 'e2ee',
             toMode: 'plain',
             admitSettings: async () => {},
-            persistCredentials: async () => {},
+            persistCredentials,
         })).rejects.toMatchObject({
             name: 'HappyError',
             message: `Happier can't open the Automation “Nightly cleanup”, so your encryption setting didn't change. Delete it, then try again.`,
@@ -228,12 +230,12 @@ describe('convertAccountEncryptionMode item-read failures', () => {
 
         await expect(convertAccountEncryptionMode({
             credentials,
-            profile,
+            profile: profileDefaults,
             settingsScope,
             accountEncryptionMode: 'e2ee',
             toMode: 'plain',
             admitSettings: async () => {},
-            persistCredentials: async () => {},
+            persistCredentials,
         })).rejects.toBe(networkFailure);
     });
 
@@ -243,12 +245,12 @@ describe('convertAccountEncryptionMode item-read failures', () => {
 
         await expect(convertAccountEncryptionMode({
             credentials,
-            profile,
+            profile: profileDefaults,
             settingsScope,
             accountEncryptionMode: 'e2ee',
             toMode: 'plain',
             admitSettings: async () => {},
-            persistCredentials: async () => {},
+            persistCredentials,
         })).rejects.toBe(refusal);
     });
 });
