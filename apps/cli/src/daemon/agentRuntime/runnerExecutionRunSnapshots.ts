@@ -344,7 +344,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         // An Agent that stays on this computer has a private folder here; its Session's files are the workspace's.
         const cwd = source.kind === 'target' && source.rootPath && getPathRemainderWithinBase(sessionCwd, source.rootPath) === null
           ? source.rootPath : sessionCwd;
-        const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry });
+        const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry, includeHostingProviders: false });
         const prepareScm = () => runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
           ? { kind: 'execution_run.review_scm_scope' as const,
             scope: await resolveReviewScmScope({ cwd, intentInput: operation.intentInput, registry }) }

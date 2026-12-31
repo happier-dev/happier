@@ -112,5 +112,5 @@ export async function inspectWorkspaceLocationOutcome(input: InspectionInput): P
             checkoutProviderKinds: checkoutDiscovery.map(({ kind }) => kind),
         };
         return { kind: 'inspected', location };
-    }, { includeHostingProviders: input.includeRepositoryIdentity || input.includeHostingProviders });
+    }, { includeHostingProviders: input.includeRepositoryIdentity === true && input.includeHostingProviders !== false });
 }

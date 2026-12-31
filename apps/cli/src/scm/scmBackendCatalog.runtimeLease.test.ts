@@ -193,4 +193,46 @@ describe('SCM backend registry runtime lease convergence', () => {
 
     expect(releaseLeaseMock).toHaveBeenCalledTimes(1);
   });
+
+  it('skips hosting-provider activation on ordinary workspace location probes and activates them when includeRepositoryIdentity is true', async () => {
+    const contributes = {
+      ...createContributionRegistry(),
+      scmBackends: Object.freeze([{
+        pluginId: 'acme.scm',
+        definition: { id: 'git-like' },
+      }]),
+      scmHostingProviders: Object.freeze([{
+        pluginId: 'acme.hosting',
+        definition: { id: 'forge' },
+      }]),
+    } as unknown as ResolvedContributionRegistry;
+    const runtimeRegistry = createRuntimeRegistry(contributes);
+    const demand = vi.spyOn(runtimeRegistry, 'activateContributionsOnDemand').mockResolvedValue([]);
+    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+      registry: runtimeRegistry,
+      source: 'active',
+      release: releaseLeaseMock,
+    });
+    releaseLeaseMock.mockResolvedValue(undefined);
+
+    const { inspectWorkspaceLocationOutcome } = await import('./workspace/workspaceLocationInspection');
+
+    // Ordinary location probe omits includeRepositoryIdentity -> must not activate hosting providers.
+    await inspectWorkspaceLocationOutcome({ candidatePath: process.cwd() });
+    expect(demand).toHaveBeenCalledTimes(1);
+    expect(demand).toHaveBeenCalledWith([
+      { pluginId: 'acme.scm', family: 'scmBackends', localId: 'git-like' },
+    ]);
+
+    // Accepted checkout registration requests repository identity -> activates hosting providers first.
+    demand.mockClear();
+    await inspectWorkspaceLocationOutcome({ candidatePath: process.cwd(), includeRepositoryIdentity: true });
+    expect(demand).toHaveBeenCalledTimes(2);
+    expect(demand).toHaveBeenNthCalledWith(1, [
+      { pluginId: 'acme.hosting', family: 'scmHostingProviders', localId: 'forge' },
+    ]);
+    expect(demand).toHaveBeenNthCalledWith(2, [
+      { pluginId: 'acme.scm', family: 'scmBackends', localId: 'git-like' },
+    ]);
+  });
 });
