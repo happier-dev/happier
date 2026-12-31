@@ -98,6 +98,7 @@ import { inTx } from "@/storage/inTx";
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
+import { filteredEventOccurrenceId } from "./automationTriggerDispositionStore";
 
 function makeWorkflowTemplateCiphertext(): string {
     const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({
@@ -216,13 +217,30 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         vi.unstubAllEnvs();
     });
 
-    it("W3-01: admitAutomationEventV1 runs publication census once, trigger query once, and occurrence query once", async () => {
+    it("W3-01: Event admission batches publication, trigger, occurrence and retained disposition reads across two triggers", async () => {
         vi.stubEnv("HAPPIER_DB_PROVIDER", "postgres");
         const triggerId = AutomationTriggerIdSchema.parse("trig-event-1");
+        const filteredTriggerId = AutomationTriggerIdSchema.parse("trig-event-2");
+        const triggerIds = [triggerId, filteredTriggerId];
         const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("11111111-1111-4111-8111-111111111111");
         const pluginId = "com.happier.event-cost-test";
         const eventLocalId = "repository-event";
         const templateCiphertext = makeWorkflowTemplateCiphertext();
+        const nowMs = Date.now();
+        const occurrenceId = "occ-1";
+        const occurredAt = nowMs - 1000;
+        const payload = { ok: true };
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef: { pluginId, localId: eventLocalId },
+            sourceSelectorId,
+            occurrenceId,
+            occurredAt,
+            payload,
+        });
+        const filteredDispositionId = filteredEventOccurrenceId({
+            triggerId: filteredTriggerId,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: filteredTriggerId, evidence }),
+        });
 
         mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
             version: "1.0.0",
@@ -242,7 +260,11 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
 
         let publicationAutomationReads = 0;
         let triggerFindManyCalls = 0;
-        let runFindManyCalls = 0;
+        let runOccurrenceReads = 0;
+        let queuedScopedRunAudienceReads = 0;
+        const readRetainedDispositions = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => (
+            where.id.in.includes(filteredDispositionId) ? [{ id: filteredDispositionId, reasonCode: "filtered" }] : []
+        ));
         const machineBoundary = createMachineAdmissionPersistenceBoundary("acc-1");
 
         const tx = {
@@ -296,7 +318,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
             automationTrigger: {
                 findMany: vi.fn(async () => {
                     triggerFindManyCalls += 1;
-                    return [{
+                    return triggerIds.map(triggerId => ({
                         id: triggerId,
                         automationId: "auto-1",
                         enabled: true,
@@ -338,15 +360,22 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                             },
                         })),
                         automation: { id: "auto-1", enabled: true, deletedAt: null, scopeSessionId: null },
-                    }];
+                    }));
                 }),
             },
             automationTriggerDisposition: {
+                findMany: readRetainedDispositions,
                 createMany: vi.fn(async () => ({ count: 1 })),
             },
             automationRun: {
-                findMany: vi.fn(async () => {
-                    runFindManyCalls += 1;
+                findMany: vi.fn(async ({ where }: { where: { OR?: unknown[]; state?: string } }) => {
+                    if (where.OR) {
+                        runOccurrenceReads += 1;
+                    } else if (where.state === "queued") {
+                        queuedScopedRunAudienceReads += 1;
+                    } else {
+                        throw new Error("Unexpected Automation Run read during event admission");
+                    }
                     return [];
                 }),
                 create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => makeInsertedRunRow(data, "run-ev-1")),
@@ -366,7 +395,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         } as unknown as Tx;
         mockState.currentTx = tx;
 
-        const nowMs = Date.now();
         const caller = {
             pluginId,
             occurrenceId: "caller-occ-1",
@@ -401,24 +429,29 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 },
                 input: {
                     eventRef: { pluginId, localId: eventLocalId },
-                    occurrenceId: "occ-1",
-                    occurredAt: nowMs - 1000,
+                    occurrenceId,
+                    occurredAt,
                     observationReceivedAt: nowMs,
-                    payload: { ok: true },
-                    definitions: [{
+                    payload,
+                    definitions: triggerIds.map(triggerId => ({
                         automationId: "auto-1",
                         triggerId,
                         triggerRevision: 1,
                         sourceSelectorId,
-                    }],
+                    })),
                 },
             },
         });
 
-        expect(result.results[0]).toEqual({ kind: "admitted", runId: "run-ev-1", checkpointSafe: true });
+        expect(result.results).toEqual([
+            { kind: "admitted", runId: "run-ev-1", checkpointSafe: true },
+            { kind: "observed", checkpointSafe: true },
+        ]);
         expect(publicationAutomationReads).toBe(1);
         expect(triggerFindManyCalls).toBe(1);
-        expect(runFindManyCalls).toBe(1);
+        expect(runOccurrenceReads).toBe(1);
+        expect(queuedScopedRunAudienceReads).toBe(1);
+        expect(readRetainedDispositions).toHaveBeenCalledTimes(1);
     });
 
     it("W3-02: parentTurnCompleted with 2 scoped triggers does not reread the Turn and batches trigger locks", async () => {
