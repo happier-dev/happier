@@ -2778,7 +2778,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const publishAccount = (token: string) => setActiveAccountSettingsSnapshot({
       source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }),
+      scopeKey: resolveAccountSettingsScopeKey({ token }),
     });
     publishAccount('owner-token');
     const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' } };
