@@ -62,7 +62,6 @@ const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnr
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 
 const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
-const { t } = await import('@/text');
 
 const initialStorageState = storage.getState();
 

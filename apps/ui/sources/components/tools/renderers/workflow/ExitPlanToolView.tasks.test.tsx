@@ -459,7 +459,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             source.update({ messages: [settled], reducerState: null, metadata: null, agentState });
             return mountSharedRow(settled);
         }
-        const completedAt = coldOwnerAgentState.completedRequests!['native-plan-request']!.completedAt;
+        const completedAt = coldOwnerAgentState.completedRequests!['native-plan-request']!.completedAt!;
         const started = { ...tool, state: 'completed' as const, completedAt,
             permission: { ...tool.permission!, status: 'approved' as const } };
         source.update({ messages: [], reducerState: null, metadata: null, agentState: coldOwnerAgentState });
