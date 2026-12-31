@@ -290,9 +290,9 @@ describe('a Preset and the Setup inside it', () => {
             .toMatchObject({ status: 'success', profile: { approvalProfileId: null, defaultPersistenceModeByTargetKey: storage } });
     });
 
-    it('keeps a work setting added elsewhere when the person only chose another Agent', () => {
+    it('keeps work settings added elsewhere when the person only chose another Agent', () => {
         const opened = { name: base.name, description: '', extraEnvironmentVariables: [], ...presetSetupDraft(readPresetSetup(base)) };
-        const elsewhere = { ...base, settings: { coordinationHelperQuietReport: { afterMinutes: 30 } } };
+        const elsewhere = { ...base, settings: { coordinationHelperQuietReport: { afterMinutes: 30 }, sessionMessageCollect: { afterMinutes: null } } };
         const agentEdit = { ...opened, preferredAgentTargetKey: 'agent:happier.agent.claude/claude' };
 
         expect(buildSlimProfileSave(elsewhere, rebaseSlimProfileDraft(opened, agentEdit, elsewhere)))

@@ -68,6 +68,7 @@ import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAcco
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
+import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { Modal } from '@/modal';
 
 /**
@@ -1075,5 +1076,7 @@ export type WorkflowStepPlace = Pick<React.ComponentProps<typeof WorkflowStepWor
         approvals?: WorkflowApprovalStarts;
         /** What the places behind the workflow say for its work, so a step can say which value counts. */
         workSettings?: WorkSettingsReading | null;
+        /** "Each step runs in": where a step runs that says nothing itself. */
+        executionTarget?: WorkflowRunAsTargetKind;
     }>;
 export const WorkflowStepPlaceContext = React.createContext<WorkflowStepPlace | null>(null);

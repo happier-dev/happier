@@ -4,17 +4,20 @@ import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/levele
 import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { decideWorkQuietHelper, type WorkQuietHelperDecision, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
+import { OFFERED_LEVELED_SETTING_IDS, OFFERED_WITHOUT_SESSION_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { decideWorkSetting, type DecideWorkSetting, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
+import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { useFolderProjectSelection } from '@/hooks/projects/useWorkProjectTeam';
 import { leveledSettingCandidates } from '@/hooks/settings/useLeveledSetting';
 import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { findRoleRunsAsKind } from '@/sync/domains/roles/roleCatalog';
+import type { WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 
+import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
-
-const QUIET: readonly ['coordinationHelperQuietReport'] = ['coordinationHelperQuietReport'];
 
 /**
  * What the places behind a workflow say for work in its folder, read once for the whole editor. Null while that isn't
@@ -33,10 +36,11 @@ export function useWorkflowWorkSettings(target: WorkflowAuthoringTarget | null |
     const context = selection !== null && read.status === 'ready' ? read.context : null;
     const projectName = projectRead.data?.source?.name;
     const teamName = projectRead.data?.teamName;
-    const groupNames = useLeveledSettingGroupNames(scope, context, QUIET);
+    const groupNames = useLeveledSettingGroupNames(scope, context, OFFERED_LEVELED_SETTING_IDS);
     return React.useMemo(() => context && {
-        context, names: { projectName, teamName, organization: context.policyDefaults?.organization,
-            groupName: leveledSettingCandidates(context, QUIET[0], {}, [], groupNames).find(({ source }) => source === 'group')?.names.groupName },
+        context, names: { projectName, teamName, organization: context.policyDefaults?.organization },
+        groupNames: Object.fromEntries(OFFERED_LEVELED_SETTING_IDS.map(id => [id,
+            leveledSettingCandidates(context, id, {}, [], groupNames).find(({ source }) => source === 'group')?.names.groupName])),
     }, [context, groupNames, projectName, teamName]);
 }
 
@@ -47,29 +51,42 @@ function readPreset(presetId: string | null | undefined, facts: SessionAuthoring
         known: !presetId || preset !== undefined, name: preset?.label };
 }
 
-/** Which value counts for one step, decided as its Run decides it. Null on a surface that doesn't know the workflow's place. */
-export function useStepQuietHelper(input: Readonly<{
+/** Where a step runs: what the step says, else the workflow's choice for all steps. A background run has no Session. */
+export function useWorkflowStepTarget(runsIn: WorkflowStepRunsIn, workflowTarget: WorkflowRunAsTargetKind | undefined): WorkflowRunAsTargetKind {
+    const role = typeof runsIn === 'string' ? null : runsIn;
+    const { entry } = useRoleCatalogEntry(role?.roleId ?? null);
+    const said = typeof runsIn === 'string' ? runsIn : role && findRoleRunsAsKind(role.roleId, role.workflowRoles, entry);
+    return (said === 'background_run' ? 'detached_run' : said) ?? workflowTarget ?? 'session';
+}
+
+/**
+ * The settings that have an effect on one step, and which value of each counts, decided as its Run decides it. A value is
+ * unknown on a surface that doesn't know the workflow's place.
+ */
+export function useStepWorkSettings(input: Readonly<{
     step: WorkflowStep;
     workflowSettings: LeveledSettingChoicesV1 | undefined;
     effective: Pick<WorkflowStepExecutionSelection, 'profileId' | 'conversation'>;
     facts: SessionAuthoringControlFacts | undefined;
-}>): WorkQuietHelperDecision {
+    target: WorkflowRunAsTargetKind;
+}>): Readonly<{ ids: readonly OfferedLeveledSettingId[]; decide: DecideWorkSetting }> {
     const reading = React.useContext(WorkflowStepPlaceContext)?.workSettings;
     const own = input.step.execution?.settings;
     const { effective, facts, workflowSettings } = input;
     const { conversation, profileId } = effective;
-    return React.useMemo(() => {
+    const decide = React.useMemo((): DecideWorkSetting => {
         const step = { source: 'step', settings: own } as const;
         // A step that goes on with another conversation takes over what that one started with.
-        if (conversation && conversation.kind !== 'fresh') return decideWorkQuietHelper({ reading, nearer: [step], complete: false });
+        if (conversation && conversation.kind !== 'fresh') return id => decideWorkSetting(id, { reading, nearer: [step], complete: false });
         const preset = readPreset(profileId, facts);
-        return decideWorkQuietHelper({ reading, complete: preset.known,
+        return id => decideWorkSetting(id, { reading, complete: preset.known,
             nearer: [step, { source: 'workflow', settings: workflowSettings }, preset.layer] });
     }, [conversation, facts, own, profileId, reading, workflowSettings]);
+    return { ids: input.target === 'detached_run' ? OFFERED_WITHOUT_SESSION_IDS : OFFERED_LEVELED_SETTING_IDS, decide };
 }
 
-/** The same for the workflow's own line: what counts for its steps, and what would without its own choice. */
-export function useWorkflowQuietHelper(input: Readonly<{
+/** The same for the workflow's own lines: what counts for its steps, and what would without its own choice. */
+export function useWorkflowOwnWorkSettings(input: Readonly<{
     reading: WorkSettingsReading | null | undefined;
     defaults: Pick<WorkflowStepExecutionSelection, 'settings' | 'profileId'>;
     facts: SessionAuthoringControlFacts | undefined;
@@ -79,10 +96,10 @@ export function useWorkflowQuietHelper(input: Readonly<{
     return React.useMemo(() => {
         const preset = readPreset(profileId, facts);
         const places = { reading, complete: preset.known };
-        return {
-            decision: decideWorkQuietHelper({ ...places, nearer: [{ source: 'workflow', settings }, preset.layer] }),
-            next: decideWorkQuietHelper({ ...places, nearer: [preset.layer] }),
-            names: { ...reading?.names, ...(preset.name === undefined ? {} : { presetName: preset.name }) },
-        };
+        return <Id extends OfferedLeveledSettingId>(id: Id) => ({
+            decision: decideWorkSetting(id, { ...places, nearer: [{ source: 'workflow', settings }, preset.layer] }),
+            next: decideWorkSetting(id, { ...places, nearer: [preset.layer] }),
+            names: { ...reading?.names, groupName: reading?.groupNames?.[id], ...(preset.name === undefined ? {} : { presetName: preset.name }) },
+        });
     }, [facts, profileId, reading, settings]);
 }

@@ -15,6 +15,7 @@ import {
   listWorkflowProducerOptions,
   listWorkflowStepOverriddenFields,
   projectWorkflowRunInputFields,
+  readWorkflowStepRunsIn,
   resolveEffectiveWorkflowStepExecution,
   resolveWorkflowExportBlockedReason,
   resolveWorkflowIssueBlockId,
@@ -51,6 +52,40 @@ function draftWith(blocks: readonly WorkflowBlock[]): WorkflowEditorDraft {
     CLAUDE_AGENT_TARGET,
   );
 }
+
+describe('readWorkflowStepRunsIn', () => {
+  const background = { executionTarget: { kind: 'detached_run' as const } };
+  const after = (blockId: string, extra: WorkflowStep['execution'] = {}) => ({ execution: { ...extra,
+    conversation: { kind: 'from_step' as const, producer: { blockId, scope: { kind: 'current' as const } } } } });
+  const runsIn = (blocks: readonly WorkflowStep[], defaults: Partial<WorkflowEditorDraft['defaults']> = {}, roles?: WorkflowEditorDraft['roles']) => {
+    const draft = { ...draftWith(blocks), defaults, ...(roles ? { roles } : {}) };
+    return readWorkflowStepRunsIn(draft, blocks.at(-1)!);
+  };
+
+  it('says what the step chose, and nothing where the workflow decides', () => {
+    expect(runsIn([step('a')])).toBeNull();
+    expect(runsIn([step('a', 'x', { execution: background })])).toBe('detached_run');
+    expect(runsIn([step('a', 'x', { execution: { executionTarget: { kind: 'session' } } })])).toBe('session');
+  });
+
+  it('is a Session wherever the step writes into one that exists', () => {
+    expect(runsIn([step('a')], { conversation: { kind: 'origin_session' } })).toBe('session');
+    expect(runsIn([step('a', 'x', { execution: { conversation: { kind: 'existing_session', sessionId: 's', machineId: 'm' } } })])).toBe('session');
+  });
+
+  it('follows the step it continues, also when two continue each other', () => {
+    expect(runsIn([step('a', 'x', { execution: background }), step('b', 'x', after('a')), step('c', 'x', after('b'))])).toBe('detached_run');
+    expect(runsIn([step('a', 'x', after('b')), step('b', 'x', after('a'))])).toBeNull();
+    expect(runsIn([step('a', 'x', after('b')), step('b', 'x', after('a', background))])).toBe('detached_run');
+  });
+
+  it('names the Role that decides it, the step’s own before the workflow’s', () => {
+    const roles = [{ roleId: 'reviewer' }];
+    expect(runsIn([step('a')], { roleId: 'reviewer' }, roles)).toEqual({ roleId: 'reviewer', workflowRoles: roles });
+    expect(runsIn([step('a', 'x', { execution: { roleId: 'builder' } })], { roleId: 'reviewer' })).toEqual({ roleId: 'builder', workflowRoles: undefined });
+    expect(runsIn([step('a', 'x', { execution: { roleId: 'reviewer', executionTarget: { kind: 'session' } } })])).toBe('session');
+  });
+});
 
 describe('draft validation through the canonical validator', () => {
   it('preserves every Protocol definition field through the editor draft and save', () => {

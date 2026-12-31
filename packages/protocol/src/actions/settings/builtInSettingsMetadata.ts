@@ -20,6 +20,8 @@ import { MACHINE_TERMINAL_HOSTS, machineDirectConnectionStorage } from './accoun
 import {
   HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 as quietSetting,
   SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 as collectSetting,
+  BIG_WORK_SETTING_DECLARATION_V1 as bigWorkSetting,
+  SAVE_AS_TASKS_SETTING_DECLARATION_V1 as saveAsTasksSetting,
 } from '../settingsDeclarationGetInputV1.js';
 import { LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
 import { INTEGRATIONS_SERVER_CONFIG } from '../../serverConfig/entries/integrationsEntries.js';
@@ -1241,16 +1243,16 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
     descriptionKey: 'leveledSettings.collect.description', description: 'The agent wakes once for all. What people write never waits.',
     sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: collectSetting.targetKinds,
     storage: { scope: 'account', key: collectSetting.id, access: 'read_write' } },
-  { anchor: 'coordination.bigWork', pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
+  { anchor: bigWorkSetting.anchor, pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
     titleKey: 'leveledSettings.bigWork.title', title: 'Big work',
     descriptionKey: 'leveledSettings.bigWork.description', description: 'What happens when a request needs several agents.',
-    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: [],
-    storage: { scope: 'account', key: 'coordinationBigWork', access: 'read_write', allowedValues: LEVELED_SETTINGS_V1.coordinationBigWork.schema.options } },
-  { anchor: 'coordination.saveAsTasks', pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
+    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: bigWorkSetting.targetKinds,
+    storage: { scope: 'account', key: bigWorkSetting.id, access: 'read_write', allowedValues: LEVELED_SETTINGS_V1[bigWorkSetting.id].schema.options } },
+  { anchor: saveAsTasksSetting.anchor, pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
     titleKey: 'session.planOutput.saveWorkAsTasks', title: 'Save as tasks',
     descriptionKey: 'leveledSettings.saveAsTasks.description', description: 'When agents write down their work as tasks you can track.',
-    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: [],
-    storage: { scope: 'account', key: 'coordinationSaveAsTasks', access: 'read_write', allowedValues: LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema.options } },
+    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: saveAsTasksSetting.targetKinds,
+    storage: { scope: 'account', key: saveAsTasksSetting.id, access: 'read_write', allowedValues: LEVELED_SETTINGS_V1[saveAsTasksSetting.id].schema.options } },
   {"anchor":"coordination.autonomousCheckIn","pageId":"coordination","sectionId":"coordination.checkIn","titleKey":"settingsCoordination.autonomousCheckIn","title":"Check in after agent turns","description":"Choose how many agent-to-agent turns can start before asking you to continue. Never pause keeps this check-in off.","storage":{"scope":"account","key":"coordinationAutonomousCheckIn","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"delegation.workDepthLimit","pageId":"subAgent","sectionId":"subAgent.workDepth","titleKey":"roles.delegation.depthSetting","title":"How far agents can hand off work","keywordKeys":["roles.delegation.ladderRefused"],"sectionTitleKey":"roles.delegation.depthTitle","storage":{"scope":"account","key":"workDepthLimit","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"mcp.found","pageId":"mcp","sectionId":"mcp.destinations","titleKey":"capabilities.mcp.foundOnMachines","title":"Found on your machines","targetKinds":[],"sensitive":false},

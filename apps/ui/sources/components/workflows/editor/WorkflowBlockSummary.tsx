@@ -8,7 +8,7 @@ import type { WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows/workflo
 import { useSessionAuthoringEngineSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { resolveSessionAuthoringAgentId, type SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
-import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
+import { readWorkflowStepRunsIn, resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -274,6 +274,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
       )}
       footAccessory={(
         <WorkflowStepOptionChips editable={false} step={step} effective={effective} workflowSettings={defaults.settings} changes={options.changes}
+          runsIn={draft ? readWorkflowStepRunsIn(draft, step) : stepPresentation?.runsIn ?? null}
           onOpenOptions={openStep}
           optionsResting={props.resting}
           {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}

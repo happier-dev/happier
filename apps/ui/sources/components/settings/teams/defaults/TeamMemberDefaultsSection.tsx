@@ -372,8 +372,10 @@ function DefaultsEditor(props: Readonly<{
   );
   const { workPlace } = props;
   const workRow = { shared: props.workShared, projectName: props.workProjectName, onApprovalPending: props.onApprovalPending };
-  const work = workPlace
-    ? <WorkSettingRow id="coordinationHelperQuietReport" testID={`${testID}-helperQuiet`} place={workPlace} {...workRow} /> : null;
+  const work = workPlace ? <>
+    <WorkSettingRow id="coordinationHelperQuietReport" testID={`${testID}-helperQuiet`} place={workPlace} {...workRow} />
+    <WorkSettingRow id="sessionMessageCollect" testID={`${testID}-collectMessages`} place={workPlace} {...workRow} />
+  </> : null;
   const workStart = workPlace ? <>
     <WorkSettingRow id="coordinationBigWork" testID={`${testID}-bigWork`} place={workPlace} {...workRow} />
     <WorkSettingRow id="coordinationSaveAsTasks" testID={`${testID}-saveAsTasks`} place={workPlace} {...workRow} />

@@ -3764,6 +3764,12 @@ describe('declared settings owner', () => {
                     // Compound owners expose a read projection, not necessarily their
                     // write intent. Their keyed/CAS contracts have dedicated owner tests.
                     if (current.value !== null && typeof current.value === 'object') continue;
+                    if ('effective' in current) {
+                        // A work setting also says whose value counts, which isn't part of a write.
+                        const choice = { anchor: item.anchor, value: current.value };
+                        expect(await owner.action({ actionId: 'settings.set', input: choice })).toMatchObject(choice);
+                        continue;
+                    }
                     expect(await owner.action({ actionId: 'settings.set', input: current })).toEqual(current);
                 } finally {
                     disposeSharing?.();

@@ -1980,6 +1980,7 @@ describe('workflow editor body', () => {
             if (screen.findByTestId('workflow-editor-how-where-each-step') === null) await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
             expect(screen.findByTestId('workflow-editor-how-where-each-step')?.findAll((node) =>
                 node.props?.testID === 'workflow-editor-how-where-quiet-helper').length).toBeGreaterThan(0);
+            expect(screen.findByTestId('workflow-editor-how-where-collect-messages')).not.toBeNull();
             await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
             await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
             return screen;
@@ -1997,7 +1998,31 @@ describe('workflow editor body', () => {
         const own = await open({ ...workflow, blocks: workflow.blocks.map((block) => block.kind === 'step' ? { ...block, execution: { settings: quiet(15) } } : block) }, true);
         expect(own.findByTestId('workflow-editor-step-io-step-control-quiet-helper')).not.toBeNull();
         expect(own.findByTestId('workflow-editor-step-io-step-inherited-control-quiet-helper')).toBeNull();
+        // Each setting stands where its own choice puts it: this step chose nothing about messages.
+        expect(own.findByTestId('workflow-editor-step-io-step-control-collect-messages')).toBeNull();
+        expect(own.findByTestId('workflow-editor-step-io-step-inherited-control-collect-messages')).not.toBeNull();
         await own.unmount();
+    });
+
+    it.each([['session', true], ['detached_run', false]] as const)('names “Collect messages” on a step only where it has a Session: %s', async (executionTarget, offered) => {
+        const harness = await loadHarness();
+        const draft = harness.setWorkflowDefaultField(buildDraft(harness), 'settings',
+            { coordinationHelperQuietReport: { afterMinutes: 30 }, sessionMessageCollect: { afterMinutes: 5 } });
+        const screen = await renderBody(harness, { draft, selectedBlockId: 'analyze', executionTarget, inspectorGroupDisclosure: new Map<string, boolean>([
+            ...OPEN_SETTINGS_GROUPS, ['block:analyze:inherited', false]]) });
+        const shows = (testID: string) => screen.findByTestId(testID) !== null;
+        // The card of the step.
+        expect(shows('workflow-editor-step-analyze-session-quiet-helper')).toBe(true);
+        expect(shows('workflow-editor-step-analyze-session-collect-messages')).toBe(offered);
+        // The workflow's line is for all its steps, so it stays.
+        if (!shows('workflow-editor-how-where-each-step')) await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+        expect(shows('workflow-editor-how-where-collect-messages')).toBe(true);
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        const summary = String(screen.findByTestId('workflow-editor-step-io-step-inherited-summary')?.props.children);
+        expect(summary).toContain('leveledSettings.work.tellLead:{"count":30}');
+        expect(summary.includes('leveledSettings.collect.')).toBe(offered);
+        await screen.unmount();
     });
 
     it('opens Step options as the Step I/O overlay, focus returning to the control that opened it', async () => {

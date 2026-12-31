@@ -8,6 +8,7 @@ export const COORDINATION_SETTINGS = defineSettingsPage({
             titleKey: 'leveledSettings.whileAgentsWork',
             settings: {
                 helperQuietReport: {},
+                sessionMessageCollect: {},
             },
         },
         howWorkStarts: {

@@ -126,7 +126,7 @@ import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDra
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
-import { useWorkflowWorkSettings } from '../editor/useWorkflowQuietHelper';
+import { useWorkflowWorkSettings } from '../editor/useWorkflowWorkSettings';
 import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
@@ -1557,7 +1557,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
         ...(props.approvals === undefined ? {} : { approvals: props.approvals }),
         workSettings,
-    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime, props.approvals, workSettings]);
+        ...(props.executionTarget === undefined ? {} : { executionTarget: props.executionTarget }),
+    }), [props.projectTarget, props.machineName, props.projectMachines, props.accountLifetime, props.approvals, props.executionTarget, workSettings]);
 
     // One inspector content for both subjects; only the subject and its
     // presentation differ (04 §5.2). Issues keep a group open only once the

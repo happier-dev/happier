@@ -492,9 +492,10 @@ export type SessionAuthoringLeadingEngineOption = Readonly<{
 }>;
 
 export type SessionAuthoringControlsProps = Readonly<{
-    /** The host's own options that belong to this set, in the same flow: after its fields, or right after the named one. */
+    /** The host's own options that belong to this set, in the same flow after its fields. */
     trailing?: React.ReactNode;
-    trailingAfter?: SessionAuthoringFieldId;
+    /** Such options right after one field; at the end while that field isn't here. */
+    trailingAfter?: Readonly<{ field: SessionAuthoringFieldId; options: React.ReactNode }>;
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
     /** A titled host section can omit the engine row's repeated title with null. */
@@ -845,8 +846,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     let agentLineShown = false;
     const { renderFieldRow } = props;
     const placeTrailing = (fields: readonly React.ReactNode[]): React.ReactNode => {
-        const at = props.trailingAfter === undefined ? -1 : props.fields.indexOf(props.trailingAfter);
-        return at < 0 ? <>{fields}{props.trailing}</> : <>{fields.slice(0, at + 1)}{props.trailing}{fields.slice(at + 1)}</>;
+        const after = props.trailingAfter;
+        const at = after === undefined ? -1 : props.fields.indexOf(after.field);
+        const upTo = at < 0 ? fields.length : at + 1;
+        return <>{fields.slice(0, upTo)}{after?.options}{fields.slice(upTo)}{props.trailing}</>;
     };
     // `selects` on a host's label track: the row names the field with its canonical title.
     const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => presentation !== 'selects' || renderFieldRow === undefined

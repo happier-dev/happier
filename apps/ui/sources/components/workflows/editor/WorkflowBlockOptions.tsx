@@ -1,4 +1,5 @@
-import { hasOwnQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
+import type { OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { hasOwnWorkSetting, WorkSettingOptions } from '@/components/settings/levels/WorkLeveledSettings';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -29,6 +30,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
+    readWorkflowStepRunsIn,
     resolveEffectiveWorkflowStepExecution,
     resolveWorkflowIssueBlockId,
 } from '@/sync/domains/workflows/workflowAuthoring';
@@ -88,7 +90,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
-import { useStepQuietHelper } from './useWorkflowQuietHelper';
+import { useStepWorkSettings, useWorkflowStepTarget } from './useWorkflowWorkSettings';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
@@ -797,7 +799,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     const ownTarget = step.execution?.executionTarget?.kind;
     const sessionBound = effectiveExecution.conversation?.kind === 'existing_session'
         || effectiveExecution.conversation?.kind === 'origin_session';
-    const activeTarget = sessionBound ? 'session' : ownTarget ?? props.executionTarget ?? 'session';
+    const activeTarget = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
     const continuedSessionLabel = useWorkflowContinuedSessionLabel(effectiveExecution.conversation);
     const workspace = React.useMemo(() => buildWorkflowStepWorkspace({ draft, step,
         write: (next) => onChange(setWorkflowStepExecutionField(draft, step.id, 'workspace', next)) }), [draft, onChange, step]);
@@ -1024,15 +1026,25 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     title?: string | null;
     /** A subset of the fields beside the engine (the Step tab splits them into its disclosures). */
     fields?: readonly SessionAuthoringFieldId[];
-    /** Whether this subset also holds how the step's helpers report; the whole set always does. */
-    withWorkSettings?: boolean;
+    /** Which of the step's work settings this subset also holds; the whole set always holds them all. */
+    workSettings?: readonly OfferedLeveledSettingId[];
 }>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
     const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
     const fields = props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE;
     const inheritedApproval = useInheritedWorkflowStepApproval(draft, step);
-    const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: effectiveExecution, facts: props.authoringFacts });
+    const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
+    const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, effective: effectiveExecution, facts: props.authoringFacts, target });
+    const workSettings = props.workSettings ?? (props.fields === undefined ? ids : []);
+    // What the step chose itself stands at the end; the rest stands with the approvals it takes from the workflow.
+    const workOptions = (own: boolean) => <WorkSettingOptions
+        ids={workSettings.filter(id => hasOwnWorkSetting(step.execution?.settings, id) === own)}
+        settings={step.execution?.settings} decide={decide}
+        resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
+        onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
+        testIDPrefix={`${testIDPrefix}-control`}
+    />;
     return (
         // Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
         // row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
@@ -1051,13 +1063,8 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
                         onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
                     onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
                     {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-                    trailingAfter={hasOwnQuietHelper(step.execution?.settings) ? undefined : 'approvalProfileId'}
-                    trailing={props.withWorkSettings ?? props.fields === undefined ? <WorkQuietHelperOption
-                        settings={step.execution?.settings} decision={quietHelper}
-                        resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
-                        onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
-                        testID={`${testIDPrefix}-control-quiet-helper`}
-                    /> : null}
+                    trailingAfter={{ field: 'approvalProfileId', options: workOptions(false) }}
+                    trailing={workOptions(true)}
                     testIDPrefix={`${testIDPrefix}-control`}
                 />
                 {inheritedApproval?.note && fields.includes('approvalProfileId')

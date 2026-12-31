@@ -1,7 +1,7 @@
 import type { LeveledSettingDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
-import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 type Source = LeveledSettingDecisionV1<unknown>['source'];
 
@@ -19,6 +19,8 @@ export type LeveledSettingWords<Value> = Readonly<{
     waits?: (value: Value) => string | null;
     /** The end of the sentence a start begins with the setting's lead ("tell the lead after 30 minutes"). */
     say?: (value: Value) => string;
+    /** The whole choice in a step's chip, which has no title beside it. */
+    chip?: (value: Value) => string;
 }>;
 
 /** Your own choice, wherever you made it. */

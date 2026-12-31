@@ -193,7 +193,9 @@ describe('Project session defaults', () => {
 
         const screen = await renderScreen(page);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(15)));
-        // How work starts stands here too, for you and for everybody.
+        // Every work setting stands here, for you and for everybody.
+        const collectRow = 'project-session-defaults.editor-collectMessages';
+        expect(screen.findByTestId(collectRow)).not.toBeNull();
         const howWorkStarts = () => screen.getTextContent(screen.findByTestId('project-session-defaults.editor-workStart')!);
         for (const words of ['howWorkStarts', 'bigWork.title', 'bigWork.startRightAway', 'saveAsTasks.whenItHelps'] as const) {
             expect(howWorkStarts()).toContain(t(`leveledSettings.${words}`));
@@ -213,6 +215,7 @@ describe('Project session defaults', () => {
 
         await showShared(screen);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(20)));
+        expect(screen.findByTestId(collectRow)).not.toBeNull();
         // Everybody's part shows only what stands there.
         expect(howWorkStarts()).toContain(t('leveledSettings.notSet'));
         expect(howWorkStarts()).not.toContain(t('leveledSettings.bigWork.startRightAway'));

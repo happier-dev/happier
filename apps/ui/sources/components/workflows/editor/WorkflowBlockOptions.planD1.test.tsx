@@ -157,6 +157,26 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         },
     );
 
+    it('offers “Collect messages” only while the step works in a Session, and keeps the value it stored', async () => {
+        const settings = { coordinationHelperQuietReport: { afterMinutes: 10 }, sessionMessageCollect: { afterMinutes: 5 } };
+        const agent = { ...stepBlock('review'), execution: { executionTarget: { kind: 'detached_run' as const }, settings } };
+        const initial = createWorkflowEditorDraft({ draftId: 'collect', name: 'Release', blocks: [agent] });
+        let draft = initial;
+        function Options() {
+            const [current, setCurrent] = React.useState(initial);
+            return <WorkflowBlockOptions draft={current} block={current.blocks[0]!} subject={{ kind: 'block', blockId: agent.id }}
+                groupDisclosure={new Map([['block:' + agent.id + ':where', true]])}
+                runAsTargets={[{ kind: 'session', available: true }, { kind: 'detached_run', available: true }]}
+                onChange={next => { draft = next; setCurrent(next); }} testIDPrefix="opts" />;
+        }
+        const screen = await renderScreen(<Options />);
+        expect(screen.findByTestId('opts-control-quiet-helper')).not.toBeNull();
+        expect(screen.findByTestId('opts-control-collect-messages')).toBeNull();
+        await screen.pressByTestIdAsync('opts-runs-in:session');
+        expect(screen.findByTestId('opts-control-collect-messages')).not.toBeNull();
+        expect(draft.blocks[0]).toMatchObject({ execution: { executionTarget: { kind: 'session' }, settings } });
+    });
+
     it('inserts a guarded Notify Action immediately after the Agent in the same list', async () => {
         const agent = stepBlock('review');
         const following = stepBlock('publish');

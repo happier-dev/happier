@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from './AuthoredLeveledSettings';
 
 const id = 'coordinationHelperQuietReport';
+const collectId = 'sessionMessageCollect';
 
 afterEach(() => { standardCleanup(); });
 
@@ -29,7 +30,6 @@ it('lists a setting once somebody adds it and lets it go again', async () => {
 
     await chooseDropdownMenuItem(screen, 'more-add', id);
     expect(saved.current).toEqual({ [id]: { afterMinutes: 10 } });
-    expect(screen.findByTestId('more-add')).toBeNull();
 
     await chooseDropdownMenuItem(screen, `more-${id}`, 'never');
     expect(saved.current).toEqual({ [id]: { afterMinutes: null } });
@@ -38,6 +38,24 @@ it('lists a setting once somebody adds it and lets it go again', async () => {
     // An empty map takes the last choice out; leaving the map away would keep it.
     expect(saved.current).toEqual({});
     expect(screen.findByTestId('more-add')).toBeTruthy();
+});
+
+it('offers to collect messages from other sessions, starts at two minutes and can turn it off', async () => {
+    const { screen, saved } = await renderSettings({ [id]: { afterMinutes: 5 } });
+    await chooseDropdownMenuItem(screen, 'more-add', collectId);
+    expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: 2 } });
+    expect(screen.getTextContent()).toContain('Collect messages from other sessions');
+    expect(screen.getTextContent()).toContain('For 2 minutes');
+    // Everything is on the list now, so there is nothing left to add.
+    expect(screen.findByTestId('more-add')).toBeNull();
+
+    await chooseDropdownMenuItem(screen, `more-${collectId}`, 'off');
+    expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: null } });
+});
+
+it('shows a number of minutes that isn’t in the list as it is', async () => {
+    const { screen } = await renderSettings({ [collectId]: { afterMinutes: 7 } });
+    expect(screen.getTextContent()).toContain('For 7 minutes');
 });
 
 it('keeps and names what this app can’t show', async () => {

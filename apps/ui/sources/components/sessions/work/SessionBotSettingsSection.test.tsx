@@ -70,7 +70,7 @@ async function renderBot(source?: string) {
         return current ? <SessionBotSettingsSection session={current} serverId={serverId} /> : null;
     }
     const stored = () => record.ownerMetadata?.t === 'plain' ? record.ownerMetadata.v.work?.settings : undefined;
-    return { screen: await renderScreen(<Info />), stored, home };
+    return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, home };
 }
 
 it('stores each setting of a Bot at once, and takes it out again', async () => {
@@ -88,6 +88,24 @@ it('stores each setting of a Bot at once, and takes it out again', async () => {
     await screen.pressByTestIdAsync(`${row}.takeOut`);
     await act(async () => { await vi.waitFor(() => expect(stored() ?? {}).toEqual({})); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)).toBeNull()); });
+});
+
+it('keeps how long a Bot collects messages from other sessions after reopening, and takes it out again', async () => {
+    const collectId = 'sessionMessageCollect';
+    const collectRow = `session-bot-settings-${collectId}`;
+    const { screen, reopen, stored } = await renderBot();
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', collectId);
+    await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [collectId]: { afterMinutes: 2 } })); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(collectRow)?.props.disabled).toBeFalsy()); });
+    await chooseDropdownMenuItem(screen, collectRow, 'off');
+    await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [collectId]: { afterMinutes: null } })); });
+    await screen.unmount();
+
+    const again = await reopen();
+    await act(async () => { await vi.waitFor(() => expect(again.getTextContent(again.findByTestId(collectRow)!)).toContain('Off')); });
+    await again.pressByTestIdAsync(`${collectRow}.takeOut`);
+    await act(async () => { await vi.waitFor(() => expect(stored() ?? {}).toEqual({})); });
+    await act(async () => { await vi.waitFor(() => expect(again.findByTestId(collectRow)).toBeNull()); });
 });
 
 it('calls the Project what its lists do, not what its shared source is called', async () => {

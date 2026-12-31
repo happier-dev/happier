@@ -16,9 +16,11 @@ installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 const { WorkflowStepPlaceContext } = await import('./WorkflowProjectTargetControl');
-const { useStepQuietHelper, useWorkflowQuietHelper, useWorkflowWorkSettings } = await import('./useWorkflowQuietHelper');
+const { useStepWorkSettings, useWorkflowOwnWorkSettings, useWorkflowStepTarget, useWorkflowWorkSettings } = await import('./useWorkflowWorkSettings');
 
-const quiet = (afterMinutes: number | null) => ({ coordinationHelperQuietReport: { afterMinutes } });
+const id = 'coordinationHelperQuietReport';
+const collectId = 'sessionMessageCollect';
+const quiet = (afterMinutes: number | null) => ({ [id]: { afterMinutes } });
 const step = (settings?: ReturnType<typeof quiet>): WorkflowStep => ({
     kind: 'step', id: 'analyze', document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' },
     ...(settings ? { execution: { settings } } : {}),
@@ -55,13 +57,13 @@ it('says the Project’s value for work in its folder and yours elsewhere, with 
     let target: keyof typeof targets = 'app';
     const hook = await renderHook(() => useWorkflowWorkSettings(targets[target], scope));
     const steps = (reading: ReturnType<typeof useWorkflowWorkSettings>) => renderHook(() => [
-        useStepQuietHelper({ step: step(), workflowSettings: undefined, effective: {}, facts }),
-        useStepQuietHelper({ step: step(), workflowSettings: quiet(30), effective: {}, facts }),
-        useStepQuietHelper({ step: step(quiet(null)), workflowSettings: quiet(30), effective: {}, facts }),
-        useStepQuietHelper({ step: step(), workflowSettings: undefined, effective: { profileId: 'review' }, facts }),
-        useStepQuietHelper({ step: step(), workflowSettings: undefined, effective: { profileId: 'somebody-elses' }, facts }),
-        useStepQuietHelper({ step: step(), workflowSettings: quiet(30), facts,
-            effective: { conversation: { kind: 'from_step', producer: { blockId: 'other', scope: { kind: 'same_scope' } } } } as never }),
+        useStepWorkSettings({ step: step(), workflowSettings: undefined, effective: {}, facts, target: 'session' }).decide(id),
+        useStepWorkSettings({ step: step(), workflowSettings: quiet(30), effective: {}, facts, target: 'session' }).decide(id),
+        useStepWorkSettings({ step: step(quiet(null)), workflowSettings: quiet(30), effective: {}, facts, target: 'session' }).decide(id),
+        useStepWorkSettings({ step: step(), workflowSettings: undefined, effective: { profileId: 'review' }, facts, target: 'session' }).decide(id),
+        useStepWorkSettings({ step: step(), workflowSettings: undefined, effective: { profileId: 'somebody-elses' }, facts, target: 'session' }).decide(id),
+        useStepWorkSettings({ step: step(), workflowSettings: quiet(30), facts, target: 'session',
+            effective: { conversation: { kind: 'from_step', producer: { blockId: 'other', scope: { kind: 'same_scope' } } } } as never }).decide(id),
     ], { wrapper: ({ children }: React.PropsWithChildren) => <WorkflowStepPlaceContext.Provider value={{ target: null, machineName: null, workSettings: reading }}>
         {children}</WorkflowStepPlaceContext.Provider> });
     try {
@@ -91,9 +93,43 @@ it('says the Project’s value for work in its folder and yours elsewhere, with 
     } finally { await hook.unmount(); }
 });
 
+it('reads each setting on its own: one from the workflow, the other from what ships', async () => {
+    const reading = { context: {}, names: {} } as never;
+    const hook = await renderHook(() => useStepWorkSettings({ step: step(), workflowSettings: quiet(30), effective: {}, facts, target: 'session' }).decide, {
+        wrapper: ({ children }: React.PropsWithChildren) => <WorkflowStepPlaceContext.Provider value={{ target: null, machineName: null, workSettings: reading }}>
+            {children}</WorkflowStepPlaceContext.Provider> });
+    expect(hook.getCurrent()(id)).toEqual({ state: 'known', value: { afterMinutes: 30 }, source: 'workflow' });
+    expect(hook.getCurrent()(collectId)).toEqual({ state: 'known', value: { afterMinutes: 2 }, source: 'default' });
+    await hook.unmount();
+});
+
+it('offers a background step only what has an effect without a Session', async () => {
+    const roles = [{ roleId: 'builder', runsAs: { kind: 'background_run' as const, intent: 'delegate' as const } }];
+    const role = (roleId: string, workflowRoles?: typeof roles) => ({ roleId, workflowRoles });
+    const targets = await renderHook(() => [
+        useWorkflowStepTarget(null, undefined), useWorkflowStepTarget(null, 'detached_run'), useWorkflowStepTarget('session', 'detached_run'),
+        useWorkflowStepTarget(role('reviewer'), 'session'), useWorkflowStepTarget(role('builder'), 'detached_run'),
+        useWorkflowStepTarget(role('builder', roles), 'session'), useWorkflowStepTarget(role('gone'), 'detached_run'),
+    ]);
+    expect(targets.getCurrent()).toEqual(['session', 'detached_run', 'session', 'detached_run', 'session', 'detached_run', 'detached_run']);
+    await targets.unmount();
+    const offered = await renderHook(() => (['session', 'detached_run'] as const).map(target =>
+        useStepWorkSettings({ step: step(), workflowSettings: undefined, effective: {}, facts, target }).ids));
+    expect(offered.getCurrent()).toEqual([[id, collectId], [id]]);
+    await offered.unmount();
+});
+
+it('names the Group whose choice returns, for the setting it chose', async () => {
+    const reading = { context: {}, names: { teamName: 'Studio' }, groupNames: { [collectId]: 'Glazing' } };
+    const hook = await renderHook(() => useWorkflowOwnWorkSettings({ reading, defaults: {}, facts }));
+    expect(hook.getCurrent()(collectId).names).toMatchObject({ teamName: 'Studio', groupName: 'Glazing' });
+    expect(hook.getCurrent()(id).names.groupName).toBeUndefined();
+    await hook.unmount();
+});
+
 it('names what the workflow would go back to', async () => {
-    const hook = await renderHook(() => useWorkflowQuietHelper({ reading: { context: {}, names: {} } as never,
-        defaults: { settings: quiet(15), profileId: 'review' }, facts }));
+    const hook = await renderHook(() => useWorkflowOwnWorkSettings({ reading: { context: {}, names: {} } as never,
+        defaults: { settings: quiet(15), profileId: 'review' }, facts })(id));
     expect(hook.getCurrent()).toMatchObject({ decision: { value: { afterMinutes: 15 }, source: 'workflow' },
         next: { value: { afterMinutes: 5 }, source: 'preset' }, names: { presetName: 'Review' } });
     await hook.unmount();

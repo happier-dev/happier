@@ -12,7 +12,8 @@ import {
 } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
-import { describeWorkQuietHelper, WorkQuietHelperField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
+import { OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS } from '@/components/settings/levels/offeredLeveledSettings';
+import { describeOwnWorkSettings, WorkSettingField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -48,7 +49,7 @@ import { WorkflowFieldPair } from './WorkflowStepDataEditor';
 import { useWorkflowDefaultEngineWriters } from './useWorkflowDefaultEngineWriters';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
-import { useWorkflowQuietHelper } from './useWorkflowQuietHelper';
+import { useWorkflowOwnWorkSettings } from './useWorkflowWorkSettings';
 import { useUnsetWorkflowApproval } from './useInheritedWorkflowStepApproval';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
 import { resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
@@ -210,8 +211,7 @@ export function WorkflowHowAndWhereCard(
     ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
   });
   const moreSummary = useWorkflowMoreSettingsSummary(props);
-  const quietHelper = useWorkflowQuietHelper({ reading: props.workSettings, defaults, facts: props.authoringFacts });
-  const quietHelperChoice = describeWorkQuietHelper(defaults.settings);
+  const readWorkSetting = useWorkflowOwnWorkSettings({ reading: props.workSettings, defaults, facts: props.authoringFacts });
   const sessionLabel = useWorkflowContinuedSessionLabel(defaults.conversation);
   const restSummary = [
     ...(inputs.length === 0 ? [] : [`${t('workflows.canvas.inputs')} ${inputs.length}`]),
@@ -219,7 +219,7 @@ export function WorkflowHowAndWhereCard(
     ...(defaults.conversation === undefined ? [] : [formatWorkflowConversationLabel({
       draft: props.draftStore.get(), conversation: defaults.conversation, sessionLabel,
     })]),
-    ...(quietHelperChoice === null ? [] : [quietHelperChoice]),
+    ...describeOwnWorkSettings(defaults.settings),
     ...moreSummary.chosen,
   ].join(' · ');
   const foldedSummary = [
@@ -406,10 +406,13 @@ export function WorkflowHowAndWhereCard(
               testIDPrefix={`${props.testIDPrefix}-defaults-continuity`}
             />
           )}
-          {renderWorkflowCardFieldRow('quiet-helper', t('leveledSettings.work.quietHelper'),
-            <WorkQuietHelperField settings={defaults.settings} {...quietHelper} disabled={readOnly}
-              onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
-              testID={`${id}-quiet-helper`} />)}
+          {OFFERED_LEVELED_SETTING_IDS.map((settingId) => {
+            const { work } = OFFERED_LEVELED_SETTINGS[settingId];
+            return renderWorkflowCardFieldRow(work.testID, t(work.title),
+              <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} disabled={readOnly}
+                onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
+                testID={`${id}-${work.testID}`} />);
+          })}
         </View>
         <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
           {props.documentEditable ? (

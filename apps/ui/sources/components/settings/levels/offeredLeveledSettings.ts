@@ -1,9 +1,11 @@
 import type { LeveledSettingChoicesV1, LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
+import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import type { TranslationKeyNoParams } from '@/text';
 
 import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords } from './helperQuietReportWords';
 import type { LeveledSettingWords } from './leveledSettingWords';
+import { SESSION_MESSAGE_COLLECT_OPTIONS, sessionMessageCollectWords } from './sessionMessageCollectWords';
 import { BIG_WORK_OPTIONS, bigWorkWords, SAVE_AS_TASKS_OPTIONS, saveAsTasksWords } from './workStartWords';
 
 /** The sections of the whole list before a start, in their order. */
@@ -18,16 +20,31 @@ type WorkSetting<Id extends LeveledSettingIdV1> = Readonly<{
     words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
 }>;
 
-export type OfferedLeveledSettingId = 'coordinationHelperQuietReport';
+type OfferedLeveledSetting<Id extends LeveledSettingIdV1> = WorkSetting<Id> & Readonly<{
+    /** On a Workflow and its steps: the field's short name, its mark, and a chip's words while no value is known. */
+    work: Readonly<{ testID: string; title: TranslationKeyNoParams; mark: IconName; unset: TranslationKeyNoParams;
+        /** Has an effect only in a Session, so work without one (a background run) doesn't offer it. */
+        sessionOnly?: true }>;
+}>;
+
+export type OfferedLeveledSettingId = 'coordinationHelperQuietReport' | 'sessionMessageCollect';
 
 /** The work settings a person can choose, with the same words on a settings page and on something authored. */
-export const OFFERED_LEVELED_SETTINGS: { readonly [Id in OfferedLeveledSettingId]: WorkSetting<Id> } = {
+export const OFFERED_LEVELED_SETTINGS: { readonly [Id in OfferedLeveledSettingId]: OfferedLeveledSetting<Id> } = {
     coordinationHelperQuietReport: {
         title: 'leveledSettings.quiet.title', description: 'leveledSettings.quiet.description', lead: 'leveledSettings.quiet.lead', group: 'hear',
         options: HELPER_QUIET_REPORT_OPTIONS, words: helperQuietReportWords,
+        work: { testID: 'quiet-helper', title: 'leveledSettings.work.quietHelper', mark: 'bell', unset: 'leveledSettings.work.unset' },
+    },
+    sessionMessageCollect: {
+        title: 'leveledSettings.collect.title', description: 'leveledSettings.collect.description', lead: 'leveledSettings.collect.lead', group: 'works',
+        options: SESSION_MESSAGE_COLLECT_OPTIONS, words: sessionMessageCollectWords,
+        work: { testID: 'collect-messages', title: 'leveledSettings.collect.short', mark: 'chats-circle', unset: 'leveledSettings.collect.unset', sessionOnly: true },
     },
 };
-export const OFFERED_LEVELED_SETTING_IDS: readonly OfferedLeveledSettingId[] = ['coordinationHelperQuietReport'];
+export const OFFERED_LEVELED_SETTING_IDS: readonly OfferedLeveledSettingId[] = ['coordinationHelperQuietReport', 'sessionMessageCollect'];
+/** Those that have an effect on work without a Session. */
+export const OFFERED_WITHOUT_SESSION_IDS = OFFERED_LEVELED_SETTING_IDS.filter(id => !OFFERED_LEVELED_SETTINGS[id].work.sessionOnly);
 
 /**
  * How work starts. Happier reads these only where a person, a Project, a Team, a Group or the Home chose them. On

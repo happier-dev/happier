@@ -12,10 +12,12 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import { describeWorkQuietHelperDecision, hasOwnQuietHelper } from '@/components/settings/levels/WorkLeveledSettings';
+import type { OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { describeWorkSettingDecision, hasOwnWorkSetting } from '@/components/settings/levels/WorkLeveledSettings';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
+  readWorkflowStepRunsIn,
   resolveEffectiveWorkflowStepExecution,
   workflowIssuesForBlock,
   type WorkflowDraftValidation,
@@ -40,7 +42,7 @@ import {
 } from '../WorkflowStepInspector';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { useInheritedWorkflowStepApproval } from '../useInheritedWorkflowStepApproval';
-import { useStepQuietHelper } from '../useWorkflowQuietHelper';
+import { useStepWorkSettings, useWorkflowStepTarget } from '../useWorkflowWorkSettings';
 import { WorkflowStepPlaceContext } from '../WorkflowProjectTargetControl';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
@@ -314,9 +316,11 @@ function StepSessionFields(
   const changeDisclosure = inspector.onChangeGroupDisclosure === undefined
     ? {}
     : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
-  const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: props.effective, facts: inspector.authoringFacts });
-  const ownQuietHelper = hasOwnQuietHelper(step.execution?.settings);
-  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, withWorkSettings = false) => (
+  const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), inspector.executionTarget);
+  const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, effective: props.effective, facts: inspector.authoringFacts, target });
+  const ownWork = ids.filter((id) => hasOwnWorkSetting(step.execution?.settings, id));
+  const inheritedWork = ids.filter((id) => !ownWork.includes(id));
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, workSettings: readonly OfferedLeveledSettingId[] = []) => (
     <WorkflowStepWhoChips
       {...inspector}
       draft={draft}
@@ -325,29 +329,29 @@ function StepSessionFields(
       subject={{ kind: 'block', blockId: step.id }}
       title={null}
       fields={fields}
-      withWorkSettings={withWorkSettings}
+      workSettings={workSettings}
       testIDPrefix={prefix}
     />
   );
   return (
     <>
-      {ownSummary.length === 0 && !ownQuietHelper ? null : (
-        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownQuietHelper)}</View>
+      {ownSummary.length === 0 && ownWork.length === 0 ? null : (
+        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownWork)}</View>
       )}
       <View style={styles.disclosures}>
-        {inheritedPolicy.length === 0 && ownQuietHelper ? null : (
+        {inheritedPolicy.length === 0 && inheritedWork.length === 0 ? null : (
           <WorkflowInspectorGroup
             presentation="line"
             groupId={`block:${step.id}:inherited`}
             title={t('workflows.run.stepIo.inheritedFromWorkflow')}
-            summary={[...inheritedSummary, ...(ownQuietHelper ? [] : [describeWorkQuietHelperDecision(quietHelper)])].join(' · ')}
+            summary={[...inheritedSummary, ...inheritedWork.map((id) => describeWorkSettingDecision(id, decide(id)))].join(' · ')}
             attention={false}
             valueSet={false}
             disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
             {...changeDisclosure}
             testID={`${testIDPrefix}-step-inherited`}
           >
-            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`, !ownQuietHelper)}
+            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`, inheritedWork)}
           </WorkflowInspectorGroup>
         )}
         <WorkflowInspectorGroup

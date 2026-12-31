@@ -164,3 +164,14 @@ it('claims no lower value while the level that comes first can’t be read', asy
     expect(screen.getTextContent()).toContain(t('server.homes.unavailableDescription'));
     expect(screen.getTextContent()).not.toContain(t('leveledSettings.why.unreadable'));
 });
+
+it('says one minute as one', async () => {
+    const one = await renderRow([chose('project', 1), chose('member', 20)]);
+    await openWhy(one);
+    expect(one.getTextContent()).toContain('so its 1 minute counts.');
+    await one.unmount();
+
+    const more = await renderRow([chose('project', 10), chose('member', 20)]);
+    await openWhy(more);
+    expect(more.getTextContent()).toContain('so its 10 minutes count.');
+});

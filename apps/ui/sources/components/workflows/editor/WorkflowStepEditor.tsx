@@ -29,6 +29,7 @@ import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sy
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 
 import {
+    readWorkflowStepRunsIn,
     resolveEffectiveWorkflowStepExecution,
     type WorkflowDraftValidation,
     workflowIssuesForBlock,
@@ -413,6 +414,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 step={step}
                                 effective={effective}
                                 workflowSettings={props.draft?.defaults.settings}
+                                runsIn={props.draft ? readWorkflowStepRunsIn(props.draft, step) : props.stepPresentation?.runsIn ?? null}
                                 changes={optionsSummary.changes}
                                 onChangeExecutionField={props.onChangeExecutionField}
                                 onOpenOptions={openOptions}

@@ -9,6 +9,7 @@ import {
   type WorkflowBlock,
   type WorkflowDefinitionV1,
   type WorkflowInputDefinition,
+  type WorkflowLeafExecutionTargetV1,
   type WorkflowStep,
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
@@ -236,6 +237,37 @@ export function resolveEffectiveWorkflowStepExecution(
   step: WorkflowStep,
 ): WorkflowStepExecutionSelection {
   return resolveWorkflowStepSelectionV1({ defaults: draft.defaults, step: step.execution, purpose: 'authoring' }).selection;
+}
+
+/**
+ * What says where a step runs, as admission reads it: the step or a Session it writes into, else the step it continues,
+ * else its Role. `null` where nothing of its own does, so the workflow's choice for all steps counts.
+ */
+export type WorkflowStepRunsIn = WorkflowLeafExecutionTargetV1['kind']
+  | Readonly<{ roleId: string; workflowRoles: WorkflowEditorDraft['roles'] }> | null;
+
+export function readWorkflowStepRunsIn(
+  draft: Readonly<Pick<WorkflowEditorDraft, 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>>,
+  step: WorkflowStep,
+): WorkflowStepRunsIn {
+  // Two steps that continue each other across rounds follow the first one's own choice.
+  const followed = new Set<string>();
+  let current = step;
+  for (;;) {
+    followed.add(current.id);
+    const { conversation } = resolveEffectiveWorkflowStepExecution(draft, current);
+    if ((current.execution?.participant ?? draft.defaults.participant) !== undefined
+      || conversation?.kind === 'existing_session' || conversation?.kind === 'origin_session') return 'session';
+    if (current.execution?.executionTarget !== undefined) return current.execution.executionTarget.kind;
+    if (conversation?.kind === 'from_step') {
+      const producer = followed.has(conversation.producer.blockId) ? null : findWorkflowBlock(draft, conversation.producer.blockId);
+      if (producer?.kind !== 'step') return null;
+      current = producer;
+      continue;
+    }
+    const engine = readWorkflowEngineChoiceV1(draft.defaults, current.execution);
+    return engine && 'roleId' in engine ? { roleId: engine.roleId, workflowRoles: draft.roles } : null;
+  }
 }
 
 /** The approval profile chosen on the workflow itself; `null` chooses the person's own settings. */

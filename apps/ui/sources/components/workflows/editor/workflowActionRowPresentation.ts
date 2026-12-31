@@ -3,7 +3,7 @@ import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefin
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ComposerEditorReference } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { workflowIssuesForBlock, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import { readWorkflowStepRunsIn, workflowIssuesForBlock, type WorkflowDraftValidation, type WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
@@ -44,6 +44,7 @@ export type WorkflowStepRowPresentation = Readonly<{
     inputs: WorkflowEditorDraft['inputs'];
     conversationProducerLabel: string | null;
     workspaceProducerLabel: string | null;
+    runsIn: WorkflowStepRunsIn;
     issues: readonly Readonly<{ key: string; text: string }>[];
     referenceStates: readonly (readonly [string, NonNullable<ComposerEditorReference['state']>])[];
     trailingReferenceLabels: readonly Readonly<{ index: number; label: string }>[];
@@ -85,6 +86,7 @@ export function projectWorkflowStepRowPresentation(
         inputs: draft.inputs,
         conversationProducerLabel,
         workspaceProducerLabel,
+        runsIn: readWorkflowStepRunsIn(draft, block),
         issues,
         referenceStates,
         trailingReferenceLabels,

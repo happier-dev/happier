@@ -10,11 +10,15 @@ export const HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 =
   leveledSettingDeclaration('coordination.helperQuietReport', HELPER_QUIET_REPORT_SETTING_ID);
 export const SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 =
   leveledSettingDeclaration('coordination.sessionMessageCollect', SESSION_MESSAGE_COLLECT_SETTING_ID);
+export const BIG_WORK_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordination.bigWork', 'coordinationBigWork');
+export const SAVE_AS_TASKS_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordination.saveAsTasks', 'coordinationSaveAsTasks');
 export const HELPER_QUIET_REPORT_SETTING_ANCHOR = HELPER_QUIET_REPORT_SETTING_DECLARATION_V1.anchor;
 
 const leveledSettingDeclarations = [
   HELPER_QUIET_REPORT_SETTING_DECLARATION_V1,
   SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1,
+  BIG_WORK_SETTING_DECLARATION_V1,
+  SAVE_AS_TASKS_SETTING_DECLARATION_V1,
 ] as const;
 export type LeveledSettingDeclarationV1 = typeof leveledSettingDeclarations[number];
 

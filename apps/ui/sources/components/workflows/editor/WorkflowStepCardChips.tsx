@@ -13,17 +13,17 @@ import type {
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
-import { hasOwnQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
+import { hasOwnWorkSetting, WorkSettingOptions } from '@/components/settings/levels/WorkLeveledSettings';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { isWorkflowAgentChoiceInput, type WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
-import { listWorkflowStepOverriddenFields } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowStepOverriddenFields, type WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import type { WorkflowStepOptionChange } from './useWorkflowStepOptionsSummary';
 import { WorkflowStepPlaceContext, WorkflowStepWorkspacePicker } from './WorkflowProjectTargetControl';
-import { useStepQuietHelper } from './useWorkflowQuietHelper';
+import { useStepWorkSettings, useWorkflowStepTarget } from './useWorkflowWorkSettings';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
@@ -167,6 +167,7 @@ export function WorkflowStepOptionChips(
     effective: WorkflowStepExecutionSelection;
     /** The workflow's own work settings, which count while the step chose none. */
     workflowSettings: WorkflowStepExecutionSelection['settings'];
+    runsIn: WorkflowStepRunsIn;
     changes: readonly WorkflowStepOptionChange[];
     onChangeExecutionField?: <
       TField extends keyof WorkflowStepExecutionSelection,
@@ -206,10 +207,18 @@ export function WorkflowStepOptionChips(
     label: t('workflows.page.useWorkflowsValue'),
     onResetField: (field: SessionAuthoringFieldId) => latest.current?.(field, undefined),
   }), []);
-  const knowsPlace = React.useContext(WorkflowStepPlaceContext) !== null;
-  const quietHelper = useStepQuietHelper({ step: props.step, workflowSettings: props.workflowSettings,
-    effective: props.effective, facts: props.authoringFacts });
+  const place = React.useContext(WorkflowStepPlaceContext);
+  const target = useWorkflowStepTarget(props.runsIn, place?.executionTarget);
+  const { ids, decide } = useStepWorkSettings({ step: props.step, workflowSettings: props.workflowSettings,
+    effective: props.effective, facts: props.authoringFacts, target });
   const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step, props.effective.approvalProfileId);
+  const workOptions = (own: boolean) => <WorkSettingOptions
+    ids={ids.filter(id => hasOwnWorkSetting(props.step.execution?.settings, id) === own)}
+    settings={props.step.execution?.settings} decide={decide} disabled={!props.editable}
+    resetLabel={resetOverride.label} changedAccessibilityHint={t('workflows.page.changedForStep')}
+    onChange={(settings) => latest.current?.('settings', settings)}
+    testIDPrefix={`${props.testIDPrefix}-session`}
+  />;
   return (
     <View style={workflowEditorStyles.stepOptionChips}>
       <View style={workflowEditorStyles.stepOptionChipList}>
@@ -229,13 +238,8 @@ export function WorkflowStepOptionChips(
             {...(props.authoringFacts === undefined
               ? {}
               : { facts: props.authoringFacts })}
-            trailingAfter={hasOwnQuietHelper(props.step.execution?.settings) ? undefined : 'approvalProfileId'}
-            trailing={!knowsPlace && !hasOwnQuietHelper(props.step.execution?.settings) ? null : <WorkQuietHelperOption
-              settings={props.step.execution?.settings} decision={quietHelper} disabled={!props.editable}
-              resetLabel={resetOverride.label} changedAccessibilityHint={t('workflows.page.changedForStep')}
-              onChange={(settings) => latest.current?.('settings', settings)}
-              testID={`${props.testIDPrefix}-session-quiet-helper`}
-            />}
+            {...(place !== null ? { trailingAfter: { field: 'approvalProfileId', options: workOptions(false) } } : {})}
+            trailing={workOptions(true)}
             testIDPrefix={`${props.testIDPrefix}-session`}
           />
           </View>

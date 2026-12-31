@@ -14,14 +14,12 @@ describe('settings discovery', () => {
     }
   });
   it.each([
+    ['sessionMessageCollect', undefined],
     ['bigWork', ['start_right_away', 'show_plan_first']],
     ['saveAsTasks', ['when_it_helps', 'always', 'only_when_i_ask']],
-  ])('offers the choices of the %s setting', (id, allowedValues) => {
+  ])('offers the %s setting at every shared work setting target', (id, allowedValues) => {
     const declared = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === `coordination.${id}`);
+    expect(declared?.targetKinds).toEqual(['home', 'project', 'team', 'group']);
     expect(declared?.storage?.allowedValues).toEqual(allowedValues);
-  });
-  it('offers the Collect setting at every shared work setting target', () => {
-    const collect = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === 'coordination.sessionMessageCollect');
-    expect(collect?.targetKinds).toEqual(['home', 'project', 'team', 'group']);
   });
 });

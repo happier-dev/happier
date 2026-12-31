@@ -11,7 +11,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 });
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { decideWorkQuietHelper, describeWorkQuietHelper, WorkQuietHelperField, WorkQuietHelperOption } from './WorkLeveledSettings';
+import { decideWorkSetting, describeOwnWorkSettings, describeWorkSettingDecision, WorkSettingField, WorkSettingOption, WorkSettingOptions } from './WorkLeveledSettings';
 
 const id = 'coordinationHelperQuietReport';
 const says = (afterMinutes: number | null): LeveledSettingChoicesV1 => ({ [id]: { afterMinutes } });
@@ -32,8 +32,8 @@ async function renderStep(initial: LeveledSettingChoicesV1 | undefined, workflow
     function Harness() {
         const [settings, setSettings] = React.useState(initial);
         saved.current = settings;
-        return <WorkQuietHelperOption settings={settings} onChange={(next) => { saved.writes += 1; setSettings(next); }}
-            decision={decideWorkQuietHelper({ reading, nearer: [{ source: 'step', settings }, { source: 'workflow', settings: workflow }] })}
+        return <WorkSettingOption id={id} settings={settings} onChange={(next) => { saved.writes += 1; setSettings(next); }}
+            decision={decideWorkSetting(id, { reading, nearer: [{ source: 'step', settings }, { source: 'workflow', settings: workflow }] })}
             resetLabel="Use workflow's" testID="quiet" />;
     }
     const screen = await renderScreen(<Harness />);
@@ -85,23 +85,50 @@ it('says it can’t read a choice from a newer Happier and still offers the way 
     expect(shown()).toContain('Can’t be read here');
     await choose('inherited');
     expect(saved.current).toBeUndefined();
-    expect(describeWorkQuietHelper({ [id]: { afterMinutes: 'soon' } })).toBeNull();
+    expect(describeOwnWorkSettings({ [id]: { afterMinutes: 'soon' } })).toEqual([]);
 });
 
 it('claims no number while a place that could decide it isn’t known', async () => {
-    expect(decideWorkQuietHelper({ reading: null, nearer: [] })).toEqual({ state: 'unknown' });
-    expect(decideWorkQuietHelper({ reading: null, nearer: [{ source: 'workflow', settings: says(5) }] })).toMatchObject({ state: 'known', value: { afterMinutes: 5 } });
+    expect(decideWorkSetting(id, { reading: null, nearer: [] })).toEqual({ state: 'unknown' });
+    expect(decideWorkSetting(id, { reading: null, nearer: [{ source: 'workflow', settings: says(5) }] })).toMatchObject({ state: 'known', value: { afterMinutes: 5 } });
 });
 
 it('names what returns on the workflow’s own line once it chose something', async () => {
     const onChange = vi.fn();
-    const decide = (settings?: LeveledSettingChoicesV1) => decideWorkQuietHelper({ reading, nearer: [
+    const decide = (settings?: LeveledSettingChoicesV1) => decideWorkSetting(id, { reading, nearer: [
         { source: 'workflow', settings }, { source: 'preset', settings: says(30) }] });
-    const screen = await renderScreen(<WorkQuietHelperField settings={says(15)} decision={decide(says(15))} next={decide()}
+    const screen = await renderScreen(<WorkSettingField id={id} settings={says(15)} decision={decide(says(15))} next={decide()}
         names={{ presetName: 'Review' }} onChange={onChange} testID="line" />);
     expect(screen.getTextContent()).toContain('After 15 minutes');
     await press(screen, 'line');
     expect(screen.getTextContent()).toContain('Use Review’s 30 minutes');
     await press(screen, 'line:back');
     expect(onChange).toHaveBeenCalledWith(undefined);
+});
+
+it('gives each setting its own chip, and changing one leaves the other', async () => {
+    const collectId = 'sessionMessageCollect';
+    const onChange = vi.fn();
+    const settings = { ...says(15), [collectId]: { afterMinutes: 7 } };
+    const screen = await renderScreen(<WorkSettingOptions ids={[id, collectId]} settings={settings} onChange={onChange}
+        decide={setting => decideWorkSetting(setting, { reading, nearer: [{ source: 'step', settings }] })} resetLabel="Use workflow's" testIDPrefix="step" />);
+    // A number that isn't in the list is said as it is.
+    expect(screen.findByTestId('step-collect-messages')?.props.accessibilityLabel).toContain('For 7 minutes');
+    expect(describeOwnWorkSettings(settings)).toEqual(['Tell the lead after 15 min', 'Collect messages for 7 min']);
+    await press(screen, 'step-collect-messages');
+    await press(screen, 'step-collect-messages:off');
+    expect(onChange).toHaveBeenLastCalledWith({ ...says(15), [collectId]: { afterMinutes: null } });
+});
+
+it('claims no lower value while a level above it can’t be read, until the step chooses', async () => {
+    const collectId = 'sessionMessageCollect';
+    const held = { names: {}, context: { memberDefaults: { settings: { [collectId]: { afterMinutes: 10 } } },
+        readFailures: { 'personal-project': { ok: false, errorCode: 'network_error', error: 'offline' } } } } as const;
+    const decide = (settings?: LeveledSettingChoicesV1) => decideWorkSetting(collectId, { reading: held, nearer: [{ source: 'step', settings }] });
+    // Two settings can be held at once, so each says which one it is.
+    expect(describeWorkSettingDecision(collectId, decide())).toBe('Collect messages: Can’t be read here');
+    expect(describeWorkSettingDecision(collectId, decide({ [collectId]: { afterMinutes: 5 } }))).toBe('Collect messages for 5 min');
+    const screen = await renderScreen(<WorkSettingOption id={collectId} settings={undefined} decision={decide()} onChange={() => {}} resetLabel="Use workflow's" testID="collect" />);
+    expect(screen.getTextContent()).toContain('Collect messages: Can’t be read here');
+    expect(screen.findByTestId('collect')?.props.accessibilityLabel).toBe('Collect messages: Can’t be read here');
 });

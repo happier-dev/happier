@@ -7,7 +7,7 @@ import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/pr
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ResolvedRoleV1, RoleInstructionsOverrideV1, WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import type { RoleArtifactV1, RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 /** One `roles.list` item (the Action's result contract): a role document and, for Artifacts, its revision. */
 const RolesListItemSchema = RoleActionEntryV1Schema;
@@ -197,14 +197,24 @@ export function describeRolePurpose(role: Pick<ResolvedRoleV1, 'roleId' | 'instr
     return sentenceEnd >= 0 ? firstLine.slice(0, sentenceEnd + 1) : firstLine;
 }
 
+function resolveNamedRole(roleId: string, workflowRoles: readonly WorkflowRoleV1[] | undefined, entry: RoleCatalogEntry | null | undefined) {
+    return resolveRoleSelectionV1({ roleId, workflowRoles: workflowRoles ?? [],
+        settingsRoles: entry ? { [roleId]: entry.role } : {}, settingsOverrides: entry?.override ? { [roleId]: entry.override } : {} });
+}
+
+/** Whether a role works in a Session or as a background run; `null` while no layer says it. */
+export function findRoleRunsAsKind(roleId: string, workflowRoles?: readonly WorkflowRoleV1[], entry?: RoleCatalogEntry | null): RoleRunsAsV1['kind'] | null {
+    const resolved = resolveNamedRole(roleId, workflowRoles, entry);
+    return resolved.ok ? resolved.selection.runsAs.kind : null;
+}
+
 /**
  * A role as people read it ("Second opinion", "Reviewer"): a built-in's, the reader's Account Role
  * (its catalog entry) or the workflow's own, through the one role resolver. A role that no longer
  * resolves keeps the name a layer still gives it; `null` when no layer names it.
  */
 export function findRoleDisplayName(roleId: string, workflowRoles?: readonly WorkflowRoleV1[], entry?: RoleCatalogEntry | null): string | null {
-    const resolved = resolveRoleSelectionV1({ roleId, workflowRoles: workflowRoles ?? [],
-        settingsRoles: entry ? { [roleId]: entry.role } : {}, settingsOverrides: entry?.override ? { [roleId]: entry.override } : {} });
+    const resolved = resolveNamedRole(roleId, workflowRoles, entry);
     if (resolved.ok && resolved.selection.name) return roleDisplayName(resolved.selection);
     const pin = workflowRoles?.find((role) => role.roleId === roleId);
     const name = (pin && 'name' in pin ? pin.name : undefined) ?? entry?.role.name;
