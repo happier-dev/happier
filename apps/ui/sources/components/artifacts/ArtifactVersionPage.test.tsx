@@ -443,7 +443,7 @@ it('confirms correction for the displayed return, retries a lost reply once, and
             return accepted.get(input.localId)?.sessionId === input.sessionId;
         },
         sessionAuthoringOpen: async ({ input }) => {
-            if ('seed' in input) drafts.push(input.seed.prompt ?? '');
+            if ('seed' in input) drafts.push(input.seed?.prompt ?? '');
             return { kind: 'opened', draftId: 'correction-draft', destination: 'newSession' };
         },
     }), 'owner');
