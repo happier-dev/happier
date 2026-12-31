@@ -108,7 +108,9 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   useCurrentUiContextLocalCommands(!decision.decidesHere && decision.deciding === null ? [{
     key: 'approval.review.open', title: props.openPageLabel, invoke: props.onOpenPage,
   }] : [], { contextKey: props.testIDPrefix });
-  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause, notArrived?.reason, notArrived?.reason) : null;
+  // Those words are about the answer that was to go out; declining sends nothing.
+  const unsent = decision.failure?.decision === 'approve' ? notArrived : undefined;
+  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause, unsent?.reason, unsent?.reason) : null;
   const refusal = readApprovalDecisionFailure(decision.failure?.cause);
   const diagnosticDetail = refusal && failure?.code
     ? presentActionExecutionFailure(refusal, failure.reason, { closedCodesOnly: true }).technicalDetails
@@ -116,7 +118,7 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
     : undefined;
   const retried = failure && decision.failure ? decision.failure.decision : null;
   // Only a failure without words of its own is "it didn't arrive"; a named refusal says what it is.
-  const lost = notArrived !== undefined && failure?.reason === notArrived.reason;
+  const lost = unsent !== undefined && failure?.reason === unsent.reason;
   const bar = <ApprovalDecisionBar
       size={props.leading && props.layout === 'stacked' ? 'normal' : 'small'}
       quiet={props.leading ? 'rejectSecondary' : undefined}
@@ -146,11 +148,11 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
       testID={`${props.testIDPrefix}-failure`}
       size="line"
       kind="error"
-      title={lost ? notArrived.title : failure.reason}
-      titleContent={lost ? <Text variant="meta" emphasis="semiBold" style={styles.lost}>{notArrived.title}</Text> : undefined}
+      title={lost ? unsent.title : failure.reason}
+      titleContent={lost ? <Text variant="meta" emphasis="semiBold" style={styles.lost}>{unsent.title}</Text> : undefined}
       reason={lost ? failure.reason : undefined}
-      diagnosticCode={failure.code}
-      diagnosticDetail={diagnosticDetail}
+      diagnosticCode={lost ? undefined : failure.code}
+      diagnosticDetail={lost ? undefined : diagnosticDetail}
       // More readers than were shown: they are named above now, and the answer is a new one.
       action={refusal?.errorCode === 'discussion_audience_changed' || notArrived && retried === 'approve'
         || retried === 'approve' && props.approveDisabled ? undefined

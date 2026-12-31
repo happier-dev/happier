@@ -89,8 +89,11 @@ export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title:
         <View style={styles.madeWords}>
             <Text variant="meta" style={styles.eyebrowText}>{props.fromMessages
                 ? t('session.collaboration.discussion.work.youMadeFrom', { count: props.fromMessages }) : t('session.collaboration.discussion.work.youMade')}</Text>
-            <TextLinkButton testID={`${testID}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
-            {props.done ? <Text testID={`${testID}-done`} variant="meta" style={styles.eyebrowText}>{`· ${describePieceGroup('done')}`}</Text> : null}
+            {/* The status never starts a line of its own: it wraps together with the title. */}
+            <View style={styles.madeTitle}>
+                <View style={styles.madeLink}><TextLinkButton testID={`${testID}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} /></View>
+                {props.done ? <Text testID={`${testID}-done`} variant="meta" style={styles.madeDone}>{`· ${describePieceGroup('done')}`}</Text> : null}
+            </View>
         </View>
     </View>
     {kept ? <View testID={`${testID}-result-kept`} style={[styles.made, styles.kept]}>
@@ -113,4 +116,7 @@ const styles = StyleSheet.create((theme) => ({
     keptLink: { color: theme.colors.text.secondary, textDecorationLine: 'underline', textDecorationColor: theme.colors.border.strong },
     // A title that needs its own line starts under the words, not under the glyph.
     madeWords: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
+    madeTitle: { flexShrink: 1, flexDirection: 'row', alignItems: 'flex-end', columnGap: theme.space.s4 },
+    madeLink: { flexShrink: 1 },
+    madeDone: { flexShrink: 0, color: theme.colors.text.secondary },
 }));

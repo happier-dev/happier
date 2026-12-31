@@ -4431,7 +4431,8 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
             } }) };
         } });
         const decisions: unknown[] = [];
-        const lost = { errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: true };
+        // A failure without words of its own.
+        const lost = { errorCode: 'draft_answer_lost', error: 'draft_answer_lost', effectAttempted: true };
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
             failure: result => result === lost ? lost : null,
@@ -4495,6 +4496,17 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
                 expect(homes.requestsFor('/v1/user/person-0')).toHaveLength(asked);
                 return;
             }
+            const { t } = await import('@/text');
+            const lostPost = t('session.collaboration.discussion.draftReview.notArrived');
+            const failureText = () => screen.getTextContent(screen.findByTestId(`${prefix}-failure`)!);
+            if (scenario === 'lost reply') {
+                // The App writes a Decline into the request itself. Nothing was on its way, so it never says it didn't arrive.
+                homes.answer(serverId, `POST /v1/artifacts/${artifactId}`, { status: 500, body: { error: 'draft_answer_lost' } });
+                await screen.pressByTestIdAsync(`${prefix}-decline`);
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                expect(failureText()).not.toContain(lostPost);
+                expect(decisions).toEqual([]);
+            }
             if (scenario === 'omit on older Home') await screen.pressByTestIdAsync(`${prefix}-draft-edition-${copyId}-omit`);
             await screen.pressByTestIdAsync(`${prefix}-approve`);
             if (scenario === 'copy refused' || scenario === 'audience changed') {
@@ -4520,7 +4532,8 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
                 await vi.waitFor(() => expect(decisions).toHaveLength(1));
                 expect(decisions[0]).toMatchObject({ narrowedInput: { reviewedAudience: 'shown' } });
                 if (scenario === 'lost reply') {
-                    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                    await vi.waitFor(() => expect(failureText()).toContain(lostPost));
+                    expect(screen.findByTestId(`${prefix}-failure-details-toggle`)).toBeNull();
                     await screen.pressByTestIdAsync(`${prefix}-approve`);
                     await vi.waitFor(() => expect(decisions).toHaveLength(2));
                 }

@@ -263,7 +263,7 @@ const styles = StyleSheet.create((theme) => ({
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
     timestamp: {  color: theme.colors.text.tertiary, ...Typography.variant('meta'), fontVariant: ['tabular-nums'] },
     selectAffordance: { alignSelf: 'center' },
-    // The phone ⋯ closes the speaker line, on its baseline row, without widening it.
+    // The phone ⋯, or a Task result's actions, close the speaker line, on its baseline row, without widening it.
     attributionMenu: { marginLeft: 'auto', marginVertical: -6 },
     continuationMenu: { position: 'absolute', top: -4, right: 0, opacity: 0 },
     rowActions: { flexDirection: 'row', alignItems: 'center' },
@@ -2665,6 +2665,34 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             react={phoneActions && reactable} reactions={reactionPills.length > 0}
             open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
     </View>;
+    const rowActionSlot = hasRowActions && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
+            {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
+            {selection.isSelectionMode
+                ? <View style={styles.rowActions}>
+                    <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
+                </View>
+                : <View style={styles.rowActions}>
+                    {reactable ? <View ref={reactionAnchorRef} collapsable={false}>
+                        <IconButton testID={`session-discussion-react-${message.id}`} size={28} variant="plain"
+                            icon={<Icon name="smiley" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                            accessibilityLabel={t('committedMessageActions.react')} tooltip={t('committedMessageActions.react')}
+                            hasPopup="dialog" expanded={quickReactOpen} onPress={() => setQuickReactOpen(true)} />
+                    </View> : null}
+                    {props.onReply ? <IconButton testID={`session-discussion-reply-${message.id}`} size={28} variant="plain"
+                        icon={<Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                        // Each message's Reply names whose message it answers, so a screen reader can tell them apart.
+                        accessibilityLabel={t('session.collaboration.discussion.replyDraft.actionTo', { name: speaker })} tooltip={t('session.collaboration.discussion.replyDraft.action')}
+                        onPress={() => props.onReply!(message.id)} /> : null}
+                    {decisionSaved ? <View testID={`session-discussion-saved-decision-${message.id}`} style={styles.savedDecision} accessible
+                        accessibilityRole="text" accessibilityLabel={t('memoryContext.memory.savedAsDecision')} accessibilityLiveRegion="polite">
+                        <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
+                    </View> : null}
+                    {/* The decision sheet anchors to the ⋯ it was chosen from. */}
+                    {actions || passOn ? messageMenu : null}
+                </View>}
+        </RowActionRevealSlot> : null;
+    // A Task's result is as wide as its column: its actions end the speaker's line and take nothing from the card.
+    const actionsOnSpeakerLine = returnedTask !== null && props.startsGroup && !selection.isSelectionMode;
     return <SentMessageRise rises={pendingMutation?.status === 'sending'}><HappierThreadMessage
         testID={`session-discussion-message-group-${props.startsGroup ? 'start' : 'continuation'}-${message.id}`}
         startsGroup={props.startsGroup}
@@ -2697,34 +2725,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {forwardedGuest ? <Text testID={`session-discussion-message-passed-on-${message.id}`} style={[styles.meta, styles.attributionFact]} numberOfLines={1}>
                     {`· ${message.authorAccountId === props.viewerAccountId || !props.passedOnByLabel ? t('session.collaboration.discussion.passOn.byYou')
                         : t('session.collaboration.discussion.passOn.by', { name: props.passedOnByLabel })}`}</Text> : null}
-                {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
+                {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View>
+                    : actionsOnSpeakerLine ? <View style={styles.attributionMenu}>{rowActionSlot}</View> : null}
         </View> : null}
-        trailing={hasRowActions && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
-            {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
-            {selection.isSelectionMode
-                ? <View style={styles.rowActions}>
-                    <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
-                </View>
-                : <View style={styles.rowActions}>
-                    {reactable ? <View ref={reactionAnchorRef} collapsable={false}>
-                        <IconButton testID={`session-discussion-react-${message.id}`} size={28} variant="plain"
-                            icon={<Icon name="smiley" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                            accessibilityLabel={t('committedMessageActions.react')} tooltip={t('committedMessageActions.react')}
-                            hasPopup="dialog" expanded={quickReactOpen} onPress={() => setQuickReactOpen(true)} />
-                    </View> : null}
-                    {props.onReply ? <IconButton testID={`session-discussion-reply-${message.id}`} size={28} variant="plain"
-                        icon={<Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                        // Each message's Reply names whose message it answers, so a screen reader can tell them apart.
-                        accessibilityLabel={t('session.collaboration.discussion.replyDraft.actionTo', { name: speaker })} tooltip={t('session.collaboration.discussion.replyDraft.action')}
-                        onPress={() => props.onReply!(message.id)} /> : null}
-                    {decisionSaved ? <View testID={`session-discussion-saved-decision-${message.id}`} style={styles.savedDecision} accessible
-                        accessibilityRole="text" accessibilityLabel={t('memoryContext.memory.savedAsDecision')} accessibilityLiveRegion="polite">
-                        <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
-                    </View> : null}
-                    {/* The decision sheet anchors to the ⋯ it was chosen from. */}
-                    {actions || passOn ? messageMenu : null}
-                </View>}
-        </RowActionRevealSlot> : null}
+        trailing={actionsOnSpeakerLine ? null : rowActionSlot}
     >
             {/* A continuation has no speaker line to end, so its ⋯ is never drawn over the text: a long press opens the
                 menu and this only places it. */}
