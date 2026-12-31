@@ -4301,6 +4301,57 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
     }
 });
 
+it('leaves a failed Post with its own draft when the next one takes its place', async () => {
+    const { serverId, serverIdentityId } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const drafts = [
+        { id: '11111111-1111-4111-8111-111111112940', text: 'The first answer.' },
+        { id: '11111111-1111-4111-8111-111111112941', text: 'The second answer.' },
+    ] as const;
+    const sessionId = 'delivery-agent';
+    for (const { id, text } of drafts) {
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the answer',
+            actionArgs: { discussionId: 'committed-thread', localId: id, content: { v: 1, parts: [{ t: 'text', text }] } },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                serverId, serverIdentityId, accountId: 'alice', sessionId, machineId: 'review-machine',
+                actionId: 'discussion.post', requestId: id },
+        });
+        homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id, header: buildApprovalRequestArtifactHeaderV1(request),
+            title: request.summary, body: JSON.stringify(request), isDecrypted: true,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice'));
+    }
+    const refusal = { errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: true };
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
+        failure: result => result === refusal ? refusal : null, execute: () => refusal,
+    });
+    const { sync } = await import('@/sync/sync');
+    await sync.hydrateSessionApprovalArtifacts(serverId, drafts.map(draft => draft.id));
+    const prefix = 'session-discussion-waiting-approval';
+    const show = (approvalId: string) => <AppPaneProvider>
+        <DiscussionWaitingApprovalCard approvalId={approvalId} serverId={serverId} />
+    </AppPaneProvider>;
+    const screen = await renderScreen(show(drafts[0].id));
+    try {
+        await vi.waitFor(() => {
+            const post = screen.findHostByTestId(`${prefix}-approve`);
+            expect(post).not.toBeNull();
+            expect(post?.props.accessibilityState?.disabled).not.toBe(true);
+        });
+        await screen.pressByTestIdAsync(`${prefix}-approve`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+        await screen.update(show(drafts[1].id));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(drafts[1].text));
+        expect(screen.findByTestId(`${prefix}-failure`)).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview'] as const)(
     'reviews the Task’s named edition before deciding (%s)', async scenario => {
         const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });

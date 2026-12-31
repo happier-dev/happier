@@ -52,13 +52,14 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
   const { dismissed, dismiss } = useFailedApprovalDismissal();
   const dismissFailure = React.useCallback(() => dismiss(props.approvalId), [dismiss, props.approvalId]);
   if (failure && dismissed[props.approvalId] !== undefined) return null;
-  const fallback = props.fallback ?? <WaitingApprovalReview approvalId={props.approvalId} serverId={props.serverId}
+  // An answer that failed, or a review that was opened, belongs to its own request and not to the next one shown here.
+  const fallback = props.fallback ?? <WaitingApprovalReview key={props.approvalId} approvalId={props.approvalId} serverId={props.serverId}
     onDismiss={failure ? dismissFailure : undefined}
     title={parsed && parsed.request.status !== 'open'
       ? formatApprovalStatusLabel(parsed.family === 'built_in'
         ? resolveApprovalDisplayStatus(parsed.request) : resolveTargetApprovalDisplayStatus(parsed.request)) : undefined} />;
   if (!artifact || !parsed || !request) return fallback;
-  return <Card {...props} fallback={fallback} artifact={artifact} parsed={parsed as BuiltInApproval} request={request} />;
+  return <Card key={props.approvalId} {...props} fallback={fallback} artifact={artifact} parsed={parsed as BuiltInApproval} request={request} />;
 });
 
 /** Specialized requests retain the same full review in place as requester-bound thread cards. */
