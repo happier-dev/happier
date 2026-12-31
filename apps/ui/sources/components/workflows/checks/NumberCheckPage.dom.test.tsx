@@ -113,8 +113,8 @@ it('opens the same from a result that told, and only from one of those', async (
     expect(page.text('number-check.then')).not.toContain('There were 38 orders');
     expect(page.find('number-check.past')).toBeNull();
     const rows = [...page.find('number-check.results')!.querySelectorAll<HTMLElement>('[data-testid^="number-check.result."]')];
-    const older = rows.find(row => row.textContent?.includes('41'))!;
-    const quiet = rows.find(row => row.textContent?.includes('62'))!;
+    const older = rows.find(row => row.textContent?.endsWith('41'))!;
+    const quiet = rows.find(row => row.textContent?.endsWith('62'))!;
     await page.press(quiet.dataset.testid!);
     expect(page.text('number-check.crossing')).toContain('There were 38 orders');
     // Its row names the limit of that day, not today's.
