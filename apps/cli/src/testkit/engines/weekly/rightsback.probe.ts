@@ -18,7 +18,7 @@ test.skipIf(!selected('pi', 'restore-tool-loadout'))('Pi restores the native too
     const restrictedNames = ['find', 'grep', 'ls', 'read'];
     const normalNames = ['bash', 'read', 'write'];
     const builtinNames = new Set([...restrictedNames, ...normalNames, 'edit']);
-    const loadout = (tools: string[]) => tools.filter(name => builtinNames.has(name)).sort();
+    const loadout = (tools: readonly string[]) => tools.filter(name => builtinNames.has(name)).sort();
     const seen = new Set<string>();
     const fileFor = (mark: string) => join(r.cwd, mark + '.txt');
 
