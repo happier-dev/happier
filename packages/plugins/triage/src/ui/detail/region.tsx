@@ -1579,7 +1579,17 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     selectTodoStatusSessionsV1(claimedSessionId, () => linkedSessionIds, hasEarlierWork, savedJobLeadSessionId),
   [claimedSessionId, linkedSessionIds, hasEarlierWork, savedJobLeadSessionId]);
   const liveSessionId = statusSessionIds[0] ?? null;
-  const workedSessionId = workedTask === null ? null : workedTask.claim?.attemptBinding.sessionId ?? liveSessionId;
+  const workedTaskSessionId = workedTask?.claim?.attemptBinding.sessionId;
+  const refreshedWorkedSessionLinks = React.useRef(new Set<string>());
+  React.useEffect(() => {
+    if (refreshLinkedSessions === undefined || workedTaskSessionId === undefined) return;
+    const key = JSON.stringify([linkSubjectKey, workedTaskSessionId]);
+    if (refreshedWorkedSessionLinks.current.has(key) || linkedSessionIds.includes(workedTaskSessionId)) return;
+    // The start writes the link before taking the Task. A link outside this page still gets just one reread.
+    refreshedWorkedSessionLinks.current.add(key);
+    rereadLinkedSessions();
+  }, [linkSubjectKey, linkedSessionIds, refreshLinkedSessions, rereadLinkedSessions, workedTaskSessionId]);
+  const workedSessionId = workedTask === null ? null : workedTaskSessionId ?? liveSessionId;
   const worked = workedTask === null ? undefined : workedSessionId === null
     ? { title: text('plugins.triage.surface.actions.openTask', 'Open the Task'), busy: false,
       open: () => { void taskLinks.openTask(workedTask.address); } }

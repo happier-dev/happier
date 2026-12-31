@@ -14,7 +14,7 @@ import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
@@ -4384,6 +4384,68 @@ describe('opening a row into the source detail', () => {
         await expect(pr.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
         await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
     }, 60_000);
+
+    it.each([
+        { linkReadable: true, outcome: 'shows the worker Session in the open issue step' },
+        { linkReadable: false, outcome: 'reads links only once when the worker Session is missing' },
+    ])('after a field takes the issue Task it $outcome', async ({ linkReadable }) => {
+        const scope = { serverId: 'fixture-server', accountId: 'fixture-account' };
+        const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const sessionId = 'session-linked-001';
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const unstarted = createTodoItemV1({ id: taskId, title: 'Fix the normalizer', about }, 1);
+        let row = { key: `todo.${taskId}`, version: 1, value: unstarted };
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === row.key ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [structuredClone(row)]; },
+            async mutate() { throw new Error('The open issue only reads the Task'); },
+        };
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true, sessionTitle: 'Fix from the message field',
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+            detailHost: {
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, scope, requireCurrent() {},
+                        createId() { throw new Error('The open issue does not create a Task'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        await expect(shell.getByRole('button', { name: 'Start a Session' })).resolves.toBeDefined();
+        const harness = currentHarness!;
+        const detailReads = () => harness.readDetailInputs.filter(input => input.entryRef.entryId === about.entryId).length;
+        const openingReads = detailReads();
+        expect(openingReads).toBeGreaterThan(0);
+
+        // The App's field writes the Session relationship before the Task claim reaches this mounted page.
+        if (linkReadable) await harness.seedLinkedSessions(1);
+        const publishTask = async (value: typeof unstarted) => {
+            row = { ...row, value, version: row.version + 1 };
+            await act(async () => {
+                for (const listener of listeners) listener({ kind: 'internalTasks', accountId: scope.accountId,
+                    tasks: [{ taskId, ownerAccountId: scope.accountId }] });
+            });
+        };
+        const claimed = bindTodoClaimV1(unstarted, { sessionId }, 2);
+        await publishTask(claimed);
+        await expect(shell.getByRole('button', { name: 'Open Session' })).resolves.toBeDefined();
+
+        const sessionCard = () => document.querySelector(
+            `[data-testid="triage-story-agent"] [data-testid="triage-session-card-${sessionId}"]`);
+        if (linkReadable) {
+            await vi.waitFor(() => expect(sessionCard()?.textContent ?? '').toContain('Fix from the message field'));
+            await expect(shell.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
+        } else {
+            expect(sessionCard()).toBeNull();
+            await publishTask({ ...claimed, title: 'Fix the duplicated normalizer', updatedAt: 3 });
+        }
+        expect(detailReads()).toBe(openingReads + 1);
+    });
 
     it('asks which Task is meant before Add instructions opens a field', async () => {
         const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
