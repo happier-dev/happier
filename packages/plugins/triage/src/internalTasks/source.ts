@@ -1,6 +1,5 @@
 import { isPluginError, PluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
 import { readTriageBeforeTakeV1, type TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
-import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import { isHostCancellation } from '../hostCancellation.js';
 import {
   hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
@@ -22,7 +21,7 @@ import {
   type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1, type TriageSourceSessionLinksSliceV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from './identity.js';
+import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TaskResourceAddressV1 } from './identity.js';
 export { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 import { readInternalTaskAskV1, type InternalTaskDetailDataV1 } from './detailData.js';

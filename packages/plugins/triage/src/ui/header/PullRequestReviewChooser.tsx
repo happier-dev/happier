@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Button,
@@ -14,6 +13,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 
+import type { TaskResourceAddressV1 } from '../../internalTasks/identity.js';
 import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/entrySessionProtocol.js';
 import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestReviewContinuationV1, type TriagePullRequestReviewContinuationOutcomeV1 } from '../../sessions/pullRequestReviewContinuation.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';

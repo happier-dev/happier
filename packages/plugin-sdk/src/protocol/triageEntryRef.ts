@@ -36,5 +36,6 @@ export const TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 = canonical.TRIAGE_SOURCE_INST
 export const INTERNAL_TASK_SOURCE_V1: Readonly<PluginContributionIdentity> = canonical.INTERNAL_TASK_SOURCE_V1;
 export const internalTaskLocalRefV1: (taskId: string, ownerAccountId?: string) => Omit<TriageEntryRefV1, 'source'> = canonical.internalTaskLocalRefV1;
 export const internalTaskOwnerAccountIdV1: (ref: Pick<TriageEntryRefV1, 'kindId' | 'collisionScope'>, viewerAccountId: string) => string | null = canonical.internalTaskOwnerAccountIdV1;
+export const internalTaskAddressFromRefV1 = canonical.internalTaskAddressFromRefV1;
 export const isInternalTaskReferenceV1: (ref: TriageEntryRefV1) => boolean = canonical.isInternalTaskReferenceV1;
 export const sameTriageEntryReference: (left: TriageEntryRefV1, right: TriageEntryRefV1) => boolean = canonical.sameTriageEntryReference;

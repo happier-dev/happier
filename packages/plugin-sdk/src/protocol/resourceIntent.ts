@@ -3,6 +3,8 @@ import { PluginUiResourceIntentV1Schema as canonicalSchema, PluginUiOpenResource
     type PluginUiOpenResourceAnchorV1 as CanonicalPluginUiOpenResourceAnchorV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
+export { parsePluginUiOpenResourceRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
+
 export type PluginUiResourceIntentV1 = CanonicalPluginUiResourceIntentV1;
 /** Stored resource intents shared by feature protocols; live host requests also admit exact checkout files. */
 export const PluginUiResourceIntentV1Schema: ProtocolComposableSchema<PluginUiResourceIntentV1> = canonicalSchema;

@@ -1,4 +1,4 @@
-import { RoleWorkspaceWritesV1Schema, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { createCodexManagedHooks } from './managedHooks.js';
@@ -411,7 +411,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   configOverrides?: readonly string[];
   initialModelId?: string | null;
   initialCollaborationModeId?: string | null;
-  initialWorkspaceWrites?: RoleWorkspaceWritesV1;
+  initialWorkspaceWrites?: NonNullable<AgentSessionConfigurationSnapshot['workspaceWrites']>;
   initialNativeSandbox?: 'on' | 'off';
   initialPermissionMode?: string;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1 | null;

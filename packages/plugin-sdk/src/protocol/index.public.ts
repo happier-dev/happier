@@ -243,7 +243,8 @@ export { ScmHostingProjectReadinessSourceFactV1ProtocolSchema } from './hostingR
 export { ScmHostingPullRequestLifecycleV1ProtocolSchema, ScmHostingPullRequestLifecycleActionV1ProtocolSchema } from './pullRequestLifecycle.js';
 export { ScmPullRequestSummaryProtocolSchema } from './scmPullRequest.js';
 export { PluginUiResourceIntentV1Schema, PluginUiOpenResourceIntentV1Schema, type PluginUiResourceIntentV1, type PluginUiOpenResourceIntentV1,
-    type PluginUiOpenResourceAnchorV1 } from './resourceIntent.js';
+    type PluginUiOpenResourceAnchorV1, parsePluginUiOpenResourceRequestV1 } from './resourceIntent.js';
+export { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWrites.js';
 export { ProjectExecutionOperationRefV1ProtocolSchema } from './projectExecution.js';
 export { ActionOperationGetV1ResponseProtocolSchema } from './projectExecution.js';
 export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';
@@ -337,6 +338,7 @@ export {
     TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
     TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
     TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
+    internalTaskAddressFromRefV1,
     internalTaskLocalRefV1,
     internalTaskOwnerAccountIdV1,
     isInternalTaskReferenceV1,

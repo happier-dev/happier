@@ -1,8 +1,8 @@
 const TASK_ORIGIN_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
 import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+import { internalTaskAddressFromRefV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { TaskResourceAddressV1 } from '../../internalTasks/identity.js';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, TriageTaskOriginResourceResultV1Schema,
   type TriageTaskOriginErrorV1Schema } from '../../actions/taskOriginProtocol.js';
