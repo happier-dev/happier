@@ -254,7 +254,7 @@ export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: '
 
 type DesignBuildSaveInput = Parameters<NonNullable<NonNullable<PluginAccountActionContext['services']['designBuilds']>['save']>>[0];
 export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
-export type DesignBuildAdmission = { readers: [] } | (Pick<
+export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1Schema.parse> | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
 /** Named, so the store's own type stays readable outside this package. Only the App saves a picked picture. */

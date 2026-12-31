@@ -97,11 +97,13 @@ async function prepareDesignBuildAudienceInTx(tx: Tx, input: BuildAdmission, adm
     if (!hasResourceAccessLevelV1(artifact.access, 'edit')) return { ok: false as const, error: ARTIFACT_VIEW_ONLY_V1 };
     const incumbent = await tx.artifactDesignBuild.findUnique({
         where: { artifactId_requestId: { artifactId: input.artifactId, requestId: input.requestId } },
-        select: { number: true, deletedAt: true },
+        select: { number: true, deletedAt: true, audienceApproval: true },
     });
     const sources = admittedSources ?? await input.admitSourcesInTx(tx);
     if (!sources) return unavailable;
-    if (incumbent) return incumbent.deletedAt ? deletedBuild : { ok: true as const, number: incumbent.number };
+    if (incumbent) return incumbent.deletedAt ? deletedBuild : {
+        ok: true as const, number: incumbent.number, incumbentAudience: incumbent.audienceApproval,
+    };
     if (sources === 'direct_picture') return { artifact, sources, audienceApproval: undefined };
     const sessionId = input.sessionId;
     const approvedAudience: ArtifactDesignBuildAudiencePrincipalV1[] = sessionId ? await readPreviousBuildAudience(tx, input, sessionId) : [];
@@ -122,13 +124,23 @@ async function prepareDesignBuildAudienceInTx(tx: Tx, input: BuildAdmission, adm
 }
 
 export async function inspectArtifactDesignBuildAudience(input: BuildAdmission) {
-    return inReadSnapshot(tx => prepareDesignBuildAudienceInTx(tx, input));
+    return inReadSnapshot(async tx => {
+        const result = await prepareDesignBuildAudienceInTx(tx, input);
+        if (result.ok === false) return result;
+        if (result.ok !== true) return { ok: true as const };
+        const saved = ArtifactDesignBuildAudienceScopeV1Schema.safeParse(result.incumbentAudience);
+        const savedBuildNumber = saved.success
+            && saved.data.requesterAccountId === input.actorAccountId && saved.data.sessionId === input.sessionId
+            ? result.number : undefined;
+        return { ok: true as const, savedBuildNumber };
+    });
 }
 
 async function prepareDesignBuildAppendInTx(tx: Tx, input: BuildAppendMetadata, blobIds: ReadonlySet<string>,
     admittedSources?: AdmittedBuildSources) {
     const prepared = await prepareDesignBuildAudienceInTx(tx, input, admittedSources);
-    if (prepared.ok !== undefined) return prepared;
+    if (prepared.ok === true) return { ok: true as const, number: prepared.number };
+    if (prepared.ok === false) return prepared;
     if (!isStoredJsonContentEnvelopeModeCompatible(prepared.artifact.encryptionMode, input.manifest)
         || input.pictureModes.some(mode => ('plain' === prepared.artifact.encryptionMode) !== ('plain' === mode))) return unavailable;
     const references = input.manifest.t === 'plain' ? readArtifactDesignBuildManifestBlobReferences(input.manifest, blobIds) : undefined;

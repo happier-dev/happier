@@ -10,10 +10,16 @@ import type { DesignBuildSaveImage } from '@/api/artifacts/accountArtifactStore'
 export type DesignBuildAudiencePreparation = Readonly<{
     audience?: ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
     review?: ReturnType<typeof ArtifactDesignBuildReviewV1Schema.parse>;
+    savedBuildNumber?: never;
     readAdmittedBuildImage(image: DesignBuildSaveImage): Uint8Array;
+}> | Readonly<{
+    savedBuildNumber: number;
+    audience?: never;
+    review?: never;
+    readAdmittedBuildImage?: never;
 }>;
 
-export async function admitDesignBuildMedia(
+export function readDesignBuildMediaPreparation(
     input: JsonValue,
     invocation: Pick<PluginInvocationContext, 'session' | 'services' | 'signal'>,
 ) {
@@ -25,28 +31,33 @@ export async function admitDesignBuildMedia(
     const readImage = invocation.services.sessions.current?.media.readImageBytes;
     if (!readImage || invocation.session?.id !== sessionId) throw unavailable();
 
-    const sizeNames = new Set<string>();
-    const admitted: Array<Readonly<{ image: DesignBuildSaveImage; bytes: Uint8Array }>> = [];
-    // The bundled declaration already normalized the operands. Session inventory owns
-    // file admission and checks the exact reference against the requester's Session.
-    for (const view of views) {
-        if (view.label !== undefined) sizeNames.add(view.label);
-        for (const image of [view.reference, view.built]) {
-            if (image === undefined) continue;
-            const bytes = await readImage(image, { signal: invocation.signal });
-            admitted.push({ image, bytes });
-        }
-    }
-
-    let nextImage = 0;
     return {
-        sessionId, requestId, design: { serverId, artifactId }, pictureCount: admitted.length, sizeNames: [...sizeNames],
-        readAdmittedBuildImage(image: DesignBuildSaveImage) {
-            invocation.signal.throwIfAborted();
-            const entry = admitted[nextImage];
-            if (!entry || !pluginJsonValuesEqual(entry.image, image)) throw unavailable();
-            nextImage += 1;
-            return entry.bytes;
+        sessionId, requestId, design: { serverId, artifactId },
+        async prepareImages() {
+            const sizeNames = new Set<string>();
+            const admitted: Array<Readonly<{ image: DesignBuildSaveImage; bytes: Uint8Array }>> = [];
+            // The bundled declaration already normalized the operands. Session inventory owns
+            // file admission and checks the exact reference against the requester's Session.
+            for (const view of views) {
+                if (view.label !== undefined) sizeNames.add(view.label);
+                for (const image of [view.reference, view.built]) {
+                    if (image === undefined) continue;
+                    const bytes = await readImage(image, { signal: invocation.signal });
+                    admitted.push({ image, bytes });
+                }
+            }
+
+            let nextImage = 0;
+            return {
+                pictureCount: admitted.length, sizeNames: [...sizeNames],
+                readAdmittedBuildImage(image: DesignBuildSaveImage) {
+                    invocation.signal.throwIfAborted();
+                    const entry = admitted[nextImage];
+                    if (!entry || !pluginJsonValuesEqual(entry.image, image)) throw unavailable();
+                    nextImage += 1;
+                    return entry.bytes;
+                },
+            };
         },
     };
 }

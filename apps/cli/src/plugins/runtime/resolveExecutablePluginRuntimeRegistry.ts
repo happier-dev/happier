@@ -163,7 +163,7 @@ import { resolveProviderManagedRuntimeDeclarationV1,
 import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createArtifactDesignBuildAudienceApprovalHttpProofV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
-import { admitDesignBuildMedia, type DesignBuildAudiencePreparation } from './invocation/designBuildAudience';
+import { readDesignBuildMediaPreparation, type DesignBuildAudiencePreparation } from './invocation/designBuildAudience';
 import { createPluginNativeNotificationDelivery } from '@/notifications/activity/pluginNativeNotificationDelivery';
 import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -6030,11 +6030,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         readMachineLocalDatabaseAgentLevel,
         async prepareDesignBuildAudience(input, context, invocation): Promise<DesignBuildAudiencePreparation | undefined> {
-            const media = await admitDesignBuildMedia(input, invocation);
+            const media = readDesignBuildMediaPreparation(input, invocation);
             if (!media) return undefined;
-            const { design, requestId, sessionId, readAdmittedBuildImage, pictureCount, sizeNames } = media;
+            const { design, requestId, sessionId } = media;
             const { accountId, run } = await bindDesignBuildArtifactStore(context, invocation);
             const admitted = await run(service => service.admit({ design, requestId, sessionId }));
+            if (!('buildNumber' in admitted) && admitted.savedBuildNumber !== undefined) {
+                return { savedBuildNumber: admitted.savedBuildNumber };
+            }
+            const { readAdmittedBuildImage, pictureCount, sizeNames } = await media.prepareImages();
             if (!('buildNumber' in admitted)) return { readAdmittedBuildImage };
             const displayedReaders = admitted.readers.slice(0, DESIGN_BUILD_REVIEW_READER_DISPLAY_COUNT);
             const readerCount = admitted.readers.slice(displayedReaders.length).reduce(
@@ -6059,7 +6063,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const run = async <Result>(invoke: (service: DesignBuilds) => Promise<Result>) =>
                 (await (bound ??= bindDesignBuildArtifactStore(context, invocation, hostScope))).run(invoke);
             return {
-                save: input => run(service => service.save(input)),
+                save: async input => {
+                    if (hostScope?.savedBuildNumber !== undefined) return { number: hostScope.savedBuildNumber };
+                    return run(service => service.save(input));
+                },
                 list: design => run(service => service.list(design)),
                 read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
                 putDecisions: input => run(service => service.putDecisions(input)),

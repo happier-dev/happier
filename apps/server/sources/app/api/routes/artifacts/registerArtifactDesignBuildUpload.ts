@@ -79,7 +79,7 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
             authentication: readSessionAccessAuthenticationFromRequest(request) };
         const result = await inspectArtifactDesignBuildAudience({ ...source, requestId: request.body.requestId, artifactId: request.params.id,
             admitSourcesInTx: admitBuildSource(source) });
-        if (result.ok !== false) return reply.send({ readers: [] });
+        if (result.ok) return reply.send({ readers: [], savedBuildNumber: result.savedBuildNumber });
         const { ok: _ok, ...refusal } = result;
         return reply.code(statusFor(result.error)).send(refusal);
     });

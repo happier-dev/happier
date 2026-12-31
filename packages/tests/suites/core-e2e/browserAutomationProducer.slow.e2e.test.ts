@@ -1,6 +1,6 @@
 import { WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
@@ -8,7 +8,7 @@ import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-cl
 
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import {
-  ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1,
+  ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1,
   ReviewedArtifactDesignBuildAudienceV1Schema,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, decodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
@@ -262,6 +262,10 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
       && frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]);
   };
   const workflowFeatures = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  let dropCommittedUpload = false;
+  let droppedUploads = 0;
+  let olderHome = false;
+  let answeredBuildApprovals = 0;
   const builtRun = createRunDirs({ runLabel: 'aaw-built-save' });
   const testDir = builtRun.testDir('original-pictures');
   const ledger = await startLedgerApp();
@@ -275,7 +279,18 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
         if (isFramedBuild(request)) trace('begin framed Build upload at Home');
       },
       beforeForwardResponse(request) {
-        if (isFramedBuild(request)) trace(`end framed Build upload at Home (HTTP ${request.statusCode})`);
+        if (!isFramedBuild(request)) return;
+        trace(`end framed Build upload at Home (HTTP ${request.statusCode})`);
+        if (dropCommittedUpload && request.statusCode === 200) {
+          dropCommittedUpload = false;
+          droppedUploads += 1;
+          throw new Error('test dropped committed Build reply');
+        }
+      },
+      rewriteResponseBody: {
+        when: ({ method, path }) => olderHome && method === 'POST'
+          && path === ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1.replace(':id', path.split('/')[3] ?? ''),
+        rewrite: () => JSON.stringify({ readers: [] }),
       },
     },
     serverEnv: {
@@ -370,10 +385,11 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
   const saved = await owner.withPersonActionClient(async execute => {
     const session = await stage('warm requester Session Agent',
       () => bindSessionMcpAgent({ sessionId, executeAsPerson: execute, logPath: vendor.logPath }));
-    const original = (image: z.infer<typeof BrowserScreenshotMediaReferenceV1Schema>) => {
+    const originalPath = (image: z.infer<typeof BrowserScreenshotMediaReferenceV1Schema>) => {
       if (!image.file) throw new Error('Screenshot did not retain the original PNG');
-      return readFile(join(image.file.storage === 'daemon' ? captureMachine.homeDir : captureMachine.workspaceDir, image.file.path));
+      return join(image.file.storage === 'daemon' ? captureMachine.homeDir : captureMachine.workspaceDir, image.file.path);
     };
+    const original = (image: z.infer<typeof BrowserScreenshotMediaReferenceV1Schema>) => readFile(originalPath(image));
     const captureScreenshot = async (browserSessionId: string, label: string) => {
       const view = await stage(`${label}: Browser open`, async () => {
         const opened = await openLedgerView(execute, captureMachine, browserSessionId, ledger.url);
@@ -422,6 +438,7 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
             if (!request || !('kind' in request) || request.kind !== 'plugin_target_action' || request.status !== 'open'
               || request.qualifiedActionId !== qualifiedId || request.executionOriginV1?.sessionId !== sessionId
               || z.object({ requestId: z.string() }).safeParse(request.input).data?.requestId !== requestId) return;
+            answeredBuildApprovals += 1;
             answer = stage('requester answers held Save Build approval', async () => {
               const decision = await decide(artifactId);
               if (!decision.ok) throw new Error(`Save Build approval refused: ${decision.errorCode}`);
@@ -738,15 +755,56 @@ it.for(['plain', 'e2ee'] as const)('freezes a Browser and Design screenshot and 
         label: 'Ledger', reference, built,
       }],
     };
-    const saveBuild = () => design(entered, DESIGN_ACTION_IDS.builtSave, input, captureMachine);
+    const observer = home.requestProxy;
+    if (!observer) throw new Error('Build upload observation was not enabled');
     if (mode === 'e2ee') {
-      expect(await stage('CLI Home append', saveBuild)).toMatchObject({ number: 1 });
-      expect(await stage('CLI Home append replay', saveBuild)).toMatchObject({ number: 1 });
+      dropCommittedUpload = true;
+      expect(await stage('Agent loses the committed Home reply', () =>
+        invokeSessionDesignAction(DESIGN_ACTION_IDS.builtSave, input))).toMatchObject({ ok: false });
+      expect(droppedUploads).toBe(1);
+
+      const uploadBytesSince = (start: number) => observer.entries().slice(start).filter(isFramedBuild)
+        .reduce((bytes, request) => bytes + (request.body?.byteLength ?? 0), 0);
+      const beforeReplay = observer.entries().length;
+      const approvalsBeforeReplay = answeredBuildApprovals;
+      expect(await stage('Agent retries the same Build request', () =>
+        sessionDesignAction(DESIGN_ACTION_IDS.builtSave, input))).toEqual({ number: 1 });
+      const replayBytes = uploadBytesSince(beforeReplay);
+      trace(`same-request replay upload bytes: ${replayBytes}`);
+      expect(replayBytes).toBe(0);
+      expect(answeredBuildApprovals).toBe(approvalsBeforeReplay);
+
+      // Move only the test's input PNGs. A replay that prepares either picture cannot succeed.
+      const sourcePaths = [originalPath(reference), originalPath(built)];
+      const moved: string[] = [];
+      try {
+        for (const path of sourcePaths) {
+          await rename(path, `${path}.resend-test`);
+          moved.push(path);
+        }
+        expect(await stage('Agent retries without the source PNGs', () =>
+          sessionDesignAction(DESIGN_ACTION_IDS.builtSave, input))).toEqual({ number: 1 });
+        expect(uploadBytesSince(beforeReplay)).toBe(0);
+      } finally {
+        for (const path of moved) await rename(`${path}.resend-test`, path);
+      }
+
+      const beforeOlderHome = observer.entries().length;
+      olderHome = true;
+      try {
+        expect(await stage('Agent retries against an older Home response', () =>
+          sessionDesignAction(DESIGN_ACTION_IDS.builtSave, input))).toEqual({ number: 1 });
+      } finally {
+        olderHome = false;
+      }
+      const legacyBytes = uploadBytesSince(beforeOlderHome);
+      trace(`older Home replay upload bytes: ${legacyBytes}`);
+      expect(legacyBytes).toBeGreaterThan(0);
+      expect(await sessionDesignAction(DESIGN_ACTION_IDS.builtList, { designArtifactRef }))
+        .toMatchObject({ builds: [{ number: 1 }] });
     }
     const number = mode === 'e2ee' ? 2 : 1;
     const { media: otherPicture } = await captureScreenshot(other.sessionId, 'foreign Session');
-    const observer = home.requestProxy;
-    if (!observer) throw new Error('Build upload observation was not enabled');
     const beforeSessionSave = observer.entries().length;
     expect(await stage('foreign Session media refusal', () => invokeSessionDesignAction(DESIGN_ACTION_IDS.builtSave, {
       ...input, requestId: randomUUID(), views: [{ ...input.views[0], built: otherPicture }],

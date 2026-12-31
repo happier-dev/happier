@@ -27,14 +27,32 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import type { InjectOptions } from 'fastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactKeyFields, createEncryptionFixtureAccount, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { prismaRuntime } from '@/storage/prisma';
 import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createAttachmentApp } from '../discussions/discussionAttachments.testkit';
-import { artifactsRoutes } from './artifactsRoutes';
+import { registerArtifactDesignBuildRoutes } from './registerArtifactDesignBuildRoutes';
+import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
+
+function registerBuildRoutes(app: ReturnType<typeof createAuthenticatedTestApp>) {
+    registerArtifactUploadRoutes(app);
+    registerArtifactDesignBuildRoutes(app);
+}
+
+function fixtureApp(accountId: () => string, present = () => true) {
+    const app = createAuthenticatedTestApp();
+    registerBuildRoutes(app);
+    return {
+        app,
+        inject: (options: InjectOptions) => app.inject({ ...options, headers: {
+            ...options.headers, 'x-test-user-id': accountId(), 'x-test-auth-token-legacy': present() ? 'false' : 'true',
+        } }),
+    };
+}
 
 let harness: LightSqliteHarness;
 beforeAll(async () => {
@@ -67,18 +85,15 @@ it('refuses widening before writes and returns typed states when the owner saves
         [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
     const payload = Buffer.concat(chunks);
     let actionAccountId = owner.id;
-    const { app, restoreEnvironment } = createAttachmentApp(() => actionAccountId, {
-        authenticate: request => { request.authTokenLegacy = false; },
-    });
-    artifactsRoutes(app);
+    const { app, inject } = fixtureApp(() => actionAccountId);
     const url = `/v1/artifacts/${artifactId}/design-builds`;
-    const append = () => app.inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
+    const append = () => inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
 
     try {
-        const preview = await app.inject({ method: 'POST', url: `${url}/admission`,
+        const preview = await inject({ method: 'POST', url: `${url}/admission`,
             payload: { sessionId: session.id, requestId: metadata.requestId } });
         expect(preview.statusCode, preview.body).toBe(200);
-        expect(preview.json()).toMatchObject({ readers: [] });
+        expect(preview.json()).toEqual({ readers: [] });
         const grant = await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
 
@@ -98,12 +113,12 @@ it('refuses widening before writes and returns typed states when the owner saves
         await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account',
             createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'edit' } });
         actionAccountId = reader.id;
-        const guestPreview = await app.inject({ method: 'POST',
+        const guestPreview = await inject({ method: 'POST',
             url: `/v1/artifacts/${guestArtifactId}/design-builds/admission`,
             payload: { sessionId: session.id, requestId: metadata.requestId } });
         expect(guestPreview.statusCode, guestPreview.body).toBe(503);
         expect(guestPreview.json()).toEqual({ error: 'artifact_content_unavailable' });
-        const guest = await app.inject({ method: 'POST', url: `/v1/artifacts/${guestArtifactId}/design-builds`,
+        const guest = await inject({ method: 'POST', url: `/v1/artifacts/${guestArtifactId}/design-builds`,
             headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
         expect(guest.statusCode, guest.body).toBe(503);
         expect(guest.json()).toEqual({ error: 'artifact_content_unavailable' });
@@ -115,41 +130,114 @@ it('refuses widening before writes and returns typed states when the owner saves
         const created = await append();
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toEqual({ number: 1 });
+        const admission = (requestId: string, sessionId: string) => inject({
+            method: 'POST', url: `${url}/admission`, payload: { sessionId, requestId },
+        });
+        const receipt = await admission(metadata.requestId, session.id);
+        expect(receipt.statusCode, receipt.body).toBe(200);
+        expect.soft(receipt.json()).toEqual({ readers: [], savedBuildNumber: 1 });
+        expect((await admission(randomUUID(), session.id)).json()).toEqual({ readers: [] });
+
+        const readerSession = await db.session.create({ data: {
+            accountId: reader.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const editorGrant = await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
+            accessLevel: 'edit', createdByAccountId: owner.id } });
+        expect((await admission(metadata.requestId, session.id)).json()).toEqual({ readers: [], savedBuildNumber: 1 });
+        await db.sessionGrant.create({ data: { sessionId: readerSession.id, principalKind: 'account',
+            createdByAccountId: reader.id, accountId: owner.id, accessLevel: 'edit' } });
+        actionAccountId = reader.id;
+        const fresh = await admission(randomUUID(), readerSession.id);
+        expect(fresh.statusCode, fresh.body).toBe(200);
+        expect(fresh.json()).toEqual({ readers: [] });
+        const foreign = await admission(metadata.requestId, readerSession.id);
+        expect.soft(foreign.statusCode, foreign.body).toBe(fresh.statusCode);
+        expect.soft(foreign.json()).toEqual(fresh.json());
+        const foreignChunks: Uint8Array[] = [];
+        for await (const chunk of iterateBinaryUploadFrameV1({ ...metadata, sessionId: readerSession.id },
+            [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) foreignChunks.push(chunk);
+        const foreignAppend = await inject({ method: 'POST', url,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(foreignChunks) });
+        expect.soft(foreignAppend.statusCode, foreignAppend.body).toBe(200);
+        expect.soft(foreignAppend.json()).toEqual({ number: 1 });
+        const foreignOwnerSession = await admission(metadata.requestId, session.id);
+        expect(foreignOwnerSession.statusCode, foreignOwnerSession.body).toBe(503);
+        await db.artifactGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
+        const viewOnly = await admission(metadata.requestId, readerSession.id);
+        expect(viewOnly.statusCode, viewOnly.body).toBe(403);
+        expect(viewOnly.json()).toEqual({ error: 'artifact_view_only' });
+        await db.artifactGrant.delete({ where: { id: editorGrant.id } });
+        actionAccountId = owner.id;
+        const otherSession = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const otherSessionReply = await admission(metadata.requestId, otherSession.id);
+        expect(otherSessionReply.statusCode, otherSessionReply.body).toBe(200);
+        expect.soft(otherSessionReply.json()).toEqual({ readers: [] });
+
+        const guestGrant = await db.artifactGrant.create({ data: { artifactId: guestArtifactId, principalKind: 'account',
+            accountId: owner.id, accessLevel: 'edit', createdByAccountId: reader.id } });
+        const guestUrl = `/v1/artifacts/${guestArtifactId}/design-builds`;
+        const admitOnGuestDesign = () => inject({ method: 'POST', url: `${guestUrl}/admission`,
+            payload: { sessionId: session.id, requestId: metadata.requestId } });
+        expect((await admitOnGuestDesign()).json()).toEqual({ readers: [] });
+        const guestReference = { ...reference, blobId: randomUUID() };
+        const guestBuilt = { ...built, blobId: randomUUID() };
+        const guestChunks: Uint8Array[] = [];
+        for await (const chunk of iterateBinaryUploadFrameV1({ ...metadata,
+            manifest: { t: 'plain', v: { views: [{ reference: guestReference, built: guestBuilt }] } },
+            blobs: [guestReference, guestBuilt].map(({ blobId }) => ({ blobId, upload: { t: 'plain', storedSizeBytes: bytes.length } })),
+        }, [guestReference, guestBuilt].map(() => ({ bytes, storedSizeBytes: bytes.length })))) guestChunks.push(chunk);
+        const savedOnGuestDesign = await inject({ method: 'POST', url: guestUrl,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(guestChunks) });
+        expect(savedOnGuestDesign.statusCode, savedOnGuestDesign.body).toBe(200);
+        expect((await admitOnGuestDesign()).json()).toEqual({ readers: [], savedBuildNumber: 1 });
+        await db.artifactGrant.update({ where: { id: guestGrant.id }, data: { accessLevel: 'view' } });
+        const withdrawn = await admitOnGuestDesign();
+        expect(withdrawn.statusCode, withdrawn.body).toBe(403);
+        expect(withdrawn.json()).toEqual({ error: 'artifact_view_only' });
+
+        // Older Builds have no saved audience scope.
+        await db.artifactDesignBuild.update({ where: { artifactId_number: { artifactId, number: 1 } },
+            data: { audienceApproval: prismaRuntime.DbNull } });
+        const legacyAdmission = await admission(metadata.requestId, session.id);
+        expect.soft(legacyAdmission.statusCode, legacyAdmission.body).toBe(200);
+        expect.soft(legacyAdmission.json()).toEqual({ readers: [] });
         const replay = await append();
-        expect(replay.statusCode, replay.body).toBe(200);
-        expect(replay.json()).toEqual({ number: 1 });
+        expect.soft(replay.statusCode, replay.body).toBe(200);
+        expect.soft(replay.json()).toEqual({ number: 1 });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(1);
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(2);
 
-        const retained = await app.inject({ url: `${url}/1` });
+        const retained = await inject({ url: `${url}/1` });
         expect(retained.statusCode, retained.body).toBe(200);
         expect(retained.json()).toMatchObject({ number: 1, manifest: metadata.manifest });
         actionAccountId = reader.id;
-        expect((await app.inject({ url: `${url}/1` })).statusCode).toBe(404);
+        expect((await inject({ url: `${url}/1` })).statusCode).toBe(404);
         actionAccountId = owner.id;
-        const unknownBuild = await app.inject({ method: 'DELETE', url: `${url}/2` });
+        const unknownBuild = await inject({ method: 'DELETE', url: `${url}/2` });
         expect(unknownBuild.statusCode, unknownBuild.body).toBe(404);
         expect.soft(unknownBuild.json()).toEqual({ error: 'artifact_design_build_not_found' });
 
         const { number, createdAt, bytes: buildBytes } = retained.json();
         expect.soft(ArtifactDesignBuildStoredV1Schema.safeParse({ number, createdAt, bytes: buildBytes, deleted: true }).success).toBe(false);
 
-        const summary = await app.inject({ url: `${url}/summaries` });
+        const summary = await inject({ url: `${url}/summaries` });
         expect(summary.statusCode, summary.body).toBe(200);
         expect.soft(summary.json()).toEqual({ builds: [{ number, createdAt, bytes: buildBytes }] });
         actionAccountId = reader.id;
-        expect((await app.inject({ url: `${url}/summaries` })).statusCode).toBe(404);
+        expect((await inject({ url: `${url}/summaries` })).statusCode).toBe(404);
         actionAccountId = owner.id;
 
-        const deleted = await app.inject({ method: 'DELETE', url: `${url}/1` });
+        const deleted = await inject({ method: 'DELETE', url: `${url}/1` });
         expect(deleted.statusCode, deleted.body).toBe(200);
-        const reopened = await app.inject({ url: `${url}/1` });
+        const reopened = await inject({ url: `${url}/1` });
         expect(reopened.statusCode, reopened.body).toBe(410);
         expect(reopened.json()).toEqual({ error: 'artifact_design_build_deleted' });
-        expect((await app.inject({ url })).json()).toEqual({ builds: [] });
+        expect((await inject({ url })).json()).toEqual({ builds: [] });
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
     } finally {
         await app.close();
-        restoreEnvironment();
     }
 }, 60_000);
 
@@ -192,12 +280,9 @@ it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Sessio
 
     let accountId = viewer.id;
     let present = true;
-    const { app, restoreEnvironment } = createAttachmentApp(() => accountId, {
-        authenticate: request => { request.authTokenLegacy = !present; },
-    });
-    artifactsRoutes(app);
+    const { app, inject } = fixtureApp(() => accountId, () => present);
     const url = ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', artifactId);
-    const append = () => app.inject({ method: 'POST', url,
+    const append = () => inject({ method: 'POST', url,
         headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
     try {
         expect((await append()).statusCode).toBe(403);
@@ -209,14 +294,16 @@ it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Sessio
         const saved = await append();
         expect(saved.statusCode, saved.body).toBe(200);
         expect(saved.json()).toEqual({ number: 1 });
-        expect((await append()).json()).toEqual({ number: 1 });
+        const replay = await append();
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual({ number: 1 });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(1);
         accountId = viewer.id;
-        const opened = await app.inject({ url: url + '/1' });
+        const opened = await inject({ url: url + '/1' });
         expect(opened.statusCode, opened.body).toBe(200);
         expect(opened.json()).toMatchObject({ number: 1, manifest: stored });
     } finally {
         await app.close();
-        restoreEnvironment();
     }
 }, 60_000);
 
@@ -252,13 +339,10 @@ it('conceals the entire identity of uninspectable Design readers on admission an
         { ...grants, principalKind: 'team', teamId: foreignTeam.id, accessLevel: 'view' },
     ] });
     let actingAccountId = owner.id;
-    const { app, restoreEnvironment } = createAttachmentApp(() => actingAccountId, {
-        authenticate: request => { request.authTokenLegacy = false; },
-    });
-    artifactsRoutes(app);
+    const { app, inject } = fixtureApp(() => actingAccountId);
     const url = `/v1/artifacts/${artifactId}/design-builds`;
     const requestId = randomUUID();
-    const admit = (sessionId: string) => app.inject({ method: 'POST', url: `${url}/admission`, payload: { sessionId, requestId } });
+    const admit = (sessionId: string) => inject({ method: 'POST', url: `${url}/admission`, payload: { sessionId, requestId } });
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
     const blobIds = [randomUUID(), randomUUID()];
     const chunks: Uint8Array[] = [];
@@ -275,7 +359,7 @@ it('conceals the entire identity of uninspectable Design readers on admission an
         ]) });
         actingAccountId = editor.id;
         const editorAnswer = await admit(editorSession.id);
-        const append = await app.inject({ method: 'POST', url,
+        const append = await inject({ method: 'POST', url,
             headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
         for (const answer of [editorAnswer, append]) {
             expect(answer.statusCode, answer.body).toBe(409);
@@ -312,7 +396,6 @@ it('conceals the entire identity of uninspectable Design readers on admission an
         }
     } finally {
         await app.close();
-        restoreEnvironment();
     }
 }, 60_000);
 
@@ -366,7 +449,7 @@ it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Desig
         contributedAction: envelope.v === 2 ? envelope.contributedAction : undefined,
     });
 
-    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+    await withAuthenticatedTestApp(registerBuildRoutes, async app => {
         const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
         const sha256 = createHash('sha256').update(bytes).digest('hex');
         const payloadBytes = mode === 'plain' ? bytes : frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, artifactKey));
@@ -422,6 +505,21 @@ it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Desig
         const designBuilds = `/v1/artifacts/${designId}/design-builds`;
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}` };
+        const path = `${designBuilds}/admission`;
+        const body = { sessionId: session.id, requestId };
+        const signedHeaders = {
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: binding.actionId,
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(binding.target),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                authorizationToken: authorization.token, effectActionId: binding.actionId, target: binding.target,
+                installationId: authorization.binding.installationId, requestId, method: 'POST', path, body,
+                privateKey: keys.secretKey,
+            }),
+        };
+        const receipt = await app.inject({ method: 'POST', url: path, payload: body, headers: signedHeaders });
+        expect(receipt.statusCode, receipt.body).toBe(200);
+        expect(receipt.json()).toEqual({ readers: [], savedBuildNumber: 1 });
         const opened = await app.inject({ url: `${designBuilds}/1`, headers });
         expect(opened.statusCode, opened.body).toBe(200);
         const { number, createdAt, bytes: buildBytes } = opened.json();

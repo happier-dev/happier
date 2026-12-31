@@ -14,7 +14,10 @@ export const ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 = '/v1/artifacts/:id/design-bu
 export const ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1 = '/v1/artifacts/:id/design-builds/admission';
 const request = { requestId: z.string().check(z.uuid()), sessionId: z.string().check(z.minLength(1)) };
 export const ArtifactDesignBuildAdmissionV1Schema = lazyZodSchema(() => z.strictObject(request));
-export const ArtifactDesignBuildAdmissionResultV1Schema = lazyZodSchema(() => z.strictObject({ readers: z.tuple([]) }));
+export const ArtifactDesignBuildAdmissionResultV1Schema = lazyZodSchema(() => z.strictObject({
+    readers: z.tuple([]),
+    savedBuildNumber: z.optional(z.number().check(z.int(), z.positive())),
+}));
 const DesignBuildAudiencePrincipalSchema = lazyZodSchema(() => z.union([
     PrincipalRefV1Schema,
     z.strictObject({ kind: z.literal('opaque'), key: z.string().check(z.regex(/^[0-9a-f]{64}$/)) }),

@@ -128,7 +128,9 @@ import {
 const DESIGN_BUILD_SAVE_ID = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave });
 
 export type DesignBuildHostScope = Pick<PluginInvocationServicesSeed,
-    'audienceApproval' | 'audienceApprovalAuthorization' | 'readAdmittedBuildImage'>;
+    'audienceApproval' | 'audienceApprovalAuthorization' | 'readAdmittedBuildImage'> & Readonly<{
+    savedBuildNumber?: number;
+}>;
 
 type StoredDesignBuildAudience = ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
 
@@ -1745,9 +1747,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             }
 
             const buildScopeFor = (intent: AdmittedTargetActionIntent | undefined): DesignBuildHostScope | undefined => {
-                if (!audience) return designBuildPreparation ? {
-                    readAdmittedBuildImage: designBuildPreparation.readAdmittedBuildImage,
-                } : undefined;
+                if (!audience) {
+                    if (designBuildPreparation?.savedBuildNumber !== undefined) {
+                        return { savedBuildNumber: designBuildPreparation.savedBuildNumber };
+                    }
+                    return designBuildPreparation ? { readAdmittedBuildImage: designBuildPreparation.readAdmittedBuildImage } : undefined;
+                }
                 if (!intent?.artifactId || intent.approvedBy?.accountId !== audience.requesterAccountId
                     || !intent.decisionAuthorization) return undefined;
                 return {
