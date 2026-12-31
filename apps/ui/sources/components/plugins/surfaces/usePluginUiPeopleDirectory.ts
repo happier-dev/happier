@@ -33,6 +33,7 @@ const NO_OPERATIONS: Readonly<
 > = Object.freeze({});
 const NO_TEAMS = Object.freeze([]);
 const ACCOUNT_ONLY = Object.freeze(['account'] as const);
+const NO_PEOPLE: readonly HostPerson[] = [];
 const NO_ROWS: readonly SessionAccessCandidateRowModel[] = Object.freeze([]);
 
 function person(
@@ -84,6 +85,7 @@ function useTaskReadinessNotes(
   const { taskId, ownerAccountId, opened = 0 } = task ?? {};
   const key = JSON.stringify([serverId, accountId, ownerAccountId, taskId, opened]);
   const [read, setRead] = React.useState<TaskRoster | null>(null);
+  const [answered, setAnswered] = React.useState<string | null>(null);
   const [execute] = React.useState(() => createFrontDoorActionExecute());
   const context = React.useMemo(() => ({ surface: 'ui' as const, serverId, expectedAccountId: accountId }), [serverId, accountId]);
   const readRoster = React.useCallback(async (): Promise<TaskRoster | null> => {
@@ -104,9 +106,13 @@ function useTaskReadinessNotes(
   React.useEffect(() => {
     if (opened === 0) return undefined;
     let shown = true;
-    void readRoster().then((next) => { if (shown && next) setRead(next); });
+    void readRoster().then((next) => {
+      if (!shown) return;
+      if (next) setRead(next);
+      setAnswered(key);
+    });
     return () => { shown = false; };
-  }, [opened, readRoster]);
+  }, [key, opened, readRoster]);
 
   const roster = read?.key === key ? read : null;
   const current = React.useRef(roster);
@@ -156,7 +162,8 @@ function useTaskReadinessNotes(
     });
     return outcome.kind === 'ended' ? null : t('stayInCharge.personStillOpens', { person });
   }, [context, execute, ownerAccountId, scope, taskId]);
-  return { roster, giveTask, readTaskAccessNote, endTaskOfferAccess };
+  const readingAccess = opened > 0 && taskId !== undefined && answered !== key;
+  return { roster, readingAccess, giveTask, readTaskAccessNote, endTaskOfferAccess };
 }
 
 /**
@@ -185,7 +192,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
-  const { roster, giveTask: giveCurrentTask, readTaskAccessNote, endTaskOfferAccess } = useTaskReadinessNotes(scope, task);
+  const { roster, readingAccess, giveTask: giveCurrentTask, readTaskAccessNote, endTaskOfferAccess } = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -198,7 +205,7 @@ export function usePluginUiPeopleDirectory(
   }, [enabled, resolve, query, attempt]);
   const page = directory.accountSearchPage?.query === query ? directory.accountSearchPage : undefined;
   const rows = page?.rows ?? NO_ROWS;
-  const status = !enabled ? 'idle' : page?.failed ? 'failed' : page ? 'ready' : 'loading';
+  const status = !enabled ? 'idle' : page?.failed ? 'failed' : page && !readingAccess ? 'ready' : 'loading';
   const retryAccounts = directory.retry;
   const loadMoreAccounts = directory.loadMore;
   const retry = React.useCallback(() => {
@@ -208,6 +215,8 @@ export function usePluginUiPeopleDirectory(
   const loadMore = React.useCallback(() => loadMoreAccounts('account'), [loadMoreAccounts]);
   const continuationLabel = t(page?.loadingMore ? 'common.loading' : 'common.loadMore');
   const people = React.useMemo(() => {
+    // Nobody can be picked before the picker can say what the person gets.
+    if (readingAccess) return NO_PEOPLE;
     const viewer = person(presentSharePrincipal({
       ref: { kind: 'account', accountId },
       profile: viewerProfile,
@@ -234,7 +243,7 @@ export function usePluginUiPeopleDirectory(
         ? taskAccessLine(roster, candidate.accountId) : undefined;
       return line === undefined ? candidate : { ...candidate, ...line };
     });
-  }, [accountId, query, roster, rows, task?.ownerAccountId, viewerProfile]);
+  }, [accountId, query, readingAccess, roster, rows, task?.ownerAccountId, viewerProfile]);
   // Everybody this opening told "Gets …": the list moves on (its search closes) before the edit of the pick is saved.
   const rosterKey = roster?.key;
   const told = React.useRef<Readonly<{ key: string | undefined; ids: Set<string> }>>({ key: undefined, ids: new Set() });

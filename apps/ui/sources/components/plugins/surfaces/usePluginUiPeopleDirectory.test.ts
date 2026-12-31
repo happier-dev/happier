@@ -22,10 +22,12 @@ it('says at a person that the Task it was shared with can’t be opened, as it s
     const me = 'artifact-account';
     const peer = 'grace-account';
     let shared = false;
+    let held: Promise<void> | undefined;
     const readiness = { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 0 } };
     const store = fixture = await createPlainArtifactHomeFixture('https://people-directory.test', { serverFeatures: createRootLayoutFeaturesResponse(), handleRequest: async path => {
         const { pathname } = new URL(path, 'https://people-directory.test');
         if (pathname === '/v1/user/search') return peopleAnswer(peer);
+        if (pathname === `/v1/tasks/${me}/task-7/grants`) await held;
         if (pathname === `/v1/tasks/${me}/task-7/grants`) return Response.json(TaskAccessGrantsListResponseV1Schema.parse({
             ownerAccountId: me, taskId: 'task-7', access: 'owner', grants: shared ? [
                 { principal: { kind: 'account', accountId: peer }, accessLevel: 'edit', createdByAccountId: me, createdAt: 1, display: { name: null }, readiness }] : [] }));
@@ -41,7 +43,13 @@ it('says at a person that the Task it was shared with can’t be opened, as it s
     await waitForHomeGovernance(() => expect(note()).toBe(t('sessionWork.cameBack.person.getsTask')));
     expect(reads()).toBe(1);
     shared = true;
+    let release = () => {};
+    held = new Promise(resolve => { release = resolve; });
     await act(async () => { await hook.rerender({ opened: 2 }); });
+    await waitForHomeGovernance(() => expect(reads()).toBe(2));
+    // Whoever could be picked now would not know what the person gets.
+    expect(hook.getCurrent()).toMatchObject({ status: 'loading', people: [] });
+    release();
     await waitForHomeGovernance(() => expect(note()).toBe(t('shareSheet.tasks.readiness.homeManaged')));
     expect(reads()).toBe(2);
     expect(hook.getCurrent().people.find(person => person.accountId === peer)?.gainsAccess).toBeUndefined();
