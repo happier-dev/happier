@@ -242,7 +242,7 @@ it.each([
   const { runId } = ExecutionRunStartResponseSchema.parse(started);
   const waited = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId, timeoutSeconds: 30 }, context);
   expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, status: 'succeeded',
-    result: { run: { runId, runClass: 'bounded', status: 'succeeded', permissionMode: 'read-only' } } });
+    result: { run: { runId, runClass: 'bounded', status: 'succeeded', permissionMode: 'read_only' } } });
   const requests: unknown[] = (await readFile(observed, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   expect(requests).toEqual([
     { kind: 'open', args: guest ? ['guest'] : expect.arrayContaining(['--acp', '--ask', 'save-file:deny']) },
