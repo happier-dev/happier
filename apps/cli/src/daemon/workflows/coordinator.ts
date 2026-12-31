@@ -851,6 +851,7 @@ async function readInvocationResult(
   frame: Frame,
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
   projectLeaf?: (record: WorkflowCoordinatorInvocation) => WorkflowJsonValue | undefined,
+  onSelectedProducer?: (record: WorkflowCoordinatorInvocation) => void,
 ): Promise<WorkflowJsonValue> {
   if (record?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('missing_reference');
   const resolveWorkflowOutput = async (workflow: WorkflowCoordinatorInvocation) => {
@@ -869,9 +870,14 @@ async function readInvocationResult(
       scope: [...workflow.path.scope, { kind: 'workflow', blockId: workflow.blockId }],
       collectedFailures: false };
     const childInputs = workflow.container?.kind === 'body' ? workflow.container.frameInputs ?? {} : {};
-    return await resolveWorkflowValueReference(child.finalOutput, createResolutionRuntime(childInputs, childFrame, store, sessionContext));
+    // A selected Workflow forwards its own output. A Workflow merely included in a
+    // Group or loop result does not select a report on behalf of that container.
+    return await resolveWorkflowValueReference(child.finalOutput, createResolutionRuntime(
+      childInputs, childFrame, store, sessionContext, workflow === record ? onSelectedProducer : undefined,
+    ));
   };
-  const result = projectLeaf
+  // The value cache does not retain the Action address of a forwarded final report.
+  const result = projectLeaf || (onSelectedProducer && record.blockKind === 'workflow')
     ? await materializeWorkflowContainerResult(record, store, resolveWorkflowOutput, projectLeaf)
     : (record.result !== undefined ? record.result : await store.readContainerResult(record, resolveWorkflowOutput));
   if (result === undefined) throw new WorkflowInputResolutionError('missing_reference');
@@ -899,7 +905,9 @@ async function readInvocationResultPath(
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
   missingPathCode?: Parameters<typeof selectWorkflowResultPath>[2],
   authoredProducer?: Parameters<typeof resolveWorkflowResultPathTarget>[0],
+  onSelectedProducer?: (record: WorkflowCoordinatorInvocation) => void,
 ): Promise<WorkflowJsonValue> {
+  if (record) onSelectedProducer?.(record);
   if (frame.readsPriorOutcomes && record?.lifecycle === 'cancelled'
     && record.result !== undefined && record.execution?.kind === 'action'
     && (WorkflowDataCreationResultSchema.safeParse(record.execution.output).success
@@ -948,11 +956,13 @@ async function readInvocationResultPath(
         const { [WORKFLOW_READING_RESULT_FIELD_V1]: _authoredReport, ...ordinary } =
           isWorkflowJsonObject(member.result) ? member.result : {};
         return isWorkflowJsonObject(reading) ? { ...ordinary, [WORKFLOW_READING_RESULT_FIELD_V1]: reading } : ordinary;
-      });
+      }, onSelectedProducer);
       return selectWorkflowResultPath(result, path, missingPathCode);
     }
   }
-  return selectWorkflowResultPath(await readInvocationResult(record, store, frame, sessionContext), path, missingPathCode);
+  return selectWorkflowResultPath(
+    await readInvocationResult(record, store, frame, sessionContext, undefined, onSelectedProducer), path, missingPathCode,
+  );
 }
 
 async function readWorkflowListChangeItems(
@@ -1013,6 +1023,7 @@ function createResolutionRuntime(
   frame: Frame,
   store: WorkflowCoordinatorStore,
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
+  onSelectedProducer?: (record: WorkflowCoordinatorInvocation) => void,
 ): WorkflowValueResolutionRuntime & { producerBinding: WorkflowStepProducerBinding } {
   const seed = frame.resultContext.seed;
   store = seed?.results ?? store;
@@ -1075,10 +1086,14 @@ function createResolutionRuntime(
     },
     resolveResultPath: async (producer, path, missingPathCode, projection) => {
       if (projection !== 'comparison' && !path.includes(WORKFLOW_READING_RESULT_FIELD_V1)) {
-        return await readInvocationResultPath(await readResultProducer(producer), path, store, frame, sessionContext, missingPathCode);
+        return await readInvocationResultPath(
+          await readResultProducer(producer), path, store, frame, sessionContext, missingPathCode, undefined, onSelectedProducer,
+        );
       }
       const { row, block } = await binding.resolveWithBlock(producer);
-      const value = await readInvocationResultPath(requireResultProducer(row), path, store, frame, sessionContext, missingPathCode, block);
+      const value = await readInvocationResultPath(
+        requireResultProducer(row), path, store, frame, sessionContext, missingPathCode, block, onSelectedProducer,
+      );
       if (projection !== 'comparison') return value;
       const target = resolveWorkflowResultPathTarget(block, path);
       return target ? projectWorkflowComparisonOperand(value, target.block, path.slice(target.pathIndex)) : value;
@@ -1870,23 +1885,29 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           if (reason) return { state: 'skipped', reason, skippedReason: reason, ...observedTurns() };
         }
         const finalOutputRef = seed?.kind === 'test_step' ? undefined : definition.finalOutput;
-        const finalRuntime = createResolutionRuntime(inputs, root, deps.store, deps.sessionContext);
+        let finalProducer: WorkflowCoordinatorInvocation | undefined;
+        let selectedProducer: WorkflowCoordinatorInvocation | undefined;
         const selectedOutput = finalOutputRef
-          ? await resolveWorkflowValueReference(finalOutputRef, finalRuntime)
+          ? await resolveWorkflowValueReference(finalOutputRef, createResolutionRuntime(
+            inputs, root, deps.store, deps.sessionContext, record => {
+              finalProducer ??= record;
+              selectedProducer = record;
+            },
+          ))
           : undefined;
         const selectedStep = finalOutputRef
           ? findWorkflowStepById(definition.blocks, finalOutputRef.producer.blockId)
           : undefined;
-        const finalProducer = finalOutputRef
-          ? await finalRuntime.producerBinding.resolve(finalOutputRef.producer)
+        const reportProducer = selectedProducer?.blockKind === 'action' && selectedProducer.runId === runId
+          ? selectedProducer
           : undefined;
-        const settledReport = selectedOutput !== undefined && finalProducer?.blockKind === 'action' && finalProducer.runId === runId
-          ? await deps.settleFinalActionReport?.({ runId, recordId: finalProducer.recordId, result: selectedOutput, signal })
+        const settledReport = selectedOutput !== undefined && reportProducer
+          ? await deps.settleFinalActionReport?.({ runId, recordId: reportProducer.recordId, result: selectedOutput, signal })
           : undefined;
         signal?.throwIfAborted();
         const finalResult = selectedOutput === undefined || !finalProducer
           ? undefined
-          : createWorkflowFinalResult(selectedStep, selectedOutput, finalProducer, runId, settledReport);
+          : createWorkflowFinalResult(selectedStep, selectedOutput, settledReport ? reportProducer! : finalProducer, runId, settledReport);
         const finalOutput = finalResult ? finalResult.result.value : selectedOutput;
         const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
         fullyPassed = !completedWithFailures;

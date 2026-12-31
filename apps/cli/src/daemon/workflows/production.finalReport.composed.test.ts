@@ -1,7 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { WorkflowApprovedOperationV1Schema } from '@happier-dev/protocol';
+import {
+  createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+  prepareWorkflowRunDataKeyV1, WorkflowApprovedOperationV1Schema, type AvailableAutomationAccountEncryptionV1,
+} from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol/actions';
@@ -12,34 +16,37 @@ import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifact
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { projectWorkflowFinalResultDeliverableTextV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createKeepingArtifactHome, createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
-import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const runId = 'report-run';
 const machineId = 'report-machine';
-const serverId = 'report-home';
+const serverId = 'srv_report-home';
 const serverHttpBaseUrl = 'https://report-home.test';
 const automationId = 'report-automation';
 const triggerId = AutomationTriggerIdSchema.parse('report-schedule');
@@ -51,7 +58,25 @@ const scheduledCause = AutomationRunCauseSchema.parse({
   evidence: { scheduledFor },
 });
 const createDocument = { header: { title: 'The document' }, body: '# The document' };
-const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+const plainEncryption = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } as const;
+const cryptoSecret = new Uint8Array(32).fill(17);
+
+async function createEncryptedReportArtifactBoundary(credentials: Parameters<typeof createAccountSealCurrentnessFixture>[0], accountId: string) {
+  const home = createKeepingArtifactHome(accountId, {});
+  const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+  })));
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+    return home.handle('GET', pathname, undefined, config);
+  });
+  const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, input, config) =>
+    home.handle('POST', new URL(url).pathname, input, config));
+  return { rows: home.rows, writes };
+}
 const actionId = formatQualifiedPluginActionId({ pluginId: 'example.reports', localId: 'close' });
 const closeDefinitions = (declaresReport: boolean) => [ActionDefinitionV1Schema.parse({
   kindVersion: 1, id: actionId, title: 'Produce report', description: null, safety: 'safe', placements: [],
@@ -64,21 +89,44 @@ const closeDefinitions = (declaresReport: boolean) => [ActionDefinitionV1Schema.
     : { type: 'object', additionalProperties: true },
 })];
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no project', 'foreign', 'restart', 'lost claim', 'receipt', 'json',
   'workspace file', 'wrong sign-in', 'null requester', 'returned report', 'returned report restart', 'returned report refused',
-  'returned report already settled', 'returned report invalid', 'returned report after Retry'] as const)(
+  'returned report already settled', 'returned report invalid', 'returned report after Retry',
+  'nested report restart', 'twice nested report lost reply', 'twice nested encrypted report lost reply'] as const)(
   'settles a selected Action output through the Run result (%s)', async scenario => {
     const people = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId: 'guest' },
       foreign: { accountId: 'other-owner' }, sessionId: 'unrelated-session' });
+    const encrypted = scenario === 'twice nested encrypted report lost reply';
+    const loseReply = scenario === 'twice nested report lost reply' || encrypted;
+    const nested = scenario === 'nested report restart' || loseReply;
     const reportInJson = scenario.startsWith('returned report');
     const alreadySettled = scenario === 'returned report already settled';
     const listDefinitions = () => closeDefinitions(reportInJson && !alreadySettled);
     const requester = reportInJson || scenario === 'guest' || scenario === 'wrong sign-in' ? people.requester : people.installed;
     const { accountId } = requester;
-    const artifacts = createPlainAccountArtifactHttpBoundary(accountId);
-    const credentials = requester.credentials;
+    const credentials = encrypted
+      ? { ...requester.credentials, encryption: { type: 'legacy' as const, secret: cryptoSecret } }
+      : requester.credentials;
+    const accountEncryption: AvailableAutomationAccountEncryptionV1 = encrypted ? (() => {
+      const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: cryptoSecret, contentRoot: deriveAccountContentRootV2(cryptoSecret) } });
+      return { kind: 'available', material, witness: { mode: 'e2ee', version: 1,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
+    })() : plainEncryption;
+    const accountCurrentness = accountEncryption.witness;
+    const census = encrypted
+      ? await createEncryptedWorkflowRunKeyCensusFixture({ runId, accountId, witness: accountCurrentness, recoverySecret: cryptoSecret, randomBytes })
+      : createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, census, randomBytes });
+    const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const runCrypto = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto : { ...prepared.runCrypto, randomBytes };
+    const artifacts = encrypted ? await createEncryptedReportArtifactBoundary(credentials, accountId)
+      : createPlainAccountArtifactHttpBoundary(accountId);
     const log = vi.spyOn(logger, 'infoFile');
     const read = vi.mocked(axios.get);
     const readHome = read.getMockImplementation()!;
@@ -92,7 +140,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       return readHome(url, config);
     });
 
-    const restart = scenario === 'restart' || scenario === 'returned report restart';
+    const restart = scenario === 'restart' || scenario === 'returned report restart' || scenario === 'nested report restart';
     const retry = scenario === 'returned report after Retry';
     const refused = scenario === 'returned report refused';
     const invalidReport = scenario === 'returned report invalid';
@@ -117,16 +165,28 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       } } : {}),
     };
     const finalBlock = scenario === 'receipt' ? 'create' : 'close';
-    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+    const reportDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       ...(existing ? [] : [{ kind: 'action' as const, id: 'create', actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: {
         header: { kind: 'literal' as const, value: createDocument.header },
         body: { kind: 'literal' as const, value: createDocument.body },
       } }]),
+      ...(nested ? [{ kind: 'action' as const, id: 'unreturned', actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: {
+        header: { kind: 'literal' as const, value: { title: 'Unreturned document' } },
+        body: { kind: 'literal' as const, value: 'Unreturned' },
+      } }] : []),
       ...(scenario === 'receipt' ? [] : [{ kind: 'action' as const, id: 'close', actionId, input: {
         artifactId: existing ? { kind: 'literal' as const, value: existing.artifactId }
           : { kind: 'result' as const, producer: { blockId: 'create', scope: { kind: 'current' as const } }, path: ['artifactId'] },
       } }]),
     ], finalOutput: { kind: 'result', producer: { blockId: finalBlock, scope: { kind: 'current' } }, path: [] } };
+    const callWorkflow = (workflowRef: string): WorkflowDefinitionV1 => ({
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'workflow', id: 'call', workflowRef, input: {} }],
+      finalOutput: { kind: 'result', producer: { blockId: 'call', scope: { kind: 'current' } }, path: [] },
+    });
+    const reportRef = '11111111-1111-4111-8111-111111111111';
+    const middleRef = '22222222-2222-4222-8222-222222222222';
+    const definition = nested ? callWorkflow(loseReply ? middleRef : reportRef) : reportDefinition;
     const project = { machineId, directory: '/accepted/docs', checkoutRootPath: '/accepted',
       ...(automationCause || scenario === 'no project' ? {} : { workspaceRefId: 'checkout' }) };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
@@ -134,6 +194,9 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
         inputs: {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project }, origin: acceptedOrigin,
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === middleRef
+          ? { sourceKey: middleRef, definition: callWorkflow(reportRef), savedBy: { kind: 'person', accountId } }
+          : { sourceKey: reportRef, definition: reportDefinition, savedBy: { kind: 'person', accountId } },
         readActionContract: async id => freezeWorkflowActionContractV1(id === actionId ? listDefinitions()[0]!
           : actionSpecToActionDefinitionV1(getActionSpec(ARTIFACT_CREATE_ACTION_ID_V1))) },
     });
@@ -150,17 +213,19 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       steps: [{ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: createDocument }],
     }) : undefined;
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      ...runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
       acceptedSnapshot: { ...accepted.snapshot, ...(approvedOperation ? { approvedOperation } : {}) },
     }));
     const boundary = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin, acceptedEnvelope,
-      keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }) });
+      keyCensus: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
     const readApprovedOperation = createWorkflowApprovedOperationReader({
       storage: boundary, nativeAccountId: accountId,
-      resolveEncryption: async () => ({ witness: accountCurrentness, runCrypto: { mode: 'plain' } }),
+      resolveEncryption: async () => ({ witness: accountCurrentness, runCrypto }),
     });
     const lease = new AbortController();
     const leaseLost = new Error('test claim lost its lease');
+    const updateIsMetadata = (input: unknown) =>
+      typeof input === 'object' && input !== null && 'expectedMetadataRevision' in input;
     const writeHome = artifacts.writes.getMockImplementation()!;
     artifacts.writes.mockImplementation(async (url, input, config) => {
       const { pathname } = new URL(url);
@@ -170,6 +235,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       const id = pathname.slice('/v1/artifacts/'.length);
       const current = artifacts.rows.get(id);
       if (!pathname.startsWith('/v1/artifacts/') || !current) return writeHome(url, input, config);
+      if (!updateIsMetadata(input)) return writeHome(url, input, config);
       // The Home applies a metadata write without creating a body edition.
       const update = ArtifactJsonUpdateHttpInputV1Schema.parse(input);
       if (!update.expectedMetadataRevision || update.header === undefined) throw new Error('expected metadata update');
@@ -194,6 +260,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const ordinary = { summary: 'Ordinary JSON', deliverables: [{ kind: 'preview_url', url: 'https://report-home.test/' }], value: [7, null, 'x'] };
     let needsRetry = retry;
     let artifactId = '';
+    let reportInvocationId: string | undefined;
     const invokeContributedAction = vi.fn(async ({ input, context }: Parameters<NonNullable<
       Parameters<typeof createActionExecutor>[0]['invokeContributedAction']>>[0]) => {
       expect(context.actionCaller).toMatchObject({ kind: 'workflowRun', runId,
@@ -210,8 +277,19 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       if (scenario === 'foreign' || refused) {
         artifacts.rows.set(artifactId, { ...artifacts.rows.get(artifactId), ownerAccountId: people.foreign.accountId, access: 'view' });
       }
+      if (nested) {
+        if (context.workflowSessionInput?.purpose === 'invocation') reportInvocationId = context.workflowSessionInput.invocationRecordId;
+        const store = createAccountArtifactStore({ credentials, serverIdentityId: serverId,
+          getAccountEncryptionMode: async () => accountCurrentness.mode, savedBy: { kind: 'person', accountId } });
+        for (const bodyVersion of [1, 2]) {
+          expect(await store.update({ artifactId, header: createDocument.header, body: `Edition ${bodyVersion + 1}`,
+            expectedRevision: { headerVersion: bodyVersion, bodyVersion } })).toMatchObject({
+            ok: true, revision: { bodyVersion: bodyVersion + 1 },
+          });
+        }
+      }
       const report = { summary: 'Finished', deliverables: [
-        { kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document', checks },
+        { kind: 'artifact', artifactId, bodyVersion: nested ? 2 : 1, title: 'The document', checks },
         ...(scenario === 'workspace file' ? [{ kind: 'workspace_file', sessionId: people.agentSession.sessionId, path: 'report.md' }] : []),
       ] };
       return { ok: true as const, result: reportInJson ? { ...continuation,
@@ -221,18 +299,19 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     });
     const executor = createActionExecutor({
       ...createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
-        serverId, serverHttpBaseUrl }),
+        serverId, ...(encrypted ? { serverIdentityId: serverId } : {}), serverHttpBaseUrl }),
       listContributedActionDefinitions: listDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction,
       readApprovedOperation: request => request.runId ? readApprovedOperation({ ...request, runId: request.runId }) : Promise.resolve(null),
     });
     const interrupted = new Error('test stopped before committing the Run result');
-    let interrupt = restart;
+    let interrupt = restart || loseReply;
     const storage = { ...boundary, execute: async (...args: Parameters<typeof boundary.execute>) => {
       const [operation] = args;
       if (interrupt && operation.operation === 'transition' && operation.state === 'succeeded' && operation.resultEnvelope) {
         interrupt = false;
+        if (loseReply) await boundary.execute(...args);
         throw interrupted;
       }
       return boundary.execute(...args);
@@ -243,14 +322,14 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       requesterWorkAttributionV1: { accountId, serverId, machineId, installationId: 'report-installation' },
       execution: {
         credentials: scenario === 'wrong sign-in' ? people.installed.credentials : credentials,
-        serverId, action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+        serverId, ...(encrypted ? { serverIdentityId: serverId } : {}), action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
           observeRun: async () => { throw new Error('unexpected child Run'); } },
         detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
         machineAdmissionTransport: async () => { throw new Error('unexpected Session start'); },
         resolveExistingSessionConversation: async () => { throw new Error('unexpected Session lookup'); },
       },
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
-      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      resolveAccountEncryption: async () => accountEncryption,
       isAcceptedAuthorizationCurrent: async () => true,
       resolveCurrentWorkspaceRefs: async () => scenario === 'no project' ? [] : [
         { id: 'checkout', serverId: 'other-home', machineId, rootPath: '/accepted', projectKey: 'foreign-project', createdAtMs: 1 },
@@ -274,8 +353,10 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       await expect(coordinate(claim())).rejects.toBe(interrupted);
       expect(boundary.resultEnvelope()).toBeNull();
       firstReturn = readArtifactReturnedV1(header());
-      expect(firstReturn, JSON.stringify(log.mock.calls)).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 });
-      expectStoredChecks();
+      expect(firstReturn, JSON.stringify(log.mock.calls)).toMatchObject({
+        by: { kind: 'workflow_run', id: runId }, bodyVersion: nested ? 2 : 1,
+      });
+      if (!nested) expectStoredChecks();
     }
 
     if (scenario === 'lost claim') {
@@ -320,17 +401,44 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
         expectedRevision: boundary.run().revision, checkpointEnvelope: boundary.checkpointEnvelope()! });
     }
     const outcome = await coordinate(claim());
-    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(outcome, JSON.stringify(log.mock.calls)).toMatchObject({ state: 'succeeded' });
     expect(boundary.run().state).toBe('succeeded');
     const persisted = openWorkflowFinalResultStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId },
+      ...runCrypto, binding: { v: 1, purpose: 'final_result', accountId, runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(boundary.resultEnvelope()),
     });
     if (persisted.kind !== 'available') throw new Error('missing committed Run result');
-    expect(artifacts.rows.size).toBe(1);
+    expect(artifacts.rows.size).toBe(nested ? 2 : 1);
     expect(invokeContributedAction).toHaveBeenCalledTimes(scenario === 'receipt' ? 0 : retry ? 2 : 1);
     const id = [...artifacts.rows.keys()][0]!;
-    if (reportInJson) {
+    if (nested) {
+      const readReturned = async (id = artifactId) => {
+        if (!encrypted) return readArtifactReturnedV1(header(id));
+        const store = createAccountArtifactStore({ credentials, serverIdentityId: serverId,
+          getAccountEncryptionMode: async () => 'e2ee' });
+        const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(id));
+        if (!artifact) throw new Error(`Missing Artifact ${id}`);
+        return readArtifactReturnedV1(artifact.header);
+      };
+      const expectedText = `Finished\nThe document, version 2 (Artifact ${artifactId})`;
+      expect(persisted.content.result).toEqual({ kind: 'text', value: expectedText });
+      expect(interrupt).toBe(false);
+      expect(reportInvocationId).toBeDefined();
+      expect(persisted.content.producerInvocation.recordId).toBe(reportInvocationId);
+      expect(composeWorkflowRunWorkerUpdateV1({ run: boundary.run(), finalResult: persisted.content }))
+        .toMatchObject({ result: expectedText, transcriptPointer: { invocationRecordId: reportInvocationId } });
+      expect(outcome).toMatchObject({ finalOutput: expectedText, finalResult: persisted.content });
+      expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(3);
+      const returned = await readReturned();
+      expect(returned).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 2 });
+      if (restart) expect(returned).toEqual(firstReturn);
+      const unreturnedId = [...artifacts.rows.keys()].find(id => id !== artifactId)!;
+      expect(await readReturned(unreturnedId)).toBeFalsy();
+      expect(await coordinate(claim())).toMatchObject({ finalResult: persisted.content });
+      expect(await readReturned()).toEqual(returned);
+      expect(artifacts.writes.mock.calls.filter(([url, input]) => updateIsMetadata(input)
+        && new URL(url).pathname === `/v1/artifacts/${artifactId}`)).toHaveLength(1);
+    } else if (reportInJson) {
       const expectedText = alreadySettled ? 'Earlier settled text' : `Finished\nThe document, version 1 (Artifact ${artifactId})`
         + (refused ? ': It couldn’t be added to the results.' : '');
       const expectedValue = { ...continuation, [WORKFLOW_FINAL_REPORT_RESULT_V1]: invalidReport
@@ -384,7 +492,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       }
     }
     const mutations = artifacts.writes.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts') && new URL(url).pathname !== '/v1/artifacts/read');
-    const expectedWrites = existing ? 0
+    const expectedWrites = nested ? 5 : existing ? 0
       : scenario === 'lost claim' || restart ? 3
         : ['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) || refused || alreadySettled || invalidReport ? 1 : 2;
     expect(mutations).toHaveLength(expectedWrites);
