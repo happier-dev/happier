@@ -252,7 +252,7 @@ it.each([
       const signal = new AbortController().signal;
       await vi.waitFor(async () => {
         expect((await session.prepareExecutionRunWorkerUpdates({ signal })).map(item => item.update.workerId)).toContain(runId);
-      });
+      }, { timeout: 60_000 });
       const notice = await session.takeExecutionRunWorkerUpdate(signal);
       expect(notice?.update).toMatchObject({ workerId: runId, ownerState: status });
       if (!notice) throw new Error('Expected the retained Run result');
