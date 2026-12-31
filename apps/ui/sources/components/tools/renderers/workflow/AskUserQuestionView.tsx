@@ -53,7 +53,7 @@ import {
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
-import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered, moveOnFromTranscriptAnswers } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
+import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
@@ -920,7 +920,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     },
                 } } : {}),
                 onAccepted: () => markTranscriptPromptAnswered(source, toolCallId, {
-                    ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+                    ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId,
                 }),
             });
             if (outcome !== 'sent' && outcome !== 'waiting') return outcome;
@@ -1029,10 +1029,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         try {
             const outcome = await respond();
             if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId, {
-                ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+                ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId,
             });
-            // A dismissed question of a set moves on with its set, once none of the set's questions still waits.
-            if (grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
+            if (grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId]);
             if (outcome !== 'waiting') updateForm(current => ({ ...current, outcome: 'dismissed' }));
         } catch (error) {
             reportQuestionResponseFailure(error, answerRequestKey);
@@ -1457,7 +1456,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             onKept={async () => {
                 const outcome = await handleSubmit(undefined, false, undefined, keyChoiceIndex);
                 const answered = outcome === 'sent' || outcome === 'waiting';
-                if (answered && grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
+                if (answered && grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId]);
                 return answered;
             }} />,
     } : null;
@@ -1564,8 +1563,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         label: questions[0]?.question ?? '', send: handleSubmit,
                         ...(rememberAnswer ? { remember: rememberAnswer } : {}),
                         ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
-                        ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
-                        moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
+                        ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}) }} /> : null}
                 <QuestionFields
                     ownRow={keyRow}
                     leftToYou={presentedQuestion?.leftToYou}

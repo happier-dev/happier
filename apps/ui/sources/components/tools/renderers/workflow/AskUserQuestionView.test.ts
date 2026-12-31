@@ -2775,42 +2775,29 @@ describe('AskUserQuestionView', () => {
             expect(screen.getTextContent()).toContain('errors.unreadableReply');
             expect(fields()[0]?.props.editable).toBe(true);
             expect(fields()[0]?.props.value).toBe('second answer');
-            // An answer is left to fix here, so Needs you does not move on.
             expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }
     });
 
-    it('moves Needs you on once, when the last answer of the set has settled', async () => {
+    it('stays on the item in Needs you when the last answer of its set has settled', async () => {
         const { nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet();
         try {
-            expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
-            expect(nextPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                excluding: null,
-                excludingAnsweredRequests: {
-                    address: { serverId: account.serverId, sessionId: 's1' },
-                    occurrences: [
-                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_1' }),
-                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_2' }),
-                    ],
-                },
-                afterAnswer: true,
-                openItem: expect.any(Function),
-            }));
+            expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }
     });
 
-    it('moves Needs you on once, when a set\'s dismissed question and its sent answer have both settled', async () => {
+    it('stays on the item in Needs you when a set\'s dismissed question and its sent answer have both settled', async () => {
         const { screen, fields, nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet({ answerAndSend: false });
         try {
             const dismiss = screen.findAll(node => node.props.testID === 'ask-user-question.dismiss' && typeof node.props.onPress === 'function');
             await pressTestInstanceAsync(dismiss[0], 'dismiss the first question of the set');
             await act(async () => {});
-            // The dismissal was accepted and left the list; the set's other question still waits, so Needs you stays.
+            // The dismissal was accepted and left the list; the set's other question still waits.
             expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({ id: 'toolu_1', decision: 'reject' }));
             expect(fields()).toHaveLength(1);
             expect(nextPending).not.toHaveBeenCalled();
@@ -2820,7 +2807,7 @@ describe('AskUserQuestionView', () => {
             await act(async () => {});
             expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
-            expect(nextPending).toHaveBeenCalledOnce();
+            expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
-import { markInboxItemDecided, useNeedsYouPane } from '@/activity/source/pendingNavigationRuntime';
+import { useNeedsYouPane } from '@/activity/source/pendingNavigationRuntime';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -75,7 +75,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     onClose: () => void;
     /** False when the item is not Inbox work here (a Board's ordinary card): nothing was answered to report. */
     resolvedReceipt?: boolean;
-    /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
+    /** True in Inbox → Needs you, which moves on to its next item after a Settle here; an answer leaves its item open. */
     needsYou?: boolean;
     /** The whole phone page: the navigation bar above it carries the way back, so nothing here closes a pane. */
     asPage?: boolean;
@@ -134,7 +134,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
   const primaryFocusRef = usePrimaryFocusReturn(focusKey, presented);
-  // In Needs you an answer here moves on to the next row in this pane, beside the list (one rule, its runtime's).
+  // In Needs you a Settle here moves on to the next row in this pane, beside the list (one rule, its runtime's).
   const openInPane = React.useCallback((next: InboxItemFocus) => router.replace(createInboxItemRoute(next, view) as never), [router, view]);
   useNeedsYouPane(props.needsYou === true && presented ? focus : null, openInPane);
 
@@ -170,17 +170,11 @@ type DetailBodyProps = Readonly<{
 }>;
 
 function ApprovalDetailAdapter(props: DetailBodyProps) {
-  const { focus } = props;
-  // A request that failed after the answer stays open here: this page is where the person reads why.
-  const onDecisionRecorded = React.useCallback((_decision: string, failed: boolean) => {
-    if (!failed) markInboxItemDecided(focus);
-  }, [focus]);
   return props.focus.kind === 'approval' ? (
         <ApprovalDetailScreen
           artifactId={props.focus.id}
           serverId={props.focus.serverId || undefined}
           onBack={props.onClose}
-          onDecisionRecorded={onDecisionRecorded}
         />
       ) : null;
 }

@@ -337,8 +337,7 @@ describe('InboxView session attention', () => {
         await screen.update(<AppPaneProvider><InboxView focusedItem={focusedItem} /></AppPaneProvider>);
         await renderer.act(async () => screen.findHostByTestId('inbox.layout')!.props.onLayout({ nativeEvent: { layout: { width: 1384, height: 800 } } }));
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBe('page');
-        // Needs you moves on after an answer in the item open beside its list (whose transcript names no
-        // surface: the marker every answer calls) and after its Settle.
+        // An answer in the item open beside the list leaves it open; its Settle moves on to the next row.
         await renderer.act(async () => { await vi.dynamicImportSettled(); });
         await vi.waitFor(() => expect(screen.findHostByTestId('inbox.detail')).not.toBeNull());
         const next = vi.fn(async (_invocation: PendingNavigationInvocation) => ({ status: 'opened' as const }));
@@ -346,16 +345,10 @@ describe('InboxView session attention', () => {
         try {
             const paneSession = { serverId: 'server-a', sessionId: 'session-1' };
             await renderer.act(async () => { markSessionPendingAnswer(paneSession, 'pane-request'); });
-            expect(next).toHaveBeenCalledTimes(1);
-            expect(next).toHaveBeenLastCalledWith({
-                excluding: null,
-                excludingAnsweredRequests: { address: paneSession, occurrences: [{ ...paneSession, requestId: 'pane-request' }] },
-                afterAnswer: true,
-                openItem: expect.any(Function),
-            });
+            expect(next).not.toHaveBeenCalled();
             await renderer.act(async () => { markSessionAttentionSettled(paneSession); });
-            expect(next).toHaveBeenCalledTimes(2);
-            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, afterAnswer: true, openItem: expect.any(Function) });
+            expect(next).toHaveBeenCalledTimes(1);
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, afterSettle: true, openItem: expect.any(Function) });
             // The next row opens in this pane, beside the list, rather than on its own page.
             const nextItem = { kind: 'session', serverId: 'server-a', id: 'session-2' } as const;
             await renderer.act(async () => { next.mock.lastCall![0].openItem!(nextItem); });

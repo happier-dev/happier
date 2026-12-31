@@ -286,8 +286,7 @@ async function sendRow(set: OpenSet, row: Row): Promise<void> {
             payload: buildQuestionFormAnswers(row.questions, form),
             requestKey: answerKey(set, member),
             onAccepted: () => {
-                if (set.lifetime.isCurrent()) markSessionPendingAnswer(member.address, member.request.id, undefined,
-                    { ...occurrenceFor(set, member), moveOn: false });
+                if (set.lifetime.isCurrent()) markSessionPendingAnswer(member.address, member.request.id, occurrenceFor(set, member));
             },
         });
         if (outcome === 'sent' && set.lifetime.isCurrent()) markFormAnswered(row);

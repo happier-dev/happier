@@ -2333,7 +2333,7 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.automatic-checks:skipped:0')).not.toBeNull();
   });
 
-  it.each(['executed', 'failed'] as const)('leaves an approved request for the next Inbox item only when it ran (%s)', async status => {
+  it.each(['executed', 'failed'] as const)('keeps an approved request open beside the Inbox list with its result (%s)', async status => {
     const alert = await observeApprovalFailureAlerts();
     const artifact = await createCurrentApprovalArtifact('server-approval', { placedOnMachine: true });
     currentArtifact = artifact;
@@ -2347,8 +2347,8 @@ describe('ApprovalDetailScreen', () => {
       ...approvedFixtureLifecycle(artifact.body, executedAtMs), execution });
     const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
     const { registerPendingNavigationRuntime } = await import('@/activity/source/pendingNavigationRuntime');
-    const moveOn = vi.fn(async () => ({ status: 'none' as const }));
-    onTestFinished(registerPendingNavigationRuntime(moveOn));
+    const next = vi.fn(async () => ({ status: 'none' as const }));
+    onTestFinished(registerPendingNavigationRuntime(next));
     const screen = await renderScreen(<InboxItemDetail needsYou onClose={() => {}}
       focus={{ kind: 'approval', id: artifact.id, serverId: '' }} />);
     remoteArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
@@ -2357,7 +2357,7 @@ describe('ApprovalDetailScreen', () => {
     await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.approve');
     await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t(status === 'executed' ? 'approvals.status.executed' : 'approvals.status.notRun')));
-    expect(moveOn).toHaveBeenCalledTimes(status === 'executed' ? 1 : 0);
+    expect(next).not.toHaveBeenCalled();
     if (status === 'failed') expect(readRenderedText(screen)).toContain(t('toolView.actionOutcome.cause.machineManageRequired'));
     expect(alert).not.toHaveBeenCalled();
   });

@@ -4,7 +4,7 @@ import { restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/foc
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { usePendingNavigationLanding, markSessionPendingAnswer, moveOnFromSessionAnswer, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { usePendingNavigationLanding, markSessionPendingAnswer, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 
 /** Match the canonical landing to the mounted prompt placement, not a duplicate answer surface. */
@@ -48,16 +48,9 @@ export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: 
     return ref;
 }
 
-/** Successful responses reach the one app-shell Next owner with the surface they were given on. */
-export function markTranscriptPromptAnswered(source: SessionTranscriptSource, requestId: string,
-    options?: PendingRequestOccurrenceFacts & Readonly<{ moveOn?: boolean }>): void {
+/** Successful responses reach the one app-shell Next owner. */
+export function markTranscriptPromptAnswered(source: SessionTranscriptSource, requestId: string, options?: PendingRequestOccurrenceFacts): void {
     const address = normalizeSessionAddress(source.serverId, source.sessionId);
     if (!address) return;
-    markSessionPendingAnswer(address, requestId, source.answerSurface, options);
-}
-
-/** A set's answers held their move; its Send moves on once, after every answer in it settled. */
-export function moveOnFromTranscriptAnswers(source: SessionTranscriptSource): void {
-    const address = normalizeSessionAddress(source.serverId, source.sessionId);
-    if (address) moveOnFromSessionAnswer(address, source.answerSurface);
+    markSessionPendingAnswer(address, requestId, options);
 }

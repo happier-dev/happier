@@ -22,7 +22,7 @@ import { SettledInboxQuestions, useSettledInboxQuestions } from './questions/set
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { SentAskedAnswers, useSentAskedAnswers } from '@/components/questions/askSomebody/SentAskedAnswers';
-import { InboxRowControls, InboxRowSelectionScope, InboxSelectionBar, InboxSplitDetailFocusReturn, useInboxSelection } from './InboxSelection';
+import { InboxListFocusReturn, InboxRowControls, InboxRowSelectionScope, InboxSelectionBar, useInboxSelection } from './InboxSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
@@ -1032,7 +1032,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // The page pins its bar over the list's bottom (nothing moves when a row is picked); a host that owns the scroll
     // (the popover) keeps it above the rows.
     const selectionBar = (placement: 'inline' | 'pinned') => <InboxSelectionBar store={selection} model={model} questions={questions} placement={placement} />;
-    return { before, after, segments, renderSegment, focusedRouteKey, selection, selectionBar, viewItems };
+    return { before, after, segments, renderSegment, focusedRouteKey, selection, selectionBar, openItems };
 }
 
 type InboxRowSegment = Readonly<{
@@ -1165,7 +1165,7 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         </PopoverScrollSourceProvider></CollectionRowSelectionScope></QuestionsLeftToYou>;
     }
     return <QuestionsLeftToYou serverId={props.model.workflowAttention.serverId} groups={props.model.workGroups}><CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><View style={styles.page}>
-        {props.onSelectItem ? <InboxSplitDetailFocusReturn focus={props.focusedItem ?? null} items={parts.viewItems} /> : null}
+        <InboxListFocusReturn focus={props.onSelectItem ? props.focusedItem ?? null : null} items={parts.openItems} />
         <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />
         {parts.selectionBar('pinned')}
     </View></CollectionRowSelectionScope></QuestionsLeftToYou>;

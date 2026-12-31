@@ -27,8 +27,6 @@ type ReadyQuestion = Readonly<{
     sendDetached?: () => Promise<GroupedQuestionResult>;
     watchWithdrawal?: (withdraw: () => void) => () => void;
     replyFromComposer?: (text: string) => Promise<GroupedQuestionResult>;
-    /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
-    moveOn?: () => void;
 }>;
 
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
@@ -63,7 +61,6 @@ function createReadyQuestionGroup() {
     const listeners = new Set<() => void>();
     const waiting = new Set<object>();
     let state: QuestionGroupState = { ready: [], total: 0, waiting: 0, sendingCount: 0, results: [] };
-    // A newly settled answer can move on once all registered questions are settled.
     const settledIds = new Set<string>();
     function removeDetached(id: string) {
         const unsubscribe = detached.get(id);
@@ -73,16 +70,13 @@ function createReadyQuestionGroup() {
         unsubscribe();
         return true;
     }
-    function settle(ids: readonly string[], moveOn: (() => void) | undefined) {
-        const previousSize = settledIds.size;
+    function settle(ids: readonly string[]) {
         let removed = false;
         for (const id of ids) {
             settledIds.add(id);
             if (removeDetached(id)) removed = true;
         }
         if (removed) publishQuestions();
-        if (settledIds.size === previousSize || [...questions.values()].some(({ question }) => !settledIds.has(question.id))) return;
-        moveOn?.();
     }
     function publish(next: Partial<QuestionGroupState>) {
         state = { ...state, ...next };
@@ -135,10 +129,8 @@ function createReadyQuestionGroup() {
                 }
                 return outcome;
             }));
-            // Its answers held their move while the rest were in flight. A question left to answer or an answer
-            // to fix keeps the person here.
             const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
-            settle(answered.map(({ id }) => id), answered[0]?.moveOn);
+            settle(answered.map(({ id }) => id));
             publishQuestions();
             return results;
         } finally {
@@ -182,7 +174,7 @@ function createReadyQuestionGroup() {
                 if (questions.get(id) !== entry) return;
                 if (watchWithdrawal && sendDetached && !settledIds.has(id)) {
                     // Retain only the occurrence and its draft sender after the editor leaves.
-                    questions.set(id, { question: { id, label: question.label, asker: question.asker, send: sendDetached, moveOn: question.moveOn }, ready });
+                    questions.set(id, { question: { id, label: question.label, asker: question.asker, send: sendDetached }, ready });
                     const unsubscribe = watchWithdrawal(() => {
                         questions.delete(id);
                         detached.get(id)?.();
@@ -260,8 +252,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                 replyFromComposer: (text: string) => ref.current.id === id
                     ? ref.current.replyFromComposer?.(text) ?? Promise.resolve('replaced')
                     : Promise.resolve('replaced'),
-            } : {}),
-            moveOn: () => ref.current.moveOn?.() }, ready);
+            } : {}) }, ready);
     }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, rememberKind, rememberArtifactId, rememberHome, question.watchWithdrawal]);
     return null;
 }

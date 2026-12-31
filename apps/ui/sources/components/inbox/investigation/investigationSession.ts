@@ -268,8 +268,8 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                     payload: buildQuestionFormAnswers(question.questions, answer.form), requestKey,
                     reportFailure: error => { cause = error; },
                     onAccepted: () => {
-                        if (lifetime.isCurrent()) markSessionPendingAnswer(address, source.requestId, undefined,
-                            { ...source.facts, accountId: scope.accountId, moveOn: false });
+                        if (lifetime.isCurrent()) markSessionPendingAnswer(address, source.requestId,
+                            { ...source.facts, accountId: scope.accountId });
                     },
                 });
                 if (outcome === 'sent') return { status: 'sent', at: Date.now() };

@@ -109,8 +109,8 @@ export function useQuickQuestionAnswer({ serverId, sessionId, session, request, 
                 answer: actions.answerUserAction, payload, request, requestKey: answerKey,
                 reportFailure: error => { failure = error; },
                 onAccepted: () => {
-                    if (binding.isCurrent()) markSessionPendingAnswer({ serverId: binding.serverId, sessionId }, request.id, undefined,
-                        { ...facts, accountId: binding.accountId, moveOn: false });
+                    if (binding.isCurrent()) markSessionPendingAnswer({ serverId: binding.serverId, sessionId }, request.id,
+                        { ...facts, accountId: binding.accountId });
                 },
             });
             if (!binding.isCurrent()) return;

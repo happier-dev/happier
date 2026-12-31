@@ -105,7 +105,7 @@ function CandidateQuestion({ candidates, serverId }: SessionQuestionProps & Read
     if (!question) return null;
     const { candidate, session, request } = question;
     return <AppSessionTranscriptSourceProvider key={session.id} sessionId={session.id} serverId={serverId}
-        answerSurface="needs_you" pendingPrompt={pendingPrompt}>
+        pendingPrompt={pendingPrompt}>
         {candidate.detail}
         <CurrentQuestion key={request.id} session={session} request={request} />
     </AppSessionTranscriptSourceProvider>;

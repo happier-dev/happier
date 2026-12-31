@@ -182,9 +182,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     })), [canApprovePermissions, helperAskers, openAsker, props.userActionRequests, questionLeads, sessionTitle]);
 
     return (
-        // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
         <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction}
-            answerSurface="needs_you" pendingPrompt={pendingPrompt}>
+            pendingPrompt={pendingPrompt}>
         <View testID={`inbox.session_attention.${session.id}`} style={picked ? styles.picked : null}>
             {questionLeads ? null : <InboxSessionAttentionHeader
                 session={session}

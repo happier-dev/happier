@@ -48,7 +48,6 @@ import { useSessionWaitingAnswerIds } from './waitingAnswers';
 import { useSessionPendingFirstRead, useSessionPendingMessagesRead } from './useSessionPendingMessagesRead';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
-import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
@@ -542,7 +541,6 @@ type AppSourceProviderProps = Readonly<{
     navigation?: 'app' | 'none';
     /** A Run's transcript: nobody restarts the Session it runs in, whatever that Session is. */
     sessionRestart?: 'unavailable';
-    answerSurface?: PendingAnswerSurface;
     /** Already scoped request facts from the Inbox's transient read. These do not replace transcript history. */
     pendingPrompt?: Readonly<{ session: Session; requests: SessionPendingRequestLists }>;
     children: React.ReactNode;
@@ -551,7 +549,7 @@ type AppSourceProviderProps = Readonly<{
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
     const promptSource = props.pendingPrompt === undefined ? 'storage' : 'snapshot';
     const historySource = props.loadOlder === undefined ? 'session' : 'supplied';
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}:${historySource}`} {...props} />;
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${promptSource}:${historySource}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -660,7 +658,6 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             } satisfies Pick<SessionTranscriptSource, 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useArchivedAt'
                 | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest'> : {}),
             ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
-            ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
                 const { machineAway, machineAwayUnread, machinePowerWord } = useMachineAwayFacts();

@@ -30,7 +30,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
-import { clearPendingNavigationState, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
+import { clearPendingNavigationState, registerPendingNavigationRuntime, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
 import { InboxSessionAttentionGroupCard } from './InboxSessionAttentionGroupCard';
 import { CollectionSessionRequestPeekBody } from '@/components/ui/lists/collection/CollectionSessionRequestPeekBody';
 import { Text } from '@/components/ui/text/Text';
@@ -867,19 +867,14 @@ describe('global Voice post-End permission custody', () => {
                 `/session/${SESSION_ID}?serverId=${serverIdA}`,
             );
 
-            // Inbox → Needs you moves on to its next item after the answer.
+            // The answer leaves the person in the list: no next item opens by itself.
             const next = vi.fn(async () => ({ status: 'opened' as const }));
             const unregister = registerPendingNavigationRuntime(next);
+            const answered = await renderHook(() => useSessionPendingAnswerToken({ serverId: serverIdA, sessionId: SESSION_ID }));
             try {
                 await screen.pressByTestIdAsync(actionTestId);
-                await vi.waitFor(() => expect(next).toHaveBeenCalledExactlyOnceWith({
-                    excluding: null,
-                    excludingAnsweredRequests: {
-                        address: { serverId: serverIdA, sessionId: SESSION_ID },
-                        occurrences: [expect.objectContaining({ serverId: serverIdA, sessionId: SESSION_ID, requestId: REQUEST_ID })],
-                    },
-                    afterAnswer: true,
-                }));
+                await vi.waitFor(() => expect(answered.getCurrent()).not.toBeNull());
+                expect(next).not.toHaveBeenCalled();
             } finally { unregister(); }
 
             expect(screen.findByTestId('permission-footer.action-error')).toBeNull();

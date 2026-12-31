@@ -645,16 +645,6 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
                     expect(await nextPendingRequest({ source, inbox: { ...model, items: queue.slice(index) }, nowMs: now }))
                         .toMatchObject({ kind: 'target', address: { sessionId: id }, requestId: id === 'A' ? firstA : id === 'B' ? 'waiting' : 'approve' });
                 }
-                const afterApproval = queue.slice(1);
-                const address = { serverId: scope.serverId, sessionId: 'A' };
-                const excludingAnsweredRequests = { address, occurrences: [{ ...address, requestId: firstA,
-                    accountId: scope.accountId, requestCreatedAt: firstA === 'waiting' ? 1030 : 1000 }] };
-                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval }, nowMs: now,
-                    excludingAnsweredRequests }))
-                    .toMatchObject({ kind: 'target', address: { sessionId: 'B' }, requestId: 'waiting' });
-                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval.filter(item => item.source.id === 'A') }, nowMs: now,
-                    excludingAnsweredRequests }))
-                    .toMatchObject({ kind: 'target', address: { sessionId: 'A' }, requestId: firstA === 'waiting' ? 'continuing' : 'waiting' });
             } finally { remove(); }
         }
     } finally { await disconnect(); await home.dispose(); }
