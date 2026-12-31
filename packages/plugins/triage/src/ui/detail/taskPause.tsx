@@ -17,6 +17,7 @@ type PauseControl = Readonly<{
 /** A paused Task says so above its story: why, who still works, who paused it, and the way back. */
 export function TriageTaskPauseBanner(props: Readonly<{
   at: number;
+  limitReached?: boolean;
   reason?: string;
   /** Who paused it; absent while no name is known. */
   byName?: string;
@@ -33,7 +34,12 @@ export function TriageTaskPauseBanner(props: Readonly<{
   const count = useTriagePluralCount();
   const { locale } = useSurfaceContext();
   const when = formatTriageTimestampV1(locale, props.at, 'relative', Date.now());
+  const inheritedTitle = props.inheritedFrom == null ? undefined
+    : text('plugins.triage.tasks.hold.with', 'Paused with {title}', { title: props.inheritedFrom });
+  const title = props.limitReached === true ? text('plugins.triage.tasks.hold.limitReached', 'The limit was reached')
+    : inheritedTitle ?? text('plugins.triage.tasks.hold.title', 'New work paused');
   const facts = [
+    props.limitReached === true ? inheritedTitle : undefined,
     props.onSayWhy === undefined ? props.reason?.trim() : undefined,
     props.working === 0 ? undefined
       : count('tasks.hold.working', props.working, { one: '{count} is still working', other: '{count} are still working' }),
@@ -46,7 +52,7 @@ export function TriageTaskPauseBanner(props: Readonly<{
   if (sayWhy !== undefined) return (
     <Stack gap="small" testID={TRIAGE_TASK_PAUSE_TEST_ID_V1}>
       <Row gap="small" align="baseline" wrap>
-        <Text variant="label" value={text('plugins.triage.tasks.hold.title', 'New work paused')} />
+        <Text variant="label" value={title} />
         <Text variant="meta" tone="secondary" value={facts.join(' · ')} />
       </Row>
       <Row gap="small" align="center">
@@ -62,8 +68,7 @@ export function TriageTaskPauseBanner(props: Readonly<{
   );
   return (
     <Banner tone="info" testID={TRIAGE_TASK_PAUSE_TEST_ID_V1}
-      title={props.inheritedFrom == null ? text('plugins.triage.tasks.hold.title', 'New work paused')
-        : text('plugins.triage.tasks.hold.with', 'Paused with {title}', { title: props.inheritedFrom })}
+      title={title}
       description={facts.join(' · ')}
       {...(allow === null ? {} : { action: allow })} />
   );

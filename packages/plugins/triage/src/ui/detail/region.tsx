@@ -1861,7 +1861,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedTaskGroup, snapshot?.taskReadiness]);
   const returnedSessionId = taskReview?.state === 'ready_for_review' || startedTaskGroup === 'ready_for_review' ? workSessionId : undefined;
   const pause = taskReview?.pause;
-  const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
+  const pauseActor = pause?.limitReached === true ? undefined : pause?.by;
+  const pausePersonId = pauseActor?.kind === 'person' ? pauseActor.accountId : undefined;
   const acceptedBy = taskReview?.acceptance?.by;
   const acceptedPersonId = acceptedBy?.kind === 'person' && acceptedBy.accountId !== context.accountScope?.accountId ? acceptedBy.accountId : undefined;
   const namedPersonIds = [pausePersonId, acceptedPersonId].filter((id): id is string => id !== undefined);
@@ -1872,7 +1873,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   });
   const pauseNames = useTriageAssigneeNames(pauseSelfName, pauseDirectory);
   const pauseByName = pausePersonId !== undefined ? pauseNames?.get(pausePersonId)
-    : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
+    : pauseActor?.kind === 'session' ? linkedSessionStates.get(pauseActor.sessionId)?.state?.agent?.displayName : undefined;
   const acceptedByName = acceptedPersonId !== undefined ? pauseNames?.get(acceptedPersonId)
     : acceptedBy?.kind === 'session' ? linkedSessionStates.get(acceptedBy.sessionId)?.state?.agent?.displayName : undefined;
   const taskStartBlock = readInternalTaskStartBlockV1(snapshot?.taskReadiness);
@@ -1948,7 +1949,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const pauseContent = taskReview === null ? undefined : (workingInside: number) => (
     <>
       {pause === undefined ? null
-        : <TriageTaskPauseBanner at={pause.at} working={workingInside}
+        : <TriageTaskPauseBanner at={pause.at} working={workingInside} limitReached={pause.limitReached === true}
           {...(pauseByName == null ? {} : { byName: pauseByName })}
           {...(pause.reason === undefined ? {} : { reason: pause.reason })}
           {...(pause.taskId === row.entryRef.entryId ? {} : { inheritedFrom: pause.title ?? null })}

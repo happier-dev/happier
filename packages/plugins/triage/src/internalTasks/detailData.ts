@@ -98,6 +98,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
     at: number;
     by: ReturnType<typeof TodoAssigneeV1ProtocolSchema.parse>;
     reason?: string;
+    limitReached?: true;
   }>;
   pauseAccess?: InternalTaskDetailAccessV1;
   /** The attempt still holding the Task; its release is read from that Session's own facts. */
@@ -159,7 +160,8 @@ export function readInternalTaskDetailDataV1(
     ...(pause !== undefined && nonEmptyString(pause.taskId) && typeof pause.at === 'number' && Number.isFinite(pause.at)
       && pausedBy.success ? { pause: { taskId: pause.taskId, at: pause.at, by: pausedBy.data,
         ...(nonEmptyString(pause.title) ? { title: pause.title } : {}),
-        ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}) } } : {}),
+        ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}),
+        ...(pause.limitReached === true ? { limitReached: true } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
     ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
     ...(record.group === true ? { group: true as const } : {}),

@@ -18,6 +18,8 @@ import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from './configuration.js';
 
+type SpendingPort = Parameters<typeof executeInternalTaskAction>[0]['spending'];
+
 export const scope = { serverId: 'home', accountId: 'account' };
 const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
 // Same released shape as ../0.2/apps/ui/sources/sync/domains/todos/todoOps.ts
@@ -28,7 +30,7 @@ export const predecessor = { id: 'old', title: 'Existing task', done: false, cre
 export async function fixture(resources?: TaskResourceClientOptionsV1, rows = new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: { ...predecessor, labels: ['bug'] }, version: 1 }],
     ['todo.other', { value: { ...predecessor, id: 'other', labels: ['bug', 'docs'] }, version: 1 }],
-  ]), viewer = scope, linkedEvidence?: TodoLinkedEvidenceReaderV1) {
+  ]), viewer = scope, linkedEvidence?: TodoLinkedEvidenceReaderV1, spending?: SpendingPort) {
   const reads: string[] = [];
   const port: AccountJsonKvCollectionPort = {
     read: async key => { reads.push(key); return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
@@ -43,7 +45,7 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
     },
   };
   const execute = (id: string, input: unknown, claimant?: TodoClaimAttemptBindingV1) => executeInternalTaskAction({
-    actionId: InternalTaskActionIdSchema.parse(id), input, claimant, scope: viewer, port, linkedEvidence, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
+    actionId: InternalTaskActionIdSchema.parse(id), input, claimant, scope: viewer, port, linkedEvidence, spending, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
   const executor = createActionExecutor({
     internalTaskAction: async ({ actionId, input }) => execute(actionId, input),
   } as ActionExecutorDeps);
@@ -59,21 +61,22 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
   const scan = () => kit.invokeAction('internal/tasks/scan-v1', { v: 1, instance, page: { kind: 'initial', limit: 20 } })
     .then(value => TriageScanResultV1Schema.parse(value));
-  const detail = () => kit.invokeAction('internal/tasks/get-v1', { v: 1, instance,
-    localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'old' } }).then(value => TriageGetResultV1Schema.parse(value));
+  const detail = (taskId = 'old') => kit.invokeAction('internal/tasks/get-v1', { v: 1, instance,
+    localRef: { kindId: 'task', collisionScope: 'personal', entryId: taskId } }).then(value => TriageGetResultV1Schema.parse(value));
   return { rows, reads, execute, kit, scan, detail, executor, context, invoke };
 }
 
 export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
   /** What a shared reader may do with the Task. */
-  access?: 'edit' | 'view'; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
+  access?: 'edit' | 'view'; spending?: SpendingPort; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
     ...(parentId === undefined ? {} : { parentId }) }, 1);
   const rows = new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: task('old', 'Existing task', 'other'), version: 1 }],
-    ['todo.other', { value: task('other', 'Existing job'), version: 1 }],
+    ['todo.other', { value: options.spending === undefined ? task('other', 'Existing job')
+      : createTodoItemV1({ id: 'other', title: 'Existing job', group: true }, 1), version: 1 }],
     ['todo.destination', { value: task('destination', 'Destination job'), version: 1 }],
   ]);
   // Home only ever holds what the Account sealed; the box itself is the platform's.
@@ -129,7 +132,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       }
       return { status: 200, body: resource(id, current) };
     },
-  }, rows, viewer, options.linkedEvidence);
+  }, rows, viewer, options.linkedEvidence, options.spending);
   const previews: unknown[] = [];
   const notices: string[] = [];
   const opened: string[] = [];

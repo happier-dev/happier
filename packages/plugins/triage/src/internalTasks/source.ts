@@ -605,6 +605,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   const ask = readInternalTaskAskV1(task);
   const acceptance = readTodoReturnAcceptanceV1(task);
   const { savedJobLeadSessionId, hasEarlierWork } = readInternalTaskStatusFacts(task);
+  const pause = task.readiness?.ready === false && task.readiness.reason === 'on_hold' ? task.readiness : undefined;
+  const pauseHolder = pause?.taskId === task.id ? task : holderTask;
   return { ...observation(task, list, children), localRef, taskFields: {
     title: task.title, body: task.notes ?? '', howTested: task.howTested ?? '',
     assigneeIds: assignee === undefined ? [] : [assignee],
@@ -618,7 +620,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
     ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
     ...(task.group === true ? { group: true as const } : {}),
-    ...(task.readiness?.ready !== false || task.readiness.reason !== 'on_hold' ? {} : { pause: { taskId: task.readiness.taskId, ...task.readiness.hold,
+    ...(pause === undefined ? {} : { pause: { taskId: pause.taskId, ...pause.hold,
+      ...(pauseHolder?.workSpendingLimitReachedAt === pause.hold.at ? { limitReached: true as const } : {}),
       ...(holderTask === undefined ? {} : { title: projectTriageDisplayTextV1(holderTask.title).value }) },
       ...(holderTask?.access === undefined ? {} : { pauseAccess: holderTask.access }) }),
     ...(task.notes === undefined ? {} : { notes: task.notes }),
