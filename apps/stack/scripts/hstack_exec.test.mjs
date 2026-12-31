@@ -683,6 +683,7 @@ test('of several workers that fit, the one with the most free memory is taken', 
     symlinkSync(pnpm, join(bin, 'pnpm'));
     writeFileSync(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in *MemAvailable*|*memory.max*) echo ${freeGb} ;; *) exec ${awk} "$@" ;; esac\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'sysctl'), `#!/bin/sh\necho ${dockerStatus}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
     return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), dirname(process.execPath)] };
   };
@@ -700,6 +701,9 @@ test('of several workers that fit, the one with the most free memory is taken', 
   // What is compiled for one type of computer is no use when the other type made it.
   assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
   assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
+  // The first of the two does not let browsers start with their sandbox. On 31 December 2026 a run was lost there after 50 minutes.
+  assert.equal(order(['w', 'x'], ['--config', 'playwright.ui.config.mjs']), 'x');
+  assert.match(launch(['y', 'z'], ['suites/ui-e2e/a.spec.ts'], ['--target=y']).stderr, /cannot start with their sandbox/);
   // A run can say itself that it needs Docker. A worker chosen by name refuses what it cannot do.
   assert.equal(order(['k', 'l'], [], ['--required-tools=docker']), 'l');
   assert.equal(order(['m', 'n'], [], ['--required-tools=docker', '--arch=x64']), 'n');

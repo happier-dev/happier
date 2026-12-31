@@ -518,9 +518,10 @@ count_room() { # size places
   free=$(free_here "$1" "$2"); fit=$((${memory:-0} / needed_memory)); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
 
-# Says what this worker lacks of what a run needs: docker, a type of computer, or both.
+# Says what this worker lacks of what a run needs: docker, browsers that start with their sandbox, a type of computer.
 lacks() {
-  case "$1" in -|docker|*",$(uname -m)") ;; *) echo "its type is $(uname -m), needs ${1##*,}"; return ;; esac
+  case "$1" in *",$(uname -m)") ;; *,*) echo "its type is $(uname -m), needs ${1##*,}"; return ;; esac
+  case "$1" in *browser*) [ "$(PATH=$PATH:/usr/sbin sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" != 1 ] ;; esac || { echo 'its browsers cannot start with their sandbox'; return; }
   case "$1" in *docker*) docker info >/dev/null 2>&1 ;; esac || echo 'Docker does not answer, this run needs it'
 }
 
@@ -776,7 +777,9 @@ run_there() {
   esac
   [ -z "$large" ] || size=large brief=''
   [ -z "$brief" ] || [ "$shift_by" -gt 0 ] || shift_by=-3600
-  needs=${docker:--}${arch:+,$arch}
+  # Playwright starts its browsers with their sandbox, which some computers do not allow.
+  browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui ]] || browser=browser
+  needs=${docker:--}$browser${arch:+,$arch}
   # A worker chosen by name was not asked before.
   insist=-; [ -z "$target" ] || insist=$needs
   # All checkouts of one repository share their installations.
