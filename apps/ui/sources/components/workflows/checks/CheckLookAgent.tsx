@@ -22,7 +22,7 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
-import { AT_ONCE, buildViewCheckWrite, type CheckLookStep, type ViewCheckSource, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, buildViewCheckWrite, splitCheckLookStep, type CheckLookStep, type ViewCheckSource, type ViewCheckValue } from './viewCheck';
 
 const TEST_ID = 'view-check-look';
 const nothing = () => {};
@@ -48,14 +48,13 @@ export function CheckLookAgent(props: Readonly<{
         // A limit that isn't typed yet changes nothing about what the Agent is told.
         const check = props.home ? null : buildViewCheckWrite(props.source, { ...props.value, limit: props.value.limit ?? 0, care: AT_ONCE }, machineId);
         return createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: '',
-            definition: check?.ready ? check.write.target.definition : { version: 1, inputs: [], defaults: {}, blocks: props.value.investigation ? [props.value.investigation.step] : [] } }));
+            definition: check?.ready ? check.write.target.definition : { version: 1, inputs: [], defaults: {}, blocks: props.value.investigation && 'step' in props.value.investigation ? [props.value.investigation.step] : [] } }));
     });
     const change = React.useCallback((next: WorkflowEditorDraft) => {
         store.set(next);
         const block = findWorkflowBlock(next, stepId);
         if (block?.kind !== 'step') return;
-        const { metricReaction: _metricReaction, onlyWhen: _onlyWhen, runWhen: _runWhen, inputMode: _inputMode, ...step } = block;
-        onChange(step);
+        onChange(splitCheckLookStep(block).step);
     }, [store, stepId, onChange]);
     const serverId = lifetime?.scope.serverId ?? null;
     const project = React.useMemo(() => ({ machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 }), [machineId]);

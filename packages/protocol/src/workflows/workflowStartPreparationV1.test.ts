@@ -207,13 +207,21 @@ it('starts a visitors’ experiment only with a goal that the site can count', (
   const signup = { id: 'signup', unit: 'rate', direction: 'higher', kind: 'rate', windowMs: day, step: { event: 'signup' } };
   const goodEnough = { kind: 'measure', id: 'goal', name: 'Sign-ups', mustStay: false, proof: 'self', measure: 'signup',
     subject: 'start page', unit: 'rate', comparator: 'gte', target: '0.1', precision: 4 };
-  const start = (goal: unknown) => preparation.resolveWorkflowRunStartInputsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, z.record(z.string(), StrictJsonValueSchema).parse({
+  const crossingAt = Date.now();
+  const start = (goal: unknown, chosenEndsAtMs?: number, admission: 'trigger' | null = 'trigger') => preparation.resolveWorkflowRunStartInputsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, z.record(z.string(), StrictJsonValueSchema).parse({
     objective: 'More sign-ups', conditions: [], mode: 'keep_trying', maxTries: 3, maxElapsedMs: day, answer: { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'signup' },
     comparison: { goal: signup, furtherGoals: [], limits: [] }, shares: [50, 25, 25], maxRounds: 3,
-    roundDays: 2, readingAfterDays: 1, endsAtMs: Date.now() + 20 * day, goodEnough: goal,
-  }));
-  expect(start(goodEnough).goodEnough).toEqual(goodEnough);
-  expect(start(null).goodEnough).toBeNull();
+    roundDays: 2, readingAfterDays: 1, ...(admission === "trigger" ? { visitorDurationMs: 20 * day } : {}), ...(chosenEndsAtMs === undefined ? {} : { endsAtMs: chosenEndsAtMs }), goodEnough: goal,
+  }), admission ?? undefined);
+  expect(start(goodEnough, crossingAt + 20 * day).goodEnough).toEqual(goodEnough);
+  expect(start(null, crossingAt + 20 * day).goodEnough).toBeNull();
+  const chosenEndsAtMs = crossingAt + 20 * day;
+  expect(start(goodEnough, chosenEndsAtMs, null).endsAtMs).toBe(chosenEndsAtMs);
+  expect(() => start(goodEnough, undefined, null)).toThrow(expect.objectContaining({ code: 'invalid_input' }));
+  const derived = start(goodEnough);
+  expect(derived).toMatchObject({ roundDays: 2, readingAfterDays: 1, maxRounds: 3, visitorDurationMs: 20 * day });
+  expect(derived.endsAtMs).toBeNull();
+  expect(start(goodEnough, chosenEndsAtMs).endsAtMs).toBeNull();
   for (const wrong of [{ ...goodEnough, unit: 'of 100', target: '10' }, { ...goodEnough, measure: 'Sign-ups' }]) {
     expect(() => start(wrong)).toThrow(expect.objectContaining({ code: 'invalid_input',
       issues: [expect.objectContaining({ path: '/inputs/goodEnough', message: expect.stringContaining('measure "signup", unit "rate"') })] }));

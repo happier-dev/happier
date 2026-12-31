@@ -13451,7 +13451,7 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
   const { runCrypto, keyCensus } = await prepare(runId, 3);
   const actionId = 'workflow.experiment.evaluate' as const;
   const rule = (note: string | number) => ({ phase: 'rule', objective: 'Improve', conditions: [],
-    goodEnough: null, aimFor: '', measurement: '', confirmation: '', confirmationReset: '',
+    goodEnough: null, aimFor: '', measurement: '', confirmation: '', confirmationReset: '', measurementFiles: [],
     repeats: 1, misses: 0, strikes: 1, boldness: 'careful', note });
   const definitionAt = (note: string | number, url = 'https://example.test/original', gateBudget?: number,
     changedDestination?: 'skill-location' | 'connected-account'): WorkflowDefinitionV1 => ({

@@ -26,13 +26,14 @@ import { testDayWords } from '@/components/projects/deployments/versions/testNow
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { describeExperimentAimTimes, describeExperimentEndsAt, describeExperimentLimits, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
-    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, listExperimentEnds, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
+    answerExperimentFrom, EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, listExperimentEnds, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
     type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen, type ExperimentWhenEnough,
 } from './experimentStartDraft';
 
 const BOLDNESS: readonly ExperimentBoldness[] = ['careful', 'big_steps', 'from_scratch'];
 const WAYS: readonly ExperimentWay[] = ['keep_trying', 'compare', 'try_one_change'];
 const DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gte'];
+const STRICT_DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gt'];
 const WHEN_ENOUGH: readonly ExperimentWhenEnough[] = ['stop', 'go_on'];
 const AFTER_ROUND: readonly ExperimentAfterRound[] = ['continue', 'ask_me'];
 const WHEN: readonly ExperimentWhen[] = ['now', 'schedule'];
@@ -46,6 +47,8 @@ export function ExperimentStartForm(props: Readonly<{
     draft: ExperimentStartDraft;
     onChange: (patch: Partial<ExperimentStartDraft>) => void;
     initialOptionsOpen?: boolean;
+    directionUnchosen?: boolean;
+    strictComparators?: boolean;
     place?: React.ReactNode;
     /** Which agent does each part, as a field of the start's owner. */
     agents?: React.ReactNode;
@@ -66,6 +69,7 @@ export function ExperimentStartForm(props: Readonly<{
         if (optionsOpen && !optionsWereOpen.current) revealInScrollSource(optionsRef.current, scrollSource, { reducedMotion, nearest: true });
         optionsWereOpen.current = optionsOpen;
     }, [optionsOpen, reducedMotion, scrollSource]);
+    const directions = props.strictComparators ? STRICT_DIRECTIONS : DIRECTIONS;
     const measuredBy: MeasuredBy = draft.measurement === null ? 'agent' : 'script';
     const open = subject.heading === null;
     // The days are counted from when the window was opened.
@@ -104,9 +108,9 @@ export function ExperimentStartForm(props: Readonly<{
                     <FieldItem label={t('experiments.enoughTitle')} supportingText={draft.way === 'keep_trying' ? t('experiments.enoughFieldLine') : undefined}>
                         <View style={styles.enoughFields}>
                             <View style={styles.direction}>
-                                <ValueFieldSelect testID="experiment-start-direction" label={t('experiments.enoughTitle')} fill selectedId={isLowerBetter(draft.comparator) ? 'lt' : 'gte'}
-                                    items={DIRECTIONS.map((id) => ({ id, title: t(`experiments.comparators.${id}`) }))}
-                                    onSelect={(id) => { const next = DIRECTIONS.find((item) => item === id); if (next) onChange({ comparator: next }); }} />
+                                <ValueFieldSelect testID="experiment-start-direction" label={t('experiments.enoughTitle')} fill selectedId={props.directionUnchosen ? null : isLowerBetter(draft.comparator) ? 'lt' : directions[1]!}
+                                    items={directions.map((id) => ({ id, title: t(`experiments.comparators.${id}`) }))}
+                                    onSelect={(id) => { const next = directions.find((item) => item === id); if (next) onChange({ comparator: next }); }} />
                             </View>
                             <View style={styles.enoughNumber}>
                                 <FieldTextInput value={draft.goodEnough} onChangeText={(goodEnough) => onChange({ goodEnough })} accessibilityLabel={t('experiments.startEnoughLabel')}
@@ -210,7 +214,7 @@ export function ExperimentStartForm(props: Readonly<{
 
             {subject.visitors ? (
                 <ExperimentAnswerFields {...visitorFields} source={draft.answerFrom} away={subject.visitors.away}
-                    onSource={(answerFrom) => onChange(answerFrom === 'visitors' ? { answerFrom, visitors: visitorDraft, way: 'keep_trying' } : { answerFrom })} />
+                    onSource={(answerFrom) => onChange(answerExperimentFrom(answerFrom, subject, visitorDraft))} />
             ) : null}
 
             <FieldItem label={t('experiments.mustStay')} supportingText={t('experiments.mustStayLine')}>

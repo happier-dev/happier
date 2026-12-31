@@ -36,16 +36,19 @@ import {
     planWorkflowVisitorTimingV1,
     prepareWorkflowVisitorStartV1,
     prepareWorkflowVisitorVersionSaveV1,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows';
-import { executeWorkflowVisitorPhaseV1, WorkflowVisitorDecisionInputV1Schema } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
+import { executeWorkflowVisitorPhaseV1, WorkflowVisitorDecisionInputV1Schema, type VisitorPhase } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
 import { WorkflowRunCancelResultV1Schema, WorkflowRunControlResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { commitWorkflowInvocationFact } from '@/app/workflows/workflowRunService';
+import { commitWorkflowInvocationFact, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -53,6 +56,7 @@ import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const serverId = `srv_${'c'.repeat(32)}`;
@@ -89,7 +93,7 @@ describe('visitor round Actions at the Home', () => {
     });
     afterAll(async () => { await sqlite?.close(); });
 
-    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back'] as const)(
+    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back', 'failed', 'reclaimed_failure'] as const)(
         'keeps live serving consistent across the exact allocation (%s)', async scenario => {
         let holdEffect: Readonly<{ actionId: string; hold: () => Promise<void> }> | undefined;
         let stopEntered: (() => void) | undefined;
@@ -183,16 +187,22 @@ describe('visitor round Actions at the Home', () => {
             const now = Date.now();
             const timing = planWorkflowVisitorTimingV1({ roundDays: 1, readingAfterDays: 1, endsAtMs: now + 5 * day }, now);
             if (!timing.ok) throw new Error(timing.reason);
-            const round = prepareWorkflowVisitorStartV1({
-                address, timing, winner: 'person', saved: DeploymentVersionWriteResultV1Schema.parse(saved.json()),
-                ruleId: save.ruleId, baselineVersionId: save.baselineVersionId,
-                versions: branches.map(branch => branch.id), shares: [50, 25, 25],
-                comparison: {
-                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } },
-                    furtherGoals: [], limits: [],
-                },
-            });
-            if (!round.ok) throw new Error(round.reason);
+            const comparison = {
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } },
+                furtherGoals: [], limits: [],
+            } satisfies Extract<VisitorPhase, { phase: 'visitor_start' }>['comparison'];
+            const start = {
+                address, winner: 'person' as const, saved: DeploymentVersionWriteResultV1Schema.parse(saved.json()),
+                ruleId: save.ruleId, baselineVersionId: save.baselineVersionId, comparison,
+                shares: [50, 25, 25],
+            };
+            const round = scenario === 'before_deadline'
+                ? await executeWorkflowVisitorPhaseV1({
+                    ...start, phase: 'visitor_start', versions: branches.map(branch => ({ ...branch, share: 25 })),
+                    timing: { roundDays: 1, readingAfterDays: 1, endsAtMs: null, durationMs: 5 * day }, maxRounds: 1,
+                }, { nowMs: now, runId: 'one-visitor-round' })
+                : prepareWorkflowVisitorStartV1({ ...start, timing, versions: branches.map(branch => branch.id) });
+            if (!('start' in round) || !round.stop) throw new Error('Expected to prepare the visitor switch and its Stop instruction');
             const pausedRun = async (input: typeof round.stop, machine?: { id: string; installationId?: string | null }, running = false, accountId = owner.id) => db.automationRun.create({ data: {
                 originKind: 'direct', causeKind: null, accountId, linkedAccountId: accountId,
                 workflowAcceptedSnapshotEnvelope: 'unopened private content',
@@ -227,6 +237,26 @@ describe('visitor round Actions at the Home', () => {
                             blockKind: 'action', attempt: '0', logicalInvocationRecordId: id, result: 'visitor result' },
                     })),
                 } });
+            };
+            const prepareStartFact = async (run: Pick<Awaited<ReturnType<typeof pausedRun>>, 'id' | 'attempt'>, machine: { id: string }) => {
+                const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: automationAccountCurrentnessSelect });
+                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+                if (!accountCurrentness) throw new Error('Expected the Run owner’s currentness witness');
+                const rootId = (await createRoot(run.id)).id;
+                const invocationId = randomUUID();
+                const content = (result?: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
+                        recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
+                    progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'start-versions', scope: [] },
+                        blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocationId, ...(result ? { result } : {}) },
+                }));
+                await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: 1n,
+                    parentRecordId: rootId, memberOrdinal: 0n, contentEnvelope: content() } });
+                const fact = { accountId: owner.id, runId: run.id, machineId: machine.id, parentAttempt: run.attempt,
+                    invocationId, invocationAttempt: 0n, expectedContentRevision: 0n, expectedLifecycle: 'pending',
+                    lifecycle: 'admitting', contentEnvelope: content('ready'), accountCurrentness } as const;
+                const onStop = { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input: round.stop } as const;
+                return { fact, content, onStop, rootId };
             };
             const storedVersion = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key: scope.key } } });
             const expectRunStopping = async (runId: string) => {
@@ -400,23 +430,7 @@ describe('visitor round Actions at the Home', () => {
                     leaseExpiresAt: new Date(Date.now() + 60_000),
                     assignments: { create: { machineId: machine.id } },
                 } });
-                const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: automationAccountCurrentnessSelect });
-                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
-                if (!accountCurrentness) throw new Error('Expected the Run owner’s currentness witness');
-                const rootId = (await createRoot(run.id)).id;
-                const invocationId = randomUUID();
-                const content = (result?: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-                    mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
-                        recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
-                    progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'start-versions', scope: [] },
-                        blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocationId, ...(result ? { result } : {}) },
-                }));
-                await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: 1n,
-                    parentRecordId: rootId, memberOrdinal: 0n, contentEnvelope: content() } });
-                const fact = { accountId: owner.id, runId: run.id, machineId: machine.id, parentAttempt: run.attempt,
-                    invocationId, invocationAttempt: 0n, expectedContentRevision: 0n, expectedLifecycle: 'pending',
-                    lifecycle: 'admitting', contentEnvelope: content('ready'), accountCurrentness } as const;
-                const onStop = { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input: round.stop } as const;
+                const { fact, content, onStop } = await prepareStartFact(run, machine);
                 if (scenario === 'foreign_machine') {
                     await expect(commitWorkflowInvocationFact({ ...fact, onStop }))
                         .rejects.toMatchObject({ code: 'run_access_denied' });
@@ -450,6 +464,34 @@ describe('visitor round Actions at the Home', () => {
                 }
                 return;
             }
+            const terminalRun = await (async () => {
+                if (scenario !== 'failed' && scenario !== 'reclaimed_failure') return;
+                const machine = await createMachine();
+                const runId = randomUUID();
+                const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                    definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                        { kind: 'wait', id: 'answer', document: { text: 'Which version?', references: [], attachments: [] },
+                            result: { kind: 'text' } },
+                    ] },
+                    context: { source: { kind: 'inline' }, inputs: {}, machineId: machine.id, executionTarget: { kind: 'session' },
+                        workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } },
+                        authorization: { principal: { kind: 'host' } } },
+                });
+                const run = await db.automationRun.create({ data: {
+                    id: runId, originKind: 'direct', causeKind: null, accountId: owner.id, linkedAccountId: owner.id,
+                    workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId }, acceptedSnapshot,
+                    })),
+                    claimedByMachineId: machine.id, assignments: { create: { machineId: machine.id } },
+                    state: 'running', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                    leaseExpiresAt: new Date(Date.now() + 60_000),
+                } });
+                const { fact, onStop, rootId } = await prepareStartFact(run, machine);
+                await commitWorkflowInvocationFact({ ...fact, onStop });
+                const active = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                expect(active.workflowOnStop).toEqual(onStop);
+                return { active, machine, rootId, accountCurrentness: fact.accountCurrentness };
+            })();
             const neverStarted = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, round.stop);
             expect(neverStarted.json()).toMatchObject({ error: 'deployment_conflict' });
             expect((await list()).revision).toBe(round.start.expectedRevision);
@@ -461,7 +503,9 @@ describe('visitor round Actions at the Home', () => {
             expect(started.statusCode, started.body).toBe(200);
             const running = DeploymentVersionWriteResultV1Schema.parse(started.json());
             expect(running).toMatchObject({ round: 1, allocationRevision: round.stop.allocationRevision });
-            expect((await list()).serving?.test).toMatchObject({ endsAtMs: timing.endsAtMs });
+            const { endsAtMs, readingAt } = running;
+            if (endsAtMs === undefined || readingAt === undefined) throw new Error('Expected the dates from the first switch');
+            expect((await list()).serving?.test).toMatchObject({ endsAtMs });
             const people = await Promise.all(Array.from({ length: 20 }, async (_, index) => {
                 const id = `enrolled-${index}`;
                 const selected = await visit(id);
@@ -478,6 +522,51 @@ describe('visitor round Actions at the Home', () => {
                 expect(url.host).toBe('clickhouse.test:8123');
                 return new Response('');
             });
+            if (terminalRun) {
+                const { active, machine, rootId, accountCurrentness } = terminalRun;
+                let current = active;
+                if (scenario === 'reclaimed_failure') {
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    vi.setSystemTime(new Date(active.leaseExpiresAt!.getTime() + 1));
+                    const reclaimed = await claimAutomationRun({ accountId: owner.id, machineId: machine.id,
+                        leaseDurationMs: 60_000, scope: 'workflow' });
+                    expect(reclaimed.run).toMatchObject({ id: active.id, attempt: active.attempt + 1 });
+                    current = await db.automationRun.findUniqueOrThrow({ where: { id: active.id } });
+                    expect(current.workflowOnStop).toMatchObject({ input: round.stop });
+                }
+                const cookies = returning.assignment ? [returning.assignment] : [];
+                expect(await visit(returning.id, cookies)).toMatchObject({ versionId: returning.versionId });
+                const fail = () => transitionWorkflowRun({ accountId: owner.id, accountCurrentness,
+                    runId: current.id, machineId: machine.id, parentAttempt: current.attempt,
+                    expectedRevision: current.revision, state: 'failed', errorCode: 'measurement_failed',
+                    checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: owner.id, runId: current.id },
+                        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '2',
+                            frontier: { nextBlockOrdinal: 1, paused: false } },
+                    })),
+                });
+                if (scenario === 'failed') {
+                    await expect(fail()).resolves.toMatchObject({ state: 'failed', availability: { cancel: false } });
+                } else {
+                    const unavailable = observeSqliteRequests({ before: request => {
+                        if (request.model === 'DeploymentVersion' && request.action === 'updateMany') throw new Error('Deployment write unavailable');
+                    } });
+                    try {
+                        await expect(fail()).resolves.toMatchObject({ state: 'failed', availability: { cancel: true } });
+                    } finally {
+                        unavailable();
+                    }
+                    const failed = await db.automationRun.findUniqueOrThrow({ where: { id: active.id } });
+                    expect(failed.workflowOnStop).toMatchObject({ input: round.stop });
+                    expect(await visit(returning.id, cookies)).toMatchObject({ versionId: returning.versionId });
+                    await expect(stopRun(failed)).resolves.toMatchObject({
+                        run: { state: 'failed', availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                    });
+                }
+                expect(await visit(returning.id, cookies)).toMatchObject({ versionId: original.id });
+                expect((await db.automationRun.findUniqueOrThrow({ where: { id: active.id } })).workflowOnStop).toBeNull();
+                return;
+            }
             const run = await pausedRun(round.stop);
             if (scenario === 'legacy_cancel') {
                 const capability = await app.inject({ method: 'GET', url: WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH });
@@ -612,13 +701,19 @@ describe('visitor round Actions at the Home', () => {
             if (scenario === 'before_deadline' || scenario === 'after_deadline' || scenario === 'go_back') {
                 const timely = scenario !== 'after_deadline';
                 vi.useFakeTimers({ toFake: ['Date'] });
-                vi.setSystemTime(timing.resultOnMs + 1);
+                vi.setSystemTime(Date.parse(readingAt) + 1);
                 const row = await closeReading();
                 const context = { nowMs: Date.now(), runId: run.id };
+                const reading = await executeWorkflowVisitorPhaseV1({
+                    phase: 'visitor_read', address, list: { items: [row] },
+                    started: { ...running, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
+                    baselineVersionId: original.id, endsAtMs, comparison,
+                }, context);
+                if (!('split' in reading) || reading.state !== 'settled') throw new Error('Expected the closed visitor reading');
                 const versions = branches.map(branch => ({ ...branch, share: 25 }));
                 const question = await executeWorkflowVisitorPhaseV1({
                     phase: 'visitor_question', address, winner: 'person', nextRound: 'ask',
-                    endsAtMs: timing.endsAtMs, versions, baselineVersionId: original.id, revision: row.revision,
+                    endsAtMs, versions, baselineVersionId: original.id, revision: reading.revision,
                 }, context);
                 expect(question).toMatchObject({ askWinner: true, askNext: false,
                     eligibleVersions: [original.id, ...branches.map(branch => branch.id)] });
@@ -639,7 +734,7 @@ describe('visitor round Actions at the Home', () => {
                 await db.automationRun.update({ where: { id: run.id }, data: { state: 'waiting_for_review' } });
                 await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: 1n,
                     parentRecordId: rootId, memberOrdinal: 0n, contentRevision: 1n, lifecycle: 'waiting_for_review',
-                    waitEndsAt: new Date(timing.endsAtMs), contentEnvelope: progress() } });
+                    waitEndsAt: new Date(endsAtMs), contentEnvelope: progress() } });
                 const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: automationAccountCurrentnessSelect });
                 const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
                 if (!accountCurrentness) throw new Error('Expected the Run owner’s currentness witness');
@@ -650,12 +745,12 @@ describe('visitor round Actions at the Home', () => {
 
                 await app.close();
                 app = await openHome();
-                vi.setSystemTime(timing.endsAtMs + (timely ? -1 : 1));
+                vi.setSystemTime(endsAtMs + (timely ? -1 : 1));
                 const answered = await publishAnswer();
                 if (timely) expect(answered.statusCode, answered.body).toBe(200);
                 else expect(answered.json()).toMatchObject({ error: 'ineligible_state' });
                 expect((await publishAnswer()).json()).toMatchObject({ error: 'currentness_conflict' });
-                if (scenario !== 'go_back') vi.setSystemTime(timing.endsAtMs + 2);
+                if (scenario !== 'go_back') vi.setSystemTime(endsAtMs + 2);
                 const read = await storage({ operation: 'invocations.get' });
                 expect(read.statusCode, read.body).toBe(200);
                 expect(read.json().invocation.index.lifecycle).toBe(timely ? 'completed' : 'skipped');
@@ -664,17 +759,10 @@ describe('visitor round Actions at the Home', () => {
                 });
                 if (retained.kind !== 'available') throw new Error('Expected the retained visitor answer');
                 expect(retained.content.result).toEqual(timely ? answer : undefined);
-                const reading = await executeWorkflowVisitorPhaseV1({
-                    phase: 'visitor_read', address, list: { items: [row] },
-                    started: { ...running, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
-                    baselineVersionId: original.id, endsAtMs: timing.endsAtMs,
-                    comparison: { goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
-                }, context);
-                const split = 'split' in reading ? reading.split : undefined;
                 const decision = await executeWorkflowVisitorPhaseV1(WorkflowVisitorDecisionInputV1Schema.parse({
                     phase: 'visitor_decision', address, revision: row.revision,
                     question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions },
-                    explicitAnswer: retained.content.result, split,
+                    explicitAnswer: retained.content.result, split: reading.split,
                 }), { ...context, nowMs: Date.now() });
                 if (scenario === 'go_back') {
                     expect(decision).toMatchObject({ show: false });

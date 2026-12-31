@@ -2715,7 +2715,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const endsAtMs = now + 3 * day;
     const versions = [{ id: 'challenger', branch: 'challenger', share: 50 }];
     const shares = [{ versionId: 'original', percent: 50 }, { versionId: 'challenger', percent: 50 }];
-    const started = { environmentId: environment.id, key: address.key, testId: 'allocated-test', round: 1, revision: 12, allocationRevision: 10 };
+    const started = { environmentId: environment.id, key: address.key, testId: 'allocated-test', round: 1, revision: 12, allocationRevision: 10, endsAtMs };
     const counted = { choice: { kind: 'ask' }, result: {
       testId: started.testId, round: started.round, allocationRevision: started.allocationRevision, readAt: now,
       case: 'one-winner', keepVersion: 'challenger', qualifyingVersions: ['challenger'], gaps: [],
@@ -2765,20 +2765,24 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     // Exercise the starter's counted reading and decision corridor. Start the already-built
     // versions at the Home boundary so this case does not need a repository or a deploy.
     const starter = builtin('improve-through-experiments');
-    const round = starter.blocks.find(block => block.id === 'visitor-rounds');
-    if (round?.kind !== 'loop') throw new Error('Missing visitor round');
+    const visitor = starter.blocks.find(block => block.id === 'visitor-experiment');
+    if (visitor?.kind !== 'group') throw new Error('Missing visitor experiment');
+    const round = visitor.body.find(block => block.id === 'visitor-rounds');
+    if (round?.kind !== 'loop') throw new Error('Missing visitor rounds');
+    const work = round.body[0];
+    if (work?.kind !== 'group') throw new Error('Missing visitor round');
     const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
     const required = new Set(['visitor-reading', 'visitor-admission-list', 'visitor-plan', 'visitor-question',
       'visitor-answer-next', 'visitor-answer', 'visitor-decision', 'visitor-keep', 'visitor-restore',
-      'visitor-permission', 'visitor-switch', 'visitor-record']);
-    const body = round.body.filter(block => required.has(block.id)).map(block => {
+      'visitor-permission', 'visitor-switch']);
+    const body = work.body.filter(block => required.has(block.id)).map(block => {
       if (block.kind === 'loop' && block.id === 'visitor-reading') return { ...block, body: block.body.map(read =>
         read.kind === 'action' && read.id === 'visitor-read'
           ? { ...read, input: { ...read.input, baselineVersionId: literal('original') } } : read) };
       if (block.kind !== 'action') return block;
       switch (block.id) {
         case 'visitor-question':
-          return { ...block, input: { ...block.input, versions: literal(versions), baselineVersionId: literal('original'), nextVersions: literal(versions) } };
+          return { ...block, input: { ...block.input, versions: literal(versions), baselineVersionId: literal('original'), nextVersions: literal(versions), nextResultOnMs: literal(now + 2 * day) } };
         case 'visitor-permission':
           return { ...block, input: { ...block.input, checked: literal(true) } };
         case 'visitor-switch':
@@ -2787,17 +2791,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
             input: { serverId: literal('home'), environmentId: literal(environment.id), key: literal(address.key),
               expectedRevision: literal(9), shares: literal(shares), newVisitorsUntilMs: literal(now + day),
               resultOnMs: literal(now + 2 * day), endsAtMs: literal(endsAtMs) } };
-        case 'visitor-record': {
-          const { reports: _reports, release: _release, view: _view, previews: _previews, ...input } = block.input;
-          return { ...block, input };
-        }
         default: return block;
       }
     });
+    const always = work.always?.map(block => {
+      if (block.kind !== 'action' || block.id !== 'visitor-record') return block;
+      const { reports: _reports, release: _release, view: _view, previews: _previews, ...input } = block.input;
+      return { ...block, input };
+    });
     const definition = WorkflowDefinitionV1Schema.parse({ ...starter,
-      blocks: starter.blocks.filter(block => ['visitor-environment', 'visitor-rounds', 'visitor-finish'].includes(block.id))
-        .map(block => block === round ? { ...round, body } : block),
-      finalOutput: { kind: 'result', producer: { blockId: 'visitor-finish', scope: { kind: 'current' } }, path: [] },
+      blocks: [{ ...visitor, body: visitor.body.map(block => block === round ? { ...round, body: [{ ...work, body, always }] } : block) }],
+      finalOutput: { kind: 'result', producer: { blockId: visitor.id, scope: { kind: 'current' } }, path: ['visitor-finish'] },
     });
     const runId = 'builtin-run';
     const input = {

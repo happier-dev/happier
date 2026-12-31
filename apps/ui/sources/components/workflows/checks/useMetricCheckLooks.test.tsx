@@ -75,3 +75,25 @@ it('follows the Workflow the Home started for its present crossing, and no earli
     await vi.waitFor(async () => { await act(async () => {}); expect(hook.getCurrent().get('orders')).toMatchObject({ state: 'failed', route: expect.stringMatching(/started.*automationId=orders-look/u) }); });
     await hook.unmount();
 });
+
+it('follows the experiment the Home started for its crossing by its own Run', async () => {
+    const { summarizeWorkflowAutomationRuns } = await import('@/sync/domains/workflows/workflowRunListActions');
+    const day = Date.UTC(2026, 11, 20);
+    const metrics: readonly MetricCheckRow[] = [{ ...metric, looker: 'home', looksInto: { blockId: 'investigate', agentId: null, automationId: 'orders-improve', improves: true } }];
+    const told = new Map([['orders', [reading('good', day, 60), reading('told', day + 1000, 41)]]]);
+    const at = new Date(day + 2000).toISOString();
+    const follow = async (accountId: string, state: 'running' | 'succeeded' | 'cancelled', attentionRequired: boolean) => {
+        vi.mocked(summarizeWorkflowAutomationRuns).mockResolvedValue({ remainingAutomationIds: [], automationSummaries: [{ automationId: 'orders-improve' as never,
+            lastRun: { id: 'experiment' as never, state, workflowCustodyState: null, attentionRequired, failureUnseen: false, invocationAttentionRequired: false, createdAt: at, startedAt: at } }] });
+        const own: ServerAccountScopeLifetime = { ...lifetime, scope: { ...scope, accountId } };
+        const hook = await renderHook(() => useMetricCheckLooks(metrics, told, own, true));
+        await vi.waitFor(async () => { await act(async () => {}); expect(hook.getCurrent().get('orders')).toBeDefined(); });
+        const look = hook.getCurrent().get('orders');
+        await hook.unmount();
+        return look;
+    };
+    expect(await follow('ida', 'running', false)).toMatchObject({ state: 'looking', improves: true, words: 'An Agent is trying to improve it', route: expect.stringContaining('experiment') });
+    expect(await follow('jon', 'running', true)).toMatchObject({ state: 'looking', words: expect.stringContaining('needs your answer') });
+    expect(await follow('kim', 'succeeded', false)).toMatchObject({ state: 'looked', words: 'An Agent tried to improve it' });
+    expect(await follow('lea', 'cancelled', false)).toMatchObject({ state: 'failed', words: expect.stringContaining('stopped') });
+});

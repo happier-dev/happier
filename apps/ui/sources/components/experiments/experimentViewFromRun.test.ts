@@ -157,9 +157,9 @@ function improve({
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
     const config = { ...recipe(primary, guards, repeats), goodEnough, ...(readChangedPaths ? { measurementFiles: ['fixture.json'] } : {}) };
     /** On another computer the round measures there what the round before kept, and starts from it. */
-    const starting = retained && baseline.then(async (today) => {
-        const there = await run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
-        const checked = await run.execute({ phase: 'read_baseline', baseline: today, retained: there, conditions: config.conditions });
+    const retainedMeasurements = retained && run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
+    const starting = retainedMeasurements && baseline.then(async (today) => {
+        const checked = await run.execute({ phase: 'read_baseline', baseline: today, retained: await retainedMeasurements, conditions: config.conditions });
         if (!checked || !('starting' in checked) || !checked.starting) throw new Error('Expected the kept version to be the start');
         return checked.starting;
     });
@@ -197,7 +197,7 @@ function improve({
         const build = { idea: `Change ${round + 1}`, change: 'Updated checkout', lesson: 'Watch payment success', ...(report === undefined ? {} : { report }) };
         run.row('build', scope, observations ? { blockKind: 'step', result: build } : { reason: { code: 'build_failed' } }, observations ? 'completed' : 'failed');
         const measurements = await run.measurements('measure', scope, revisions[round + 1]!, observations ?? [], 'repeat-measure');
-        const result = await run.execute({ phase: 'evaluate', rule, round, baseline: await baseline, measurements,
+        const result = await run.execute({ phase: 'evaluate', rule, round, baseline: await baseline, retained: await retainedMeasurements, measurements,
             ...(observations ? { build } : {}) });
         run.row('evaluate', scope, { result: json(result) });
         if (!result || !('outcome' in result) || !('recentLessons' in result) || !result.recentLessons || result.olderLessons === undefined) {
@@ -206,7 +206,7 @@ function improve({
         previous = { incumbent: 'incumbent' in result ? result.incumbent : undefined, recentLessons: result.recentLessons, olderLessons: result.olderLessons };
         priorRule = rule;
         misses = result.outcome === 'gain' ? 0 : misses + 1;
-        trials.push(json({ 'what-counts-now': rule, evaluate: result }));
+        trials.push(json({ 'what-counts-now': rule, 'trial-work': { evaluate: result } }));
         round++;
     }
 
@@ -326,7 +326,10 @@ describe('experiment Run page evidence', () => {
     });
 
     it('shows the reading and the reason a try that edited its measurement cannot win', async () => {
-        const run = improve({ readChangedPaths: async () => ['fixture.json'] });
+        const run = improve({
+            retained: { revision: revisions[5]!, observations: samples(speed, 2.6) },
+            readChangedPaths: async (before, after, paths) => before === revisions[5] && after === revisions[1] ? paths : [],
+        });
         await run.trial(samples(speed, 1.8));
         const view = run.view();
         expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'broke', value: 1.8 }] });

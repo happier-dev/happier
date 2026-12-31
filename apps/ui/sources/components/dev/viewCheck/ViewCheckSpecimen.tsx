@@ -3,12 +3,17 @@ import { View } from 'react-native';
 
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+import { EMPTY_EXPERIMENT_START_DRAFT } from '@/components/experiments/experimentStartDraft';
+import { writeExperimentStartInputs } from '@/components/experiments/experimentStartInputs';
+import { initialExperimentVisitorDraft } from '@/components/experiments/experimentVisitorDraft';
 import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
+import type { HomeCheckImprove, HomeCheckLook } from '@/components/workflows/checks/homeCheckLook';
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 import { readCrossingEnd } from '@/components/workflows/checks/numberCheckFacts';
 import { NumberCheckDetail } from '@/components/workflows/checks/NumberCheckPage';
@@ -60,6 +65,12 @@ const LOOKS = { loaded: true, complete: true, reached: true, reading: false, fai
 const LOOKS_INTO: Readonly<Record<string, MetricCheckLook['state']>> = { 'page-told-looking': 'looking', 'page-told-looked': 'looked', 'page-told-look-failed': 'failed' };
 const LOOK_WORDS = { looking: 'viewChecks.isLooking', looked: 'viewChecks.looked', failed: 'viewChecks.lookFailed' } as const;
 
+/** The same for an experiment that the check started. */
+const IMPROVES: Readonly<Record<string, readonly [MetricCheckLook['state'], 'viewChecks.isImproving' | 'viewChecks.improveAsks' | 'viewChecks.improved' | 'viewChecks.improveStopped']>> = {
+    'page-told-improving': ['looking', 'viewChecks.isImproving'], 'page-told-improve-asks': ['looking', 'viewChecks.improveAsks'],
+    'page-told-improved': ['looked', 'viewChecks.improved'], 'page-told-improve-stopped': ['failed', 'viewChecks.improveStopped'],
+};
+
 /** It told twice, and the limit was changed in between. */
 const TWICE = [...QUIET, 41, 60, 62, 38];
 const TWICE_TOLD: ReadonlyMap<number, number> = new Map([[QUIET.length, 55], [TWICE.length - 1, 50]]);
@@ -93,11 +104,15 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
     const last = readings.at(-1);
     const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') && !scene.startsWith('page-now-home') ? 'computer' : 'home', nextLookAt: scene.startsWith('page-stopped') ? null : nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
+        ...(LOOKS_INTO[scene] || IMPROVES[scene] ? { looksInto: { blockId: 'investigate', agentId: 'claude', ...(IMPROVES[scene] ? { improves: true as const } : {}) } } : {}),
         state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene.startsWith('page-stopped') ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
         trigger: { kind: 'schedule', schedule: CHECK_SCHEDULE }, destination: { kind: 'data_view', artifactId: 'specimen' } };
     const look = LOOKS_INTO[scene];
+    const [improves, improveWords] = IMPROVES[scene] ?? [];
+    const follows = look ? { state: look, words: t(LOOK_WORDS[look], { agent: 'Claude' }), route: '' }
+        : improves && improveWords ? { state: improves, words: t(improveWords), route: '', improves: true as const } : undefined;
     return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]),
-        look && new Map([['specimen', { state: look, words: t(LOOK_WORDS[look], { agent: 'Claude' }), route: '' }]]))[0]!;
+        follows && new Map([['specimen', follows]]))[0]!;
 }
 
 /** One the Home already makes for the same numbers. */
@@ -117,15 +132,36 @@ const lookRecord = (name: string): Extract<ViewCheckRecord, { kind: 'window' }> 
     value: { side: 'below', limit: 50, care: AT_ONCE, when: defaultCheckSchedule('day'), title: name, message: buildCheckMessage(value => `It was ${value}.`, t('viewChecks.value')), sendTo: [], notifyOnMissingUpdates: true,
         investigation: { name, step: { ...createCheckLookStep(name), execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } } } });
 
-const HOME_LOOK = (name: string) => ({ saved: {} as never, machineId: 'specimen',
+/** What a person set up for "Try to improve it": answered by a measurement, or by the site's visitors. */
+function improveSetUp(name: string, visitors: boolean): HomeCheckImprove {
+    return { project: { machineId: 'specimen', directory: '/work/shop' }, inputs: WorkflowResolvedInputsV1Schema.parse(writeExperimentStartInputs({ heading: null, now: null, versions: [] }, {
+        ...EMPTY_EXPERIMENT_START_DRAFT, objective: name, comparator: 'gt', goodEnough: visitors ? '12' : '60', unit: visitors ? t('visitorVersions.ofHundredPlain') : 'orders', afterRound: 'ask_me',
+        mustStay: ['Page speed', 'What it says about price'],
+        ...(visitors ? { answerFrom: 'visitors' as const, visitors: initialExperimentVisitorDraft(Date.now()) } : { measurement: 'pnpm measure:orders' }),
+    }, visitors ? { answer: { kind: 'visitors', serverId: 'specimen', environmentId: 'shop', key: 'checkout', ruleId: 'checkout-test' },
+        comparison: { goal: { id: 'orders', kind: 'rate', unit: '1' }, furtherGoals: [], limits: [] } } : undefined, undefined, 'crossing')) };
+}
+
+/** One of a computer that starts an experiment at each crossing. */
+const improveRecord = (name: string, visitors: boolean): ViewCheckRecord => {
+    const { inputs, project } = improveSetUp(name, visitors);
+    const record = lookRecord(name);
+    return { ...record, value: { ...record.value, investigation: { name, workflowRef: 'specimen', inputs, project } } };
+};
+
+const HOME_IMPROVE = (name: string, visitors: boolean): HomeCheckLook => ({ saved: {} as never, set: HOME_CHECK_SET, machineId: 'specimen', step: null, improve: improveSetUp(name, visitors) });
+
+const HOME_LOOK = (name: string): HomeCheckLook => ({ saved: {} as never, set: HOME_CHECK_SET, machineId: 'specimen',
     step: { ...createCheckLookStep(name, true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } });
 
 function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const home = scene.startsWith('home');
-    const record = React.useMemo(() => scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name) : null, [scene, name]);
+    const record = React.useMemo(() => scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name)
+        : scene.startsWith('improve') ? improveRecord(name, scene === 'improve-visitors') : null, [scene, name]);
+    const homeLook = React.useMemo(() => scene.startsWith('home-improve') ? HOME_IMPROVE(name, scene === 'home-improve-visitors') : scene.startsWith('home-look') ? HOME_LOOK(name) : null, [scene, name]);
     return <CheckForm {...modal} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
-        homeLook={scene === 'home-look' || scene === 'home-look-sealed' ? HOME_LOOK(name) : null} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
+        homeLook={homeLook} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
 }
 
 const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},
@@ -177,7 +213,7 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ kind: 'stopped' as const }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
         <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
-            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
+            lifetime={lifetime ?? NEVER_RETIRES} change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }
 

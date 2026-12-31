@@ -14,7 +14,7 @@ import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/test
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createCoordinatorWorkspaceResolver, type WorkflowWorkspaceCreationIntent } from './resolveWorkflowWorkspace';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
-import { setWorkflowBlockOnlyWhen, setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { setWorkflowBlockOnlyWhen, setWorkflowInputs, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   parseWorkflowDocumentJsonV1, parseWorkflowDocumentYamlIngressV1,
   serializeWorkflowDocumentJsonV1, serializeWorkflowDocumentYamlV1,
@@ -94,13 +94,12 @@ async function runExperimentCorrection(options: {
     checkoutRootPath: options.git.root } : { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
   const entry = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments');
   if (!entry) throw new Error('experiment starter missing');
-  const definition: WorkflowDefinitionV1 = { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget },
-    blocks: entry.definition.blocks.map(block => options.unsafeChecker && block.kind === 'loop' && block.id === 'trials'
-      ? { ...block, body: block.body.map(child => child.kind === 'step' && child.id === 'check-candidate'
-        ? { ...child, execution: { ...child.execution, ...(options.unsafeChecker === 'write-capable'
-          ? { permissionMode: 'default' } : { conversation: { kind: 'shared_run' } }) } } : child) }
-      : block),
-  };
+  const authored: WorkflowDefinitionV1 = { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget } };
+  const definition = options.unsafeChecker ? updateWorkflowBlock(authored, 'check-candidate', block => {
+    if (block.kind !== 'step') throw new Error('Expected the independent checker step');
+    return { ...block, execution: { ...block.execution, ...(options.unsafeChecker === 'write-capable'
+      ? { permissionMode: 'default' } : { conversation: { kind: 'shared_run' } }) } };
+  }) : authored;
   const inputs = resolveWorkflowRunStartInputsV1(definition, {
     objective: 'Reduce price page latency', conditions: [latencyCondition], measurement: './latency-suite',
     mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000, ...options.inputs,

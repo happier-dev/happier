@@ -12,7 +12,7 @@ import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { formatWorkflowRoundLimit } from './workflowContainerSentences';
 import { readWorkflowResultRows } from './workflowResultReading';
 import { formatWorkflowValueReference } from './workflowValuePresentation';
-import { listWorkflowPersonInputs, localizeWorkflowBuiltinDefinition, resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
+import { listWorkflowPersonInputs, localizeWorkflowBuiltinDefinition, resolveWorkflowInputTitle, workflowBuiltinStepCopyId } from './workflowBuiltinInputPresentation';
 
 describe('built-in workflow input presentation', () => {
     it('renders the collaboration copy from the built-in input declarations', () => {
@@ -58,15 +58,18 @@ describe('built-in workflow input presentation', () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
         const readNames = (shown: typeof definition) => new Map([...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(shown))]
             .flatMap(block => [block, ...(block.kind === 'parallel' ? block.branches : [])]).map(({ id, name }) => [id, name]));
+        const builtinId = 'builtin:improve-through-experiments';
         const ids = [...readNames(definition).keys()];
+        const copyKey = (id: string) => workflowBuiltinStepCopyId(builtinId, id);
         expect(ids).toContain('visitor-reading-retry');
         for (const [language, { previewSteps }] of Object.entries(workflowBuiltinTranslations)) {
             const names: Readonly<Record<string, string>> = previewSteps['builtin:improve-through-experiments'];
-            expect(ids.filter(id => !names[id]?.trim()), language).toEqual([]);
+            expect(ids.filter(id => !names[copyKey(id)]?.trim()), language).toEqual([]);
         }
         await preloadTranslationsForSettings('de');
-        expect(readNames(localizeWorkflowBuiltinDefinition('builtin:improve-through-experiments', definition, 'de')))
-            .toEqual(new Map(ids.map(id => [id, (workflowBuiltinTranslations.de.previewSteps['builtin:improve-through-experiments'] as Readonly<Record<string, string>>)[id]])));
+        const german: Readonly<Record<string, string>> = workflowBuiltinTranslations.de.previewSteps[builtinId];
+        expect(readNames(localizeWorkflowBuiltinDefinition(builtinId, definition, 'de')))
+            .toEqual(new Map(ids.map(id => [id, german[copyKey(id)]])));
     });
 
     it('names the steps of a starter an Agent handed over in German too, and leaves alone what was changed in it', async () => {

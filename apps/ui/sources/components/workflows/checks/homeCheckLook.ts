@@ -1,5 +1,10 @@
+import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { bindReviewedExperimentCommandsV1, readSavedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import * as React from 'react';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, type HomeViewCheckBindingV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -13,23 +18,50 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowDefinition, deleteWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { addWorkflowTrigger, listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
+import { addWorkflowTrigger, listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
 
-import type { CheckLookStep, ViewCheckSource } from './viewCheck';
+import { findExperimentStarter } from '@/components/experiments/experimentStarter';
+
+import { CHECK_LOOK_STEP_ID, splitCheckLookStep, type CheckLookStep, type ViewCheckSource } from './viewCheck';
 
 type HomeCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 type SavedWorkflow = Awaited<ReturnType<typeof getWorkflowDefinition>>;
 
+export type HomeCheckImprove = Readonly<{ project: WorkflowProjectTargetV1; inputs: WorkflowResolvedInputsV1; roles?: readonly WorkflowRoleV1[] }>;
+
+export function checkImproveRecipe() {
+    const starter = findExperimentStarter();
+    if (!starter) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
+    return starter.definition;
+}
+
+export async function createCheckImproveCompanion(improve: HomeCheckImprove, accountLifetime: ServerAccountScopeLifetime) {
+    const recipe = checkImproveRecipe();
+    const { definition, inputs } = bindReviewedExperimentCommandsV1({ ...recipe, roles: improve.roles ?? recipe.roles }, improve.inputs);
+    const { definitionId } = await createWorkflowDefinition({ accountLifetime, metadata: { title: t('experiments.improve') }, definition });
+    return { definitionId, inputs };
+}
+
+export async function readCheckImproveCompanion(improve: HomeCheckImprove, definitionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<HomeCheckImprove> {
+    const { definition } = await getWorkflowDefinition({ definitionId, accountLifetime });
+    return { ...improve, roles: definition.roles, inputs: { ...improve.inputs, ...readSavedExperimentCommandsV1(definition) } };
+}
+
+export async function deleteCheckImproveCompanion(definitionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime });
+}
+
 /** The Workflow that looks into what a check of the Home told, as it was saved. */
-export type HomeCheckLook = Readonly<{ saved: SavedWorkflow; step: CheckLookStep; machineId: string }>;
-/** What a save makes of it: `step` null takes it away. */
+export type HomeCheckLook = Readonly<{ saved: SavedWorkflow; step: CheckLookStep | null; machineId: string; set: WorkflowTriggerSetV1; improve?: HomeCheckImprove }>;
+/** What a save makes of it. With neither a step nor an experiment, it is removed. */
 export type HomeCheckLookEdit = Readonly<{
     stored: HomeCheckLook | null;
     step: CheckLookStep | null;
     name: string;
     machineId: string;
     source: Pick<HomeViewCheckBindingV1, 'viewRef' | 'granularity'>;
+    improve?: HomeCheckImprove;
 }>;
 
 function findHomeCheckLookTrigger(set: WorkflowTriggerSetV1, check: HomeCheckIdentity) {
@@ -54,8 +86,14 @@ export function readHomeLookSource(source: ViewCheckSource): HomeCheckLookEdit['
     return granularity.success ? { viewRef: { artifactId, revision }, granularity: granularity.data } : null;
 }
 
-export const readHomeCheckLookEdit = ({ stored, step }: HomeCheckLookEdit) =>
-    stored ? step === null ? 'remove' : sameStrictJsonValue(stored.step, step, { omitUndefinedObjectMembers: true }) ? null : 'change' : step && 'add';
+export const readHomeCheckLookEdit = (edit: HomeCheckLookEdit) => {
+    const { stored, step, improve } = edit;
+    if (!step && !improve) return stored ? 'remove' : null;
+    if (!stored) return 'add';
+    return sameStrictJsonValue({ step: stored.step, improve: stored.improve, source: stored.saved.definition.homeViewCheck?.viewRef },
+        { step, improve, source: edit.source.viewRef }, { omitUndefinedObjectMembers: true })
+        ? null : 'change';
+};
 
 const ACCOUNT_AUTOMATIONS = { scope: 'account_all' } as const;
 type HomeCheckLookRead = Readonly<{ kind: 'loading' | 'closed' }> | Readonly<{ kind: 'ready'; look: HomeCheckLook | null }>;
@@ -68,17 +106,24 @@ export function useHomeCheckLook(check: HomeCheckIdentity | null, lifetime: Serv
     const { sets, status } = useWorkflowTriggerSets(check ? ACCOUNT_AUTOMATIONS : null, lifetime);
     const set = check ? findHomeCheckLookSet(sets, check) : undefined;
     const { definitionId, machineId } = readHomeCheckLookTarget(set);
+    const project = set?.project;
     const [read, setRead] = React.useState<HomeCheckLookRead>(check ? LOADING : NONE);
     const settled = status === 'ready';
     React.useEffect(() => {
         if (!check || !lifetime?.isCurrent() || (!settled && status !== 'failed')) return;
         if (!set && settled) { setRead(NONE); return; }
-        if (definitionId === null || machineId === null) { setRead(CLOSED); return; }
+        if (!set || definitionId === null || machineId === null) { setRead(CLOSED); return; }
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         void getWorkflowDefinition({ definitionId, accountLifetime: lifetime, signal: controller.signal }).then(saved => {
-            const step = saved.definition.blocks.find(block => block.kind === 'step');
-            if (!controller.signal.aborted) setRead(step ? { kind: 'ready', look: { saved, step, machineId } } : CLOSED);
+            const experiment = saved.definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+            const step = experiment ? null : saved.definition.blocks.find(block => block.kind === 'step') ?? null;
+            const inputs = set.context?.inputs;
+            const checkout = WorkflowProjectTargetV1Schema.safeParse(project);
+            const improve = experiment && inputs && checkout.success
+                ? { project: checkout.data, roles: saved.definition.roles, inputs: { ...inputs, ...readSavedExperimentCommandsV1(saved.definition) } } : undefined;
+            if (!controller.signal.aborted) setRead(step || improve
+                ? { kind: 'ready', look: { saved, step, machineId, set, ...(improve ? { improve } : {}) } } : CLOSED);
         }, () => { if (!controller.signal.aborted) setRead(CLOSED); });
         return () => { retirement.dispose(); controller.abort(); };
         // The set's own revision stands for everything read from it.
@@ -86,24 +131,66 @@ export function useHomeCheckLook(check: HomeCheckIdentity | null, lifetime: Serv
     return read;
 }
 
+/** Deleting a Workflow takes every trigger on it. One the person gave a trigger of their own, or whose triggers can't be read, stays in the library. */
+async function deleteReplacedCompanion(definitionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    const sets = await listWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, { accountLifetime });
+    if (sets.some(set => set.triggers.length > 0 && readHomeCheckLookTarget(set).definitionId === definitionId)) return;
+    await deleteCheckImproveCompanion(definitionId, accountLifetime);
+}
+
 /** The check is saved first: only one that is on can start the Workflow. */
 export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeCheckLookEdit, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    const { stored, step, source } = edit;
-    const what = readHomeCheckLookEdit(edit);
-    if (what === null) return;
-    if (stored) {
-        const { definitionId, revision, definition, metadata } = stored.saved;
-        if (step === null) { await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime }); return; }
-        await updateWorkflowDefinition({ definitionId, expectedRevision: revision, metadata, accountLifetime,
-            definition: { ...definition, blocks: definition.blocks.map(block => block.id === stored.step.id ? { ...block, ...step } : block) } });
+    const { stored, step, source, improve } = edit;
+    const trigger = stored && findHomeCheckLookTrigger(stored.set, check);
+    const locator = trigger?.kind === 'pluginEvent' ? trigger.homeViewCheck : undefined;
+    const replaceTrigger = locator !== undefined && (locator.viewId !== source.viewRef.artifactId
+        || locator.viewRevision !== source.viewRef.revision.bodyVersion);
+    if (!replaceTrigger && readHomeCheckLookEdit(edit) === null) return;
+    if (!step && !improve) {
+        if (stored) await deleteCheckImproveCompanion(stored.saved.definitionId, accountLifetime);
         return;
     }
-    if (step === null) return;
-    await createHomeCheckLook(check, {
-        definition: { version: 1, inputs: [], defaults: {}, blocks: [step] },
-        metadata: { title: `${edit.name}: ${t('viewChecks.lookInto')}` },
-        source, machineId: edit.machineId, enabled: true,
-    }, accountLifetime);
+    const binding = { ...check, viewRef: source.viewRef, granularity: source.granularity };
+    const recipe = improve ? checkImproveRecipe() : undefined;
+    const prepared = improve && recipe ? bindReviewedExperimentCommandsV1({ ...recipe, roles: improve.roles ?? recipe.roles }, improve.inputs) : undefined;
+    const definition = prepared ? { ...prepared.definition, homeViewCheck: binding }
+        : stored?.step && step ? {
+            ...stored.saved.definition,
+            homeViewCheck: binding,
+            blocks: stored.saved.definition.blocks.map(block => block.kind === 'step' && block.id === CHECK_LOOK_STEP_ID
+                ? { ...splitCheckLookStep(block).checkFields, ...step } : block),
+        } : { version: 1 as const, inputs: [], defaults: {}, blocks: step ? [step] : [], homeViewCheck: binding };
+    const fixed = improve && prepared ? { project: improve.project, inputs: prepared.inputs } : undefined;
+    const metadata = stored?.saved.metadata ?? { title: `${edit.name}: ${t('viewChecks.lookInto')}` };
+    if (!stored) {
+        await createHomeCheckLook(check, { definition, metadata, source, machineId: edit.machineId, enabled: true, improve: fixed }, accountLifetime);
+        return;
+    }
+    const { saved, set } = stored;
+    if (replaceTrigger || (!stored.improve && !improve)) {
+        await updateWorkflowDefinition({ definitionId: saved.definitionId, expectedRevision: saved.revision, metadata, accountLifetime, definition });
+        if (replaceTrigger && trigger) {
+            await addHomeCheckLookTrigger(check, saved.definitionId, { source, machineId: edit.machineId,
+                enabled: set.enabled && trigger.enabled, improve: fixed }, accountLifetime);
+            await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
+                { accountLifetime, confirmed: true });
+        }
+        return;
+    }
+    const sameRecipe = stored.improve && prepared && sameStrictJsonValue(saved.definition.homeViewCheck, binding)
+        && sameStrictJsonValue(saved.definition.roles ?? [], prepared.definition.roles ?? [])
+        && sameStrictJsonValue(readSavedExperimentCommandsV1(saved.definition), readSavedExperimentCommandsV1(prepared.definition));
+    if (sameRecipe) {
+        await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
+            patch: { project: improve?.project, inputs: fixed?.inputs ?? {} } }, { accountLifetime, previousSet: set });
+        return;
+    }
+    // A trigger keeps its Workflow, so another Workflow gets a trigger of its own before the old one goes.
+    await createHomeCheckLook(check, { definition, metadata, source, machineId: edit.machineId,
+        enabled: set.enabled && trigger?.enabled !== false, improve: fixed }, accountLifetime);
+    if (trigger) await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
+        { accountLifetime, confirmed: true });
+    await deleteReplacedCompanion(saved.definitionId, accountLifetime).catch(() => undefined);
 }
 
 /** Capture the saved Workflow before removing its source, so Undo can bind it to the new check. */
@@ -118,6 +205,10 @@ export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, acco
     }
     const { definition, metadata } = await getWorkflowDefinition({ definitionId, accountLifetime });
     const source = definition.homeViewCheck;
+    const inputs = set.context?.inputs;
+    const checkout = WorkflowProjectTargetV1Schema.safeParse(set.project);
+    const improve = definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs && checkout.success
+        ? { project: checkout.data, inputs } : undefined;
     if (!source) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
     return {
         remove: async () => {
@@ -131,28 +222,33 @@ export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, acco
             }
         },
         restore: (restored: HomeCheckIdentity) => createHomeCheckLook(restored, {
-            definition, metadata, source, machineId, enabled: set.enabled && trigger.enabled,
+            definition, metadata, source, machineId, enabled: set.enabled && trigger.enabled, ...(improve ? { improve: { ...improve, inputs: set.context?.inputs ?? {} } } : {}),
         }, accountLifetime),
     };
 }
 
-async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWorkflow, 'definition' | 'metadata'> & Readonly<{
-    source: HomeCheckLookEdit['source'];
-    machineId: string;
-    enabled: boolean;
-}>, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    const { definition, metadata, source, machineId, enabled } = look;
+type HomeCheckLookArming = Pick<HomeCheckLookEdit, 'source' | 'machineId' | 'improve'> & Readonly<{ enabled: boolean }>;
+
+async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWorkflow, 'definition' | 'metadata'> & HomeCheckLookArming,
+    accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    const { definition, metadata, source } = look;
     const { definitionId } = await createWorkflowDefinition({ accountLifetime, metadata,
         definition: { ...definition, homeViewCheck: { ...check, viewRef: source.viewRef, granularity: source.granularity } } });
     try {
-        await addWorkflowTrigger({ workflow: definitionId, project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
-            executionTarget: { kind: 'session' }, inputs: {}, trigger: { kind: 'pluginEvent', enabled, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
-                sourceSelectorId: randomUUID(), sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
-                homeViewCheck: { automationId: check.automationId, triggerId: check.triggerId, viewId: source.viewRef.artifactId, viewRevision: source.viewRef.revision.bodyVersion } } },
-        { accountLifetime });
+        await addHomeCheckLookTrigger(check, definitionId, look, accountLifetime);
     } catch (error) {
         // Nothing would ever start it. One that can't be taken back stays in the library, where the person can delete it.
         await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime }).catch(() => undefined);
         throw error;
     }
+}
+
+async function addHomeCheckLookTrigger(check: HomeCheckIdentity, definitionId: string, look: HomeCheckLookArming,
+    accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    const { source, machineId, enabled, improve } = look;
+    await addWorkflowTrigger({ workflow: definitionId, project: improve?.project ?? { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+        executionTarget: { kind: 'session' }, inputs: improve?.inputs ?? {}, trigger: { kind: 'pluginEvent', enabled, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            sourceSelectorId: randomUUID(), sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
+            homeViewCheck: { automationId: check.automationId, triggerId: check.triggerId, viewId: source.viewRef.artifactId, viewRevision: source.viewRef.revision.bodyVersion } } },
+    { accountLifetime });
 }

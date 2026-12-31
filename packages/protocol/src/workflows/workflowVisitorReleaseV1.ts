@@ -19,6 +19,7 @@ import { readVersionedArtifactReportV1 } from '../sessions/relations/workerUpdat
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import {
+    planWorkflowVisitorDurationV1,
     planWorkflowVisitorTimingV1,
     prepareWorkflowVisitorStartV1,
     prepareWorkflowVisitorVersionSaveV1,
@@ -35,7 +36,7 @@ export const WorkflowVisitorAddressInputV1Schema = z.strictObject({
     ...DeploymentVersionTestScopeV1Schema.shape,
 });
 const address = WorkflowVisitorAddressInputV1Schema;
-const timing = z.strictObject({ roundDays: z.number(), readingAfterDays: z.number(), endsAtMs: z.number() });
+const timing = z.strictObject({ roundDays: z.number(), readingAfterDays: z.number(), endsAtMs: z.nullable(z.number()), durationMs: z.nullish(z.number()) });
 const share = z.number().check(z.gt(0), z.lte(100));
 const version = z.strictObject({ id: name, branch: name, share });
 const picture = z.strictObject({ uri: name });
@@ -104,6 +105,7 @@ export const WorkflowVisitorStartInputV1Schema = lazyZodSchema(() => z.strictObj
     phase: z.literal('visitor_start'), address, timing, winner, comparison: WorkflowVisitorComparisonV1Schema,
     saved: DeploymentVersionWriteResultV1Schema, ruleId: name, baselineVersionId: name,
     versions: z.array(version), shares: z.array(share),
+    maxRounds: z.optional(z.number().check(z.int(), z.positive())), previous: z.optional(started),
 }));
 const visitorSplit = z.object({ serverId: name, environmentId: name, key: name, testId: name, round: z.number(), allocationRevision: z.number() });
 const visitorView = lazyZodSchema(() => z.object({
@@ -170,19 +172,21 @@ const versionReports = lazyZodSchema(() => z.array(z.strictObject({ versionId: n
 
 /** What one round recorded: the row `visitor_record` leaves behind, which `visitor_finish` and a page read back. */
 export const WorkflowVisitorRoundRecordV1Schema = lazyZodSchema(() => z.object({
-    round: z.number(), keep: z.nullable(visitorKeep), startRefusal: z.optional(name), reports: z.optional(versionReports),
+    round: z.number(), keep: z.nullable(visitorKeep), endsAtMs: z.optional(z.number()), startRefusal: z.optional(name), reports: z.optional(versionReports),
     restore: z.optional(z.strictObject({ state: z.enum(['confirmed', 'unconfirmed']) })),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
     previews: z.optional(visitorPreviews), question: z.optional(z.nullable(visitorQuestion)),
 }));
 export const WorkflowVisitorFinishInputV1Schema = lazyZodSchema(() => z.strictObject({
-    phase: z.literal('visitor_finish'), address, endsAtMs: z.number(),
-    rounds: z.optional(z.array(z.object({ 'visitor-record': z.optional(WorkflowVisitorRoundRecordV1Schema) }))),
+    phase: z.literal('visitor_finish'), address, endsAtMs: z.nullable(z.number()),
+    rounds: z.optional(z.array(z.object({
+        'visitor-round': z.optional(z.object({ 'visitor-record': z.optional(WorkflowVisitorRoundRecordV1Schema) })),
+    }))),
 }));
 export const WorkflowVisitorRecordInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_record'), address, planned: z.optional(z.array(version)), reports: z.optional(versionReports),
-    startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.number(),
+    startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.optional(z.number()),
     stopRequested: z.optional(z.number()), restored: z.optional(DeploymentVersionWriteResultV1Schema),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
@@ -311,7 +315,9 @@ export async function executeWorkflowVisitorPhaseV1(
                 if (input.reading.limitReached) return refuse('limit');
                 if (input.reading.goalMet) return refuse('good_enough');
             }
-            const plan = planWorkflowVisitorTimingV1(input.timing, context.nowMs);
+            const endsAtMs = input.previous?.endsAtMs ?? input.timing.endsAtMs;
+            const plan = endsAtMs === null ? { ok: true as const }
+                : planWorkflowVisitorTimingV1({ ...input.timing, endsAtMs }, context.nowMs);
             if (!plan.ok) return plan;
             const row = getExactListedVersion(input);
             if (!row) return refuse('no_environment');
@@ -390,14 +396,20 @@ export async function executeWorkflowVisitorPhaseV1(
             return prepareWorkflowVisitorVersionSaveV1(input.address, row, input.versions);
         }
         case 'visitor_start': {
-            const roundTiming = planWorkflowVisitorTimingV1(input.timing, context.nowMs);
+            const endsAtMs = input.previous?.endsAtMs ?? input.timing.endsAtMs;
+            let roundTiming;
+            if (endsAtMs === null) {
+                roundTiming = planWorkflowVisitorDurationV1(input.timing);
+            } else {
+                roundTiming = planWorkflowVisitorTimingV1({ ...input.timing, endsAtMs }, context.nowMs);
+            }
             if (!roundTiming.ok) return roundTiming;
             const { comparison } = input;
             const result = prepareWorkflowVisitorStartV1({ ...input, timing: roundTiming,
                 comparison: { ...comparison, limits: comparison.limits.map(({ measure, permittedWorsening }) =>
                     ({ measure, permittedWorsening })) },
                 versions: input.versions.map(candidate => candidate.id) });
-            return result.ok ? { ...result, readingAt: new Date(roundTiming.resultOnMs).toISOString(),
+            return result.ok && 'resultOnMs' in roundTiming ? { ...result, readingAt: new Date(roundTiming.resultOnMs).toISOString(),
                 answerUntil: new Date(roundTiming.endsAtMs).toISOString() } : result;
         }
         case 'visitor_view': {
@@ -465,10 +477,14 @@ export async function executeWorkflowVisitorPhaseV1(
                 ...(keptVersionId === undefined ? {} : { keptVersionId }) };
         }
         case 'visitor_finish': {
-            const recorded = recordWorkflowVisitorRoundsV1((input.rounds ?? []).flatMap(round =>
-                round['visitor-record'] ? [round['visitor-record']] : []));
-            return { ...recorded, endsAtMs: input.endsAtMs,
-                ...(context.nowMs >= input.endsAtMs && !recorded.keep ? { end: 'time' as const } : {}) };
+            const rounds = (input.rounds ?? []).flatMap(round => {
+                const record = round['visitor-round']?.['visitor-record'];
+                return record ? [record] : [];
+            });
+            const recorded = recordWorkflowVisitorRoundsV1(rounds);
+            const endsAtMs = rounds.find(round => round.endsAtMs !== undefined)?.endsAtMs ?? input.endsAtMs;
+            return { ...recorded, ...(endsAtMs === null ? {} : { endsAtMs }),
+                ...(endsAtMs !== null && context.nowMs >= endsAtMs && !recorded.keep ? { end: 'time' as const } : {}) };
         }
         case 'visitor_record': {
             const versionId = input.autoKeptVersionId ?? input.keepRequested;
@@ -480,6 +496,7 @@ export async function executeWorkflowVisitorPhaseV1(
                 : { state: input.restored ? 'confirmed' as const : 'unconfirmed' as const };
             return { round: input.round, keep,
                 ...(restore === undefined ? {} : { restore }),
+                ...(input.endsAtMs === undefined ? {} : { endsAtMs: input.endsAtMs }),
                 ...(reports?.length ? { reports } : {}),
                 ...(input.startRefusal === undefined ? {} : { startRefusal: input.startRefusal }),
                 ...(input.previews === undefined ? {} : { previews: input.previews }),

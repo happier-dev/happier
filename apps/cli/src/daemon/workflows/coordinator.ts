@@ -22,7 +22,7 @@ import {
   createWorkflowBrowserPreparations, hasBrowserPreparation, inheritedBrowserPreparation, readBrowserPreparationTarget,
   requiresBrowserPreparation, retainWorkflowRecordingBrowser, selectBrowserPreparation, workflowBrowserSessionId,
 } from './workflowBrowserPreparation';
-import { readWrappedWorkflowSuiteTestV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { readWrappedWorkflowSuiteTestV1, resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { addAbortListener } from 'node:events';
@@ -3604,7 +3604,7 @@ async function executeBlockBody(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   const notifies = block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
   const next = notifies ? readWorkflowSequenceMemberV1(frame.blocks, memberOrdinal, 1) : undefined;
-  const investigation = next?.kind === 'step' && next.metricReaction?.notifyBlockId === block.id
+  const investigation = (next?.kind === 'step' || next?.kind === 'workflow') && next.metricReaction?.notifyBlockId === block.id
     ? next.metricReaction : undefined;
   if (!isSelectedTest && (isWorkflowBlockUnstarted(current) || (investigation && current?.lifecycle !== 'completed'))
     && 'onlyWhen' in block && block.onlyWhen) {
@@ -3856,21 +3856,25 @@ async function executeBlockBody(
     throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
   }
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
-    if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else {
-      if (block.kind === 'step' && block.metricReaction && !isSelectedTest && isWorkflowBlockUnstarted(current)) {
-        const root = context.automationCause?.kind === 'trigger' && await context.deps.store.read(workflowInvocationKey({
-          runId: context.runId, blockId: '$root', scope: [], attempt: 0,
-        }));
-        const reaction = root ? root.alertConditionStates?.[block.metricReaction.notifyBlockId]?.reaction : undefined;
-        if (reaction?.runId !== context.runId || !reaction.evidence) {
-          await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
-          return;
-        }
-        // The shared monthly spending owner checks the start here, before ordinary Agent input admission.
-        supplementalInputValues = [...supplementalInputValues, reaction.evidence];
+    let crossing: WorkflowMetricInvestigationEvidenceV1 | undefined;
+    const unfinishedWorkflowInputs = block.kind === 'workflow' && current?.lifecycle === 'running'
+      && current.container?.kind === 'body' && current.container.frameInputs === undefined;
+    if ((block.kind === 'step' || block.kind === 'workflow') && block.metricReaction && !isSelectedTest
+      && (isWorkflowBlockUnstarted(current) || unfinishedWorkflowInputs)) {
+      const root = context.automationCause?.kind === 'trigger' && await context.deps.store.read(workflowInvocationKey({
+        runId: context.runId, blockId: '$root', scope: [], attempt: 0,
+      }));
+      const reaction = root ? root.alertConditionStates?.[block.metricReaction.notifyBlockId]?.reaction : undefined;
+      if (reaction?.runId !== context.runId || !reaction.evidence) {
+        await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
+        return;
       }
+      if (block.kind === 'step') supplementalInputValues = [...supplementalInputValues, reaction.evidence];
+      else crossing = reaction.evidence;
+    }
+    if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
+    else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal, crossing);
+    else {
       await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertNotice);
     }
     if (block.kind === 'action' && deliveredAlert && current?.lifecycle !== 'completed') {
@@ -6166,7 +6170,7 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
 
 async function executeWorkflowBlock(
   leaf: WorkflowNestedLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
-  context: ExecutionContext, parentKey?: string, memberOrdinal = '0',
+  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', crossing?: WorkflowMetricInvestigationEvidenceV1,
 ): Promise<void> {
   const selected = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey
     && candidate.blockId === leaf.id && candidate.kind === 'workflow');
@@ -6180,7 +6184,18 @@ async function executeWorkflowBlock(
     const suppliedInputs: Record<string, WorkflowJsonValue> = {};
     const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
     for (const [name, reference] of Object.entries(leaf.input)) suppliedInputs[name] = await resolveWorkflowValueReference(reference, runtime);
-    childInputs = bindAutomationWorkflowInputs({ definition: authoredChild, evidence: suppliedInputs });
+    const cause = context.automationCause;
+    if (leaf.metricReaction && cause?.kind === 'trigger') {
+      if (crossing && authoredChild.inputs.some(field => field.name === 'crossing')) suppliedInputs.crossing = crossing;
+      try {
+        childInputs = resolveWorkflowRunStartInputsV1(authoredChild, suppliedInputs, 'trigger');
+      } catch (error) {
+        if (error instanceof WorkflowInputErrorV1) throw new WorkflowInputResolutionError('invalid_input');
+        throw error;
+      }
+    } else {
+      childInputs = bindAutomationWorkflowInputs({ definition: authoredChild, evidence: suppliedInputs });
+    }
   }
   // Each inline admission freezes its inputs before child effects. Reclaim
   // derives the same concrete definition from those persisted inputs.

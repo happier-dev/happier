@@ -5152,6 +5152,28 @@ describe('person-saved deployment trigger consent', () => {
     expect(f.rows.get(saved.set.automationId)?.templateVersion).toBe(edited.set.revision);
   });
 
+  it('saves and enables push delivery for an installed Role before a commit is delivered', async () => {
+    const f = fixture();
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'deploy-on-push');
+    if (!starter) throw new Error('Missing deploy-on-push starter');
+    const roleStep = { ...definition.blocks[0], execution: { roleId: 'builder' } };
+    const withRole = WorkflowDefinitionV1Schema.parse({ ...starter.definition, blocks: [roleStep, ...starter.definition.blocks] });
+    const actions = createWorkflowTriggerActions({ ...f.deps, resolveMaterializer: async () => ({
+      roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
+      effects: { resolveTargetAvailability: async () => true },
+    }) });
+    const target = { kind: 'inline' as const, definition: withRole };
+    const inputs = { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime' };
+    const caller = { surface: 'ui', authority: 'present_user' } as const;
+    const add = (enabled: boolean) => actions.add({ target, project, inputs,
+      trigger: { ...deploymentEventTrigger, enabled }, deployment: { branch: 'main' } }, caller);
+    expect((await add(true)).set.triggers).toMatchObject([{ enabled: true }]);
+    const disabled = await add(false);
+    const enable = { automationId: disabled.set.automationId, triggerId: disabled.triggerId,
+      expectedRevision: disabled.set.revision, patch: { enabled: true } };
+    expect((await actions.update(enable, caller)).set.triggers).toMatchObject([{ enabled: true }]);
+  });
+
   it('asks the Home to register the managed hook when re-enabling an unchanged event trigger', async () => {
     // Previews off then on rewrites the same polling trigger; only the hook request differs.
     const f = fixture(deploymentWorkflowDefinition());

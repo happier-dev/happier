@@ -1703,6 +1703,191 @@ it('sends the Home crossing time and a current owner-read View number to the Age
   expect(sent[0]).toContain('91.25');
 });
 
+it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the Home crossing ($0)', async mode => {
+  const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
+  const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
+  const viewRef = { artifactId: 'owner-view', revision: { headerVersion: 3, bodyVersion: 7 } };
+  const homeViewCheck = { automationId: 'home-check', triggerId: 'view-check-trigger', viewRef, granularity: 'day' as const };
+  const automationId = 'investigation-workflow';
+  const triggerId = AutomationTriggerIdSchema.parse('home-crossing-trigger');
+  const occurredAt = Date.UTC(2026, 11, 24, 9);
+  const updatedAt = Date.UTC(2026, 11, 26, 12);
+  vi.spyOn(Date, 'now').mockReturnValue(updatedAt);
+  const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef,
+    sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurredAt, occurrenceId: 'home-crossing',
+    payload: { automationId: homeViewCheck.automationId, triggerId: homeViewCheck.triggerId,
+      viewId: viewRef.artifactId, viewRevision: viewRef.revision.bodyVersion, at: occurredAt, reached: true } };
+  const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+    occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+    evidence: { eventRef, sourceSelectorId: occurrence.sourceSelectorId } });
+  const automationEvidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+    ...occurrence, sourceInstanceId: homeViewCheck.automationId, sourceContractVersion: 1,
+    observationReceivedAt: occurredAt, filter: { version: null, result: 'matched' },
+  });
+  const machineKey = new Uint8Array(32).fill(7);
+  const contentRoot = new Uint8Array(32).fill(9);
+  const ownToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+  const credentials = { token: ownToken, encryption: mode === 'e2ee' ? {
+    type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+  } : null };
+  const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+  if (mode === 'e2ee' && !material?.contentPublicKeyFingerprint) throw new Error('Expected the Account key snapshot');
+  const witness = material?.contentPublicKeyFingerprint
+    ? { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint }
+    : { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const resolveEncryption = async () => ({ kind: 'available' as const, witness, ...(material ? { material } : {}) });
+  const recipientPublicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+  const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) => JSON.stringify(material
+    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      kind, material: material.material, payload, randomBytes: getRandomBytes }) }
+    : { t: 'plain', v: payload });
+  const stored = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+    origin: { kind: 'automation', automationId, cause: automationCause }, now: new Date(updatedAt).toISOString(),
+    ...(recipientPublicKey ? { keyCensus: { runId, ownerAccountId: accountId, access: 'owner' as const, visibleTeamId: null,
+      ownerAccountCurrentness: witness, encryptionMode: 'e2ee' as const, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+      ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipientPublicKey),
+        bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) } } } : {}) });
+  const { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, bindReviewedExperimentCommandsV1, readSavedExperimentCommandsV1 } =
+    await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+  const { execSync } = await import('node:child_process');
+  const measurementScript = 'console.log(JSON.stringify({revision:process.env.FIXTURE_COMMIT,environment:"browser",runner:"fixture",reading:{kind:"value",measure:"p95",subject:"price",unit:"ms",period:{from:0,to:1},value:Number(process.env.FIXTURE_VALUE),coverage:"complete"}}))';
+  const fixtureCommand = JSON.stringify(process.execPath) + " -e '" + measurementScript + "'";
+  const { definition: recipe, inputs } = bindReviewedExperimentCommandsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, {
+    objective: 'Reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Latency', measure: 'p95', unit: 'ms',
+      subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }], measurement: fixtureCommand,
+    mode: 'keep_trying', afterRound: 'ask_me', maxTries: 3, maxElapsedMs: 60_000,
+  });
+  const definition: WorkflowDefinitionV1 = { ...recipe, homeViewCheck };
+  const artifacts: Parameters<Parameters<typeof createWorkflowDefinitionActions>[0]['artifactStore']['create']>[0][] = [];
+  const unavailable = async (): Promise<never> => { throw new Error('Unexpected Artifact operation'); };
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '',
+    artifactStore: { read: unavailable, list: unavailable, update: unavailable, delete: unavailable,
+      create: async input => { artifacts.push(input); return { acknowledged: { artifactId: input.artifactId, header: input.header,
+        body: input.body, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' as const, ownerAccountId: accountId } }; } } });
+  await definitions.create({ definitionId: runId, metadata: { title: 'Reduce latency' }, definition }, undefined,
+    { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, actionCaller: { kind: 'host' } });
+  const [artifact] = artifacts;
+  if (!artifact) throw new Error('Expected the saved experiment Workflow');
+  const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
+  onTestFinished(release);
+  const key = material ? await createResourceDataKey({ mode: 'e2ee', suite: 'self', purpose: 'artifact', credentials }) : null;
+  const encode = (value: unknown) => key?.mode === 'e2ee' ? encodeBase64(encryptWithDataKey(value, key.dataKey))
+    : encodePlainArtifactStoredContent(value);
+  const get = vi.mocked(axios.get).getMockImplementation();
+  vi.mocked(axios.get).mockImplementation(async (url, config) => url.endsWith(`/v1/artifacts/${runId}`) ? ({ status: 200, data: {
+    id: runId, dataEncryptionKey: key?.mode === 'e2ee' ? key.dataEncryptionKey : ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
+    ...(!material ? { provenance: encode({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }) } : {}),
+    header: encode(artifact.header), body: encode({ body: artifact.body }),
+  } }) : get!(url, config));
+  const debug = vi.spyOn(logger, 'debug');
+  const enqueue = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>(
+    async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }));
+  const baseExecution = productionExecution({
+    enqueue,
+    observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId,
+      result: { kind: 'final_text', text: JSON.stringify({ idea: 'Cache prices', change: 'Added caching', lesson: 'Cache per currency' }) } }),
+  });
+  const commands: number[] = [];
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    machineCommandRun: async ({ command }) => {
+      expect(command).toBe(fixtureCommand);
+      const isCandidate = commands.length > 0;
+      const value = isCandidate ? 3 : 9;
+      const stdout = execSync(command, { encoding: 'utf8',
+        env: { ...process.env, FIXTURE_COMMIT: (isCandidate ? 'b' : 'a').repeat(40), FIXTURE_VALUE: String(value) } });
+      commands.push(value);
+      return { exitCode: 0, stdout, stderr: '', report: JSON.parse(stdout) };
+    },
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
+  const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage: stored,
+    definitions: { get: async () => { throw new Error('Review needs no definition'); } }, resolveEncryption,
+    normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+  });
+  const { buildWorkflowActionContext } = await import('./workflowActionContext');
+  const execution: WorkflowProductionExecutionDeps = { ...baseExecution, credentials,
+    sessionStartup: async () => ({ sessionId: 'session-1' }),
+    action: { executor, buildContext: async params => ({
+      ...buildWorkflowActionContext(params), authority: 'account_automation', bypassApprovals: true,
+      externalActionTarget: { kind: 'machine', machineId,
+        project: { machineId, directory: params.workspace?.directory ?? '/repo' } },
+    }),
+      observeRun: async () => { throw new Error('Unexpected awaited Run'); } },
+    detachedRun: { ...baseExecution.detachedRun, actionExecutor: { execute: async (id, input) => {
+      if (id !== 'action.invoke') throw new Error('Unexpected detached Action: ' + id);
+      const range = (input as { input: { range: { from: number; to: number } } }).input.range;
+      return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
+        provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };
+    } } } };
+  const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: stored,
+    workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
+      realizeWorktree: async () => ({ directory: '/repo/candidate', checkoutRootPath: '/repo/candidate', branchName: 'candidate' }) },
+    resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId, callerPermissionMode: 'yolo' }),
+    resolveAccountEncryption: resolveEncryption, isAcceptedAuthorizationCurrent: async () => true,
+    resolveMaterializationHost: async input => {
+      const host = await productionMaterializationHost(input);
+      return { ...host, roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' } },
+        effects: { ...host.effects, readActionContract: async id =>
+          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+    },
+    prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' }, originalCommittedRevision: 'a'.repeat(40) } }),
+    execution,
+  });
+  const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
+    automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: seal('automation_trigger_evidence', automationEvidence),
+    workflowDefinitionId: runId,
+    ...(material ? { triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'e2ee', material: material.material, randomBytes: getRandomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+        eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: automationEvidence.sourceInstanceId, displayLabel: 'Home crossing',
+        filter: null, maximumObservationAgeMs: null, sourceConfig: {} },
+    })) } : {}),
+    definitionEnvelope: seal('automation_template_payload', { inputs,
+      workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
+      workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } }),
+  };
+  const result = await coordinate(claim);
+  const acceptedEnvelope = stored.acceptedEnvelope();
+  if (!acceptedEnvelope) throw new Error(JSON.stringify({
+    result, refused: debug.mock.calls.filter(([message]) => String(message).includes('Trigger admission refused')),
+  }));
+  if (mode === 'e2ee') {
+    expect(parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope)).toMatchObject({ t: 'encrypted' });
+    expect(acceptedEnvelope).not.toContain(fixtureCommand);
+    return;
+  }
+  expect(result).toMatchObject({ state: 'waiting_for_review' });
+  expect(commands).toEqual([9, 3]);
+  expect(enqueue).toHaveBeenCalledOnce();
+  const hold = stored.rows().find(row => row.index.lifecycle === 'waiting_for_review');
+  if (!hold) throw new Error('Expected the experiment to ask the person');
+  expect(hold.contentEnvelope).toContain('ask-me');
+  await owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+    input: { runId, invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision,
+      mode: 'use_result', value: 'finish' }, context });
+  await expect(coordinate({ runId, attempt: 0, expectedRevision: stored.run().revision,
+    accountCurrentness: witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+  const completedRows = stored.rows().map(row => row.index.id);
+  const completedCommands = [...commands];
+  await expect(coordinate({ ...claim, expectedRevision: stored.run().revision })).rejects.toThrow('currentness_conflict');
+  expect(stored.run().state).toBe('succeeded');
+  expect(stored.rows().map(row => row.index.id)).toEqual(completedRows);
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(commands).toEqual(completedCommands);
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+  if (opened.kind !== 'available') throw new Error('Stored experiment snapshot unavailable');
+  const { resolveWorkflowRunStartInputsV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+  expect(opened.content.definition.starterOrigin).toBe(recipe.starterOrigin);
+  expect(opened.content.inputs).toEqual(resolveWorkflowRunStartInputsV1(definition, inputs, 'trigger'));
+  expect(opened.content.inputs).not.toHaveProperty('measurement');
+  expect(readSavedExperimentCommandsV1(opened.content.authoredDefinition)).toMatchObject({ measurement: fixtureCommand });
+});
+
 it('continues a chosen counter reading only from the same trigger and operands', async () => {
   const { randomUUID } = await import('node:crypto');
   const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/invokeActionIdV1');
@@ -6424,6 +6609,109 @@ describe('production workflow coordinator', () => {
     expect(root?.workspace?.descriptor).toBeDefined();
     expect(inherited?.workspace).toEqual(root?.workspace);
     expect(explicit?.workspace).toEqual(root?.workspace);
+  });
+
+  it('records the visitor Always branch when Stop ends the live allocation', async () => {
+    const { visitorExperimentRoundsV1 } = await import('@happier-dev/protocol/workflows/builtins/visitorExperimentRound');
+    const { DeploymentVersionStartInputV1Schema, DeploymentVersionStopInputV1Schema } =
+      await import('@happier-dev/protocol/deployments/deploymentVersionsV1');
+    const [, loop] = visitorExperimentRoundsV1();
+    const group = loop?.kind === 'loop' ? loop.body[0] : undefined;
+    if (loop?.kind !== 'loop' || group?.kind !== 'group') throw new Error('Expected the visitor round Group');
+    const start = group.body.find(block => block.id === 'visitor-switch');
+    const record = group.always?.[0];
+    if (start?.kind !== 'action' || record?.kind !== 'action') throw new Error('Expected the visitor switch and record');
+    const address = { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'trial' };
+    const deployment = { serverId: address.serverId, environmentId: address.environmentId, key: address.key, expectedRevision: 17 };
+    const duration = { enrollmentMs: 86400000, readingDelayMs: 86400000, totalMs: 432000000 };
+    const startedAt = Date.now();
+    const endsAtMs = startedAt + duration.totalMs;
+    const inputs = DeploymentVersionStartInputV1Schema.parse({ ...deployment,
+      shares: [{ versionId: 'original', percent: 50 }, { versionId: 'candidate', percent: 50 }],
+      newVisitorsUntilMs: null, resultOnMs: null, firstRoundDuration: duration });
+    const { onlyWhen: _loopCondition, ...unconditionalLoop } = loop;
+    const { onlyWhen: _startCondition, ...unconditionalStart } = start;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { ...unconditionalLoop, body: [{ ...group, body: [
+        { ...unconditionalStart, input: Object.fromEntries(Object.entries(inputs).map(([field, value]) => [field, { kind: 'literal', value }])) },
+        { kind: 'action', id: 'hold-while-serving', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'hold' } } },
+      ], always: [{ ...record, input: {
+        address: { kind: 'literal', value: address }, phase: record.input.phase!, round: record.input.round!, endsAtMs: record.input.endsAtMs!,
+      } }] }] },
+    ] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+      source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+    }, admission: { kind: 'user' }, effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const runId = 'stop-live-visitor-allocation';
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup: true });
+    const signal = new AbortController();
+    const holding = Promise.withResolvers<void>();
+    let serving = 'original';
+    const homeDomainAction: NonNullable<Parameters<typeof createActionExecutor>[0]['homeDomainAction']> = async request => {
+      if (request.actionId === DEPLOYMENT_VERSION_START_ACTION_ID_V1) {
+        expect(DeploymentVersionStartInputV1Schema.parse(request.input)).toEqual(inputs);
+        serving = 'candidate';
+        return { environmentId: address.environmentId, key: address.key, revision: 18, allocationRevision: 18,
+          testId: 'visitor-test', round: 1, endsAtMs, readingAt: new Date(startedAt + duration.enrollmentMs + duration.readingDelayMs).toISOString() };
+      }
+      if (request.actionId === DEPLOYMENT_VERSION_STOP_ACTION_ID_V1) {
+        expect(DeploymentVersionStopInputV1Schema.parse(request.input)).toEqual({ ...deployment, allocationRevision: 18 });
+        serving = 'original';
+        return { environmentId: address.environmentId, key: address.key, revision: 19 };
+      }
+      throw new Error('Unexpected Home Action ' + request.actionId);
+    };
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction,
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: address.environmentId } }),
+      machineCommandRun: async (_input, context) => {
+        holding.resolve();
+        if (!context.signal?.aborted) await once(context.signal!, 'abort');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    const actionContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo', bypassApprovals: true } as const;
+    const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const { buildWorkflowActionContext } = await import('./workflowActionContext');
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+      canReportWorkflowOnStop: true, resolveControllerContext: async () => actionContext,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: { ...productionExecution(), action: { executor, buildContext: async params => ({
+        ...buildWorkflowActionContext(params), ...actionContext,
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } },
+      }), observeRun: async () => { throw new Error('An immediate Action never starts a Run'); } } },
+    });
+    const running = coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness,
+      acceptedEnvelope, signal: signal.signal, storageSignal: new AbortController().signal });
+    await Promise.race([holding.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+    expect(serving).toBe('candidate');
+    const armed = boundary.calls.find(op => op.operation === 'invocations.fact' && op.onStop);
+    if (armed?.operation !== 'invocations.fact' || !armed.onStop) throw new Error('Expected the live allocation to have Stop custody');
+    boundary.requestControl('cancel_requested');
+    signal.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    const stop = await executor.execute(armed.onStop.actionId, armed.onStop.input, actionContext);
+    expect(stop.ok).toBe(true);
+    await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+    expect(serving).toBe('original');
+    const records = boundary.rows().flatMap(row => {
+      const { id, sequence, parentRecordId, memberOrdinal, attempt, lifecycle } = row.index;
+      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence, parentRecordId, memberOrdinal, attempt },
+      });
+      return opened.kind === 'available' && opened.content.invocationPath.blockId === 'visitor-record'
+        ? [{ lifecycle, result: opened.content.result }] : [];
+    });
+    expect(records).toEqual([{ lifecycle: 'completed', result: { round: 1, keep: null, endsAtMs } }]);
   });
 
   it.each([true, false])('records the visitor Stop address only on the owner Machine (%s)', async canReportWorkflowOnStop => {

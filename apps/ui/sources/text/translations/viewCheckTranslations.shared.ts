@@ -76,6 +76,34 @@ export type ViewCheckCopy = Readonly<{
     isLooking: (params: Readonly<{ agent: string }>) => string;
     looked: (params: Readonly<{ agent: string }>) => string;
     lookFailed: (params: Readonly<{ agent: string }>) => string;
+    improveOrder: string;
+    improveOrderApart: string;
+    /** What an experiment that starts from the check may do by itself; each choice has a line under it. */
+    howFar: string;
+    farSuggest: string;
+    farSuggestLine: string;
+    farVersions: string;
+    farVersionsLine: string;
+    farVisitors: string;
+    farVisitorsLine: string;
+    /** Why visitors can’t be chosen where the app was never put online. */
+    noVisitors: string;
+    whoSees: string;
+    /** How many of a hundred see a new version. */
+    visitorShare: (params: Readonly<{ share: number }>) => string;
+    /** Nobody named a number that must stay. */
+    nothingNamed: string;
+    experiment: string;
+    experimentLine: string;
+    setUp: string;
+    /** The window stays open while an Agent finds a way to measure it. */
+    askedAgent: string;
+    needsExperiment: string;
+    /** Under the number that went past its limit, while the experiment runs, waits, has ended or was stopped. */
+    isImproving: string;
+    improveAsks: string;
+    improved: string;
+    improveStopped: string;
     seeFound: string;
     /** In an Agent's place where the check names none. */
     anAgent: string;

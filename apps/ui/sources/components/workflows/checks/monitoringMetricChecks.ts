@@ -107,7 +107,9 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
         const destination = (hosted || privateCondition !== undefined) && viewId ? { kind: 'data_view', artifactId: viewId } as const
             : { kind: 'workflow_trigger' } as const;
         const looksInto = set.target?.kind === 'inline' ? walkWorkflowBlocks(set.target.definition.blocks).flatMap(block =>
-            block.kind === 'step' && block.metricReaction ? [{ blockId: block.id, agentId: block.execution?.agentTarget?.identity.localId ?? null }] : [])[0] : undefined;
+            (block.kind === 'step' || block.kind === 'workflow') && block.metricReaction
+                ? [{ blockId: block.id, agentId: block.kind === 'step' ? block.execution?.agentTarget?.identity.localId ?? null : null }]
+                : [])[0] : undefined;
         for (const trigger of set.triggers) {
             const apart = viewId ? findHomeCheckLookSet(sets, { automationId: set.automationId, triggerId: trigger.id }) : undefined;
             const look = apart ? { blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: apart.automationId } : looksInto;

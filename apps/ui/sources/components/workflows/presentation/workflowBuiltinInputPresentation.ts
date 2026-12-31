@@ -35,12 +35,19 @@ export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): strin
     return workflowInputTitle(input, resolveWorkflowInputCopy);
 }
 
+/** Groups introduced by the experiment recipe reuse the existing localized step copy. */
+export function workflowBuiltinStepCopyId(builtinId: BuiltinWorkflowIdV1, blockId: string): string {
+    if (builtinId !== 'builtin:improve-through-experiments') return blockId;
+    if (blockId === 'visitor-experiment' || blockId === 'visitor-round') return 'visitor-rounds';
+    return blockId === 'trial-work' ? 'trials' : blockId;
+}
+
 function resolveWorkflowBuiltinStepName(
     builtinId: BuiltinWorkflowIdV1,
     block: Pick<WorkflowBlock, 'id'>,
     language?: SupportedLanguage,
 ): string | undefined {
-    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`, language);
+    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${workflowBuiltinStepCopyId(builtinId, block.id)}`, language);
 }
 
 /** Built-in copy used by the picker, editor and launch form. Saved definitions keep their authored copy; `shipped` leaves alone whatever no longer reads like the built-in. */

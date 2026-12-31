@@ -13,6 +13,7 @@ export type ExperimentVisitorDraft = Readonly<{
     laterDays: number;
     /** The end of the whole experiment. */
     endsAtMs: number;
+    durationMs?: number;
     /** By place: the best so far, then each new one. */
     shares: readonly number[];
 }>;
@@ -25,7 +26,8 @@ const END_AFTER_ROUNDS = [1, 2, 4, 6, 8, 12] as const;
 export type ExperimentVisitorProblem = 'rounds_missing' | 'end_too_early';
 
 export function initialExperimentVisitorDraft(nowMs: number): ExperimentVisitorDraft {
-    return { winner: 'person', next: 'ask', maxRounds: '8', roundDays: 7, laterDays: 0, endsAtMs: nowMs + 8 * 7 * DAY_MS, shares: [50, 25, 25] };
+    const durationMs = 8 * 7 * DAY_MS;
+    return { winner: 'person', next: 'ask', maxRounds: '8', roundDays: 7, laterDays: 0, endsAtMs: nowMs + durationMs, durationMs, shares: [50, 25, 25] };
 }
 
 const roundMs = (draft: Pick<ExperimentVisitorDraft, 'roundDays' | 'laterDays'>) => (draft.roundDays + draft.laterDays) * DAY_MS;

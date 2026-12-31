@@ -52,6 +52,21 @@ describe('the window and the inputs of the experiment', () => {
         expect(writeExperimentStartInputs(again.subject, { ...again.draft, afterRound: 'continue' }, inputs).afterRound).toBe('continue');
     });
 
+    it('leaves visitor timing for Run admission while preserving the chosen answer', () => {
+        const visitor = { ...proposed, answer: { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'signup' },
+            roundDays: 2, readingAfterDays: 1, maxRounds: 3, endsAtMs: 1_800_000_000_000 };
+        const now = 1_798_272_000_000;
+        const start = readExperimentStart(visitor, undefined, now)!;
+        const written = writeExperimentStartInputs(start.subject, start.draft, visitor, now + 1, 'crossing');
+        expect(writeExperimentStartInputs(start.subject, start.draft, visitor).endsAtMs).toBe(visitor.endsAtMs);
+        expect(written.answer).toEqual(visitor.answer);
+        expect(written).not.toHaveProperty('endsAtMs');
+        expect(written.visitorDurationMs).toBe(visitor.endsAtMs - now);
+        expect(readExperimentStart(written, undefined, now + 2000)?.draft.visitors).toMatchObject({
+            durationMs: visitor.endsAtMs - now, endsAtMs: visitor.endsAtMs + 2000,
+        });
+    });
+
     it('offers the full hours of the night and one of the next day, and starts with what is left until the chosen one', () => {
         const at = (day: number, hour: number, minute = 0) => new Date(2026, 4, day, hour, minute).getTime();
         const now = at(4, 22, 40);

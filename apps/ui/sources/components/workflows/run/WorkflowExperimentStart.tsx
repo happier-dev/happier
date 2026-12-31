@@ -49,7 +49,13 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         });
         return { ...props.values, ...buildWorkflowRunStartInputs(fields) };
     });
-    const [start] = React.useState(() => readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT });
+    const [start] = React.useState(() => {
+        const base = readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT };
+        return retainedRequest || !props.experimentSeed ? base : {
+            subject: { ...base.subject, ...props.experimentSeed.subject },
+            draft: { ...base.draft, ...props.experimentSeed.draft },
+        };
+    });
     const target = startPlacement?.target ?? null;
     const directory = typeof target?.directory === 'string' ? target.directory : null;
     const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);
@@ -106,7 +112,8 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, subject, target, directory]);
     return (
         <WorkflowAccountLifetimeProvider value={props.accountLifetime}>
-            <ExperimentStartWindow subject={subject} draft={start.draft} canSchedule={canSchedule} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
+            <ExperimentStartWindow subject={subject} draft={start.draft} canSchedule={canSchedule && !props.experimentSeed}
+                strictComparators={props.experimentSeed !== undefined} requireComparator={props.experimentSeed?.requireComparator} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
                 agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}

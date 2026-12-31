@@ -293,11 +293,18 @@ export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
     ]),
 }));
 export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionCountedResultsV1Schema>[number];
+const firstRoundDuration = z.strictObject({
+    enrollmentMs: time.positive(), readingDelayMs: time, totalMs: time.positive(),
+}).refine(({ enrollmentMs, readingDelayMs, totalMs }) => enrollmentMs + readingDelayMs <= totalMs);
+
 export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ...DeploymentVersionTestScopeV1Schema.shape, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
     publication: startPublication.optional(),
     content: contentRef.optional(),
-}).strict().refine(({ resultOnMs, endsAtMs }) => deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
+    firstRoundDuration: firstRoundDuration.optional(),
+}).strict().refine(({ newVisitorsUntilMs, resultOnMs, endsAtMs, firstRoundDuration }) => firstRoundDuration
+    ? newVisitorsUntilMs === null && resultOnMs === null && endsAtMs === undefined
+    : deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
     .refine(({ content, counted, publication }) => !content || (!counted && !!publication),
         'Use a private content reference with an uncounted publication');
 export const DeploymentVersionPauseInputV1Schema = z.object({ ...writeFields, enrollmentPaused: z.boolean() }).strict();
@@ -369,6 +376,7 @@ export const DeploymentVersionSetAudienceInputV1Schema = z.strictObject({
 export const DeploymentVersionWriteResultV1Schema = z.object({
     environmentId: identifier, key: storedText, revision,
     testId: identifier.optional(), round: revision.optional(), allocationRevision: revision.optional(),
+    endsAtMs: time.optional(), readingAt: z.iso.datetime().optional(),
 }).strict();
 export const DeploymentVersionStartResultV1Schema = DeploymentVersionWriteResultV1Schema.extend({
     testId: identifier, round: revision, allocationRevision: revision,

@@ -6,6 +6,7 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happi
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import { workflowBuiltinTranslations } from '@/text/translations/workflowBuiltinTranslations';
 
+import { workflowBuiltinStepCopyId } from '../presentation/workflowBuiltinInputPresentation';
 import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 
 const catalog = getBuiltinWorkflowCatalogV1();
@@ -39,7 +40,7 @@ describe('built-in Workflow catalog step names', () => {
                 const definitions = builtin.id === 'builtin:review-pull-request'
                     ? [builtin.definition, createPullRequestReviewWorkflowV1()]
                     : [builtin.definition];
-                const missing = definitions.flatMap(namedSteps).filter(step => !copy[step.id]?.trim()).map(step => step.id);
+                const missing = definitions.flatMap(namedSteps).filter(step => !copy[workflowBuiltinStepCopyId(builtin.id, step.id)]?.trim()).map(step => step.id);
                 expect(missing, `${locale}: ${builtin.id}`).toEqual([]);
             }
         }

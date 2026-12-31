@@ -113,7 +113,7 @@ describe('Experiment choice', () => {
       measurements: [{ results: { 'measure-evidence': better.readings[0] } }],
       build: { idea: 'faster', change: 'faster', lesson: 'first lesson' } });
     await expect(experiment({ phase: 'select', baseline: base.readings,
-      trials: [{ 'what-counts-now': rule, evaluate: evaluated, 'ask-me': 'leave_out' }] })).resolves.toEqual({});
+      trials: [{ 'what-counts-now': rule, 'trial-work': { evaluate: evaluated }, 'ask-me': 'leave_out' }] })).resolves.toEqual({});
   });
   it.each([
     ['a try no better than where the round began', 1.4, 1.8, 'did_not_hold'],
@@ -131,8 +131,10 @@ describe('Experiment choice', () => {
       misses: 0, strikes: 3, boldness: 'careful', round: 0, starting: start.starting });
     const evaluated = await experiment({ phase: 'evaluate', rule, round: 0, baseline: row('baseline-evidence', base),
       measurements: row('measure-evidence', next), build: { idea: 'next', change: 'next', lesson: 'lesson' } });
+    await expect(experiment({ phase: 'select', baseline: row('baseline-evidence', base),
+      trials: [{ 'what-counts-now': rule, evaluate: evaluated }] })).resolves.toEqual({});
     const selected = await experiment({ phase: 'select', baseline: row('baseline-evidence', base),
-      trials: [{ 'what-counts-now': rule, evaluate: evaluated }] });
+      trials: [{ 'what-counts-now': rule, 'trial-work': { evaluate: evaluated } }] });
     const kept = tried < 1.8 ? 2 : 1;
     expect(selected).toMatchObject({ revision: String(kept + 1).repeat(40) });
     await expect(experiment({ phase: 'confirm', selection: selected.selection,
@@ -185,8 +187,8 @@ describe('Experiment choice', () => {
     const second = await evaluate(next, 1);
     expect(second.goodEnough).toBe(true);
     await expect(experiment({ phase: 'select', trials: [
-      { 'what-counts-now': initial, evaluate: first },
-      { 'what-counts-now': next, evaluate: second },
+      { 'what-counts-now': initial, 'trial-work': { evaluate: first } },
+      { 'what-counts-now': next, 'trial-work': { evaluate: second } },
     ] })).resolves.toMatchObject({ selection: { repeats: 2, samples: [{ measure: 'latency' }, { measure: 'latency' }] } });
     expect(await evaluate(initial, 0)).toEqual(first);
   });

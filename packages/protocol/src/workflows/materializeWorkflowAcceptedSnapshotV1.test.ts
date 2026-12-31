@@ -30,7 +30,7 @@ import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './b
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { projectWorkflowRunOriginSelectionV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { projectWorkflowRetainedRuntimeSelectionV1 } from './workflowProgressV1.js';
-import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from './workflowV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
@@ -137,6 +137,42 @@ it('pins the exact shell text from a direct Run and refuses supplied commands wi
   await expect(materialize({ definition: parent,
     effects: { ...effects, readWorkflowDefinition: async () => ({ definition: commandDefinition }) } }))
     .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+});
+
+it('admits a scheduled experiment with the reviewed script in its saved measurement step', async () => {
+  const { bindReviewedExperimentCommandsV1, IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } = await import('./builtins/improveThroughExperiments.js');
+  const recipe = IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1;
+  const baseline = recipe.blocks.find(block => block.id === 'baseline-repeats');
+  if (baseline?.kind !== 'loop') throw new Error('Expected the experiment baseline loop');
+  const step = baseline.body[0];
+  if (step?.kind !== 'action') throw new Error('Expected the baseline measurement');
+  const authored = { ...recipe, blocks: [{ ...step, input: { command: step.input.command! } }], finalOutput: undefined };
+  const measure = './bench --suite "price page"';
+  const fixed = { objective: 'Faster checkout', conditions: [], mode: 'keep_trying', maxTries: 3, maxElapsedMs: 300_000 };
+  const { validateWorkflowDefinition } = await import('./workflowValidationV1.js');
+  const complete = bindReviewedExperimentCommandsV1(recipe, { ...fixed, measurement: measure });
+  expect(validateWorkflowDefinition(complete.definition).issues.filter(issue => issue.severity !== 'warning')).toEqual([]);
+  const saved = bindReviewedExperimentCommandsV1(authored, { ...fixed, measurement: measure });
+  expect(saved.inputs).toEqual(fixed);
+  const cause = AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+    occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 },
+  });
+  const admit = (definition: WorkflowDefinitionV1, inputs: typeof saved.inputs) => materialize({
+    definition,
+    context: { ...context, inputs,
+      actionCaller: { kind: 'automationRun', runId: 'run', automationId: 'automation', cause } },
+    admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('Expected a command-only graph'); } },
+    effects: { resolveTargetAvailability: available, readActionContract: async actionId =>
+      freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+  });
+  await expect(admit(authored, { ...fixed, measurement: measure })).resolves.toMatchObject({
+    ok: false, error: { code: 'invalid_input', blockId: 'baseline' },
+  });
+  const result = await admit(saved.definition, saved.inputs);
+  expect(result, result.ok ? undefined : JSON.stringify(result.error)).toMatchObject({ ok: true, snapshot: { definition: { blocks: [
+    { id: 'baseline', input: { command: { kind: 'literal', value: measure } } },
+  ] } } });
 });
 
 it('names only Target when Run SQL is given a malformed saved connection', async () => {

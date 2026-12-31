@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     executeWorkflowVisitorPhaseV1, recordWorkflowVisitorRoundsV1, WorkflowVisitorFinishInputV1Schema, WorkflowVisitorPreviewsInputV1Schema,
-    WorkflowVisitorRecordInputV1Schema, WorkflowVisitorRoundRecordV1Schema,
+    WorkflowVisitorRecordInputV1Schema, WorkflowVisitorRoundRecordV1Schema, WorkflowVisitorStartInputV1Schema,
 } from './workflowVisitorReleaseV1.js';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
 import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from './workflowWorkspaceV1.js';
@@ -48,6 +48,62 @@ describe('visitor round release', () => {
                 { id: 'run-a-2-2', branch: 'run-a-2-2' },
             ],
         });
+    });
+
+    it('prepares duration for the first switch and reuses the start receipt on later rounds', async () => {
+        const dayMs = 86_400_000;
+        const requestedAt = 12 * 60 * 60 * 1_000;
+        const input = {
+            phase: 'visitor_start', address, timing: { roundDays: 1, readingAfterDays: 0, endsAtMs: null, durationMs: 2 * 86_400_000 },
+            winner: 'person', comparison: { goal: { id: 'signup', unit: 'rate', direction: 'higher', kind: 'rate',
+                windowMs: dayMs, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+            saved: { environmentId: 'site', key: 'trial', revision: 12 }, ruleId: 'ordinary',
+            baselineVersionId: 'original', versions: [{ id: 'new', branch: 'new', share: 50 }], shares: [50, 50], maxRounds: 2,
+        };
+        const prepare = (value: unknown, nowMs: number) =>
+            executeWorkflowVisitorPhaseV1(WorkflowVisitorStartInputV1Schema.parse(value), { nowMs, runId: 'run-a' });
+        const first = await prepare(input, requestedAt);
+        expect(first).toMatchObject({ ok: true, start: {
+            newVisitorsUntilMs: null, resultOnMs: null,
+            firstRoundDuration: { enrollmentMs: dayMs, readingDelayMs: 0, totalMs: 2 * dayMs },
+        } });
+        expect(first).not.toHaveProperty('start.endsAtMs');
+        const startedAt = requestedAt + 1;
+        const endsAtMs = startedAt + 2 * dayMs;
+        const previous = { ...input.saved, testId: 'test', round: 1, allocationRevision: 13, endsAtMs };
+        const next = await prepare({ ...input, previous }, startedAt + dayMs);
+        expect(next).toMatchObject({ ok: true, start: { endsAtMs, resultOnMs: endsAtMs } });
+        expect(next).not.toHaveProperty('start.firstRoundDuration');
+        const finished = await executeWorkflowVisitorPhaseV1(WorkflowVisitorFinishInputV1Schema.parse({
+            phase: 'visitor_finish', address, endsAtMs: null,
+            rounds: [{ 'visitor-round': { 'visitor-record': { round: 1, keep: null } } },
+                { 'visitor-round': { 'visitor-record': { round: 2, keep: null, endsAtMs } } }],
+        }), { nowMs: endsAtMs, runId: 'run-a' });
+        expect(finished).toMatchObject({ endsAtMs, end: 'time' });
+    });
+
+    it('asks the person to choose after the only round is read, within the reviewed whole-run duration', async () => {
+        const dayMs = 86_400_000;
+        const requestedAt = 12 * 60 * 60 * 1_000;
+        const timing = { roundDays: 1, readingAfterDays: 0, endsAtMs: null, durationMs: 3 * dayMs };
+        const prepared = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_start', address, timing, winner: 'person',
+            comparison: { goal: { id: 'signup', unit: 'rate', direction: 'higher', kind: 'rate',
+                windowMs: dayMs, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+            saved: { environmentId: 'site', key: 'trial', revision: 12 }, ruleId: 'ordinary',
+            baselineVersionId: 'original', versions: [{ id: 'new', branch: 'new', share: 50 }],
+            shares: [50, 50], maxRounds: 1,
+        }, { nowMs: requestedAt, runId: 'run-a' });
+        if (!('start' in prepared) || !prepared.start.firstRoundDuration) throw new Error('Expected durations for the first switch');
+        const { enrollmentMs, readingDelayMs, totalMs } = prepared.start.firstRoundDuration;
+        const startedAtMs = requestedAt + 1;
+        const endsAtMs = startedAtMs + totalMs;
+        const question = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_question', address, winner: 'person', nextRound: 'ask', endsAtMs, revision: 13,
+            versions: [{ id: 'new', branch: 'new', share: 50 }], baselineVersionId: 'original',
+        }, { nowMs: startedAtMs + enrollmentMs + readingDelayMs, runId: 'run-a' });
+        expect(question).toMatchObject({ askWinner: true, askNext: false,
+            answerUntil: new Date(startedAtMs + timing.durationMs).toISOString() });
     });
 
     it('preserves the release owner’s typed answer and refuses unchecked live code', async () => {
@@ -128,7 +184,7 @@ describe('visitor recorded view', () => {
             ...(by === 'results' ? { autoKeptVersionId: later.id }
                 : { keepRequested: earlier.id, ...(by === 'person' ? { keep } : {}) }) });
         const visitors = await executeWorkflowVisitorPhaseV1(WorkflowVisitorFinishInputV1Schema.parse({
-            phase: 'visitor_finish', address, endsAtMs, rounds: [{ 'visitor-record': first }, { 'visitor-record': second }],
+            phase: 'visitor_finish', address, endsAtMs, rounds: [{ 'visitor-round': { 'visitor-record': first } }, { 'visitor-round': { 'visitor-record': second } }],
         }), context);
         const result = await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse({ phase: 'finish', mode: 'compare', visitors }),
             async () => undefined, async () => undefined);
@@ -147,13 +203,13 @@ describe('visitor recorded view', () => {
         ] } };
         const result = await executeWorkflowVisitorPhaseV1({
             phase: 'visitor_finish', address, endsAtMs: 200_000_000, rounds: [{
-                'visitor-record': round,
+                'visitor-round': { 'visitor-record': round },
             }, {
-                'visitor-record': { round: 2, reading: { state: 'settled', split, tries: [
+                'visitor-round': { 'visitor-record': { round: 2, reading: { state: 'settled', split, tries: [
                     { versionId: 'b', assigned: 30, confirmed: null, outcome: 'broke',
                         limits: [{ id: 'errors', name: 'Checkout still works', judgment: 'worse' }] },
                     { versionId: 'c', assigned: 24, confirmed: null, outcome: 'worse', limits: [] },
-                ] } },
+                ] } } },
             }],
         }, { nowMs: 100_000_000, runId: 'run-a' });
         expect(result).toMatchObject({ rounds: [{ round: 1, ideas: round.previews.ideas, results: [

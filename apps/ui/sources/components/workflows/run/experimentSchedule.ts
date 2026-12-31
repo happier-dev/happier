@@ -1,3 +1,4 @@
+import { bindReviewedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -20,7 +21,8 @@ type ExperimentScheduleReview = Readonly<{
 
 /** Open the ordinary trigger editor with the reviewed recipe. The schedule starts off until the person enables it. */
 export function prepareExperimentScheduleEditorEntry(review: ExperimentScheduleReview, accountLifetime: ServerAccountScopeLifetime) {
-    const { name, definition, project, inputs, roleOverrides } = review;
+    const { name, project, roleOverrides } = review;
+    const { definition, inputs } = bindReviewedExperimentCommandsV1(review.definition, review.inputs);
     const trigger = buildTriggerDefinition({ when: createDefaultWhen('schedule'), enabled: false, sessionId: null });
     if (trigger === null) return null;
     return prepareWorkflowSentenceEditorEntry({ name, definition, ...(isWorkflowPoolProject(project) ? {} : { project }) }, accountLifetime, {

@@ -1,25 +1,32 @@
+import type { JsonValue } from '../../json/strictJsonValue.js';
+import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflowEffectActionIdsV1.js';
-import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../workflowStartPreparationV1.js';
-import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../workflowStarterOriginV1.js';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../workflowStarterOriginV1.js';
 import { WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, workflowExperimentCheckBlocks } from '../workflowExperimentV1.js';
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowBlock } from '../workflowV1.js';
 import type { WorkflowCondition, WorkflowValueReference } from '../workflowReferenceV1.js';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '../workflowReportDeclarationV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
-import { visitorExperimentRoundsV1, workflowVisitorRequestedV1 } from './visitorExperimentRound.js';
+import { experimentCommandStepsV1 } from './experimentCommandBindingsV1.js';
+export { readSavedExperimentCommandsV1 } from './experimentCommandBindingsV1.js';
+
+import { finishVisitorExperimentV1, visitorExperimentRoundsV1, workflowVisitorRequestedV1 } from './visitorExperimentRound.js';
 
 export const IMPROVE_THROUGH_EXPERIMENTS_BUILTIN_ID = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
 
+const visitorExperiment = 'visitor-experiment';
+const trialWork = 'trial-work';
+const evaluation = (path: (string | number)[] = []) => result(trialWork, ['evaluate', ...path]);
 const previous = { kind: 'previous_iteration', loopBlockId: 'trials' } as const;
 const optional = (value: ReturnType<typeof result>) => ({ ...value, optional: true as const });
 const equals = (left: WorkflowValueReference, right: string | boolean): WorkflowCondition =>
   ({ kind: 'compare', operator: 'eq', left, right: literal(right) });
 const misses: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }> = {
   kind: 'loop_trailing_count',
-  producer: result('evaluate').producer,
-  path: ['strike'],
+  producer: evaluation().producer,
+  path: ['evaluate', 'strike'],
   equals: 'miss',
 };
 const item = (...path: string[]): WorkflowValueReference => ({ kind: 'item', field: 'value', path });
@@ -108,24 +115,24 @@ const comparedInputs = { conditions: result('compare-rule', ['conditions']), rep
   versions: result('compare-rule', ['versions']), measured: optional(result('compare-trials')), keepVersion };
 const comparedMeasurement = { measurementBase: optional(result('compare-rule', ['measurementBase'])),
   measurementFiles: recipe.measurementFiles };
-const candidateInputs = { rule: result('what-counts-now'), round: { kind: 'iteration', field: 'index' } as const,
-  baseline: result('baseline-repeats', [], outer(1)), retained: optional(result('retained-repeats', [], outer(1))),
+const candidateInputs = { rule: result('what-counts-now', [], outer(1)), round: { kind: 'iteration', field: 'index' } as const,
+  baseline: result('baseline-repeats', [], outer(2)), retained: optional(result('retained-repeats', [], outer(2))),
   measurements: optional(result('repeat-measure')),
   build: optional(result('build')) };
-const admittedRound = (path: (string | number)[]) => result('what-counts-now', path);
+const admittedRound = (path: (string | number)[]) => result('what-counts-now', path, outer(1));
 const stopTrying: Extract<WorkflowCondition, { kind: 'any' }> = { kind: 'any', conditions: [
-  equals(result('evaluate', ['goodEnough']), true),
+  equals(evaluation(['goodEnough']), true),
   equals(input('mode'), 'try_one_change'),
   { kind: 'all', conditions: [
-    equals(admittedRound(['beginning']), 'careful'),
+    equals(result('what-counts-now', ['beginning']), 'careful'),
     { kind: 'compare', operator: 'gte', left: misses, right: input('strikes') },
   ] },
 ] };
 const roundAnswer = result('ask-me');
 const priorAnswer = optional(result('ask-me', [], previous));
 const priorRule = optional(result('what-counts-now', [], previous));
-const comparison = result('evaluate', ['comparison']);
-const comparisonReason = result('evaluate', ['comparison', 'candidates', 0, 'reason']);
+const comparison = evaluation(['comparison']);
+const comparisonReason = evaluation(['comparison', 'candidates', 0, 'reason']);
 const unresolvedGuard: WorkflowCondition = { kind: 'all', conditions: [
   exists(comparisonReason), equals(comparisonReason, 'guard_unresolved'),
 ] };
@@ -148,7 +155,9 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: 'maxRounds', valueType: 'number', required: false, default: 1 },
     { name: 'roundDays', valueType: 'number', required: false },
     { name: 'readingAfterDays', valueType: 'number', required: false },
-    { name: 'endsAtMs', valueType: 'number', required: false },
+    { name: 'endsAtMs', valueType: 'json', required: false },
+    { name: 'visitorDurationMs', valueType: 'json', required: false, default: null },
+    { name: 'crossing', valueType: 'json', required: false, default: null },
     { name: 'comparison', valueType: 'json', required: false },
     { name: 'shares', valueType: 'json', required: false, default: [50, 25, 25] },
     { name: 'confirmation', valueType: 'string', required: false, default: '' },
@@ -170,7 +179,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false, default: null },
   ],
   blocks: [
-    ...visitorExperimentRoundsV1(),
+    { kind: 'group', id: visitorExperiment, name: 'Run the visitor experiment', onlyWhen: workflowVisitorRequestedV1,
+      body: visitorExperimentRoundsV1(), always: [finishVisitorExperimentV1()] },
     ...([
     { kind: 'action', id: 'replacement-basis', name: 'Read the prior version’s commit', actionId, onlyWhen: hasRetainedBasis,
       input: { phase: literal('replacement_basis'),
@@ -191,7 +201,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { kind: 'action', id: 'compare-rule', name: 'Read the existing versions', actionId, onlyWhen: canCompare,
       input: { phase: literal('prepare_compare'), objective: recipe.objective, conditions: recipe.conditions,
         measurement: recipe.measurement, confirmation: recipe.confirmation, confirmationReset: recipe.confirmationReset,
-        goodEnough: recipe.goodEnough, aimFor: recipe.aimFor, repeats: recipe.repeats, versions: input('versions'),
+        measurementFiles: recipe.measurementFiles, goodEnough: recipe.goodEnough, aimFor: recipe.aimFor, repeats: recipe.repeats, versions: input('versions'),
         baseline: optional(result('baseline-repeats')), retained: optional(result('retained-repeats')) } },
     { kind: 'loop', id: 'compare-trials', name: 'Fill missing measurements',
       onlyWhen: { kind: 'all', conditions: [canCompare, { kind: 'exists', value: result('compare-rule', ['gaps', 0]) }] },
@@ -218,7 +228,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       onlyWhen: canCompare, input: { phase: literal('evaluate_compared'), ...comparedInputs, ...comparedMeasurement,
         checked: optional(result('compare-checks')) } },
     {
-      kind: 'loop', id: 'trials', name: 'Try changes', runWhen: 'always',
+      kind: 'loop', id: 'trials', name: 'Try changes',
       repetition: {
         kind: 'until',
         maxIterations: { kind: 'input', name: 'maxTries' },
@@ -231,41 +241,42 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       body: [
         {
           kind: 'action', id: 'what-counts-now', name: 'What counts now', actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
-          input: { phase: literal('rule'), ...recipe, updates: literal({}), round: { kind: 'iteration', field: 'index' }, previous: optional(result('evaluate', [], previous)),
+          input: { phase: literal('rule'), ...recipe, updates: literal({}), round: { kind: 'iteration', field: 'index' }, previous: optional(result(trialWork, ['evaluate'], previous)),
             priorRule, answer: priorAnswer, starting: optional(result('read-baseline', ['starting'], outer(1))),
-            misses: { ...misses, producer: result('evaluate', [], previous).producer } },
+            misses: { ...misses, producer: result(trialWork, [], previous).producer } },
         },
-        {
-          kind: 'step', id: 'build', name: 'Build the candidate',
-          document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.'),
-          execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
-            conversation: { kind: 'fresh' } },
-          input: [
-            admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
-            admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']),
-            optional(admittedRound(['said'])), optional(admittedRound(['dontTryAgain'])),
-            optional(admittedRound(['measurement'])), optional(admittedRound(['confirmation'])),
-            optional(admittedRound(['confirmationReset'])), optional(admittedRound(['measurementFiles'])),
-            optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
-            optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
-          ],
-          onFailure: { then: 'continue' },
-          result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
-            properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' }, report: { type: 'object' } } } },
-        },
-        { ...repeatMeasure('repeat-measure', 'Repeat candidate measurements', result('what-counts-now', ['samples']),
-          measure('measure', 'Measure the candidate', input('measurement'),
-            { kind: 'from_step', producer: result('build', [], outer(1)).producer },
-            { stdin: result('what-counts-now', [], outer(1)) })),
-          onlyWhen: { kind: 'exists', value: result('build', ['idea']) } },
-        { kind: 'action', id: 'plan-candidate-check', name: 'See whether the candidate still qualifies', actionId,
-          input: { phase: literal('plan_candidate_check'), ...candidateInputs } },
-        check(workflowExperimentCheckBlocks.candidate, result('plan-candidate-check', ['plan']),
-          result('plan-candidate-check', ['plan', 'revision'])),
-        {
-          kind: 'action', id: 'evaluate', name: 'Evaluate the candidate', runWhen: 'always', actionId,
+        { kind: 'group', id: trialWork, name: 'Build and measure one version', body: [
+          {
+            kind: 'step', id: 'build', name: 'Build the candidate',
+            document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.'),
+            execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'], outer(1))) },
+              conversation: { kind: 'fresh' } },
+            input: [
+              admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
+              admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']), input('crossing'),
+              optional(admittedRound(['said'])), optional(admittedRound(['dontTryAgain'])),
+              optional(admittedRound(['measurement'])), optional(admittedRound(['confirmation'])),
+              optional(admittedRound(['confirmationReset'])), optional(admittedRound(['measurementFiles'])),
+              optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
+              optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
+            ],
+            onFailure: { then: 'continue' },
+            result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
+              properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' }, report: { type: 'object' } } } },
+          },
+          { ...repeatMeasure('repeat-measure', 'Repeat candidate measurements', result('what-counts-now', ['samples'], outer(1)),
+            measure('measure', 'Measure the candidate', input('measurement'),
+              { kind: 'from_step', producer: result('build', [], outer(1)).producer },
+              { stdin: result('what-counts-now', [], outer(2)) })),
+            onlyWhen: { kind: 'exists', value: result('build', ['idea']) } },
+          { kind: 'action', id: 'plan-candidate-check', name: 'See whether the candidate still qualifies', actionId,
+            input: { phase: literal('plan_candidate_check'), ...candidateInputs } },
+          check(workflowExperimentCheckBlocks.candidate, result('plan-candidate-check', ['plan']),
+            result('plan-candidate-check', ['plan', 'revision'])),
+        ], always: [{
+          kind: 'action', id: 'evaluate', name: 'Evaluate the candidate', actionId,
           input: { phase: literal('evaluate'), ...candidateInputs },
-        },
+        }] },
         {
           kind: 'wait', id: 'ask-me', name: 'Ask me',
           document: document('Review the result of this round. Continue within the agreed limits or finish with the best version so far.'),
@@ -276,7 +287,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
             not(stopTrying),
             { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: input('maxTries') },
             { kind: 'any', conditions: [unresolvedGuard, { kind: 'all', conditions: [
-              equals(input('afterRound'), 'ask_me'), equals(result('evaluate', ['outcome']), 'gain'),
+              equals(input('afterRound'), 'ask_me'), equals(evaluation(['outcome']), 'gain'),
             ] }] },
           ] },
         },
@@ -308,11 +319,59 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     ] satisfies WorkflowBlock[]).map(block => ({
       ...block, onlyWhen: { kind: 'all' as const, conditions: [not(workflowVisitorRequestedV1), ...('onlyWhen' in block && block.onlyWhen ? [block.onlyWhen] : [])] },
     })),
-    { kind: 'action', id: 'experiment-result', name: 'Retain the experiment outcome', actionId, runWhen: 'always',
+    { kind: 'action', id: 'experiment-result', name: 'Retain the experiment outcome', actionId,
       input: { phase: literal('finish'), mode: input('mode'), outcome: optional(result('trials', ['outcome'])),
-        baselineReason: optional(result('read-baseline', ['reason'])), visitors: optional(result('visitor-finish')),
+        baselineReason: optional(result('read-baseline', ['reason'])), visitors: optional(result(visitorExperiment, ['visitor-finish'])),
         keptVersion: optional(result('confirm', ['keptVersion'])), report: optional(result('confirm', ['report'])),
         confirmationCommand: optional(result('confirm', ['command'])), confirmationReason: optional(result('confirm', ['reason'])) } },
   ],
   finalOutput: result('experiment-result'),
 };
+
+/** Freeze the person's reviewed scripts into the saved experiment, before any trigger can start it. */
+export function bindReviewedExperimentCommandsV1(
+  definition: WorkflowDefinitionV1, inputs: Readonly<Record<string, JsonValue>>,
+): Readonly<{ definition: WorkflowDefinitionV1; inputs: Readonly<Record<string, JsonValue>> }> {
+  if (definition.starterOrigin !== IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) return { definition, inputs };
+  const names = new Set(definition.inputs.filter(field => Object.hasOwn(experimentCommandStepsV1, field.name)).map(field => field.name));
+  if (names.size === 0) return { definition, inputs };
+  const commands = Object.fromEntries([...names].map(name => [name, inputs[name] ?? '']));
+  const visitorsOnly = inputs.answer !== undefined && !commands.measurement;
+  const rewrite = (block: WorkflowBlock): WorkflowBlock => {
+    if (visitorsOnly && block.kind === 'action' && block.id === 'experiment-result') {
+      block = { ...block, input: { phase: literal('finish'), mode: input('mode'), visitors: optional(result(visitorExperiment, ['visitor-finish'])) } };
+    }
+    if (block.kind === 'loop' && block.id === 'confirmation-repeats') {
+      const omitted = new Set(block.body.flatMap(child => {
+        if (child.kind !== 'action' || child.actionId !== MACHINES_COMMAND_RUN_ACTION_ID_V1) return [];
+        const name = Object.keys(experimentCommandStepsV1).find(name => experimentCommandStepsV1[name]?.includes(child.id));
+        const workspace = child.execution?.workspace;
+        return (name && !commands[name]) || (workspace?.kind === 'from_step' && !commands.confirmationReset) ? [child.id] : [];
+      }));
+      block = { ...block, body: block.body.flatMap(child => {
+        if (omitted.has(child.id)) return [];
+        if (child.id !== 'confirm-measure-evidence' || child.kind !== 'action') return [child];
+        return [{ ...child, input: Object.fromEntries(Object.entries(child.input).filter(([, binding]) =>
+          binding.kind !== 'result' || !omitted.has(binding.producer.blockId))) }];
+      }) };
+    }
+    return rewriteWorkflowBlockReferences(block, {
+      reference: reference => reference.kind === 'input' && names.has(reference.name)
+        ? literal(commands[reference.name] ?? '') : reference,
+      producer: producer => producer,
+      inputName: name => name,
+      child: rewrite,
+    });
+  };
+  return {
+    definition: {
+      ...definition,
+      inputs: definition.inputs.filter(field => !names.has(field.name)),
+      blocks: (visitorsOnly ? definition.blocks.filter(block => block.id === visitorExperiment || block.id === 'experiment-result') : definition.blocks)
+        .map(rewrite),
+      ...(definition.onRunFailure ? { onRunFailure: definition.onRunFailure.map(rewrite) } : {}),
+      ...(definition.alwaysAtEnd ? { alwaysAtEnd: definition.alwaysAtEnd.map(rewrite) } : {}),
+    },
+    inputs: Object.fromEntries(Object.entries(inputs).filter(([name]) => !names.has(name))),
+  };
+}

@@ -95,14 +95,20 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
     const view = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
     const series = resolveAnalyticsViewAlertSeriesV1(view);
     if (!series.ok) brokerRefusal(series.code);
-    return { viewRef: { artifactId, revision: view.revision }, granularity: series.granularity, sourceKind: view.source.kind };
+    return { viewRef: { artifactId, revision: view.revision }, granularity: series.granularity, sourceKind: view.source.kind,
+        unit: isDatabaseQueryAnalyticsViewV1(view)
+            ? undefined : bindProductAnalyticsReadingV1({ source: view.source, presentation: view.presentation })?.unit };
 }
 
-export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowSeriesCondition,
+export async function readHostedDataViewBacktestSetup(artifactId: string, condition: WorkflowSeriesCondition,
     operation: ViewOperation) {
-    const { viewRef, granularity, sourceKind } = await readDataViewSeriesSource(artifactId, operation);
+    const { viewRef, granularity, sourceKind, unit } = await readDataViewSeriesSource(artifactId, operation);
     const machineId = await readDataViewSeriesMachine(sourceKind, operation);
-    return { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) };
+    return { unit, input: { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) } };
+}
+
+export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowSeriesCondition, operation: ViewOperation) {
+    return (await readHostedDataViewBacktestSetup(artifactId, condition, operation)).input;
 }
 
 async function readDataViewSeriesMachine(sourceKind: SavedAnalyticsViewV1['source']['kind'], operation: ViewOperation) {

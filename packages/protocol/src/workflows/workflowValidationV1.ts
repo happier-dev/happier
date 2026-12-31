@@ -893,13 +893,11 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
   }
 }
 
-function validateStep(
+function validateMetricReaction(
   state: WalkState,
-  step: WorkflowStep,
+  step: WorkflowStep | Extract<WorkflowLeafV1, { kind: 'workflow' }>,
   path: string,
-  options?: Readonly<{ requireDecisionResult?: boolean }>,
 ): void {
-  validateStepExecution(state, step, path);
   if (step.metricReaction) {
     const position = state.positions.at(-1)!;
     const blocks = state.definition.blocks;
@@ -914,7 +912,7 @@ function validateStep(
     const open = notify?.kind === 'action' && notify.input.open?.kind === 'literal'
       ? NotificationsDataViewOpenV1Schema.safeParse(notify.input.open.value).data : undefined;
     if (state.levels.length !== 1 || blocks[position] !== step || step.onlyWhen || step.runWhen !== 'always'
-      || step.inputMode === 'none' || notify?.kind !== 'action' || notify.id !== step.metricReaction.notifyBlockId
+      || (step.kind === 'step' && step.inputMode === 'none') || notify?.kind !== 'action' || notify.id !== step.metricReaction.notifyBlockId
       || notify.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || !isWorkflowSeriesCondition(condition)
       || !usesOrderedWorkflowMetricAlert(condition) || !open || open.artifactId !== source?.artifactId
       || open.revision !== revision?.bodyVersion) {
@@ -922,6 +920,16 @@ function validateStep(
         'A metric investigation must follow the ordered notification for the same saved Data View.', step.id));
     }
   }
+}
+
+function validateStep(
+  state: WalkState,
+  step: WorkflowStep,
+  path: string,
+  options?: Readonly<{ requireDecisionResult?: boolean }>,
+): void {
+  validateStepExecution(state, step, path);
+  validateMetricReaction(state, step, path);
   if (step.discussionReplyTo) {
     validateValueReference(state, { kind: 'result', producer: step.discussionReplyTo, path: [] },
       joinPath(path, 'discussionReplyTo'), step.id);
@@ -986,6 +994,7 @@ function validateNonAgentLeaf(
   allowAggregateCondition = false,
 ): void {
   validateStepExecution(state, leaf, path);
+  if (leaf.kind === 'workflow') validateMetricReaction(state, leaf, path);
   for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) {
     if (leaf.execution?.[field] !== undefined) state.issues.push(issue('invalid_input',
       joinPath(path, 'execution', field), 'Agent launch configuration belongs to an Agent step.', leaf.id));

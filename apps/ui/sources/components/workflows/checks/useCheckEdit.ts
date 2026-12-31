@@ -5,20 +5,22 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { createCheckImproveCompanion, deleteCheckImproveCompanion, readCheckImproveCompanion, type HomeCheckImprove } from './homeCheckLook';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { formatCheckNumber } from './checkFormat';
 import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from './homeCheckLook';
+import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
+import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
     type CheckLookStep, type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
-const MISSING = { agent: 'viewChecks.needsAgent', limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'> | 'agent', string>;
+const MISSING = { agent: 'viewChecks.needsAgent', experiment: 'viewChecks.needsExperiment', limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'> | 'agent' | 'experiment', string>;
 
 export function defaultCheckTexts(name: string, side: CheckSide, limit: number | null) {
     const shown = limit === null ? '…' : formatCheckNumber(limit);
@@ -76,8 +78,18 @@ export function useCheckEdit(props: Readonly<{
     const { artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove } = props;
     const stored = record?.value ?? null;
     const [notifyOnMissingUpdates, setNotifyOnMissingUpdates] = React.useState(stored?.notifyOnMissingUpdates === true);
-    const storedLook = record?.looker === 'computer' ? record.value.investigation : homeLook ? { name, step: homeLook.step } : undefined;
-    const [looksInto, setLooksInto] = React.useState(storedLook !== undefined);
+    const storedLook = record?.looker === 'computer' ? record.value.investigation
+        : homeLook?.step ? { name, step: homeLook.step } : undefined;
+    const storedWorkflow = storedLook && 'workflowRef' in storedLook ? storedLook : undefined;
+    const [improvement, setImprovement] = React.useState<HomeCheckImprove | null>(null);
+    const [looksInto, setLooksInto] = React.useState(storedLook !== undefined || homeLook?.improve !== undefined);
+    const [keepsExperiment, setKeepsExperiment] = React.useState(storedWorkflow !== undefined || homeLook?.improve !== undefined);
+    const configureImprove = React.useCallback((setup: HomeCheckImprove) => {
+        setImprovement(setup);
+        setKeepsExperiment(true);
+        setLooksInto(true);
+        return true;
+    }, []);
     // Who looks decides what the words can hold, so what was written for one isn't used for the other.
     const [written, setWritten] = React.useState<Readonly<{ home: boolean; step: CheckLookStep }> | null>(null);
     const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side);
@@ -102,20 +114,33 @@ export function useCheckEdit(props: Readonly<{
     const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
     // An Agent needs a computer, whoever looks at the number, and reads the numbers of a saved View.
     const homeSource = React.useMemo(() => home && source && 'viewRef' in source ? readHomeLookSource(source) : null, [home, source]);
+    const unit = source ? ('viewRef' in source ? source.unit : 'kind' in source ? source.binding.unit : undefined) : undefined;
+    const improveSetup = React.useMemo(() => readHomeCheckImproveSetup({ name, side, limit, unit }), [name, side, limit, unit]);
+    const savedImprove = homeLook?.improve ?? (storedWorkflow?.project ? { project: storedWorkflow.project, inputs: storedWorkflow.inputs } : undefined);
+    const then: CheckThen = !looksInto ? 'tell' : keepsExperiment ? 'improve' : 'look';
+    const selectedImprove = keepsExperiment ? improvement ?? savedImprove : undefined;
+    const readImproveForEdit = async () => {
+        const owner = accountLifetime ?? lifetime;
+        if (improvement || !selectedImprove || !storedWorkflow || !owner) return selectedImprove;
+        return readCheckImproveCompanion(selectedImprove, storedWorkflow.workflowRef, owner);
+    };
     const canLookInto = machineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
-    const storedStep = storedLook?.step;
+    const storedStep = storedLook && 'step' in storedLook ? storedLook.step : undefined;
     const lookStep = React.useMemo(() => written?.home === home ? written.step : storedStep
         ?? { ...createCheckLookStep(name, home), ...(written ? { execution: written.step.execution } : {}) }, [written, home, storedStep, name]);
     const onLookStepChange = React.useCallback((step: CheckLookStep) => setWritten({ home, step }), [home]);
     const storedLookName = storedLook?.name;
-    const investigation = React.useMemo(() => looksInto && canLookInto ? { name: storedLookName ?? name, step: lookStep } : undefined,
-        [looksInto, canLookInto, storedLookName, name, lookStep]);
+    const investigation = React.useMemo(() => {
+        if (!looksInto || !canLookInto) return undefined;
+        if (keepsExperiment) return home ? undefined : storedWorkflow;
+        return { name: storedLookName ?? name, step: lookStep };
+    }, [looksInto, canLookInto, keepsExperiment, home, storedWorkflow, storedLookName, name, lookStep]);
     const ownWhen = chosenWhen ?? defaultWhen;
     const when = React.useMemo(() => home ? homeCheckSchedule(ownWhen) : ownWhen, [home, ownWhen]);
     const [enabled, setEnabled] = React.useState(() => record === null
         || (record.looker === 'home' && record.rearm !== undefined) || isCheckOn(record.set));
     const [status, setStatus] = React.useState<string | null>(null);
-    const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | null>(null);
+    const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | 'improve' | null>(null);
 
     const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
         message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words), sendTo, when, care,
@@ -126,13 +151,16 @@ export function useCheckEdit(props: Readonly<{
     const byHome = React.useMemo(() => home && homeViewRef !== null
         ? buildHomeCheckWrite({ ...homeRecord?.value, side, limit, when, care, notifyOnMissingUpdates }, homeViewRef) : null,
     [home, homeViewRef, homeRecord, side, limit, when, care, notifyOnMissingUpdates]);
-    const execution = investigation?.step.execution;
-    const needsAgent = investigation !== undefined && execution?.agentTarget === undefined && execution?.participant === undefined;
+    const execution = investigation && 'step' in investigation ? investigation.step.execution : undefined;
+    const needsAgent = investigation !== undefined && 'step' in investigation && execution?.agentTarget === undefined && execution?.participant === undefined;
     const ready = home ? byHome : byComputer;
-    const built = ready?.ready && needsAgent ? { ready: false, missing: 'agent' } as const : ready;
+    const needsExperiment = then === 'improve' && !selectedImprove;
+    const built = ready?.ready && (needsAgent || needsExperiment) ? { ready: false, missing: needsAgent ? 'agent' : 'experiment' } as const : ready;
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
     const look = React.useMemo((): HomeCheckLookEdit | undefined => canLookInto && homeSource && homeLook !== undefined && machineId !== null
-        ? { stored: homeLook, step: investigation?.step ?? null, name, machineId, source: homeSource } : undefined, [canLookInto, homeSource, homeLook, machineId, investigation, name]);
+        ? { stored: homeLook, step: investigation && 'step' in investigation ? investigation.step : null,
+            name, machineId, source: homeSource, improve: selectedImprove } : undefined,
+        [canLookInto, homeSource, homeLook, machineId, investigation, name, selectedImprove]);
     const changes = homeRecord && byHome?.ready && homeViewRef ? readHomeCheckChange(homeRecord, byHome, enabled, look, homeViewRef) : null;
     // What the Home does is what the person approved, and the old rule counts until they approve the new one.
     const asks = !changes?.needsApproval ? null : !changes.rule || !changes.on || !enabled ? t('viewChecks.approve')
@@ -140,17 +168,18 @@ export function useCheckEdit(props: Readonly<{
     const locked = homeRecord !== null && !canApprove;
     const missing = built && !built.ready && built.missing !== 'too_often' ? t(MISSING[built.missing]) : null;
     // What was last saved, so that a page showing the check in place knows whether there is something to save.
-    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation }));
-    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation }, { omitUndefinedObjectMembers: true });
+    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: null as HomeCheckImprove | null, keepsExperiment }));
+    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: keepsExperiment ? improvement : null, keepsExperiment }, { omitUndefinedObjectMembers: true });
     const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => edit(setSide), [edit]);
     const onCareChange = React.useMemo(() => edit(setCare), [edit]);
     const onNoNumberChange = React.useMemo(() => edit(setNotifyOnMissingUpdates), [edit]);
-    const onLooksIntoChange = React.useMemo(() => edit(setLooksInto), [edit]);
+    // What was set up stays while the other choices are looked at.
+    const onThenChange = React.useMemo(() => edit((next: CheckThen) => { setKeepsExperiment(next === 'improve'); setLooksInto(next !== 'tell'); }), [edit]);
     const onLimitChange = React.useMemo(() => edit((next: number | null) => { setSide(side); setLimit(next); }), [edit, side]);
     const onSecondLimitChange = React.useMemo(() => edit((secondLimit: number) => setCare(current => ({ ...current, secondLimit }))), [edit]);
 
-    const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo', run: () => Promise<unknown>, fallback: string) => {
+    const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo' | 'improve', run: () => Promise<unknown>, fallback: string) => {
         setPending(kind);
         setStatus(null);
         try {
@@ -167,23 +196,49 @@ export function useCheckEdit(props: Readonly<{
     }, [accountLifetime]);
     /** True once it is saved. */
     const save = React.useCallback(async () => {
+        const owner = accountLifetime ?? lifetime;
         const run = !built?.ready ? null : byHome?.ready ? () => homeRecord ? changeHome(homeRecord, byHome, enabled, look) : addHome(byHome, name, true, look)
-            : home || !byComputer?.ready ? null : () => {
-                const { write } = byComputer;
-                // A saved name can't follow a later limit, so it is the View's alone.
-                if (!record) return addWorkflowTrigger({ ...write, display: deriveAutomationDefinitionDisplayV1({ title: name }) }, { accountLifetime });
-                const { enabled: _enabled, ...trigger } = write.trigger;
-                return updateWorkflowTrigger({ automationId: record.set.automationId, triggerId: record.triggerId, expectedRevision: record.set.revision,
-                    patch: { target: write.target, project: write.project, trigger, enabled, executionTarget: write.executionTarget,
-                        inputs: write.inputs } }, { accountLifetime });
+            : home || !byComputer?.ready ? null : async () => {
+                let created: string | undefined;
+                const previous = storedWorkflow?.workflowRef;
+                try {
+                    const companion = selectedImprove && owner && (improvement || !previous)
+                        ? await createCheckImproveCompanion(selectedImprove, owner) : undefined;
+                    created = companion?.definitionId;
+                    const workflowRef = created ?? previous;
+                    const next = selectedImprove && source && workflowRef ? buildViewCheckWrite(source, {
+                        ...value, investigation: { name, workflowRef, project: selectedImprove.project, inputs: companion?.inputs ?? selectedImprove.inputs },
+                    }, selectedImprove.project.machineId) : byComputer;
+                    if (!next.ready) throw new Error(next.missing);
+                    const { write } = next;
+                    // A saved name can't follow a later limit, so it is the View's alone.
+                    if (!record) await addWorkflowTrigger({ ...write, display: deriveAutomationDefinitionDisplayV1({ title: name }) }, { accountLifetime });
+                    else {
+                        const { enabled: _enabled, ...trigger } = write.trigger;
+                        await updateWorkflowTrigger({ automationId: record.set.automationId, triggerId: record.triggerId, expectedRevision: record.set.revision,
+                            patch: { target: write.target, project: write.project, trigger, enabled, executionTarget: write.executionTarget,
+                                inputs: write.inputs } }, { accountLifetime });
+                    }
+                    if (previous && (!keepsExperiment || created) && owner) {
+                        try {
+                            await deleteCheckImproveCompanion(previous, owner);
+                        } catch (error) {
+                            setStatus(resolveWorkflowProblemPresentation(error).message);
+                        }
+                    }
+                } catch (error) {
+                    if (created && owner) await deleteCheckImproveCompanion(created, owner).catch(() => undefined);
+                    throw error;
+                }
             };
         if (!run || !await act('save', run, t('viewChecks.saveFailed'))) return false;
-        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation });
+        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: keepsExperiment ? improvement : null, keepsExperiment });
         return true;
-    }, [home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, side, limit, when, care, notifyOnMissingUpdates, investigation]);
+    }, [home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, lifetime,
+        side, limit, when, care, notifyOnMissingUpdates, investigation, improvement, keepsExperiment, storedWorkflow, selectedImprove, source, value]);
     return { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
         value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
-        notifyOnMissingUpdates, onNoNumberChange, canLookInto, onLooksIntoChange, onLookStepChange,
+        notifyOnMissingUpdates, onNoNumberChange, canLookInto, onThenChange, onLookStepChange, improveSetup, readImproveForEdit, configureImprove, then, selectedImprove: selectedImprove ?? null,
         // The Home keeps its clock times in UTC, but the person's own zone stays theirs.
         onWhenChange: (next: typeof when) => setWhen(home ? { ...next, timezone: ownWhen.timezone } : next) };
 }

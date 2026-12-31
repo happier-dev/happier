@@ -78,7 +78,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
         if (kept?.by === 'person' && kept.state === 'confirmed') decided.set(kept.versionId, 'kept');
         const favoured = text(object(result(steps, 'visitor-question')?.question)?.favouredVersionId);
         if (favoured !== undefined && result(steps, 'visitor-answer')?.choice === 'go_back') decided.set(favoured, 'left_out');
-        const planned = result(steps, 'visitor-plan')?.endsAtMs;
+        const planned = result(steps, 'visitor-switch')?.endsAtMs ?? result(steps, 'visitor-plan')?.endsAtMs;
         if (typeof planned === 'number') endsAtMs = planned;
     }
     const now = ended || last === undefined ? undefined : [...last.steps.values()].filter(ran)

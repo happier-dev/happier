@@ -39,9 +39,12 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import type { ExperimentAnswerSource } from '@/components/experiments/experimentStartDraft';
+
 import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
-import { CheckLooksInto, CheckThenChoice } from './CheckLookInto';
+import { CheckLooksInto, CheckThenChoice, openCheckImproveStart, type CheckVisitorSubject } from './CheckLookInto';
+import { CheckImproveSetup } from './CheckImproveSetup';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
@@ -63,6 +66,7 @@ type ViewCheckSheetProps = Readonly<{
     /** What the opening place calls the View, for one whose own name can't be read. */
     name?: string;
     existing?: ViewCheckSelection;
+    visitorSubject?: CheckVisitorSubject;
 }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
@@ -76,7 +80,7 @@ export const VIEW_CHECK_SHEET = {
 } as const satisfies Pick<CustomModalConfig, 'webPlacement' | 'chrome'>;
 
 /** The bell of a saved Data View: a new check, or the ones it already has. */
-export function showViewCheckSheet(props: Readonly<{ artifactId: string; name: string }>): void {
+export function showViewCheckSheet(props: Pick<ViewCheckSheetProps, 'artifactId' | 'visitorSubject'> & Readonly<{ name: string }>): void {
     openViewCheckSheet(props);
 }
 
@@ -190,7 +194,7 @@ function CheckBellGlyph() {
     return <Icon name="bell" size={18} color={theme.colors.text.secondary} />;
 }
 
-type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing'> & CustomModalInjectedProps & Readonly<{
+type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing' | 'visitorSubject'> & CustomModalInjectedProps & Readonly<{
     name: string;
     record: WindowCheckRecord | null;
     lifetime: ServerAccountScopeLifetime | null;
@@ -232,6 +236,13 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled, value, byComputer, built,
         asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
+    const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? machineId) ?? t('viewChecks.thisComputer');
+    const [asked, setAsked] = React.useState(false);
+    const setUpImprove = (answerFrom?: ExperimentAnswerSource) => void act('improve', async () => {
+        const saved = await edit.readImproveForEdit();
+        if (lifetime?.isCurrent() && machineId !== null) openCheckImproveStart({ setup: edit.improveSetup, saved, answerFrom, machineId, accountLifetime: lifetime,
+            onConfigure: edit.configureImprove, onAsked: () => setAsked(true), visitorSubject: props.visitorSubject });
+    }, t('viewChecks.saveFailed'));
     const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
@@ -321,8 +332,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
             {read.kind === 'no_numbers' ? null : <>
                 <View style={styles.part}>
                     <Text variant="heading" accessibilityRole="header" aria-level={2}>{t('viewChecks.then')}</Text>
-                    {edit.canLookInto ? <CheckThenChoice look={value.investigation !== undefined} phone={phone} onChange={edit.onLooksIntoChange} /> : null}
-                    {value.investigation && source && 'viewRef' in source && machineId !== null
+                    {edit.canLookInto ? <CheckThenChoice value={edit.then} phone={phone} onChange={edit.onThenChange} /> : null}
+                    {edit.canLookInto && edit.then === 'improve' ? <CheckImproveSetup saved={edit.selectedImprove} apart={bare} computer={improveMachine} asked={asked} busy={pending === 'improve'}
+                        noVisitors={props.visitorSubject ? props.visitorSubject.site.away ?? null : 'no_site'} onSuggest={() => edit.onThenChange('look')} onSetUp={setUpImprove} />
+                    : value.investigation && 'step' in value.investigation && source && 'viewRef' in source && machineId !== null
                         ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={machineId} computer={machineName} lifetime={lifetime} onChange={edit.onLookStepChange} />
                         : <View style={phone ? styles.stack : styles.beside}>
                             {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}

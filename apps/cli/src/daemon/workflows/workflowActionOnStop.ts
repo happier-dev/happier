@@ -13,7 +13,7 @@ import type { WorkflowRunOnStopV1 } from '@happier-dev/protocol/workflows/workfl
 export function workflowActionOnStop(actionId: string, input: unknown): WorkflowRunOnStopV1 | undefined {
   if (actionId !== DEPLOYMENT_VERSION_START_ACTION_ID_V1) return undefined;
   const start = DeploymentVersionStartInputV1Schema.safeParse(input);
-  if (!start.success || start.data.endsAtMs === undefined) return undefined;
+  if (!start.success || (start.data.endsAtMs === undefined && start.data.firstRoundDuration === undefined)) return undefined;
   const { serverId, environmentId, key, expectedRevision } = start.data;
   return { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input: {
     serverId, environmentId, key, expectedRevision, allocationRevision: deploymentVersionStartAllocationRevisionV1(expectedRevision),

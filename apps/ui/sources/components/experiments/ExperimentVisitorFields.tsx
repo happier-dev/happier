@@ -22,7 +22,8 @@ import {
 const SOURCES: readonly ExperimentAnswerSource[] = ['measurement', 'visitors'];
 const WINNERS: readonly ExperimentVisitorWinner[] = ['person', 'results'];
 const NEXT: readonly ExperimentVisitorNext[] = ['ask', 'continue'];
-const lengthWords = (days: number) => days > 0 && days % 7 === 0 ? weeksWords(days / 7) : daysWords(days);
+/** "1 week", or the days where they make no whole weeks. */
+export const lengthWords = (days: number) => days > 0 && days % 7 === 0 ? weeksWords(days / 7) : daysWords(days);
 
 type Fields = Readonly<{ draft: ExperimentVisitorDraft; nowMs: number; onChange: (patch: Partial<ExperimentVisitorDraft>) => void }>;
 
@@ -79,7 +80,8 @@ export function ExperimentVisitorOptions(props: Fields & Readonly<{ place?: stri
     // Another length keeps the number of rounds that was agreed, not the day.
     const setLength = (length: Partial<Pick<ExperimentVisitorDraft, 'roundDays' | 'laterDays'>>) => {
         const next = { ...draft, ...length };
-        onChange({ ...length, endsAtMs: nowMs + Math.max(1, fits) * (next.roundDays + next.laterDays) * 86_400_000 });
+        const durationMs = Math.max(1, fits) * (next.roundDays + next.laterDays) * 86_400_000;
+        onChange({ ...length, endsAtMs: nowMs + durationMs, durationMs });
     };
     return (
         <View style={styles.options}>
@@ -98,7 +100,7 @@ export function ExperimentVisitorOptions(props: Fields & Readonly<{ place?: stri
                 <FieldItem label={t('experimentVisitors.start.endTitle')} style={styles.half} supportingText={fits < 1 ? t('experimentVisitors.start.problems.end_too_early') : rounds > fits ? t('experimentVisitors.start.stopsFirst') : t('experimentVisitors.start.enoughFor', { count: fits })}>
                     <ValueFieldSelect testID="experiment-start-end" label={t('experimentVisitors.start.endTitle')} fill selectedId={String(draft.endsAtMs)}
                         items={listExperimentEnds(draft, nowMs).map((endsAtMs) => ({ id: String(endsAtMs), title: testDayWords(endsAtMs), subtitle: t('experimentVisitors.start.enoughFor', { count: countExperimentRounds({ ...draft, endsAtMs }, nowMs) }) }))}
-                        onSelect={(id) => onChange({ endsAtMs: Number(id) })} />
+                        onSelect={(id) => { const endsAtMs = Number(id); onChange({ endsAtMs, durationMs: endsAtMs - nowMs }); }} />
                 </FieldItem>
             </View>
             <View style={styles.pair}>

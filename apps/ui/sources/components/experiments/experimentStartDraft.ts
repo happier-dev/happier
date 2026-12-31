@@ -34,7 +34,13 @@ export type ExperimentStartSubject = Readonly<{
     /** The one that is checked out, among versions that are only offered: it is what the others are compared with, and the person picks those. */
     today?: string;
     /** The site whose visitors can decide, and why they can’t now. */
-    visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway }>;
+    visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway; unit?: string }>;
+}>;
+
+export type ExperimentStartSeed = Readonly<{
+    draft: Partial<ExperimentStartDraft>;
+    subject?: Partial<ExperimentStartSubject>;
+    requireComparator?: boolean;
 }>;
 
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
@@ -81,6 +87,13 @@ export type ExperimentStartDraft = Readonly<{
     endsAtMs?: number;
     note: string;
 }>;
+
+/** Who answers, once the person changes it. Visitors are counted in the unit of their site, so a number in another one no longer fits. */
+export function answerExperimentFrom(answerFrom: ExperimentAnswerSource, subject: Pick<ExperimentStartSubject, 'visitors'>, visitors: ExperimentVisitorDraft): Partial<ExperimentStartDraft> {
+    const unit = subject.visitors?.unit;
+    return answerFrom === 'visitors' ? { answerFrom, visitors, way: 'keep_trying', ...(unit ? { unit, goodEnough: '' } : {}) }
+        : { answerFrom, ...(unit ? { unit: '', goodEnough: '' } : {}) };
+}
 
 const AIM_TIMES = { '2': 2, '5': 5, '10': 10, '100': 100 } as const;
 export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;

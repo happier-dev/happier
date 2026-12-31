@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
+import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, readSavedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import { createScmCapabilities, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { renderScreen } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -103,8 +103,11 @@ describe('starting an experiment from a place that measured something', () => {
         expect(onRun).not.toHaveBeenCalled();
         expect(onCancel).toHaveBeenCalledTimes(1);
         const { params } = push.mock.lastCall![0] as { params: { definitionDraftSeedId: string } };
-        expect(readWorkflowDefinitionDraftSeed(params.definitionDraftSeedId, scope)).toMatchObject({ name: 'Product page: load',
-            triggers: { project, inputs: { measurement: './scripts/measure.sh', goodEnough: { target: '2' } }, rows: [{ enabled: false }] } });
+        const seed = readWorkflowDefinitionDraftSeed(params.definitionDraftSeedId, scope);
+        expect(seed).toMatchObject({ name: 'Product page: load',
+            triggers: { project, inputs: { goodEnough: { target: '2' } }, rows: [{ enabled: false }] } });
+        expect(seed?.triggers?.inputs).not.toHaveProperty('measurement');
+        expect(seed?.definition && readSavedExperimentCommandsV1(seed.definition)).toEqual({ measurement: './scripts/measure.sh' });
         push.mockClear();
     });
 

@@ -49,7 +49,10 @@ vi.mock("expo-updates", async () => (await import("../../../../ui/sources/dev/te
 vi.mock("react-native-unistyles", async () => (await import("../../../../ui/sources/dev/testkit/mocks/unistyles")).createUnistylesMock());
 vi.mock("@shopify/react-native-skia", async () => (await import("../../../../ui/sources/dev/testkit/mocks/reactNativeSkia")).createReactNativeSkiaMock());
 
-it("switches Account encryption both ways while preserving the Home check link and requiring a reviewed save", async () => {
+it.each([
+    { name: "admits one Home Workflow Run for a replayed crossing", replay: true },
+    { name: "switches Account encryption both ways while preserving the Home check link and requiring a reviewed save", replay: false },
+])("$name", async ({ replay }) => {
     const harness = await createLightSqliteHarness({
         tempDirPrefix: "happier-home-check-migration-", initAuth: false, initEncrypt: true,
         env: {
@@ -85,16 +88,19 @@ it("switches Account encryption both ways while preserving the Home check link a
         const checkTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const schedule = { kind: "interval", scheduleExpr: null, everyMs: 900_000, timezone: null } as const;
         const cloudDataView = { dataViewId: view.id, revision: view.revision };
-        const brokerDelivery = {
-            brokerId: "schedule-broker",
-            permission: { permissionId: randomUUID(), permissionDigest: encodeBase64(new Uint8Array(32).fill(17), "base64url") },
-            input: { sealedOperand: { keyId: "broker-key", ciphertext: "YQ" } },
-        };
-        const brokerDeliveryReview = JSON.stringify({ t: "plain", v: {
-            automationId: checkId, triggerId: checkTriggerId, artifactId: view.viewArtifactId, permission: brokerDelivery.permission,
-            readingGrants: {},
-        } });
-        const observationOnly = { kind: "observationOnly", templateVersion: 1, brokerDelivery, brokerDeliveryReview } as const;
+        function reviewBrokerDelivery() {
+            const brokerDelivery = {
+                brokerId: "schedule-broker",
+                permission: { permissionId: randomUUID(), permissionDigest: encodeBase64(new Uint8Array(32).fill(17), "base64url") },
+                input: { sealedOperand: { keyId: "broker-key", ciphertext: "YQ" } },
+            };
+            const brokerDeliveryReview = JSON.stringify({ t: "plain", v: {
+                automationId: checkId, triggerId: checkTriggerId, artifactId: view.viewArtifactId, permission: brokerDelivery.permission,
+                readingGrants: {},
+            } });
+            return { brokerDelivery, brokerDeliveryReview };
+        }
+        const observationOnly = { kind: "observationOnly", templateVersion: 1, ...reviewBrokerDelivery() } as const;
         await createAutomation({ accountId, authentication, input: AutomationDefinitionCreateRequestSchema.parse({
             automationId: checkId, name: "Home check", enabled: true, cloudDataView, assignments: [], observationOnly,
             triggers: [{ triggerId: checkTriggerId, trigger: { kind: "schedule", enabled: true, schedule } }],
@@ -135,7 +141,7 @@ it("switches Account encryption both ways while preserving the Home check link a
 
         const workerId = randomUUID();
         const due = Date.now() - 10_000;
-        async function deliverCrossing(ordinal: number) {
+        async function deliverCrossing(ordinal: number, at = due - 1000 + ordinal) {
             const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId } });
             const scheduledAt = new Date(due + ordinal);
             const { id } = await db.automationRun.create({ data: {
@@ -148,7 +154,6 @@ it("switches Account encryption both ways while preserving the Home check link a
                 state: "running", startedAt: scheduledAt, claimedByWorkerId: workerId, attempt: 1,
                 leaseExpiresAt: new Date(Date.now() + 60_000),
             } });
-            const at = due - 1000 + ordinal;
             expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigationPeriod: at,
                 outcome: { kind: "succeeded", alertObservation: { conditionFingerprint: "alert-condition",
                     signal: "active", lastDeliveredAt: null, lastObservedPeriodTo: at } },
@@ -162,6 +167,11 @@ it("switches Account encryption both ways while preserving the Home check link a
         if (!run?.executionInputEnvelope || !run.triggerEvidenceEnvelope || !accountCurrentness) throw new Error("Missing admitted Home Workflow Run");
         const [linked] = await readLinkedRuns();
         expect(linked).toMatchObject({ id: run.id, state: "claimed" });
+        if (replay) {
+            await deliverCrossing(2, due - 1000 + 1);
+            expect(await readLinkedRuns()).toEqual([linked]);
+            return;
+        }
         const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
             definition: definition.inlineDefinition,
             context: { source: { kind: "automation", automationId: workflow.id }, inputs: {},
@@ -245,22 +255,10 @@ it("switches Account encryption both ways while preserving the Home check link a
         await db.machine.update({ where: machineWhere, data: { active: true } });
         const saved = await db.automation.findUniqueOrThrow({ where: { id: checkId } });
         const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId } });
-        // A reviewed save enrolls a fresh Broker permission after migration.
-        const reviewedPermission = { permissionId: randomUUID(), permissionDigest: encodeBase64(new Uint8Array(32).fill(18), "base64url") };
         await reconcileAutomationDefinition({ accountId, authentication, automationId: checkId, input: {
             expectedTemplateVersion: saved.templateVersion, name: "Home check", description: null, enabled: true,
             cloudDataView, assignments: [], removedTriggers: [],
-            observationOnly: {
-                ...observationOnly,
-                templateVersion: saved.templateVersion + 1,
-                brokerDelivery: {
-                    ...brokerDelivery, permission: reviewedPermission, input: { sealedOperand: { keyId: "broker-key", ciphertext: "Yg" } },
-                },
-                brokerDeliveryReview: JSON.stringify({ t: "plain", v: {
-                    automationId: checkId, triggerId: checkTriggerId, artifactId: view.viewArtifactId, permission: reviewedPermission,
-                    readingGrants: {},
-                } }),
-            },
+            observationOnly: { ...observationOnly, ...reviewBrokerDelivery(), templateVersion: saved.templateVersion + 1 },
             triggers: [{ kind: "existing", triggerId: checkTriggerId, expectedRevision: trigger.revision,
                 enabled: true, trigger: { kind: "schedule", schedule, advanceRevision: true } }],
         } });

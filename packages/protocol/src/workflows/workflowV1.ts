@@ -525,6 +525,11 @@ export const WorkflowStepReportFileV1Schema = lazyZodSchema(() => z.strictObject
   mimeType: z.string().check(z.regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/iu)),
 }));
 
+
+const workflowMetricReactionField = z.optional(z.strictObject({
+  name: z.string().check(z.minLength(1)),
+  notifyBlockId: WorkflowBlockIdSchema,
+}));
 const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
@@ -533,10 +538,7 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   /** Create or acquire the Session without admitting a turn. */
   inputMode: z.optional(z.literal('none')),
   /** Use the preceding Notify action's admitted metric crossing as structured prompt input. */
-  metricReaction: z.optional(z.strictObject({
-    name: z.string().check(z.minLength(1)),
-    notifyBlockId: WorkflowBlockIdSchema,
-  })),
+  metricReaction: workflowMetricReactionField,
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
   /** Prepared round producer for a compiled Review verification leaf. */
@@ -612,7 +614,7 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
-  ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  ...workflowLeafFields, metricReaction: workflowMetricReactionField, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
   ...canonicalFailureFields(),
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));

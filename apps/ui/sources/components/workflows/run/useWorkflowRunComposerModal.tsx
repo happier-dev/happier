@@ -12,7 +12,7 @@ import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
-import type { ExperimentOfferedVersions } from '@/components/experiments/experimentStartDraft';
+import type { ExperimentOfferedVersions, ExperimentStartSeed } from '@/components/experiments/experimentStartDraft';
 import { isUnchangedExperimentStarter } from '@/components/experiments/experimentStarter';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -37,6 +37,7 @@ const LazyWorkflowExperimentStart = retryableLazy(async () => ({
 export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent> & Readonly<{
     /** Only the start of an experiment compares versions. */
     offeredVersions?: ExperimentOfferedVersions;
+    experimentSeed?: ExperimentStartSeed;
 }>;
 
 function WorkflowRunComposerModal(
@@ -46,7 +47,7 @@ function WorkflowRunComposerModal(
     }>,
 ): React.ReactElement {
     // The modal owns dismissal (`onRequestClose`); the anchored composer has no Cancel row.
-    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, onClose, setChrome, ...composerProps } = props;
+    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, experimentSeed: _experimentSeed, onClose, setChrome, ...composerProps } = props;
     const gutter = useFlowSheetGutterPx();
     // A finished Run used again is a question of its own window (lab agents-at-work, story 4).
     const reviews = composerProps.reuseReview !== undefined;

@@ -16,11 +16,12 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { writeCurveEvidence } from '@/components/workflows/checks/CheckAskWhy';
 import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/CheckToldChart';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
 import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { findHomeCheckLookSet } from '@/components/workflows/checks/homeCheckLook';
-import { isLookRunFailed, useCrossingLooks, type MetricCheckCrossing } from '@/components/workflows/checks/useMetricCheckLooks';
+import { useCrossingLooks, type MetricCheckCrossing } from '@/components/workflows/checks/useMetricCheckLooks';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -73,17 +74,6 @@ export function InboxNumberMark() {
   return <View style={styles.mark}><Icon name="bell" size={18} color={theme.colors.state.attention.foreground} /></View>;
 }
 
-/** What the Agent gets to look at: what the notice says, and the numbers and times it was written with. */
-function noticeEvidence(sentence: string, curve: WorkflowMetricNoticeCurveV1, route: string): string {
-  const at = (time: number) => new Date(time).toISOString();
-  const told = curve.points[curve.pointIndex]!;
-  return [sentence,
-    `Reported: ${told.value} for ${at(told.periodStart)} to ${at(told.periodEnd)}`,
-    ...(curve.limit ? [`Limit: ${curve.limit.side} ${curve.limit.value}`] : []),
-    'Readings:', ...curve.points.map((point) => `${at(point.periodStart)} to ${at(point.periodEnd)}: ${point.value}`),
-    `Chart: ${route}`].join('\n');
-}
-
 /**
  * Under the row of a number's notice: the numbers as they were read then, and what can be done with the check. The
  * numbers come with the notice, so nothing is asked of their source and a limit changed since changes nothing here.
@@ -126,7 +116,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
     if (!metric?.looksInto) return [];
     if (metric.looksInto.automationId !== undefined) return started.rows.flatMap(({ id, summary }) =>
       summary?.origin.kind === 'automation' && summary.origin.cause && 'occurredAt' in summary.origin.cause && summary.origin.cause.occurredAt === toldAt
-        ? [{ metric, runId: id, failed: isLookRunFailed(summary.state) }] : []);
+        ? [{ metric, runId: id, run: summary }] : []);
     const runId = readNoticeRunId(props.actionRequestId);
     return runId === null ? [] : [{ metric, runId }];
   }, [metric, started.rows, toldAt, props.actionRequestId]);
@@ -140,7 +130,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   const ask = () => {
     if (!binding) return;
     const source: InvestigationSource = { kind: 'notice', id: props.itemKey, itemKey: props.itemKey, noticeId: props.noticeId, name: props.title,
-      evidence: noticeEvidence(props.sentence, props.curve, props.route), route: props.route };
+      evidence: writeCurveEvidence(props.sentence, props.curve, props.route), route: props.route };
     setAsking({ lifetime: binding, sources: [source] });
   };
   const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId, crossing: toldAt }) : null;

@@ -108,7 +108,8 @@ import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, WORKFLOW_AC
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { resolveWorkflowRunTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { resolveWorkflowRunStartInputsV1, resolveWorkflowRunTestSelectionV1, WorkflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { matchesWorkflowChangedPaths } from './deploymentPushFilter';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -3918,8 +3919,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ? { admittedSchedule: { at: calendarInputTime, timeZone: claim.admittedScheduleTimezone } }
             : {}),
         });
+        if (source.definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+          && (homeViewCrossing?.success || cause.kind === 'trigger' && cause.triggerKind === 'schedule')) {
+          inputs = resolveWorkflowRunStartInputsV1(source.definition, inputs, 'trigger');
+        }
       } catch (error) {
-        return refuse('inputs', error instanceof WorkflowInputResolutionError ? error.code : 'content_unavailable');
+        return refuse('inputs', error instanceof WorkflowInputResolutionError ? error.code
+          : error instanceof WorkflowInputErrorV1 ? 'invalid_input' : 'content_unavailable');
       }
       const workspace = fingerprintWorkspace ?? await prepareClaimWorkspace();
       if (!workspace.ok) return refuseWorkspace(workspace);

@@ -36,6 +36,7 @@ export const appHarnessSpecs = [
     'sources/app/automations/automationCrudService.composed.integration.spec.ts',
     'sources/app/automations/automationEventAdmissionService.composed.integration.spec.ts',
     'sources/app/automations/homeViewCheckAccountEncryptionMigration.composed.integration.spec.ts',
+    'sources/app/automations/homeViewCheckLookRevision.composed.integration.spec.ts',
     'sources/app/automations/scheduledWorkflowUndoHistory.sqlite.composed.integration.spec.ts',
     'sources/app/automations/scheduledWorkflowMoveHistory.sqlite.composed.integration.spec.ts',
     'sources/app/machines/managed/brokerComputerFirstStart.composed.integration.spec.ts',

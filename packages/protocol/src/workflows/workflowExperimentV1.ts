@@ -618,9 +618,12 @@ export async function executeWorkflowExperimentV1(
       const rule = admittedRuleSchema.safeParse(candidate['what-counts-now']).data;
       return rule?.round === undefined || !leftOutRounds.has(rule.round);
     });
-    if (!isObject(trial) || !isObject(trial.evaluate)) return {};
+    if (!isObject(trial)) return {};
+    const work = trial['trial-work'];
+    const evaluated = isObject(work) ? work.evaluate : undefined;
+    if (!isObject(evaluated)) return {};
     const selected = admittedRuleSchema.safeParse(trial['what-counts-now']);
-    const kept = workspaceVersion.safeParse(trial.evaluate.incumbent);
+    const kept = workspaceVersion.safeParse(evaluated.incumbent);
     if (!selected.success || !kept.success) return {};
     // A try of a continued round must beat the version that round began from, not the very first one.
     const first = input.trials?.[0];

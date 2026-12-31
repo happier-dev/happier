@@ -92,7 +92,10 @@ function projectDeploymentVersionTest(test: VersionTest) {
 }
 
 function splitIdentity(test: VersionTest) {
-    return { testId: test.id, round: test.round, allocationRevision: test.allocationRevision };
+    return { testId: test.id, round: test.round, allocationRevision: test.allocationRevision,
+        ...(test.endsAtMs !== undefined && test.resultOnMs !== null
+            ? { endsAtMs: test.endsAtMs, readingAt: new Date(test.resultOnMs).toISOString() }
+            : {}) };
 }
 
 type VersionContent = { contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number };
@@ -224,15 +227,26 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
     const { test } = serving;
     switch (change.kind) {
         case 'start': {
-            const { shares, newVisitorsUntilMs, resultOnMs } = change.input;
+            const { shares, firstRoundDuration } = change.input;
             const { participation, groupIds } = running ?? change.input;
-            const endsAtMs = change.input.endsAtMs ?? running?.endsAtMs;
-            if (running && !reweights) return null;
+            if (firstRoundDuration && running) return null;
+            const dates = firstRoundDuration ? {
+                newVisitorsUntilMs: nowMs + firstRoundDuration.enrollmentMs,
+                resultOnMs: nowMs + (firstRoundDuration.enrollmentMs + firstRoundDuration.readingDelayMs),
+                endsAtMs: nowMs + firstRoundDuration.totalMs,
+            } : change.input;
+            const { newVisitorsUntilMs, resultOnMs } = dates;
+            const endsAtMs = dates.endsAtMs ?? running?.endsAtMs;
+            if (firstRoundDuration) {
+                if (!Number.isSafeInteger(endsAtMs)) return null;
+            } else if (!deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs)
+                || (newVisitorsUntilMs !== null && newVisitorsUntilMs <= nowMs)
+                || (resultOnMs !== null && resultOnMs <= nowMs)
+                || (newVisitorsUntilMs !== null && resultOnMs !== null && resultOnMs < newVisitorsUntilMs)) return null;
+            if (running && (!reweights || (change.input.ruleId !== undefined && change.input.ruleId !== running.ruleId))) return null;
             if (running && deploymentVersionEnrollmentClosedV1(running, nowMs)) return null;
             const ruleId = resolveDeploymentVersionTestRuleV1(serving, running?.ruleId ?? change.input.ruleId)?.ruleId;
-            if (!ruleId || !deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs) || (newVisitorsUntilMs !== null && newVisitorsUntilMs <= nowMs) ||
-                (resultOnMs !== null && resultOnMs <= nowMs) ||
-                (newVisitorsUntilMs !== null && resultOnMs !== null && resultOnMs < newVisitorsUntilMs)) return null;
+            if (!ruleId) return null;
             const continuedShare = resolveDeploymentVersionContinuedShareV1(serving, ruleId, shares);
             const fallbackVersionId = resolveDeploymentVersionTestFallbackV1(serving, ruleId);
             return { ...serving, test: {
@@ -738,6 +752,7 @@ function reweightCountedOperands(active: HostedCountedPlan, shares: NonNullable<
 function moveVersionDates(input: z.infer<typeof DeploymentVersionStartInputV1Schema>, serving: DeploymentVersionServingV1,
     test: VersionTest, active: HostedCountedPlan | undefined, nowMs: number): DeploymentVersionServingV1 | null {
     const { newVisitorsUntilMs, resultOnMs, counted } = input;
+    if (input.firstRoundDuration) return null;
     const endsAtMs = input.endsAtMs ?? test.endsAtMs;
     if ((resultOnMs !== null && resultOnMs <= nowMs)
         || (newVisitorsUntilMs !== null && resultOnMs !== null && newVisitorsUntilMs > resultOnMs)

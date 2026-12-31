@@ -8,7 +8,7 @@ import {
 import {
     decideDeploymentVersionV1, DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
     type DeploymentVersionAnswerInputV1,
-    DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema,
+    DeploymentVersionServingV1Schema, DeploymentVersionStartResultV1Schema, DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -232,6 +232,22 @@ describe('Deployment wording versions through the Home', () => {
             };
             let revision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving });
             await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving }, other.id);
+            const timed = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-timed-environment' } });
+            const timedRevision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving }, timed.id);
+            const dayMs = 86_400_000;
+            const relativeStart = { environmentId: timed.id, key, expectedRevision: timedRevision, ruleId: 'rest',
+                shares: [{ versionId: 'original', percent: 90 }, { versionId: 'new', percent: 10 }],
+                newVisitorsUntilMs: null, resultOnMs: null,
+                firstRoundDuration: { enrollmentMs: dayMs, readingDelayMs: 0, totalMs: dayMs },
+            };
+            const first = DeploymentVersionStartResultV1Schema.parse(await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, relativeStart));
+            const test = (await read(timed.id)).serving.test!;
+            expect(test).toMatchObject({ resultOnMs: test.startedAtMs + dayMs,
+                newVisitorsUntilMs: test.startedAtMs + dayMs, endsAtMs: test.startedAtMs + dayMs });
+            expect(first).toMatchObject({ endsAtMs: test.startedAtMs + dayMs, readingAt: new Date(test.startedAtMs + dayMs).toISOString() });
+            expect(await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, relativeStart)).toEqual(first);
+            await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: first.revision, allocationRevision: first.allocationRevision }, timed.id);
+            expect((await read(timed.id)).serving.test?.state).toBe('stopped');
             const visit = (visitorId: string) => ({ path: '/', consent: 'allowed' as const, visitorId, pins: [] });
             const sample = Array.from({ length: 10_000 }, (_, i) => visit(`checkout-${i}`));
             const now = Date.now();

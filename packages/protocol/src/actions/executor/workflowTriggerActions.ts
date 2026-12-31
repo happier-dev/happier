@@ -1236,6 +1236,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     if (!runNow) await bindSavedPreset(context, caller);
     const useScheduledRoleAgentDefaults = targetProject?.machineId !== undefined && hasEnabledSchedule(triggerWrites);
+    const enabledTriggerIds = triggerWrites?.flatMap(({ triggerId, trigger }) =>
+      'enabled' in trigger && trigger.enabled ? [triggerId] : []) ?? [];
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
       if (targetProject?.machineId === undefined) refuse('invalid_input');
@@ -1335,12 +1337,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (!admitted.ok) refuse(admitted.refusal.code, admitted.refusal);
       }
     // Which Agents there are is a computer's own answer: without one yet, the Run asks the computer it gets.
-    } else if (caller && targetProject?.machineId !== undefined && deps.resolveMaterializer && triggerWrites?.some(({ trigger }) => 'enabled' in trigger && trigger.enabled)) {
+    } else if (caller && targetProject?.machineId !== undefined && deps.resolveMaterializer && enabledTriggerIds.length > 0) {
       const { resolveMaterializer } = deps;
       const reviewed = reviewProject(targetProject);
       const resolveWorkflow = resolveSelectedWorkflow(targetProject, caller);
       const refusal = await readWorkflowTriggerRoleRefusal({ definition: source.definition, context, project: reviewed,
-        useScheduledRoleAgentDefaults,
+        triggerIds: enabledTriggerIds, useScheduledRoleAgentDefaults,
         resolveWorkflow: async ref => (await resolveWorkflow(ref)).definition,
         readMaterializer: () => resolveMaterializer(reviewed, caller) });
       if (refusal) refuse(refusal.code, refusal);
@@ -1969,7 +1971,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const captures: z.infer<typeof WorkflowDeploymentBackupTargetV1Schema>[] = [];
     if (!definition || !set.context) return { environments: [], captures };
     const inputsFor = (workflow: WorkflowDefinitionV1, supplied: WorkflowTriggerContextV1['inputs']) =>
-      fixedEnvironmentsOnly ? { ...workflowInputDefaults(workflow), ...supplied } : resolveWorkflowRunStartInputsV1(workflow, supplied);
+      fixedEnvironmentsOnly ? { ...workflowInputDefaults(workflow), ...supplied } : resolveWorkflowRunStartInputsV1(workflow, supplied, 'trigger');
     const pending = [{ definition, inputs: inputsFor(definition, set.context.inputs), refs: new Set<string>() }];
     while (pending.length) {
       const frame = pending.pop()!;

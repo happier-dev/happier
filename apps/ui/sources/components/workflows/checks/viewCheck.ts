@@ -12,11 +12,11 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowActionFieldBindingV1, WorkflowStep } from '@happier-dev/protocol/workflows';
-import type { WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowActionFieldBindingV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
+import type { WorkflowResolvedInputsV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -37,6 +37,28 @@ export type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
 export function readCheckUnit(granularity: CheckGranularity): CheckUnit {
     return granularity === 'hour' || granularity === 'day' || granularity === 'week' ? granularity : 'reading';
 }
+/** Typed seam for the screen. The start form owns the remaining fields and writes the final inputs. */
+export type HomeCheckImproveSetup = Readonly<{
+    objective: string;
+    unit: string;
+    goodEnough: string;
+    comparator: 'lt' | 'gt' | null;
+    mustStay: readonly string[];
+    note: string;
+}>;
+
+export function readHomeCheckImproveSetup(params: Readonly<{
+    name: string; side: CheckSide | 'either'; limit: number | null; unit?: string;
+    mustStay?: readonly string[]; note?: string;
+}>): HomeCheckImproveSetup {
+    return {
+        objective: params.name.trim(), unit: params.unit ?? '',
+        goodEnough: params.limit === null ? '' : String(params.limit),
+        comparator: params.side === 'above' ? 'lt' : params.side === 'below' ? 'gt' : null,
+        mustStay: [...(params.mustStay ?? [])], note: params.note ?? '',
+    };
+}
+
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
 type SeriesGranularity = Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
 /** `reading`: one number each time it looks, of no fixed length. */
@@ -44,6 +66,7 @@ export type CheckGranularity = SeriesGranularity | 'reading';
 export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
     granularity: SeriesGranularity;
+    unit?: string;
 }>;
 /** A number that isn't a saved View's: its own module writes the check, in the same window. */
 export type WrittenCheckSource = Readonly<{
@@ -75,11 +98,14 @@ export type CheckCare = Readonly<{ readings: number; atLeast: number | null; sec
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
 /** The Agent's own step in a check, and in the Workflow that looks into one of the Home. */
 export const CHECK_LOOK_STEP_ID = 'investigate';
-export type CheckLookStep = Omit<WorkflowStep, 'metricReaction' | 'onlyWhen' | 'runWhen' | 'inputMode'>;
+export function splitCheckLookStep(block: WorkflowStep) {
+    const { metricReaction, onlyWhen, runWhen, inputMode, ...step } = block;
+    return { step, checkFields: { metricReaction, onlyWhen, runWhen, inputMode } };
+}
+export type CheckLookStep = ReturnType<typeof splitCheckLookStep>['step'];
 export type ViewCheckInvestigation = Readonly<{
     name: string;
-    step: CheckLookStep;
-}>;
+}> & (Readonly<{ step: CheckLookStep }> | Readonly<{ workflowRef: string; inputs: WorkflowResolvedInputsV1; project?: WorkflowProjectTargetV1 }>);
 export type CheckDraftValue = Readonly<{
     title: string;
     message: WorkflowActionTextBindingV1;
@@ -251,17 +277,25 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
         },
         buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
     ]);
+    const investigation = value.investigation
+        ? 'step' in value.investigation
+            ? { ...value.investigation.step, runWhen: 'always' as const, metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }
+            : { kind: 'workflow' as const, id: CHECK_LOOK_STEP_ID, name: value.investigation.name, runWhen: 'always' as const,
+                workflowRef: value.investigation.workflowRef,
+                input: Object.fromEntries(Object.entries(value.investigation.inputs).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
+                metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }
+        : null;
     const built = buildMachineCheckWrite(value.when, machineId, [
         { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
             viewRef: { kind: 'literal', value: source.viewRef }, range,
         } },
         buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
-        ...(value.investigation ? [{ ...value.investigation.step, runWhen: 'always',
-            metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }] : []),
+        ...(investigation ? [investigation] : []),
     ]);
     if (!built.ready) return built;
     const trigger: typeof built.write.trigger = { ...built.write.trigger, chartRef: source.viewRef };
-    return { ...built, write: { ...built.write, trigger } };
+    return { ...built, write: { ...built.write, trigger,
+        project: value.investigation && 'workflowRef' in value.investigation ? value.investigation.project ?? built.write.project : built.write.project } };
 }
 
 export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
@@ -327,13 +361,23 @@ export function readCheckedViewId(set: WorkflowTriggerSetV1): string | null {
 }
 
 function readViewCheckInvestigation(agent: WorkflowStep): ViewCheckInvestigation | undefined {
-    const { metricReaction, runWhen: _runWhen, onlyWhen: _onlyWhen, inputMode: _inputMode, ...step } = agent;
+    const { step, checkFields: { metricReaction } } = splitCheckLookStep(agent);
     return metricReaction && { name: metricReaction.name, step };
+}
+
+function readViewCheckWorkflowInvestigation(workflow: WorkflowNestedLeafV1, noticeId: string, project: WorkflowTriggerSetV1['project']): ViewCheckInvestigation | undefined {
+    if (workflow.metricReaction?.notifyBlockId !== noticeId) return undefined;
+    const inputs = Object.fromEntries(Object.entries(workflow.input).flatMap(([key, binding]) =>
+        binding.kind === 'literal' ? [[key, binding.value]] : []));
+    if (Object.keys(inputs).length !== Object.keys(workflow.input).length) return undefined;
+    const target = WorkflowProjectTargetV1Schema.safeParse(project);
+    return { name: workflow.metricReaction.name, workflowRef: workflow.workflowRef, inputs,
+        ...(target.success && target.data.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 ? { project: target.data } : {}) };
 }
 
 function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
-    const [, notice, agent] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
+    const [, notice, followup] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
     const machineId = set.project?.machineId;
     if (!trigger || !machineId || notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') return null;
     const when = readTriggerWhen(trigger);
@@ -342,8 +386,9 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
     const condition = notice.onlyWhen;
     const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
-    const investigation = agent?.kind === 'step' && agent.metricReaction?.notifyBlockId === notice.id
-        ? readViewCheckInvestigation(agent) : undefined;
+    const investigation = followup?.kind === 'step' && followup.metricReaction?.notifyBlockId === notice.id
+        ? readViewCheckInvestigation(followup)
+        : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
         ...(investigation ? { investigation } : {}),
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)

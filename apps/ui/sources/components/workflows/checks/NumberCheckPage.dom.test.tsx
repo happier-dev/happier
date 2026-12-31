@@ -147,6 +147,38 @@ it('says what the Agent makes of a crossing, and leads to its work', async () =>
     const looked = await openPage('page-told-looked');
     expect(looked.text('number-check.past')).toContain('Claude looked into it');
     expect(looked.text('number-check.look')).toBe('See what it found');
+    expect(looked.text('number-check.improve')).toBe('Try to improve it');
+    expect(looked.find('number-check.ask')).toBeNull();
+    expect(looked.text('number-check.follows')).toContain('what it found');
+});
+
+it.each([
+    ['page-told-improving', 'An Agent is trying to improve it'], ['page-told-improve-asks', 'needs your answer'],
+    ['page-told-improved', 'An Agent tried to improve it'], ['page-told-improve-stopped', 'An Agent stopped before'],
+])('follows the experiment a crossing started, and leads to it without offering another (%s)', async (scene, words) => {
+    const page = await openPage(scene);
+    expect(page.text('number-check.past')).toContain(words);
+    expect(page.find('number-check.look')).not.toBeNull();
+    expect(page.find('number-check.improve')).toBeNull();
+    expect(page.text('number-check.follows')).toContain('what it made');
+});
+
+it('lets the person ask why where no Agent looks into it by itself', async () => {
+    const page = await openPage('page-told');
+    expect(page.text('number-check.ask')).toBe('Ask why');
+    expect(page.find('number-check.look')).toBeNull();
+    await close?.();
+    const quiet = await openPage('page-quiet');
+    expect(quiet.find('number-check.ask')).toBeNull();
+});
+
+it('joins the numbers it told about with straight lines', async () => {
+    measureCharts();
+    const page = await openPage('page-told');
+    await page.shown('number-check.message.curve.point');
+    const paths = [...page.find('number-check.message.curve')!.querySelectorAll('path')].map(path => path.getAttribute('d') ?? '');
+    expect(paths.some(path => path.includes('L'))).toBe(true);
+    expect(paths.filter(path => path.includes('C'))).toEqual([]);
 });
 
 it('tells when no number comes once somebody wants that', async () => {
@@ -256,7 +288,7 @@ it('shows retained outcomes and times without revealing an authored limit in its
     const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([[metric.key, readings]]));
     const page = await renderPage(<NumberCheckDetail row={row!}
         looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={null} onOpenCrossing={() => {}}
-        record={null} change={null} sealed={false} viewTitle={null} looker={null}
+        record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
         channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} nowMs={nowMs} />);
 
     const latest = page.text(`number-check.result.${latestAt}`);

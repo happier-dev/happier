@@ -88,7 +88,7 @@ export async function readWorkflowTriggerActorConsentSteps(input: Omit<WorkflowT
   const childRevisions: { sourceKey: string; bodyVersion: number }[] = [];
   let completeChildRevisions = true;
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
-    inputs: resolveWorkflowRunStartInputsV1(input.definition, input.context.inputs), project: input.project,
+    inputs: resolveWorkflowRunStartInputsV1(input.definition, input.context.inputs, 'trigger'), project: input.project,
     resolveWorkflow: async ref => {
       const child = await input.resolveWorkflow(ref);
       if (child.revision === undefined) completeChildRevisions = false;
@@ -157,12 +157,25 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
   return { materialized, program: { definition: input.definition, children } };
 }
 
+function readTriggerReviewDefinition(
+  definition: WorkflowDefinitionV1,
+  context: WorkflowTriggerContextV1,
+  triggerIds: readonly (string | undefined)[],
+) {
+  const deployment = triggerIds.length > 0
+    && triggerIds.every(id => context.deploymentTriggers?.some(row => row.triggerId === id));
+  return { deployment, definition: deployment ? { ...definition,
+    inputs: definition.inputs.map(field => field.name === 'sha' || field.name === 'requestKey'
+      ? { ...field, required: false } : field) } : definition };
+}
+
 /**
  * The Role step that no unattended Run could start: neither the Role nor anything it falls back to names an Agent.
  * A step only an If reaches stays with the Run, which refuses it when it gets there.
  */
 export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
   definition: WorkflowDefinitionV1; context: WorkflowTriggerContextV1; project: WorkflowProjectTargetV1;
+  triggerIds: readonly string[];
   resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
   readMaterializer(): Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   useScheduledRoleAgentDefaults?: boolean;
@@ -174,9 +187,11 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
     const engine = readWorkflowEngineChoiceV1(defaults, block.execution);
     return engine !== undefined && 'roleId' in engine;
   })) return undefined;
-  const { materialized } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
+  const { definition } = readTriggerReviewDefinition(input.definition, input.context, input.triggerIds);
+  const { materialized } = await materializeWorkflowTriggerActionDefinition({ definition,
     useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
-    inputs: input.context.inputs ?? {}, project: input.project, executionTarget: input.context.executionTarget,
+    inputs: resolveWorkflowRunStartInputsV1(definition, input.context.inputs, 'trigger'),
+    project: input.project, executionTarget: input.context.executionTarget,
     roleOverrides: input.context.roleOverrides, resolveWorkflow: input.resolveWorkflow,
     materializer: await input.readMaterializer(), deferTargetAvailability: true });
   if (materialized.ok || !('reason' in materialized.error) || materialized.error.reason !== 'engine_unavailable') return undefined;
@@ -187,12 +202,9 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
 export async function readWorkflowTriggerActionConsent(
   input: Omit<WorkflowTriggerConsentDefinition, 'triggerId'> & Readonly<{ triggerId?: string }>,
 ) {
-  const deployment = input.context.deploymentTriggers?.some(row => row.triggerId === input.triggerId) === true;
-  const definition = deployment ? { ...input.definition,
-    inputs: input.definition.inputs.map(field => field.name === 'sha' || field.name === 'requestKey'
-      ? { ...field, required: false } : field) } : input.definition;
+  const { deployment, definition } = readTriggerReviewDefinition(input.definition, input.context, [input.triggerId]);
   const materializer = input.materializer;
-  const inputs = resolveWorkflowRunStartInputsV1(definition, input.context.inputs);
+  const inputs = resolveWorkflowRunStartInputsV1(definition, input.context.inputs, 'trigger');
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition,
     useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
     inputs, project: input.project,

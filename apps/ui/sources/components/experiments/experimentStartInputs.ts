@@ -1,3 +1,6 @@
+import type { VersionComparisonOperandsV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { WorkflowVisitorComparisonV1Schema } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
+import type { WorkflowVisitorAddressV1 } from '@happier-dev/protocol/workflows/workflowVisitorRoundsV1';
 import { WorkflowGoalConditionV1Schema, type WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -13,10 +16,14 @@ import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './ex
 
 type Measured = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
 type Inputs = Readonly<Record<string, unknown>>;
+export type ExperimentVisitorBinding = Readonly<{
+    answer: WorkflowVisitorAddressV1;
+    goal: VersionComparisonOperandsV1['goal'];
+}>;
 
 const HOUR_MS = 3_600_000;
 /** Only a start whose answer comes from visitors has these. */
-const VISITOR_INPUTS: ReadonlySet<string> = new Set(['answer', 'winner', 'nextRound', 'maxRounds', 'roundDays', 'readingAfterDays', 'endsAtMs', 'shares']);
+const VISITOR_INPUTS: ReadonlySet<string> = new Set(['answer', 'winner', 'nextRound', 'maxRounds', 'roundDays', 'readingAfterDays', 'endsAtMs', 'visitorDurationMs', 'shares']);
 
 /**
  * The parts of the starter's inputs that the window shows; the others travel through it unchanged. A place that knows
@@ -44,7 +51,8 @@ const inputsSchema = z.object({
     maxRounds: z.optional(z.number()),
     roundDays: z.optional(z.number()),
     readingAfterDays: z.optional(z.number()),
-    endsAtMs: z.optional(z.number()),
+    endsAtMs: z.optional(z.nullable(z.number())),
+    visitorDurationMs: z.nullish(z.number()),
     shares: z.optional(z.array(z.number()).check(z.minLength(2))),
     /** What the site counts, in its own terms: what is good enough has to name the same. */
     comparison: z.optional(z.object({ goal: z.object({ id: z.string(), kind: z.string(), unit: z.string() }) })),
@@ -104,9 +112,10 @@ function readVisitors(data: z.output<typeof inputsSchema>, nowMs: number): Exper
     const usual = initialExperimentVisitorDraft(nowMs);
     const length = { roundDays: data.roundDays ?? usual.roundDays, laterDays: data.readingAfterDays ?? usual.laterDays };
     const maxRounds = data.maxRounds ?? Number(usual.maxRounds);
+    const durationMs = data.visitorDurationMs ?? (data.endsAtMs != null && data.endsAtMs > nowMs
+        ? data.endsAtMs - nowMs : maxRounds * (length.roundDays + length.laterDays) * 24 * HOUR_MS);
     return { ...length, winner: data.winner ?? usual.winner, next: data.nextRound ?? usual.next, maxRounds: String(maxRounds), shares: data.shares ?? usual.shares,
-        // The day a round before this one ended by is over: as many rounds as were agreed, from today.
-        endsAtMs: data.endsAtMs !== undefined && data.endsAtMs > nowMs ? data.endsAtMs : nowMs + maxRounds * (length.roundDays + length.laterDays) * 24 * HOUR_MS };
+        durationMs, endsAtMs: nowMs + durationMs };
 }
 
 /** What a proposed, earlier or partly known start says, as the window shows it. Null when the window cannot show it whole. */
@@ -188,12 +197,17 @@ function writeMustStay(draft: ExperimentStartDraft, from: readonly WorkflowGoalC
 }
 
 /** The starter's inputs with the person's choices; everything the window doesn't show stays as `original` has it. */
-export function writeExperimentStartInputs(subject: ExperimentStartSubject, draft: ExperimentStartDraft, original: Inputs = {}, nowMs = Date.now()): Inputs {
+export function writeExperimentStartInputs(
+    subject: ExperimentStartSubject, draft: ExperimentStartDraft, original: Inputs = {},
+    nowMs = Date.now(), timing: 'now' | 'crossing' = 'now', visitorBinding?: ExperimentVisitorBinding,
+): Inputs {
     const parsed = inputsSchema.safeParse(original);
     const before = parsed.success ? parsed.data : undefined;
     const goalBefore = before?.conditions?.filter(isMeasured).find((condition) => !condition.mustStay)
         ?? (before?.goodEnough && isMeasured(before.goodEnough) ? before.goodEnough : undefined);
-    const site = draft.answerFrom === 'visitors' ? before?.comparison?.goal : undefined;
+    const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
+    const binding = visitors ? visitorBinding : undefined;
+    const site = visitors ? binding?.goal ?? before?.comparison?.goal : undefined;
     const goal = writeGoal(draft, goalBefore, site);
     const words = draft.objective.trim();
     const [shownBefore, shown] = [goalBefore && showTarget(goalBefore, site), showTarget(goal, site)];
@@ -205,11 +219,15 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
         const known = subject.versions.find((version) => version.id === id);
         return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name, ...(known.invocations ? { invocations: known.invocations } : {}) }] : [];
     });
-    const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
     return {
         ...Object.fromEntries(Object.entries(original).filter(([key]) => !VISITOR_INPUTS.has(key))),
-        ...(visitors ? { answer: original.answer, winner: visitors.winner, nextRound: visitors.next, maxRounds: Number(visitors.maxRounds), roundDays: visitors.roundDays,
-            readingAfterDays: visitors.laterDays, endsAtMs: visitors.endsAtMs, shares: visitors.shares } : {}),
+        ...(binding ? { comparison: {
+            ...(WorkflowVisitorComparisonV1Schema.safeParse(original.comparison).data ?? { furtherGoals: [], limits: [] }),
+            goal: binding.goal,
+        } } : {}),
+        ...(visitors ? { answer: binding?.answer ?? original.answer, winner: visitors.winner, nextRound: visitors.next, maxRounds: Number(visitors.maxRounds), roundDays: visitors.roundDays,
+            readingAfterDays: visitors.laterDays, ...(timing === 'now' ? { endsAtMs: visitors.endsAtMs }
+                : { visitorDurationMs: visitors.durationMs ?? visitors.endsAtMs - nowMs }), shares: visitors.shares } : {}),
         objective: at < 0 ? words : `${words.slice(0, at)}${shown}${words.slice(at + shownBefore!.length)}`,
         conditions: [goal, ...others, ...writeMustStay(draft, before?.conditions ?? [])],
         measurement: draft.measurement?.trim() ?? '',

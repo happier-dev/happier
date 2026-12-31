@@ -8,7 +8,7 @@ import {
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
     DeploymentActionFailureV1Schema,
     DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionSaveInputV1Schema,
-    DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema, DeploymentVersionKeepInputV1Schema,
+    DeploymentVersionStartResultV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema, DeploymentVersionKeepInputV1Schema,
     DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema, DeploymentVersionWriteResultV1Schema,
     deploymentVersionWriteHttpPathV1,
 } from '@happier-dev/protocol';
@@ -57,7 +57,7 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
     ) {
         app.post(deploymentVersionWriteHttpPathV1(id), {
             preHandler: app.authenticate, config: { allowAdmittedRemoteMcpAction: id }, attachValidation: true,
-            schema: { params: environmentParams, body, response: { 200: DeploymentVersionWriteResultV1Schema, ...failures,
+            schema: { params: environmentParams, body, response: { 200: id === DEPLOYMENT_VERSION_START_ACTION_ID_V1 ? DeploymentVersionStartResultV1Schema : DeploymentVersionWriteResultV1Schema, ...failures,
                 503: z.union([DeploymentActionFailureV1Schema, PrivateBinaryStorageUnavailableResponseV1Schema]),
             } },
         }, async (request, reply) => {

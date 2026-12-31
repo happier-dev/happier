@@ -123,6 +123,8 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { CheckReportImprove } from '../checks/CheckImproveOffer';
+import { CHECK_LOOK_STEP_ID } from '../checks/viewCheck';
 import { WorkflowInvocationDetail, type WorkflowInvocationDetailProps } from './WorkflowInvocationDetail';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { WorkflowRunPublicationRequestRow } from './WorkflowRunPublicationRequestRow';
@@ -2336,6 +2338,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 ? describeWorkflowSetupOutcome({ blocks: [block], machine: setupMachine }) : null,
             machineSetupStep: block?.kind === 'action' && block.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1,
             startsReview: block?.kind === 'action' && block.actionId === REVIEW_START_ACTION_ID_V1,
+            checkLook: sourceKey === '$root' && block?.kind === 'step'
+                && (block.metricReaction !== undefined || (definition?.homeViewCheck !== undefined && block.id === CHECK_LOOK_STEP_ID)),
         };
     }, [attentionWaitsForYou, derivedStructure, formatOccurrence, presentEngine, props.definition, props.frozenChildren, setupMachine,
         props.materializedLeaves, props.selectedInvocationId, props.selectedInvocationProgress?.attempt,
@@ -2354,6 +2358,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // A test is not something to resume: it is run again.
     const goesOn = props.waitingMachine != null || props.run.state === 'running' || purpose !== undefined;
     const stepTitle = selectedInvocation === null ? undefined : invocationLabel(selectedInvocation) ?? undefined;
+    const origin = props.run.origin;
+    const checkIdentity = React.useMemo(() => selectedDetail.checkLook && origin.kind === 'automation' && origin.cause?.kind === 'trigger'
+        ? props.definition?.homeViewCheck ?? { automationId: origin.automationId, triggerId: origin.cause.triggerId }
+        : null, [selectedDetail.checkLook, origin, props.definition?.homeViewCheck]);
     const detailProps = React.useMemo((): WorkflowSelectedDetailInput | null => (
         props.selectedInvocationId === null ? null : {
             onSelectInvocation: selectInvocation,
@@ -2361,6 +2369,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             finalResult: props.selectedInvocationId === props.finalOutputInvocationId && props.result !== undefined
                 ? { value: props.result } : null,
             recovery,
+            resultAction: checkIdentity && origin.kind === 'automation' && selectedInvocation?.lifecycle === 'completed'
+                ? <CheckReportImprove check={checkIdentity} serverId={props.serverId}
+                    evidence={createWorkflowInvocationRoute({ kind: 'occurrence', automationId: origin.automationId, runId: props.run.id },
+                        props.selectedInvocationId, props.serverId)} />
+                : undefined,
             locatorRepair: props.locatorRepair,
             testFilm: props.testFilm == null ? null : <WorkflowTestFilmSection {...props.testFilm} runId={props.run.id}
                 title={stepTitle ?? t('workflows.run.untitled')} testIDPrefix={testIDPrefix} />,
@@ -2442,6 +2455,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         onRunAgain,
         runAgainFolded,
         onRunFailedTests,
+        checkIdentity,
+        origin,
         props.locatorRepair,
         props.testFilm,
         props.onOpenMachineRemedy,

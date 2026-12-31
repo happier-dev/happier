@@ -26,6 +26,7 @@ import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/extern
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createSharedChartCheckHttpBoundary } from '@/dev/testkit/harness/sharedChartCheckHttpBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,6 +43,7 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const automations = createWorkflowAutomationHttpBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
@@ -63,11 +65,11 @@ let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; automations.clear(); await account.reset(); });
 
 /** The App's own window layer, with nothing drawn behind it. */
-async function openApp(page?: React.ReactNode) {
+async function openApp(content?: React.ReactNode) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => root.render(<ModalProvider>{page}</ModalProvider>));
+    await act(async () => root.render(<InjectedAuthProvider credentials={null}><ModalProvider>{content}</ModalProvider></InjectedAuthProvider>));
     close = async () => { await act(async () => root.unmount()); container.remove(); };
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const until = (condition: () => unknown) => vi.waitFor(async () => { await act(async () => {}); expect(condition(), document.body.textContent ?? '').toBeTruthy(); }, { timeout: 15_000 });
@@ -468,15 +470,19 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
 });
 
-it('asks an Agent to look into a crossing, and shows who and what again', async () => {
-    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60]);
-    const lifetime = captureActiveServerAccountScopeLifetime()!;
+async function restoreOrdersAgent(lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>) {
     // Claude is ready on that computer, so it is who looks unless the person says otherwise.
     machineAgentInventoryStore.publish(serverAccountScopedResourceKey(lifetime.scope, 'machine-agents', MACHINE), { status: 'ready', lastCheckedAt: 1,
         items: [MachineAgentInventoryItemSchema.parse({ agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })] });
     account.home.answer(lifetime.scope.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
     await act(async () => refreshAcpCatalog(lifetime.scope));
+}
+
+it('asks an Agent to look into a crossing, and shows who and what again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    await restoreOrdersAgent(lifetime);
     const app = await openApp();
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.would'));
@@ -513,6 +519,152 @@ it('asks an Agent to look into a crossing, and shows who and what again', async 
     expect(JSON.stringify(automations.reconciles[0])).not.toContain('metricReaction');
 });
 
+it.each([
+    ['improve', false, false], ['improve-visitors', true, false], ['home-improve', false, false], ['home-improve-visitors', true, false], ['home-improve-sealed', false, true],
+])('shows what was set up for "Try to improve it" (%s)', async (scene, visitors, sealed) => {
+    const app = await openApp(<ViewCheckSpecimen scene={scene} name="Orders" />);
+    await app.until(() => app.find('view-check.improve'));
+    expect(app.find('view-check.then:improve')?.getAttribute('aria-checked')).toBe('true');
+    const row = (id: string) => app.find(`view-check.improve.${id}`)?.textContent ?? null;
+    expect(row('enough')).toMatch(visitors ? /12 of 100/u : /60 orders/u);
+    expect(row('stays')).toContain('Page speed, What it says about price');
+    expect(row('experiment')).toMatch(/Orders.*Change/u);
+    expect(row('who')).toBe(visitors ? 'Who sees them50 of 100 visitors' : null);
+    if (visitors) expect(row('long')).toMatch(/^For how long.*week$/iu);
+    else expect(row('long')).toBeNull();
+    expect(app.text().includes('in the same entry')).toBe(!sealed);
+    // No command, file or id of what it runs.
+    expect(app.text()).not.toMatch(/pnpm|specimen|checkout-test/u);
+});
+
+it('says why no visitors can answer, and that only a suggestion is what looking into it gives', async () => {
+    const app = await openApp(<ViewCheckSpecimen scene="home-look" name="Orders" />);
+    await app.press('view-check.then:improve');
+    expect(app.find('view-check.improve.experiment')?.textContent).toContain('Set up');
+    expect(app.find('view-check.improve.enough')).toBeNull();
+    await app.press('view-check.improve.far.trigger');
+    await app.until(() => app.text().includes('No version of this app is online yet'));
+    await app.press('view-check.improve.far:suggest');
+    await app.until(() => app.find('view-check.then:look')?.getAttribute('aria-checked') === 'true');
+});
+
+it('saves an experiment from the check window, reopens it and removes it when asked to tell', async () => {
+    const orders = await restoreOrders([60, 41]);
+    const roles = createPromptLibraryCatalogBoundary();
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { storage } = await import('@/sync/domains/state/storage');
+    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+        account.home.answer(lifetime.scope.serverId, 'GET ' + path, { select: async (_body, request) => {
+            const response = await roles.handle(path, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+    }
+    storage.getState().applySettingsLocal({ favoriteDirectories: ['/work/orders'] });
+    await restoreOrdersAgent(lifetime);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.then:improve');
+    // Chosen, but nothing is set up yet: it can't be saved, and says what is missing.
+    expect(app.find('view-check.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(app.text()).toContain('Set up the experiment first');
+    await app.press('view-check.improve.set-up');
+    await app.until(() => app.find('experiment-start-window'));
+    // Without a way to measure it, an Agent is asked to find one first.
+    expect(app.find('experiment-start')?.textContent).toBe('Ask an agent');
+    expect((app.find('experiment-start-objective') as HTMLTextAreaElement).value).toBe('Orders');
+    expect((app.find('experiment-start-enough') as HTMLInputElement).value).toBe('50');
+    await app.press('agent-input-path-chip');
+    await app.press('path-selection-list:path-root:option:favorite:/work/orders');
+    await app.press('experiment-start-measured:script');
+    await app.type('experiment-start-unit', 'orders');
+    await app.type('experiment-start-script', './measure-orders');
+    await app.press('experiment-start-options');
+    await app.until(() => app.find('check-improve-role-builder-engine')?.textContent?.includes('Claude'));
+    await app.until(() => {
+        const start = app.find('experiment-start');
+        return start && start.getAttribute('aria-disabled') !== 'true';
+    });
+    // It belongs to the check now; nothing starts here.
+    expect(app.find('experiment-start')?.textContent).toBe('Done');
+    await app.press('experiment-start');
+    await app.until(() => !app.find('experiment-start-window'));
+    expect(automations.rows.size).toBe(0);
+    expect(app.find('view-check.improve.enough')?.textContent).toMatch(/Good enough is.*50 orders/u);
+    // Looking at the other choices doesn't lose what was set up.
+    await app.press('view-check.then:look');
+    await app.press('view-check.then:improve');
+    expect(app.find('view-check.improve.enough')?.textContent).toContain('50 orders');
+    await app.press('view-check.submit');
+    await app.until(() => !app.find('view-check.submit') || app.find('view-check.status'));
+    expect(app.find('view-check.status')?.textContent).toBeUndefined();
+    expect(automations.rows.size).toBe(1);
+
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const [set] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    const block = set?.target?.kind === 'inline' ? set.target.definition.blocks[2] : undefined;
+    expect(block).toMatchObject({ kind: 'workflow' });
+    if (block?.kind !== 'workflow') throw new Error('Expected the saved experiment Workflow');
+    const definitionId = block.workflowRef;
+    expect(block.input).not.toHaveProperty('measurement');
+    const { readSavedExperimentCommandsV1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+    const saved = await getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+    expect(saved.definition.starterOrigin).toBe('builtin:improve-through-experiments');
+    expect(readSavedExperimentCommandsV1(saved.definition)).toEqual({ measurement: './measure-orders' });
+
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.stop'));
+    expect(app.find('view-check.then:improve')?.getAttribute('aria-checked')).toBe('true');
+    expect(app.find('view-check.improve.enough')?.textContent).toContain('50 orders');
+    await app.press('view-check.improve.set-up');
+    await app.until(() => app.find('experiment-start-window'));
+    expect((app.find('experiment-start-script') as HTMLInputElement).value).toBe('./measure-orders');
+    expect((app.find('experiment-start-enough') as HTMLInputElement).value).toBe('50');
+    await app.press('experiment-start-cancel');
+    await app.press('view-check.then:tell');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    const [changed] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    expect(changed?.target).toMatchObject({ kind: 'inline', definition: { blocks: [expect.anything(), expect.anything()] } });
+    await expect(getWorkflowDefinition({ definitionId, accountLifetime: lifetime })).rejects.toThrow();
+});
+
+it('configures a reopened script experiment to use the selected Visitors answer', async () => {
+    await restoreOrders([60, 41]);
+    const roles = createPromptLibraryCatalogBoundary();
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+        account.home.answer(lifetime.scope.serverId, 'GET ' + path, { select: async (_body, request) => {
+            const response = await roles.handle(path, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+    }
+    await restoreOrdersAgent(lifetime);
+    const app = await openApp();
+    const { openCheckImproveStart } = await import('./CheckLookInto');
+    const onConfigure = vi.fn(() => true);
+    const answer = { kind: 'visitors', serverId: lifetime.scope.serverId, environmentId: 'website', key: 'checkout' } as const;
+    const goal = { id: 'conversion', unit: 'percent', direction: 'higher', kind: 'rate', windowMs: 86_400_000, step: { event: 'checkout' } } as const;
+    await act(async () => openCheckImproveStart({
+        setup: { objective: 'Orders', unit: 'orders', comparator: 'gt', goodEnough: '50', mustStay: [], note: '' },
+        saved: { inputs: { objective: 'Orders', measurement: './measure-orders',
+            goodEnough: { kind: 'measure', id: 'orders', name: 'Orders', mustStay: false, proof: 'self',
+                measure: 'orders', subject: 'checkout', unit: 'orders', comparator: 'gt', target: '50', precision: 0 } },
+            project: { machineId: MACHINE, directory: '/work/orders' }, roles: [] },
+        visitorSubject: { answer, goal, site: {} }, machineId: MACHINE, accountLifetime: lifetime, onConfigure,
+    }));
+    await app.until(() => app.find('experiment-start-window'));
+    expect((app.find('experiment-start-script') as HTMLInputElement).value).toBe('./measure-orders');
+    await app.press('experiment-start-source.trigger');
+    await app.press('experiment-start-source:visitors');
+    await app.press('experiment-start');
+    expect(onConfigure).toHaveBeenCalledWith(expect.objectContaining({
+        inputs: expect.objectContaining({ answer, comparison: { goal, furtherGoals: [], limits: [] } }),
+    }));
+});
+
 it('keeps what looks into a check of the Home in a Workflow of its own, and finds it again by its check', async () => {
     const orders = await restoreOrders([60, 41]);
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -540,6 +692,70 @@ it('keeps what looks into a check of the Home in a Workflow of its own, and find
     const changed = await getWorkflowDefinition({ definitionId: stored!.saved.definitionId, accountLifetime: lifetime });
     expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
     await read.unmount();
+});
+
+it.each([true, false])('keeps a replaced Workflow of a Home check only when it has a trigger of the person\u2019s own: %s', async hasOwnTrigger => {
+    const orders = await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const roles = createPromptLibraryCatalogBoundary();
+    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+        account.home.answer(lifetime.scope.serverId, 'GET ' + path, { select: async (_body, request) => {
+            const response = await roles.handle(path, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+    }
+    await restoreOrdersAgent(lifetime);
+    const { findHomeCheckLookSet, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { EMPTY_EXPERIMENT_START_DRAFT } = await import('@/components/experiments/experimentStartDraft');
+    const { writeExperimentStartInputs } = await import('@/components/experiments/experimentStartInputs');
+    const { WorkflowResolvedInputsV1Schema } = await import('@happier-dev/protocol/workflows/workflowReferenceV1');
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const inputs = WorkflowResolvedInputsV1Schema.parse(writeExperimentStartInputs({ heading: null, now: null, versions: [] }, { ...EMPTY_EXPERIMENT_START_DRAFT,
+        objective: 'Orders', comparator: 'gte', goodEnough: '50', unit: 'orders', measurement: './measure-orders', afterRound: 'ask_me' }, {}, undefined, 'crossing'));
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    await saveHomeCheckLook(check, { stored: null, step, name: 'Orders', machineId: MACHINE, source }, lifetime);
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
+    const definitionId = findHomeCheckLookSet(await list(), check)!.target.ref;
+    if (hasOwnTrigger) {
+        await addWorkflowTrigger({ workflow: definitionId, project: { machineId: MACHINE, directory: '/work/orders' }, executionTarget: { kind: 'session' }, inputs: {},
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } } }, { accountLifetime: lifetime });
+        for (const setId of automations.rows.keys()) if (setId !== id) orders.answerSet(setId);
+    }
+    const open = async () => {
+        const read = await renderHook(() => useHomeCheckLook(check, lifetime));
+        await vi.waitFor(async () => { await act(async () => {}); expect(read.getCurrent()).toMatchObject({ kind: 'ready', look: { machineId: MACHINE } }); });
+        const opened = read.getCurrent();
+        await read.unmount();
+        return opened.kind === 'ready' ? opened.look! : null;
+    };
+    const save = async (next: typeof inputs) => {
+        await saveHomeCheckLook(check, { stored: await open(), step: null, name: 'Orders', machineId: MACHINE, source, improve: {
+            project: { machineId: MACHINE, directory: '/work/orders' }, inputs: next,
+            roles: ['builder', 'second_opinion'].map(roleId => ({ roleId, engine: { agentTargetKey: buildBackendTargetKeyV2(step.execution.agentTarget) } })) } }, lifetime);
+        for (const setId of automations.rows.keys()) orders.answerSet(setId);
+        return findHomeCheckLookSet(await list(), check)!;
+    };
+    const experiment = await save(inputs);
+    expect(experiment.target.ref).not.toBe(definitionId);
+    const old = getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+    if (hasOwnTrigger) {
+        await expect(old).resolves.toMatchObject({ definitionId });
+        expect((await list()).filter(set => set.triggers.length > 0 && set.target.kind === 'workflow' && set.target.ref === definitionId)).toHaveLength(1);
+        return;
+    }
+    await expect(old).rejects.toThrow();
+    // Another note keeps the Workflow; another command is another Workflow.
+    const noted = await save({ ...inputs, note: 'Look at mobile first.' });
+    expect(noted).toMatchObject({ target: { ref: experiment.target.ref }, context: { inputs: { note: 'Look at mobile first.' } } });
+    const remeasured = await save({ ...inputs, measurement: './measure-orders --daily' });
+    expect(remeasured.target.ref).not.toBe(experiment.target.ref);
+    await expect(getWorkflowDefinition({ definitionId: experiment.target.ref, accountLifetime: lifetime })).rejects.toThrow();
 });
 
 it('carries the statement preview reason from the Workflow Action to the caller', async () => {
@@ -702,4 +918,82 @@ it('gives a Goal condition a saved chart\u2019s number, reads it only when asked
     await app.until(() => app.text().includes('something else is reported now') || app.text().includes('Something else is reported now'));
     expect(app.find('session-goal-script-open')).toBeNull();
     expect(app.text()).not.toContain('412');
+});
+
+it.each(['report', 'number page'] as const)('opens an editable experiment from the %s and accepts ordinary Start', async surface => {
+    const orders = await restoreOrders([60, 41]);
+    const roles = createPromptLibraryCatalogBoundary();
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const serverId = lifetime.scope.serverId;
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { CheckReportImprove } = await import('./CheckImproveOffer');
+    const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { NumberCheckDetail } = await import('./NumberCheckPage');
+    const { metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
+    const { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+    const starts: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>> = [];
+    await answerExternalActionAccountForHome(account.home, serverId, { actionId: 'workflow.run.start', machineId: MACHINE, tokenEpoch: 0,
+        execute: input => {
+            const request = WorkflowRunStartRequestV1Schema.parse(input);
+            starts.push(request);
+            return WorkflowRunStartResultV1Schema.parse({ admission: 'created',
+                run: createWorkflowRunSummaryFixture({ id: request.runId, machineId: MACHINE }) });
+        },
+    });
+    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+        account.home.answer(serverId, 'GET ' + path, { select: async (_body, request) => {
+            const response = await roles.handle(path, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+    }
+    storage.getState().applySettingsLocal({ favoriteDirectories: ['/work/orders'] });
+    await restoreOrdersAgent(lifetime);
+    const setup = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await setup.until(() => setup.find('view-check.would'));
+    await setup.type('view-check.limit-field', '50');
+    await setup.press('view-check.then:look');
+    await setup.until(() => setup.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+    await setup.press('view-check.submit');
+    await setup.until(() => automations.rows.size === 1 && !setup.find('view-check.submit'));
+    const [set] = automations.rows.values();
+    orders.answerSet(set!.id);
+    await close?.();
+
+    const check = { automationId: set!.id, triggerId: set!.triggers[0]!.id };
+    const evidence = '/automations/orders/run/confirmed-crossing';
+    const [savedSet] = await listWorkflowTriggerSets({ automationId: set!.id }, { accountLifetime: lifetime });
+    const [metric] = projectMonitoringMetricChecks([savedSet!]);
+    expect(metric).toMatchObject(check);
+    const [row] = metricCheckListRows(lifetime.scope, [{ ...metric!, state: { kind: 'unavailable' } }],
+        new Map([[metric!.key, [{ runId: 'confirmed-crossing', at: Date.now() - DAY, value: { kind: 'available', value: 41 }, state: 'crossed' }]]]),
+        new Map([[metric!.key, { state: 'looked', words: 'Found the drop in orders.', route: evidence }]]));
+    const app = await openApp(surface === 'report' ? <CheckReportImprove check={check} serverId={serverId} evidence={evidence} />
+        : <NumberCheckDetail row={row!} record={null} lifetime={lifetime} change={{ artifactId: ARTIFACT, lifetime, canApprove: false }}
+            looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={null} onOpenCrossing={() => {}}
+            sealed={false} viewTitle="Orders" looker="Computer" channelOptions={null}
+            onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} />);
+    const offer = surface === 'report' ? 'check-report.improve' : 'number-check.improve';
+    await app.until(() => app.find(offer));
+    expect(app.find('experiment-start-window')).toBeNull();
+    expect(starts).toHaveLength(0);
+    await app.press(offer);
+    await app.until(() => app.find('experiment-start-objective'));
+    expect((app.find('experiment-start-objective') as HTMLTextAreaElement).value).toBe('Orders');
+    expect((app.find('experiment-start-enough') as HTMLInputElement).value).toBe('50');
+    await app.press('agent-input-path-chip');
+    await app.press('path-selection-list:path-root:option:favorite:/work/orders');
+    await app.press('experiment-start-measured:script');
+    await app.type('experiment-start-unit', 'orders');
+    await app.type('experiment-start-script', './measure-orders');
+    await app.type('experiment-start-enough', '55');
+    await app.press('experiment-start-options');
+    await app.until(() => app.find('experiment-start-note'));
+    expect((app.find('experiment-start-note') as HTMLTextAreaElement).value).toContain(evidence);
+    await app.until(() => app.find('experiment-start-role-builder-engine')?.textContent?.includes('Claude'));
+    expect(starts).toHaveLength(0);
+    await app.press('experiment-start');
+    await app.until(() => starts.length === 1 && !app.find('experiment-start-window'));
+    expect(starts[0]?.inputs).toMatchObject({ measurement: './measure-orders', goodEnough: { comparator: 'gt', target: '55' }, objective: 'Orders', note: evidence });
+    expect(automations.rows.size).toBe(1);
 });

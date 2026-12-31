@@ -6,7 +6,7 @@ import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@h
 
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
-import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readHomeCheckImproveSetup, readViewCheckLimits, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, suggestCheckSide, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -86,6 +86,17 @@ it('writes the selected chart and reopens its rule and delivery for the exact se
     expect(readViewChecks([set], { ...source, binding: { ...binding, granularity: 'day' } })).toEqual([]);
 });
 
+it('aims back from the warning limit and leaves either direction for the person', () => {
+    const setup = { name: 'Checkout time', limit: 12.5, unit: 'ms',
+        mustStay: ['The receipt stays readable'], note: 'Change the cache' } as const;
+    expect(readHomeCheckImproveSetup({ ...setup, side: 'above' })).toEqual({
+        objective: 'Checkout time', goodEnough: '12.5', comparator: 'lt', unit: 'ms',
+        mustStay: ['The receipt stays readable'], note: 'Change the cache',
+    });
+    expect(readHomeCheckImproveSetup({ ...setup, side: 'below' }).comparator).toBe('gt');
+    expect(readHomeCheckImproveSetup({ ...setup, side: 'either' }).comparator).toBeNull();
+});
+
 describe('a check of a saved Data View', () => {
     it('pins the exact chart on the saved Check trigger', () => {
         const built = buildViewCheckWrite(source, value, 'machine-1');
@@ -115,6 +126,20 @@ describe('a check of a saved Data View', () => {
         } } } satisfies ViewCheckValue;
         const [record] = readViewChecks([saved(check)], 'view-1');
         expect(record).toMatchObject({ kind: 'window', looker: 'computer', value: check });
+    });
+
+    it('saves and reopens an ordinary Workflow companion with fixed inputs', () => {
+        const check = { ...value, investigation: { name: 'Basket experiment', workflowRef: '018f768d-7a8a-7aa0-8d11-111111111111',
+            inputs: { objective: 'More baskets', goodEnough: 10, mustStay: ['checkout'] } } } satisfies ViewCheckValue;
+        const set = saved(check);
+        expect(set.target).toMatchObject({ kind: 'inline', definition: { blocks: [
+            {}, {}, { kind: 'workflow', workflowRef: check.investigation.workflowRef, runWhen: 'always',
+                metricReaction: { name: check.investigation.name, notifyBlockId: 'notify' }, input: {
+                    objective: { kind: 'literal', value: 'More baskets' }, goodEnough: { kind: 'literal', value: 10 },
+                    mustStay: { kind: 'literal', value: ['checkout'] },
+                } },
+        ] } });
+        expect(readViewChecks([set], 'view-1')).toMatchObject([{ kind: 'window', looker: 'computer', value: check }]);
     });
 
     it('leaves a check somebody added a step to for the trigger window', () => {

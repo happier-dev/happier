@@ -43,7 +43,7 @@ describe('an experiment whose visitors decide', () => {
         const screen = await renderScreen(<ExperimentVisitorOptions draft={initialExperimentVisitorDraft(NOW)} nowMs={NOW} place="Shop" onChange={(patch) => changes.push(patch)} />);
         const length = screen.findAll((node) => node.props.testID === 'experiment-start-length' && typeof node.props.onSelect === 'function')[0]!;
         length.props.onSelect('14');
-        expect(changes).toEqual([{ roundDays: 14, endsAtMs: NOW + 8 * 14 * DAY }]);
+        expect(changes).toEqual([{ roundDays: 14, endsAtMs: NOW + 8 * 14 * DAY, durationMs: 8 * 14 * DAY }]);
     });
 
     it('hands over one answer for the winner and the next versions, and takes no second one', async () => {

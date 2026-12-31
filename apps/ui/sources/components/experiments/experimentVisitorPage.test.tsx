@@ -45,7 +45,7 @@ describe('an experiment whose visitors decide, from its window to its page', () 
     it('sends nothing about visitors once a measurement decides, and never offers visitors without a site', () => {
         const start = readExperimentStart(chosen, undefined, NOW)!;
         const inputs = writeExperimentStartInputs(start.subject, { ...start.draft, answerFrom: 'measurement', measurement: './measure.sh' }, chosen);
-        for (const key of ['answer', 'winner', 'nextRound', 'maxRounds', 'roundDays', 'readingAfterDays', 'endsAtMs', 'shares']) expect(inputs, key).not.toHaveProperty(key);
+        for (const key of ['answer', 'winner', 'nextRound', 'maxRounds', 'roundDays', 'readingAfterDays', 'endsAtMs', 'visitorDurationMs', 'shares']) expect(inputs, key).not.toHaveProperty(key);
         expect(readExperimentStart(proposed, undefined, NOW)!.subject.visitors).toBeUndefined();
     });
 

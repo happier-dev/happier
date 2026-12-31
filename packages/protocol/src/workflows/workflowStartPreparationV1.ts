@@ -1,8 +1,10 @@
+import { readSavedExperimentCommandsV1 } from './builtins/experimentCommandBindingsV1.js';
 import { findWorkflowVisitorGoalMeasureV1, WorkflowVisitorAddressInputV1Schema, WorkflowVisitorComparisonV1Schema,
   WorkflowVisitorSharesV1Schema, WorkflowVisitorTimingV1Schema } from './workflowVisitorReleaseV1.js';
 import { WorkflowGoalConditionWithoutSourceV1Schema } from './workflowGoalConditionsV1.js';
-import { planWorkflowVisitorTimingV1 } from './workflowVisitorRoundsV1.js';
-import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
+import { planWorkflowVisitorDurationV1, planWorkflowVisitorTimingV1 } from './workflowVisitorRoundsV1.js';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from './workflowStarterOriginV1.js';
+export { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from './workflowStarterOriginV1.js';
 import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -133,7 +135,6 @@ export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
   return { request, testBlockIds, tests: selected };
 }
 
-export const WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 = 'previousRoundContext';
 
 /** Authored support only; access, terminal state and control eligibility remain caller facts. */
 export function supportsWorkflowAnotherRoundV1(definition: Pick<WorkflowDefinitionV1, 'inputs'>): boolean {
@@ -497,7 +498,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
 }
 
 /** Declared input/default admission shared by every start surface. */
-export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs' | 'starterOrigin'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
+export function resolveWorkflowRunStartInputsV1(definition: WorkflowInputStepsV1, supplied: Readonly<Record<string, JsonValue>> | undefined, admission?: 'trigger'): Record<string, JsonValue> {
   const inputs: Record<string, JsonValue> = {};
   const known = new Set(definition.inputs.map(input => input.name));
   for (const key of Object.keys(supplied ?? {})) if (!known.has(key)) throw workflowInputErrorV1(key, 'invalid_input');
@@ -521,7 +522,9 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
   }
   if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && known.has('answer')) {
     if (inputs.answer === undefined) {
-      if (!(supplied && Object.hasOwn(supplied, 'measurement'))) throw workflowInputErrorV1('measurement', 'missing_reference');
+      if (!(supplied && Object.hasOwn(supplied, 'measurement')) && !readSavedExperimentCommandsV1(definition).measurement) {
+        throw workflowInputErrorV1('measurement', 'missing_reference');
+      }
     } else {
       if (!WorkflowVisitorAddressInputV1Schema.safeParse(inputs.answer).success) throw workflowInputErrorV1('answer', 'invalid_input');
       if (!WorkflowVisitorSharesV1Schema.safeParse(inputs.shares).success) throw workflowInputErrorV1('shares', 'invalid_input');
@@ -538,18 +541,25 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       if (typeof inputs.maxRounds !== 'number' || !Number.isSafeInteger(inputs.maxRounds) || inputs.maxRounds < 1) {
         throw workflowInputErrorV1('maxRounds', 'invalid_input');
       }
-      for (const name of ['roundDays', 'readingAfterDays', 'endsAtMs'] as const) {
+      for (const name of ['roundDays', 'readingAfterDays'] as const) {
         if (inputs[name] === undefined) throw workflowInputErrorV1(name, 'missing_reference');
       }
+      const bindOnStart = admission === 'trigger';
+      if (!bindOnStart && inputs.endsAtMs == null) throw workflowInputErrorV1('endsAtMs', 'missing_reference');
+      if (bindOnStart && inputs.visitorDurationMs == null) throw workflowInputErrorV1('visitorDurationMs', 'missing_reference');
+      const endsAtMs = bindOnStart ? null : inputs.endsAtMs;
       const timing = WorkflowVisitorTimingV1Schema.safeParse({
-        roundDays: inputs.roundDays, readingAfterDays: inputs.readingAfterDays, endsAtMs: inputs.endsAtMs,
+        roundDays: inputs.roundDays, readingAfterDays: inputs.readingAfterDays, endsAtMs, durationMs: inputs.visitorDurationMs,
       });
       if (!timing.success) throw workflowInputErrorV1(timing.error.issues[0]?.path[0]?.toString() ?? 'endsAtMs', 'invalid_input');
-      const plan = planWorkflowVisitorTimingV1(timing.data, Date.now());
+      const plan = timing.data.endsAtMs === null
+        ? planWorkflowVisitorDurationV1(timing.data)
+        : planWorkflowVisitorTimingV1({ ...timing.data, endsAtMs: timing.data.endsAtMs }, Date.now());
       if (!plan.ok) {
         const name = plan.reason === 'reading_before_enrollment_end' ? 'readingAfterDays' : plan.reason === 'invalid_duration' ? 'roundDays' : 'endsAtMs';
         throw new WorkflowInputErrorV1(name, 'invalid_input', { message: plan.reason, blockId: 'visitor-plan' });
       }
+      inputs.endsAtMs = timing.data.endsAtMs;
     }
   }
   if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs.keepVersion) {

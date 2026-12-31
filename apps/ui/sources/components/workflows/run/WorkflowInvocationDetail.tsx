@@ -80,6 +80,7 @@ export type WorkflowInvocationDetailProps = Readonly<{
     progress: WorkflowProgressEnvelopeV1 | null;
     /** Canonical Run final output, projected only onto its producing invocation. */
     finalResult?: Readonly<{ value: JsonValue }> | null;
+    resultAction?: React.ReactNode;
     /** Status is the exact index fact, including stopped attempts without execution content. */
     lifecycle?: WorkflowInvocationLifecycleV1 | null;
     /** The exact owning Run on its Home, supplied by the Run page. */
@@ -1055,6 +1056,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                     blockKind={props.finalResult != null ? undefined : props.progress?.blockKind}
                                     contract={props.finalResult != null || (reportText !== null && typeof visibleResult !== 'string') ? undefined : resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />
+                                {props.resultAction ? <SectionContentRow>{props.resultAction}</SectionContentRow> : null}
                                 {answeredBy === null ? null : (
                                     <SectionContentRow testID={`${testIDPrefix}-invocation-answered-by`}>
                                         <Text style={styles.provenance}>{answeredBy}</Text>

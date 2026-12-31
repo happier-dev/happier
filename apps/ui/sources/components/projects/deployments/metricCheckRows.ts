@@ -104,13 +104,13 @@ export function metricCheckAtReading(metric: MetricCheckRow, reading: MetricChec
 }
 
 /** The limit a crossed check is past, not always the first one. */
-function crossedLimit({ state }: MetricCheckRow, limits: MetricCheckRow['limits']): MetricCheckLimit | undefined {
+export function metricCheckCrossedLimit({ state }: MetricCheckRow, limits: MetricCheckRow['limits']): MetricCheckLimit | undefined {
   return limits.kind !== 'available' ? undefined
     : (state.kind === 'crossed_second_limit' ? limits.value[1] : undefined) ?? limits.value[0];
 }
 /** "Below 50" says it is past its limit and which; a limit on both sides can't say which one. */
 function pastLimitText(metric: MetricCheckRow, limits: MetricCheckRow['limits']): string | null {
-  const limit = crossedLimit(metric, limits);
+  const limit = metricCheckCrossedLimit(metric, limits);
   return limit && limit.direction !== 'either' ? limitText(limit) : null;
 }
 
@@ -178,7 +178,7 @@ export function metricCheckByline(row: MetricCheckListRow, now: string | null = 
   const latest = row.readings.at(-1);
   const limits = metricCheckReadingLimits(metric, latest);
   // A crossed state names the recorded limit when the reading carries one.
-  const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric, limits)) ? undefined : crossedLimit(metric, limits);
+  const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric, limits)) ? undefined : metricCheckCrossedLimit(metric, limits);
   if (now) return [limit ? limitText(limit) : null, now].filter(Boolean).join(' · ');
   const reason = state.kind === 'source_not_reachable' ? latest?.reason : undefined;
   const since = isCrossed(state.kind) ? metricCheckCrossing(row.readings)?.at ?? null : null;

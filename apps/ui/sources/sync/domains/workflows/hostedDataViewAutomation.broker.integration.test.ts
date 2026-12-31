@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { createElement, Fragment } from 'react';
+import { act, createElement, Fragment } from 'react';
 import {
     DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1,
     computeSavedDatabaseQueryContentDigestV1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact,
@@ -63,7 +63,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 
 const home = createHomeGovernanceHarness();
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => import('@/dev/testkit/mocks/bundledPluginUiAssets'));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true, confirmResult: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover'))
@@ -76,9 +76,20 @@ it.each([
     { name: 'saves and runs the default report on a single-Home Broker', companionCheck: 'readSingle' },
     { name: 'refuses a shared-Broker Analytics report when saving', companionCheck: 'readShared' },
     { name: 'saves a separate broker-held login for each report schedule', companionCheck: 'databaseLogin' },
+    { name: 'saves and reopens a Home check experiment, then changes to Tell me', companionCheck: 'experiment' },
+    { name: 'keeps a Home Look step time limit cleared when the sheet reopens', companionCheck: 'deadline' },
     { name: 'Monitoring Stop removes the Home check and its armed companion Workflow', companionCheck: 'stop' },
     { name: 'Monitoring Undo restores the companion Workflow for the restored Home check', companionCheck: 'undo' },
 ] as const)('$name', async ({ companionCheck }) => {
+    if (companionCheck === 'experiment' || companionCheck === 'deadline') {
+        const { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } =
+            await import('@/dev/testkit/harness/providerSettingsHarness');
+        const daemon = createProviderSettingsHarness({ machines: [] });
+        installBundledProviderDeclarationsRpcBoundary(daemon);
+        installProviderSettingsRpcBoundary(daemon);
+    } else {
+        installDisconnectedServerSocketBoundary();
+    }
     const accountId = 'installed-account';
     const homeId = `srv_${'d'.repeat(32)}`;
     const serverUrl = 'https://data-view-authoring.test';
@@ -849,7 +860,7 @@ it.each([
                 const beforeRenewal = automations.rows.get(automationId)!;
                 automations.rows.set(automationId, { ...beforeRenewal, triggers: beforeRenewal.triggers.map(item => ({ ...item, nextRunAt: nextDue })) });
                 const { HostedDataViewRunResult } = await import('@/components/workflows/run/HostedDataViewRunResult');
-                const { ModalProvider } = await import('@/modal');
+                const { Modal, ModalProvider } = await import('@/modal');
                 const screen = await renderScreen(createElement(Fragment, null,
                     createElement(HostedDataViewRunResult, { runId: 'failed-report-run', focused: true, accountLifetime,
                         renewal: { automationId, artifactId, triggerId: identity.triggerId, runCreatedAt: startsAt + schedule.everyMs,
@@ -975,10 +986,19 @@ it.each([
                     homeCanLook: true, preview: { previewRange: { from: 0, to: 7 * day }, series: { periods: numbers, missingPeriods: [],
                         provenance: { queryRef: { rowId: 'audience' }, completeness: { complete: true } } } } } satisfies React.ComponentProps<typeof CheckForm>['read'];
                 const onClose = vi.fn();
+                const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+                const { useHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                const experimentMachine = 'audience-computer';
                 function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
                     const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
+                    const experiment = companionCheck === 'experiment';
+                    const readsCompanion = experiment || companionCheck === 'deadline';
+                    const look = useHomeCheckLook(readsCompanion && record?.looker === 'home'
+                        ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, accountLifetime);
+                    if (look.kind === 'loading') return null;
                     return createElement(Fragment, null, createElement(CheckForm, { artifactId, name: 'Audience', record, lifetime: accountLifetime, onNew: () => {}, onClose, setChrome,
-                        read: windowRead, retry: () => {}, sealed: false, canApprove: true }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
+                        read: experiment ? { ...windowRead, machineId: experimentMachine } : windowRead, retry: () => {}, sealed: false, canApprove: true,
+                        homeLook: readsCompanion && look.kind === 'ready' ? look.look : undefined }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
                 }
                 const readSaved = async (id: string) => {
                     const [set] = await listWorkflowTriggerSets({ automationId: id }, { accountLifetime });
@@ -988,7 +1008,7 @@ it.each([
                 };
                 const useWindow = async (record: Awaited<ReturnType<typeof readSaved>> | null, act: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) => {
                     onClose.mockClear();
-                    const window = await renderScreen(createElement(Fragment, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null)));
+                    const window = await renderScreen(createElement(AppPresentationPlatformProvider, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null)));
                     try { await act(window); } finally { await window.unmount(); }
                 };
                 const approve = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
@@ -1049,13 +1069,83 @@ it.each([
                 expect(automations.rows.get(checkId)).toMatchObject({ name: 'Audience', enabled: true, assignments: [] });
                 answerCheck(checkId);
 
+                if (companionCheck === 'experiment') {
+                    const { findHomeCheckLookSet, saveHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { EMPTY_EXPERIMENT_START_DRAFT } = await import('@/components/experiments/experimentStartDraft');
+                    const { writeExperimentStartInputs } = await import('@/components/experiments/experimentStartInputs');
+                    const { WorkflowResolvedInputsV1Schema } = await import('@happier-dev/protocol/workflows/workflowReferenceV1');
+                    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    const { readSavedExperimentCommandsV1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+                    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+                    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+                    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+                    const { storage } = await import('@/sync/domains/state/storage');
+                    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+                    const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.delete'], 'ui', 'allowed');
+                    const boundary = await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', machineId: experimentMachine, tokenEpoch: 0,
+                        execute: () => { throw new Error('Editing must never start the experiment'); } });
+                    const machine = boundary.projectMachineRow();
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine] });
+                    storage.getState().applyMachines([machine], true);
+                    home.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
+                    await refreshAcpCatalog(accountLifetime.scope);
+                    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(accountLifetime.scope, 'machine-agents', experimentMachine), { status: 'ready', lastCheckedAt: 1,
+                        items: [MachineAgentInventoryItemSchema.parse({ agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null,
+                            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+                            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })] });
+
+                    const promptLibrary = createPromptLibraryCatalogBoundary();
+                    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+                        home.answer(serverId, 'GET ' + path, { select: async (_body, request) => {
+                            const response = await promptLibrary.handle(path, request.init);
+                            return { status: response!.status, body: await response!.json() };
+                        } });
+                    }
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                    const inputs = WorkflowResolvedInputsV1Schema.parse(writeExperimentStartInputs({ heading: null, now: null, versions: [] }, {
+                        ...EMPTY_EXPERIMENT_START_DRAFT, objective: 'Audience', comparator: 'gte', goodEnough: '50',
+                        unit: 'visitors', measurement: './measure-audience', afterRound: 'ask_me',
+                    }, { measurementFiles: ['checks/audience.json'] }, undefined, 'crossing'));
+                    await saveHomeCheckLook(check, { stored: null, step: null, name: 'Audience', machineId: experimentMachine,
+                        source: { viewRef: windowRead.source.viewRef, granularity: 'day' }, improve: {
+                            project: { machineId: experimentMachine, directory: '/work/audience' }, inputs,
+                            roles: ['builder', 'second_opinion'].map(roleId => ({ roleId,
+                                engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity }) } })),
+                        } }, accountLifetime);
+                    const companion = findHomeCheckLookSet(await list(), check);
+                    if (companion?.target?.kind !== 'workflow') throw new Error('Expected the Home experiment companion');
+                    const definitionId = companion.target.ref;
+                    const saved = await getWorkflowDefinition({ definitionId, accountLifetime });
+                    expect(readSavedExperimentCommandsV1(saved.definition)).toEqual({ measurement: './measure-audience' });
+                    expect(companion.context?.inputs).toMatchObject({ measurementFiles: ['checks/audience.json'] });
+
+                    await useWindow(await readSaved(checkId), async window => {
+                        await vi.waitFor(() => expect(window.findByTestId('view-check.improve.enough')).not.toBeNull());
+                        expect(window.getTextContent()).toMatch(/50\s+visitors/);
+                        await window.pressByTestIdAsync('view-check.then:tell');
+                        await window.pressByTestIdAsync('view-check.submit');
+                        await vi.waitFor(() => expect(onClose.mock.calls.length > 0 || window.findByTestId('hosted-terms-accept')).toBeTruthy());
+                        if (window.findByTestId('hosted-terms-accept')) await approve(window);
+                        await closed(window);
+                    });
+                    expect(findHomeCheckLookSet(await list(), check)).toBeUndefined();
+                    expect(home.artifacts(serverId).read(definitionId)).toBeNull();
+                    return;
+                }
+
                 if (companionCheck) {
                     const { findHomeCheckLookSet, saveHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
                     const { stopMonitoringMetricCheck } = await import('@/components/workflows/checks/monitoringMetricChecks');
                     const { createCheckLookStep } = await import('@/components/workflows/checks/useCheckEdit');
                     const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
                     const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
-                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.delete'], 'ui', 'allowed');
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.update', 'workflow.definition.delete'], 'ui', 'allowed');
                     const record = await readSaved(checkId);
                     const check = { automationId: checkId, triggerId: record.triggerId };
                     const { source } = windowRead;
@@ -1066,6 +1156,7 @@ it.each([
                     home.answer(serverId, 'GET /v1/machines', { body: [machine.projectMachineRow()] });
                     const step = {
                         ...createCheckLookStep('Audience', true),
+                        ...(companionCheck === 'deadline' ? { timeoutMs: 90_000 } : {}),
                         execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
                         document: { text: 'Find the cause of the audience drop.', references: [], attachments: [] },
                     } satisfies ReturnType<typeof createCheckLookStep>;
@@ -1077,6 +1168,29 @@ it.each([
                     expect(companion).toMatchObject({ enabled: true, triggers: [{ kind: 'pluginEvent', enabled: true }] });
                     const saved = await getWorkflowDefinition({ definitionId: companion.target.ref, accountLifetime });
                     expect(saved.definition).toMatchObject({ blocks: [{ document: step.document }] });
+
+                    if (companionCheck === 'deadline') {
+                        const timeoutField = 'view-check-look-options-timeout';
+                        const openOptions = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
+                            const button = `view-check-look-step-${step.id}-customize`;
+                            await vi.waitFor(() => expect(window.findByTestId(button), window.getTextContent()).not.toBeNull());
+                            await window.pressByTestIdAsync(button);
+                            await vi.waitFor(() => expect(window.findByTestId(timeoutField)).not.toBeNull());
+                        };
+                        await useWindow(record, async window => {
+                            await openOptions(window);
+                            expect(window.findByTestId(timeoutField)?.props.value).toBeTruthy();
+                            window.changeTextByTestId(timeoutField, '');
+                            await act(async () => vi.mocked(Modal.show).mock.lastCall?.[0].onRequestClose?.());
+                            await window.pressByTestIdAsync('view-check.submit');
+                            await closed(window);
+                        });
+                        await useWindow(await readSaved(checkId), async window => {
+                            await openOptions(window);
+                            expect(window.findByTestId(timeoutField)?.props.value).toBe('');
+                        });
+                        return;
+                    }
 
                     home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: raw => {
                         expect(raw).toMatchObject({ operation: 'readings', triggerIds: [check.triggerId] });

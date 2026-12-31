@@ -6,7 +6,7 @@ import { WorkflowAnomalyBacktestResultV1Schema, workflowSeriesConditionBacktestP
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import { canHomeCheckDataView, readHostedDataViewBacktestInput } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { canHomeCheckDataView, readHostedDataViewBacktestSetup } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -71,11 +71,10 @@ export function useCheckPreview(selection: string | QualifiedCheckSource, lifeti
             try {
                 // The limit doesn't matter to the numbers; the window applies the person's own afterwards.
                 const condition = buildViewCheckCondition('above', 0);
-                const input = typeof selection === 'string'
-                    ? await readHostedDataViewBacktestInput(selection, condition, operation)
-                    : { source: selection.binding, machineId: selection.machineId, ...workflowSeriesConditionBacktestPolicy(condition) };
+                const { input, unit } = typeof selection === 'string' ? await readHostedDataViewBacktestSetup(selection, condition, operation)
+                    : { unit: selection.binding.unit, input: { source: selection.binding, machineId: selection.machineId, ...workflowSeriesConditionBacktestPolicy(condition) } };
                 if ('viewRef' in input) {
-                    known.source = { viewRef: input.viewRef, granularity: input.granularity };
+                    known.source = { viewRef: input.viewRef, granularity: input.granularity, unit };
                     known.machineId = input.machineId ?? null;
                 }
                 const actionId = WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1;

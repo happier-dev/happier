@@ -26,21 +26,33 @@ type RoundTiming = Readonly<{ newVisitorsUntilMs: number; resultOnMs: number; en
 type TimingRefusal = 'reading_before_enrollment_end' | 'first_round_after_end' | 'end_in_past' | 'invalid_duration';
 
 const DAY_MS = 86_400_000;
+type RoundDuration = Readonly<{ enrollmentMs: number; readingDelayMs: number; totalMs: number }>;
+
+export function planWorkflowVisitorDurationV1(input: Omit<TimingInput, 'endsAtMs'> & { durationMs?: number | null }):
+    | { ok: true; firstRoundDuration: RoundDuration }
+    | { ok: false; reason: TimingRefusal; roundsThatFit: 0 } {
+    const enrollmentMs = input.roundDays * DAY_MS;
+    const readingDelayMs = input.readingAfterDays * DAY_MS;
+    const totalMs = input.durationMs;
+    if (totalMs == null || ![enrollmentMs, readingDelayMs, totalMs].every(Number.isSafeInteger) || enrollmentMs <= 0) {
+        return { ok: false, reason: 'invalid_duration', roundsThatFit: 0 };
+    }
+    if (readingDelayMs < 0) return { ok: false, reason: 'reading_before_enrollment_end', roundsThatFit: 0 };
+    if (totalMs < enrollmentMs + readingDelayMs) return { ok: false, reason: 'first_round_after_end', roundsThatFit: 0 };
+    return { ok: true, firstRoundDuration: { enrollmentMs, readingDelayMs, totalMs } };
+}
 
 export function planWorkflowVisitorTimingV1(input: TimingInput, nowMs: number):
     | ({ ok: true; roundsThatFit: number } & RoundTiming)
     | { ok: false; reason: TimingRefusal; roundsThatFit: 0 } {
-    const { roundDays, readingAfterDays, endsAtMs } = input;
-    const enrollmentMs = roundDays * DAY_MS;
-    const readingDelayMs = readingAfterDays * DAY_MS;
+    const { endsAtMs } = input;
+    if (![endsAtMs, nowMs].every(Number.isSafeInteger)) return { ok: false, reason: 'invalid_duration', roundsThatFit: 0 };
+    if (endsAtMs <= nowMs) return { ok: false, reason: 'end_in_past', roundsThatFit: 0 };
+    const duration = planWorkflowVisitorDurationV1({ ...input, durationMs: endsAtMs - nowMs });
+    if (!duration.ok) return duration;
+    const { enrollmentMs, readingDelayMs } = duration.firstRoundDuration;
     const newVisitorsUntilMs = nowMs + enrollmentMs;
     const resultOnMs = newVisitorsUntilMs + readingDelayMs;
-    if (![enrollmentMs, readingDelayMs, newVisitorsUntilMs, resultOnMs, endsAtMs, nowMs].every(Number.isSafeInteger) || enrollmentMs <= 0) {
-        return { ok: false, reason: 'invalid_duration', roundsThatFit: 0 };
-    }
-    if (readingDelayMs < 0) return { ok: false, reason: 'reading_before_enrollment_end', roundsThatFit: 0 };
-    if (endsAtMs <= nowMs) return { ok: false, reason: 'end_in_past', roundsThatFit: 0 };
-    if (resultOnMs > endsAtMs) return { ok: false, reason: 'first_round_after_end', roundsThatFit: 0 };
     return { ok: true, roundsThatFit: Math.floor((endsAtMs - nowMs) / (enrollmentMs + readingDelayMs)), newVisitorsUntilMs, resultOnMs, endsAtMs };
 }
 
@@ -82,7 +94,7 @@ export function prepareWorkflowVisitorVersionSaveV1(
 export function prepareWorkflowVisitorStartV1(input: Readonly<{
     address: WorkflowVisitorAddressV1;
     saved: { environmentId: string; key: string; revision: number };
-    timing: RoundTiming;
+    timing: RoundTiming | { firstRoundDuration: RoundDuration };
     winner: 'person' | 'results';
     ruleId: string;
     baselineVersionId: string;
@@ -96,15 +108,15 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
     }
     const scope = deploymentVersionAddress(address);
     const allocation = [baselineVersionId, ...versions].map((versionId, index) => ({ versionId, percent: shares[index]! }));
-    const { newVisitorsUntilMs, resultOnMs, endsAtMs } = timing;
+    const dates = 'firstRoundDuration' in timing
+        ? { firstRoundDuration: timing.firstRoundDuration, newVisitorsUntilMs: null, resultOnMs: null }
+        : { newVisitorsUntilMs: timing.newVisitorsUntilMs, resultOnMs: timing.resultOnMs, endsAtMs: timing.endsAtMs };
     const { participation, groupIds } = address;
     const start = DeploymentVersionStartInputV1Schema.safeParse({
         ...scope,
         expectedRevision: saved.revision,
         ruleId,
-        newVisitorsUntilMs,
-        resultOnMs,
-        endsAtMs,
+        ...dates,
         shares: allocation,
         ...(participation === undefined ? {} : { participation }),
         ...(groupIds === undefined ? {} : { groupIds }),

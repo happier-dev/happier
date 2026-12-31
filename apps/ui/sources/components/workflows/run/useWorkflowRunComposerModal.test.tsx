@@ -205,6 +205,34 @@ describe('useWorkflowRunComposerModal', () => {
         expect(await read(starter.definition, true)).toBe('workflow-run-inputs-modal');
     });
 
+    it('opens the repeat question and its choices when a finished experiment is used again', async () => {
+        const { definition } = findExperimentStarter()!;
+        const mounted = await present({
+            open: true,
+            waitForStart: true,
+            testID: 'workflow-run-again-inputs-modal',
+            props: sheetProps({
+                definition,
+                workflowName: 'Improve checkout',
+                reuseReview: {
+                    choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true,
+                    runId: 'finished-experiment', ranAt: Date.UTC(2026, 2, 5),
+                    acceptedInputs: {}, acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] },
+                    changedSessionIds: () => [], effects: [], artifactReplacements: {}, onReplaceArtifacts: () => {},
+                    replacementsRefusal: null, fileInputNames: () => [], omittedBlocks: [],
+                    privateStart: { kind: 'ready', omittedBlockIds: [], omittedBlocks: [], acceptedFileEditions: [], liveFiles: [] },
+                },
+            }),
+        });
+        expect(mounted.visible()).toHaveLength(1);
+        expect(mounted.visible()[0]).toMatchObject({
+            chrome: { header: 'question', testID: 'workflow-run-again-inputs-modal' },
+        });
+        expect(mounted.screen.getTextContent()).toContain('repeatResult.reuse.repeatTitle');
+        expect(mounted.screen.findHostByTestId('workflow-run-reuse-again')).not.toBeNull();
+        expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull();
+    });
+
     it('presents nothing until the caller has both intent and a read definition', async () => {
         const mounted = await present({ open: false, props: sheetProps() });
         expect(mounted.visible()).toHaveLength(0);
