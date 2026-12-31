@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createMachineFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import {
   cleanupWorkspaceFileDetailsActionBoundary,
@@ -2031,6 +2032,7 @@ describe('File-page intelligence composition', () => {
         serverId: scope.serverId,
         accountId: 'account-a',
       };
+      await settleInitialHomeReadsForTest();
       const previous = loadAccountSettings(settingsScope);
       saveAccountSettings(
         settingsScope,
