@@ -41,7 +41,7 @@ const result = (steps: Steps, blockId: string) => {
 const ran = (row: Row | undefined) => row !== undefined && row.index.lifecycle !== 'skipped' && row.index.lifecycle !== 'pending';
 
 /** What this Run says about visitors: its recorded rounds, and the open one from the steps that are done. Nothing when visitors have no part in it. */
-export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: readonly Row[], stop?: ExperimentVisitorStop): Readonly<{ visitors?: ExperimentVisitorRecord; visitorAnswer?: ExperimentVisitorWait; endReason?: NonNullable<WorkflowProgressEnvelopeV1['reason']> }> {
+export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: readonly Row[], stop?: ExperimentVisitorStop): Readonly<{ visitors?: ExperimentVisitorRecord; visitorAnswer?: ExperimentVisitorWait; endReason?: NonNullable<WorkflowProgressEnvelopeV1['reason']>; endBlockId?: string }> {
     const byRound = new Map<number, Steps>();
     let about = false;
     for (const row of rows) {
@@ -85,7 +85,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     // The step that broke the round says why it ended; the Run around it only knows that a step failed.
     const failed = run.state === 'failed' || run.state === 'interrupted' && !run.availability.resumeBoundary ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')
-        .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress.reason : undefined;
+        .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress : undefined;
     const makes = last !== undefined && (stage === 'making' || stage === 'checking' || stage === 'publishing') && !recorded.rounds.some(({ round }) => round === last.round);
     return {
         visitors: {
@@ -102,7 +102,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
             ...(restore ? { restore } : {}),
         },
         ...(wait ? { visitorAnswer: wait } : {}),
-        ...(failed ? { endReason: failed } : {}),
+        ...(failed?.reason ? { endReason: failed.reason, endBlockId: failed.invocationPath.blockId } : {}),
     };
 }
 

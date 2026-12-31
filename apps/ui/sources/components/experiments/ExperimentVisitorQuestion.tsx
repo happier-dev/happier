@@ -14,13 +14,13 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorShown, ExperimentVisitorVersion } from './experimentVisitorView';
 
-export type ExperimentVisitorAnswering = Readonly<{ /** With the version it is about, where one is kept. */ onAnswer: ((answer: ExperimentVisitorAnswer, versionId?: string) => void) | null; answering: ExperimentVisitorAnswer | null; problem: string | null }>;
+export type ExperimentVisitorAnswering = Readonly<{ /** With the version it is about, where one is kept. */ onAnswer: ((answer: ExperimentVisitorAnswer, versionId?: string) => void) | null; answering: ExperimentVisitorAnswer | null; problem: string | null;
+    /** The version the person picked. It belongs to the question, so it outlives a change between the wide page and the phone. */ chosenId: string | null; onChoose: (versionId: string) => void }>;
 
 /** After a round: one question for both, whether the better one stays and whether the next ones may be shown. */
 export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Readonly<{ question: Extract<ExperimentVisitorNow, { kind: 'question' }>; beside: boolean }>) {
-    const { question, beside, onAnswer, answering } = props;
+    const { question, beside, onAnswer, answering, chosenId, onChoose } = props;
     const { favoured, next, choices = [] } = question;
-    const [chosenId, setChosenId] = React.useState<string | null>(null);
     const choosing = favoured === null && choices.length > 0;
     const keptId = favoured?.id ?? choices.find((version) => version.id === chosenId)?.id;
     const keeps = favoured !== null || choosing;
@@ -58,7 +58,7 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
                 <View style={beside ? styles.pictures : styles.rows}>
                     {choosing ? (
                         <View role="radiogroup" accessibilityLabel={title} style={styles.pictures}>
-                            {choices.map((version, index) => <Choice key={version.id} version={version} name={index === 0 && version.id === question.beforeId ? t('experiments.before') : version.name} beside={beside} chosen={keptId === version.id} disabled={!onAnswer || answering !== null} onChoose={() => setChosenId(version.id)} />)}
+                            {choices.map((version, index) => <Choice key={version.id} version={version} name={index === 0 && version.id === question.beforeId ? t('experiments.before') : version.name} beside={beside} chosen={keptId === version.id} disabled={!onAnswer || answering !== null} onChoose={() => onChoose(version.id)} />)}
                         </View>
                     ) : null}
                     {choosing && next.length === 0 ? null : <View style={styles.pictures}>

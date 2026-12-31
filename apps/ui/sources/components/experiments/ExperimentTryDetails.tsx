@@ -8,7 +8,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
@@ -26,7 +26,7 @@ export function describeExperimentTryHeader(view: ExperimentView, id: string): R
     if (view.current?.id === id) return { title: view.current.name, subtitle: view.paused ? t('experiments.paused') : t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
     const item = view.tries.find((candidate) => candidate.id === id);
     return item ? { title: item.name, subtitle: t(view.compared ? 'experiments.versionOf' : 'experiments.tryOf', { number: item.order, count: view.tries.length + (view.current ? 1 : 0) }) }
-        : { title: view.compared ? t('experiments.today') : t('experiments.before'), subtitle: t('experiments.beforeSubtitle') };
+        : { title: view.compared ? t('experiments.today') : t('experiments.before'), subtitle: view.before.value === null ? describeExperimentUnmeasuredBefore(view) : t('experiments.beforeSubtitle') };
 }
 
 /** One try, opened: what was changed, whether it stays and why, what it taught, and every reading behind it. */

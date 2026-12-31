@@ -902,6 +902,9 @@ export function describeKnownWorkflowRunFailure(
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),
     };
+    if (code === 'deployment_invalid') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.deploymentInvalid',
+    });
     const ownerChange = describeWorkflowEnvironmentOwnerChange(code, recordedMessage);
     if (ownerChange) return { ...present(null, GENERIC_RUN_FAILURE), message: ownerChange };
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
@@ -988,6 +991,13 @@ export function describeKnownWorkflowRunFailure(
         ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
         ?? describeComputerNotReady(code);
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
+}
+
+/** Why a step stopped, for a surface that has room for one sentence: its known cause, its own words, or that this step didn't finish. Never its code. */
+export function describeWorkflowStepStop(reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null): string | undefined {
+    return describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+        ?? (reason.message === reason.code ? undefined : reason.message)
+        ?? (stepName ? t('workflows.run.failedStepOnlySentence', { step: stepName }) : undefined);
 }
 
 /**

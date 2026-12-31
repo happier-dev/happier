@@ -1,14 +1,18 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
 
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { EXPERIMENT_VISITOR_STATES } from '@/components/dev/experiments/ExperimentVisitorsSpecimen';
 import { renderScreen } from '@/dev/testkit';
+import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 
 import { readExperimentStartProblem } from './experimentStartDraft';
 import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
 import { EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
 import { layoutExperimentPath } from './experimentPathLayout';
 import { readExperimentVisitorView } from './experimentVisitorRun';
+import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
 import type { ExperimentView } from './experimentView';
 
 const NOW = Date.UTC(2026, 2, 23, 9);
@@ -58,7 +62,7 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         };
         expect((await renderScreen(<ExperimentNow view={view} />)).getTextContent()).toBe('');
         const answers: string[] = [];
-        const asked = await renderScreen(<ExperimentNow view={{ ...view, visitors: { now: EXPERIMENT_VISITOR_STATES.question!, rounds: [], pictures: {} } }} visitorQuestion={{ onAnswer: (value) => answers.push(value), answering: null, problem: null }} />);
+        const asked = await renderScreen(<ExperimentNow view={{ ...view, visitors: { now: EXPERIMENT_VISITOR_STATES.question!, rounds: [], pictures: {} } }} visitorQuestion={{ onAnswer: (value) => answers.push(value), answering: null, problem: null, chosenId: null, onChoose: () => {} }} />);
         await asked.pressByTestIdAsync('experiment-visitor-keep_and_show');
         expect(answers).toEqual(['keep_and_show']);
     });
@@ -79,6 +83,58 @@ describe('an experiment whose visitors decide, from its window to its page', () 
             question: { asks: ['next_round'], nextVersionIds: ['c'], answerUntilMs: NOW + DAY } }, EXPERIMENT_VISITOR_WORDS);
         const screen = await renderScreen(<ExperimentLadder view={view} onOpen={() => {}} />);
         expect([...new Set(screen.findAll((node) => typeof node.props.version?.picture?.uri === 'string').map((node) => node.props.version.picture.uri))]).toEqual(['c.png', 'a.png', 'now.png']);
+    });
+
+    it('shows the same versions on a wide page as on a phone when nobody was counted, each with its reason', async () => {
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const { ExperimentPath } = await import('./ExperimentPath');
+        const { describeExperimentTryHeader } = await import('./ExperimentTryDetails');
+        const view = readExperimentVisitorView({ ...BARE, before: { value: null, readings: [] } }, { versions: ['now', 'a', 'b', 'c'].map((id) => ({ id, name: `Version ${id}`, value: { kind: 'text', text: id } })),
+            rounds: [{ round: 1, bestVersionId: 'now', shown: ['a', 'b'], results: [{ versionId: 'a', outcome: 'too_few' }, { versionId: 'b', outcome: 'too_few' }] }],
+            question: { asks: ['winner', 'next_round'], nextVersionIds: ['c'], answerUntilMs: NOW + DAY } }, EXPERIMENT_VISITOR_WORDS);
+        const opened: string[] = [];
+        const wide = await renderScreen(<ExperimentPath view={view} openId={null} onOpen={(id) => opened.push(id)} />);
+        await act(async () => { for (const node of wide.findAll((entry) => typeof entry.type === 'string' && typeof entry.props.onLayout === 'function')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 500 } } }); });
+        const phone = await renderScreen(<ExperimentLadder view={view} onOpen={() => {}} />);
+        for (const words of ['Before', 'No measurements', 'Version a', 'Version b', 'Too few visitors', 'Version c']) {
+            expect(phone.getTextContent(), words).toContain(words);
+            expect(wide.getTextContent(), words).toContain(words);
+        }
+        await wide.pressByTestIdAsync('experiment-step-before');
+        await wide.pressByTestIdAsync('experiment-post-round:1:b');
+        await wide.pressByTestIdAsync('experiment-step-round:2:c');
+        expect(opened).toEqual(['before', 'round:1:b', 'round:2:c']);
+        expect(describeExperimentTryHeader(view, 'before').subtitle).toContain('No measurements');
+    });
+
+    it('keeps the version that was picked when the window gets narrow, and only for that question', async () => {
+        const { Dimensions } = await import('react-native');
+        const { ExperimentPage } = await import('./ExperimentPage');
+        const view = readExperimentVisitorView(BARE, { versions: ['now', 'a'].map((id) => ({ id, name: id, value: { kind: 'text', text: id } })), rounds: [{ round: 1, bestVersionId: 'now', shown: ['a'], results: [{ versionId: 'a', outcome: 'too_few' }] }],
+            question: { asks: ['winner'], nextVersionIds: [], answerUntilMs: NOW + DAY } }, EXPERIMENT_VISITOR_WORDS);
+        const accountLifetime = { scope: { serverId: 'home', accountId: 'me' }, isCurrent: () => true } as unknown as Parameters<typeof useExperimentVisitorAnswer>[0]['accountLifetime'];
+        function Page(props: Readonly<{ record: string }>) {
+            const experiment = { visitorAnswer: { blockId: 'visitor-answer', address: { runId: 'run', invocationRecordId: props.record }, contentRevision: 1 } } as unknown as ExperimentRun;
+            return <AppPaneProvider><ExperimentPage view={view} steps={null} onBack={() => {}} visitorQuestion={useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer: true })} /></AppPaneProvider>;
+        }
+        const get = Dimensions.get;
+        let width = 1440;
+        Dimensions.get = () => ({ width, height: 900, scale: 1, fontScale: 1 });
+        try {
+            const screen = await renderScreen(<Page record="first" />);
+            expect(screen.findByTestId('experiment-list') ?? screen.findByTestId('experiment-path')).not.toBeNull();
+            await screen.pressByTestIdAsync('experiment-visitor-choice-a');
+            width = 390;
+            await screen.update(<Page record="first" />);
+            expect(screen.findByTestId('experiment-ladder')).not.toBeNull();
+            expect(screen.findByTestId('experiment-visitor-choice-a')?.props.accessibilityState?.checked ?? screen.findByTestId('experiment-visitor-choice-a')?.props['aria-checked']).toBe(true);
+            expect(screen.findByTestId('experiment-visitor-keep')?.props.disabled).toBe(false);
+            // Another question asks anew, also where the same version stands in it.
+            await screen.update(<Page record="second" />);
+            expect(screen.findByTestId('experiment-visitor-keep')?.props.disabled).toBe(true);
+        } finally {
+            Dimensions.get = get;
+        }
     });
 
     it('keeps the line of good enough in the picture while the rounds are still well below it', () => {

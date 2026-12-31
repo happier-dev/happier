@@ -27848,6 +27848,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         replayStepNotContinuable: 'Este passo continua na sessão ou na pasta de um passo reutilizado de uma execução anterior, à qual já não tem acesso. Comece antes nesse passo anterior.',
         testEventValueMissing: 'Este passo usa um valor de um evento. Escolha um evento para o testar ou introduza o valor.',
         databaseFindingTriggerChanged: "Inicie o serviço novamente para usar o acionador alterado",
+        deploymentInvalid: "As definições de implantação não foram aceites.",
         databaseFindingUnreadable: "Este computador não conseguiu abrir a constatação da base de dados. Se alterou a chave de recuperação, inicie o serviço novamente.",
         databaseFindingAlertsInactive: "Desta vez, os alertas deste serviço não estão ativos.",
         databaseFindingRestartForTrigger: "Se este serviço estiver a ser executado no computador de outra pessoa, inicie-o novamente para usar este acionador.",

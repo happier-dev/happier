@@ -27891,6 +27891,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         replayStepNotContinuable: 'Ten krok jest kontynuowany w sesji lub folderze kroku przejętego z wcześniejszego uruchomienia, do których nie ma już dostępu. Zacznij od tamtego wcześniejszego kroku.',
         testEventValueMissing: 'Ten krok używa wartości ze zdarzenia. Wybierz zdarzenie do testu albo wpisz wartość.',
         databaseFindingTriggerChanged: "Uruchom usługę ponownie, aby użyć zmienionego wyzwalacza",
+        deploymentInvalid: "Ustawienia wdrożenia nie zostały przyjęte.",
         databaseFindingUnreadable: "Ten komputer nie mógł otworzyć wyniku analizy bazy danych. Jeśli zmieniono klucz odzyskiwania, uruchom usługę ponownie.",
         databaseFindingAlertsInactive: "Tym razem alerty tej usługi są nieaktywne.",
         databaseFindingRestartForTrigger: "Jeśli ta usługa działa na komputerze innej osoby, uruchom ją ponownie, aby użyć tego wyzwalacza.",

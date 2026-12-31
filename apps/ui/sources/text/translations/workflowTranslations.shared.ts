@@ -1461,6 +1461,7 @@ export const en = {
         replayStepNotContinuable: 'This step continues in the Session or folder of a step reused from an earlier Run, which is no longer open to it. Start from that earlier step instead.',
         testEventValueMissing: 'This step uses a value from an event. Choose an event to test with, or enter the value.',
         databaseFindingTriggerChanged: "Start the Service again to use the changed trigger",
+        deploymentInvalid: "The deployment settings weren’t accepted.",
         databaseFindingUnreadable: "This computer could not open the database finding. If you changed your recovery key, start the Service again.",
         databaseFindingAlertsInactive: "Its alerts are not active this time.",
         databaseFindingRestartForTrigger: "If this Service runs on another person’s computer, start the Service again to use this trigger.",

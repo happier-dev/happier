@@ -8,7 +8,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
+import { describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import type { ExperimentVisitorVersion } from './experimentVisitorView';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
@@ -48,7 +48,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
                         ))}
                         <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`} picture={view.visitors?.pictures[id]}
                             first={!view.current && index === 0 && misses.length === 0} last={item === null}
-                            name={item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'))} line={value === null ? t('experiments.noMeasurements') : measure.format(value)}
+                            name={item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'))} line={value === null ? describeExperimentUnmeasuredBefore(view) : measure.format(value)}
                             change={item && from !== null && item.value !== null ? measure.formatChange(from, item.value) : undefined} changeColor={reached}
                             room={item ? (rise(item) / highest) * LONGEST_RISE_PX : 0} onPress={() => onOpen(id)} />
                     </React.Fragment>

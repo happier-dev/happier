@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
@@ -34,6 +35,7 @@ export function ExperimentRunPage(props: Readonly<{
     run: WorkflowRunSummaryV1;
     accountLifetime: ServerAccountScopeLifetime;
     title: string;
+    definition: WorkflowDefinitionV1 | null;
     maxTries: number | null;
     spending?: string;
     originalCommittedRevision?: string | undefined;
@@ -67,8 +69,8 @@ export function ExperimentRunPage(props: Readonly<{
     /** What the Run waits for before it can go on, in the words of its own page. */
     hold?: string;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
-    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop });
+    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
+    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
     const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;

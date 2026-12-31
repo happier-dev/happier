@@ -27880,6 +27880,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         replayStepNotContinuable: 'Aquest pas continua a la sessió o la carpeta d’un pas reutilitzat d’una execució anterior, a la qual ja no pot accedir. Comença des d’aquell pas anterior.',
         testEventValueMissing: 'Aquest pas fa servir un valor d’un esdeveniment. Tria un esdeveniment per provar-lo o introdueix el valor.',
         databaseFindingTriggerChanged: "Torna a iniciar el servei per utilitzar el desencadenador modificat",
+        deploymentInvalid: "No s’ha acceptat la configuració del desplegament.",
         databaseFindingUnreadable: "Aquest ordinador no ha pogut obrir la troballa de la base de dades. Si has canviat la clau de recuperació, torna a iniciar el servei.",
         databaseFindingAlertsInactive: "Les seves alertes no estan actives aquesta vegada.",
         databaseFindingRestartForTrigger: "Si aquest servei s’executa a l’ordinador d’una altra persona, torna a iniciar-lo per utilitzar aquest desencadenador.",

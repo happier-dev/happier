@@ -100,6 +100,8 @@ export type ExperimentRun = Readonly<{
     best?: ExperimentBest;
     confirmation?: ExperimentConfirmation;
     endReason?: ExperimentEndReason;
+    /** The step that gave this reason, where it is known. */
+    endBlockId?: string;
     /** What it records about visitors, when the answer comes from them. */
     visitors?: ExperimentVisitorRecord;
     /** Where the question about them waits for its answer. */

@@ -31,6 +31,8 @@ export function useExperimentVisitorAnswer(input: Readonly<{
     const mounted = useMountedRef();
     const key = question && `${question.address.invocationRecordId}:${question.contentRevision}`;
     const [given, setGiven] = React.useState<Readonly<{ key: string; answer: ExperimentVisitorAnswer; problem?: string }> | null>(null);
+    const recordId = question?.address.invocationRecordId;
+    const [chosen, setChosen] = React.useState<Readonly<{ recordId: string; versionId: string }> | null>(null);
     const current = given !== null && given.key === key ? given : null;
     const answering = current && current.problem === undefined ? current.answer : null;
     const answer = async (choice: ExperimentVisitorAnswer, versionId?: string) => {
@@ -50,5 +52,7 @@ export function useExperimentVisitorAnswer(input: Readonly<{
         onAnswer: canAnswer && question ? (choice, versionId) => { void answer(choice, versionId); } : null,
         answering,
         problem: current?.problem ?? null,
+        chosenId: chosen !== null && chosen.recordId === recordId ? chosen.versionId : null,
+        onChoose: (versionId) => { if (recordId !== undefined) setChosen({ recordId, versionId }); },
     };
 }

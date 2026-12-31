@@ -1,14 +1,16 @@
 import * as React from 'react';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
-import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
-import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun, type ExperimentStep } from '@/sync/domains/workflows/experimentRun';
+import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
+import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
@@ -20,10 +22,6 @@ import { readExperimentVisitorView } from './experimentVisitorRun';
 const describeUsage = (attempt: ExperimentAttempt): string | null => attempt.usage === undefined ? null
     : formatWorkflowUsageLabel(attempt.usage, { tokens: t('usage.tokens'), input: t('usage.tokenMix.input'), output: t('usage.tokenMix.output') });
 
-const describeUnmeasured = ({ reason }: Pick<ExperimentStep, 'reason'>): string | undefined =>
-    reason === undefined ? undefined : describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? reason.message;
-
-
 /** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
 export function useExperimentRunView(input: Readonly<{
     run: WorkflowRunSummaryV1;
@@ -34,8 +32,10 @@ export function useExperimentRunView(input: Readonly<{
     originalCommittedRevision?: string | undefined;
     /** What Stop was told about the visitors. */
     stop?: ExperimentVisitorStop;
+    /** The Run's Workflow, whose steps carry the names a stopped one is told by. */
+    definition?: WorkflowDefinitionV1 | null;
 }>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; failure: unknown }> {
-    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop } = input;
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition } = input;
     const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
     const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
@@ -48,8 +48,8 @@ export function useExperimentRunView(input: Readonly<{
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
-        describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
-    }, originalCommittedRevision), [experiment, maxTries, originalCommittedRevision, paused, spending, title]);
+        describeUsage, describeUnmeasured: ({ reason }, blockId) => reason === undefined ? undefined : describeWorkflowStepStop(reason, definition && blockId !== undefined ? workflowProducerReferenceLabel(definition, blockId) : null), describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
+    }, originalCommittedRevision), [definition, experiment, maxTries, originalCommittedRevision, paused, spending, title]);
     const recorded = experiment?.visitors;
     const { name: place } = useEnvironmentName(accountLifetime.scope.serverId, recorded?.unnamedPlaceId ?? null);
     const visitors = React.useMemo(() => recorded === undefined || place === null ? recorded : { ...recorded, place }, [place, recorded]);

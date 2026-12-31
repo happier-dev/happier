@@ -14,6 +14,7 @@ import { readExperimentVisitorView } from '@/components/experiments/experimentVi
 import type { ExperimentView } from '@/components/experiments/experimentView';
 import { initialExperimentVisitorDraft } from '@/components/experiments/experimentVisitorDraft';
 import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorRound, ExperimentVisitorVersion } from '@/components/experiments/experimentVisitorView';
+import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { CustomModal } from '@/modal/components/CustomModal';
@@ -71,7 +72,7 @@ const VIEW: ExperimentView = {
     before: { value: 3, readings: [] }, tries: [], current: null, bestId: null, maxTries: null, reached: false, paused: false, end: null, confirmed: null, spending: '€3.60 of €30',
 };
 /** What a Run would record, read by the same function as a real one. */
-const STEPS = ['waiting', 'question', 'open', 'choose', 'choose_next', 'kept'] as const;
+const STEPS = ['waiting', 'question', 'open', 'choose', 'choose_next', 'nobody', 'kept', 'unfinished', 'refused'] as const;
 const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
     const start = Date.now() - 3 * DAY_MS;
     const days = { enrollmentStartsAtMs: start, newVisitorsUntilMs: start + 7 * DAY_MS, resultOnMs: start + 7 * DAY_MS };
@@ -85,20 +86,26 @@ const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
         question: { asks: ['next_round'], nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
     if (step === 'choose' || step === 'choose_next') return { versions, rounds: [{ ...first, results: [{ versionId: 'what', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] }],
         question: { asks: step === 'choose' ? ['winner'] : ['winner', 'next_round'], nextVersionIds: step === 'choose' ? [] : ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+    // Nobody has opened a page yet, so no version has a number, today's neither.
+    if (step === 'nobody') return { versions, rounds: [{ ...first, results: [{ versionId: 'what', outcome: 'too_few' }, { versionId: 'field', outcome: 'too_few' }] }, { round: 2, bestVersionId: 'now', made: 8, ideas: ideas.slice(0, 8) }],
+        question: { asks: ['winner', 'next_round'], nextVersionIds: ['shelf'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+    if (step === 'unfinished' || step === 'refused') return { versions, rounds: [first] };
     if (step === 'waiting') return { versions, rounds: [first], stage: 'visitors' };
     if (step === 'kept') return { versions, rounds: [read], keep: { by: 'person', versionId: 'what', state: 'confirmed' } };
     return { versions, rounds: [read, { round: 2, bestVersionId: 'what', made: 8, dropped: [{ name: '1', reason: 'didn’t fit on a phone' }, { name: '2', reason: 'loaded too slowly' }], ideas: ideas.slice(0, 8) }], question: { asks: ['winner', 'next_round'], favouredVersionId: 'what', nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
 };
 
-/** Dev-only: the whole page. `?visitors=page&options=waiting|question|open|choose|choose_next|kept`. */
+/** Dev-only: the whole page. `?visitors=page&options=waiting|question|open|choose|choose_next|nobody|kept|unfinished|refused`. */
 function VisitorsPage(props: Readonly<{ option?: string }>) {
     const step = STEPS.find((name) => name === props.option) ?? 'question';
     const [answer, setAnswer] = React.useState<ExperimentVisitorAnswer | null>(null);
+    const [chosenId, onChoose] = React.useState<string | null>(null);
     const [words, setWords] = React.useState('');
-    const view = React.useMemo(() => readExperimentVisitorView(step === 'kept' ? { ...VIEW, end: 'stopped' } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
+    const view = React.useMemo(() => readExperimentVisitorView(step === 'kept' ? { ...VIEW, end: 'stopped' } : step === 'nobody' ? { ...VIEW, before: { value: null, readings: [] } }
+        : step === 'unfinished' || step === 'refused' ? { ...VIEW, end: 'failed', endReason: describeWorkflowStepStop({ code: step === 'refused' ? 'deployment_invalid' : 'invalid_condition' }, 'Open the pull request') } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
     return (
         <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} onOpenSession={() => {}} initialOpenId={useWindowDimensions().width >= 820 ? view.current?.id : undefined}
-            visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null }}
+            visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={t('experimentVisitors.round.say')} agentId="claude" onSend={() => setWords('')} />}
             {...(view.end === null ? { onPause: () => {}, onResume: () => {}, onStop: () => {} } : {})} />
     );
@@ -123,6 +130,7 @@ function VisitorsWindow(props: Readonly<{ option?: string }>) {
 export function ExperimentVisitorsSpecimen(props: Readonly<{ part: string; option?: string }>) {
     const beside = useWindowDimensions().width >= 820;
     const [answer, setAnswer] = React.useState<ExperimentVisitorAnswer | null>(null);
+    const [chosenId, onChoose] = React.useState<string | null>(null);
     const [source, setSource] = React.useState<ExperimentAnswerSource>(props.option === 'away' ? 'measurement' : 'visitors');
     const [draft, setDraft] = React.useState(() => ({ ...initialExperimentVisitorDraft(at(3, 23)), endsAtMs: at(3, 23) + 8 * 7 * DAY_MS, ...(props.option === 'results' ? { winner: 'results' as const } : {}) }));
     const names = props.part === 'states' ? Object.keys(EXPERIMENT_VISITOR_STATES) : EXPERIMENT_VISITOR_STATES[props.part] ? [props.part] : [];
@@ -133,7 +141,7 @@ export function ExperimentVisitorsSpecimen(props: Readonly<{ part: string; optio
         <ScrollView testID="experiment-page" style={styles.root} contentContainerStyle={beside ? styles.wide : styles.near}>
             {names.map((name) => (
                 <View key={name} testID={`experiment-visitors-${name}`} style={beside ? styles.dock : styles.card}>
-                    <ExperimentVisitorsNow now={EXPERIMENT_VISITOR_STATES[name]!} beside={beside} nowMs={TODAY} answering={{ onAnswer: setAnswer, answering: answer, problem: null }}
+                    <ExperimentVisitorsNow now={EXPERIMENT_VISITOR_STATES[name]!} beside={beside} nowMs={TODAY} answering={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
                         onTryAgain={() => {}} onLook={() => {}} onBringBack={() => {}} codeAction={<RoundButton size="small" display="secondary" title="Merge" onPress={() => {}} />} />
                 </View>
             ))}

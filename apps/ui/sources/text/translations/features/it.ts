@@ -27863,6 +27863,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         replayStepNotContinuable: 'Questo passaggio continua nella sessione o nella cartella di un passaggio riutilizzato da un’esecuzione precedente, a cui non può più accedere. Parti invece da quel passaggio precedente.',
         testEventValueMissing: 'Questo passaggio usa un valore di un evento. Scegli un evento con cui provarlo o inserisci il valore.',
         databaseFindingTriggerChanged: "Avvia di nuovo il servizio per usare il trigger modificato",
+        deploymentInvalid: "Le impostazioni di deploy non sono state accettate.",
         databaseFindingUnreadable: "Questo computer non ha potuto aprire il rilevamento del database. Se hai cambiato la chiave di recupero, riavvia il servizio.",
         databaseFindingAlertsInactive: "Questa volta i suoi avvisi non sono attivi.",
         databaseFindingRestartForTrigger: "Se questo servizio è in esecuzione sul computer di un’altra persona, riavvialo per usare questo trigger.",

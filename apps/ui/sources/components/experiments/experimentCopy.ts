@@ -29,6 +29,12 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
     }
 }
 
+/** What stands at Before while it has no number: nobody was counted, it couldn't be measured, or it is being measured. */
+export function describeExperimentUnmeasuredBefore(view: ExperimentView): string {
+    if (isBeforeFirstVisitors(view) || view.visitors !== undefined && view.end === null && view.tries.length > 0) return t('experiments.noMeasurements');
+    return t(view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured');
+}
+
 /** Why there is no number, in the words of what the command did. */
 export function describeExperimentReadingProblem(problem: ExperimentReadingProblem): string {
     if (problem.kind === 'other') return t('experiments.readingProblems.other', problem);

@@ -67,7 +67,8 @@ export type ExperimentViewLabels = Readonly<{
     unanswered: string;
     target: (comparator: ExperimentComparator, value: string) => string;
     describeUsage: (attempt: ExperimentAttempt) => string | null;
-    describeUnmeasured: (step: Pick<ExperimentStep, 'reason'>) => string | undefined;
+    /** With the block that stopped, its name says what didn't finish when its reason has no words. */
+    describeUnmeasured: (step: Pick<ExperimentStep, 'reason'>, blockId?: string) => string | undefined;
     describeReadingProblem: (problem: ExperimentReadingProblem) => string;
     /** Says that this one was measured, and today wasn't. */
     nothingToCompare: string;
@@ -352,7 +353,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const moved = retained === undefined || (!unretained && (retainedValues.length === 0 || (run.attempts.length === 0 && end === null))) ? undefined
         : { value: unretained ? null : beforeValue, ...(retainedReason ? { reason: retainedReason } : {}),
             sameAsToday: !unretained && retained.readings[0]?.source.revision === run.baselineReadings[0]?.source.revision };
-    const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }) : undefined;
+    const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }, run.endBlockId) : undefined;
     const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
     return {
         title: objective ?? labels.title, measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,

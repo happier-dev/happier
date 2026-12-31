@@ -26,6 +26,8 @@ export type ExperimentPathPost = Readonly<{
 export type ExperimentPathLayout = Readonly<{
     groundY: number;
     steps: readonly ExperimentPathStep[];
+    /** Where Before stands while nobody has measured it: a place without a height. */
+    unmeasured: ExperimentPathStep | null;
     posts: readonly ExperimentPathPost[];
     current: Readonly<{ x: number; width: number; y: number }> | null;
     /** The line of good enough, or null when it is too far away to draw to scale. */
@@ -86,12 +88,16 @@ const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_
 
 export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean }>): ExperimentPathLayout | null {
     const before = view.before.value;
-    if (before === null || size.width <= 0 || size.height <= 0) return null;
+    if (size.width <= 0 || size.height <= 0) return null;
+    if (before === null && (size.small || view.tries.length === 0 && view.current === null)) return null;
+    const measured = view.tries.flatMap((item) => item.value === null ? [] : [item.value]);
+    // Without a Before the first number there is carries the scale; without any number everything stands at one height.
+    const start = before ?? measured[0] ?? 0;
     const direction = view.measure.lowerIsBetter ? -1 : 1;
-    const gain = (value: number) => direction * (value - before);
-    const best = readExperimentBestValue(view) ?? before;
+    const gain = (value: number) => direction * (value - start);
+    const best = readExperimentBestValue(view) ?? start;
 
-    const groups: Array<{ id: string; item: ExperimentTry | null; value: number; posts: ExperimentTry[] }> = [{ id: EXPERIMENT_BEFORE_ID, item: null, value: before, posts: [] }];
+    const groups: Array<{ id: string; item: ExperimentTry | null; value: number; posts: ExperimentTry[] }> = [{ id: EXPERIMENT_BEFORE_ID, item: null, value: start, posts: [] }];
     for (const item of view.tries) {
         if (item.value !== null && (item.outcome === 'kept' || (view.compared && item.outcome !== 'broke'))) groups.push({ id: item.id, item, value: item.value, posts: [] });
         else {
@@ -100,12 +106,12 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         }
     }
 
-    const gains = [0, ...view.tries.flatMap((item) => item.value === null ? [] : [gain(item.value)])];
+    const gains = [0, ...measured.map(gain)];
     const lowest = Math.min(...gains);
     const highest = Math.max(...gains);
     const target = view.measure.target;
-    const targetFar = target !== null && view.tries.length > 1 && highest > lowest
-        && gain(target) - lowest > (view.visitors ? FAR_VISITORS_RATIO : FAR_TARGET_RATIO) * (highest - lowest);
+    const targetFar = target !== null && (before === null && measured.length === 0 || view.tries.length > 1 && highest > lowest
+        && gain(target) - lowest > (view.visitors ? FAR_VISITORS_RATIO : FAR_TARGET_RATIO) * (highest - lowest));
     const top = target === null || targetFar ? highest : Math.max(highest, gain(target));
     const span = top - lowest || 1;
 
@@ -117,6 +123,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const stepCount = groups.length + (view.current ? 1 : 0);
     const postCount = groups.reduce((sum, group) => sum + group.posts.length, 0);
     const figures = groups.map(({ item, value }) => {
+        if (item === null && before === null) return '';
         const from = item ? readExperimentBaseValue(view, item.baseId) : null;
         return from === null ? view.measure.format(value) : view.measure.formatChange(from, value);
     });
@@ -169,15 +176,19 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
 
     let x = 0;
     const steps: ExperimentPathStep[] = [];
+    let unmeasured: ExperimentPathStep | null = null;
     const posts: ExperimentPathPost[] = [];
     for (const group of groups) {
         const width = stepWidth + group.posts.length * unit;
-        const y = placeOf(group.value);
+        const isUnmeasured = group.item === null && before === null;
+        const y = isUnmeasured ? groundY - wordsHeight : placeOf(group.value);
         const own = placePosts(group.posts, x + stepWidth, y, group === groups.at(-1) && !view.current);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
         const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
-        steps.push({ id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
-            best: view.bestId === null ? group.item === null : group.id === view.bestId });
+        const step: ExperimentPathStep = { id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
+            best: view.bestId === null ? group.item === null : group.id === view.bestId };
+        if (isUnmeasured) unmeasured = step;
+        else steps.push(step);
         posts.push(...own);
         x += width;
     }
@@ -203,6 +214,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     return {
         groundY,
         steps,
+        unmeasured,
         posts,
         current: view.current ? { x, width: stepWidth, y: placeOf(best) } : null,
         targetY,

@@ -13,7 +13,7 @@ export const ExperimentMiniPath = React.memo(function ExperimentMiniPath(props: 
     const { theme } = useUnistyles();
     const layout = React.useMemo(() => layoutExperimentPath(props.view, SIZE), [props.view]);
     const ink = theme.colors.text.primary;
-    if (!layout) return null;
+    if (!layout || layout.unmeasured) return null;
     return (
         <View style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><Svg viewBox={`-8 0 ${SIZE.width + 24} ${layout.groundY + 8}`} width="100%" height="100%">
             {layout.steps.map((step) => (

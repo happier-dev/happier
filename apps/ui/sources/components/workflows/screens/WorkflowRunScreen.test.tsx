@@ -308,7 +308,7 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) =>
-        key === 'workflows.start.agentForStep' ? `${key}: ${params?.step}`
+        key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
             : key === 'workflows.triggers.row.sourceFileMissing' && params?.file === 'child.yaml' ? `${key}: child.yaml` : key });
@@ -2443,10 +2443,10 @@ describe('WorkflowRunScreen', () => {
     });
 
     /** Rows of one experiment whose visitors decide: what its site is called, and the round they saw. */
-    const visitorRow = (runId: string, blockId: string, round: number, sequence: string, lifecycle: 'completed' | 'waiting_for_review', result?: unknown) => {
+    const visitorRow = (runId: string, blockId: string, round: number, sequence: string, lifecycle: 'completed' | 'waiting_for_review' | 'failed', result?: unknown, reason?: { code: string; message?: string }) => {
         const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-row`, runId, sequence, lifecycle });
-        return { index, parentRevision: 0, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: lifecycle === 'completed' ? 'action' : 'wait', attempt: index.attempt,
-            logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'visitor-rounds', index: round - 1 }] }, ...(result === undefined ? {} : { result }) }) };
+        return { index, parentRevision: 0, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: lifecycle === 'waiting_for_review' ? 'wait' : 'action', attempt: index.attempt,
+            logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'visitor-rounds', index: round - 1 }] }, ...(result === undefined ? {} : { result }), ...(reason ? { reason } : {}) }) };
     };
     const shownRound = (runId: string) => [
         visitorRow(runId, 'visitor-admission-list', 1, '1', 'completed', { items: [{ environmentId: 'site', environmentName: 'Shop, live' }] }),
@@ -2455,6 +2455,24 @@ describe('WorkflowRunScreen', () => {
             bestVersionId: 'original', shown: ['calm'], shares: [50, 50], versions: ['original', 'calm'].map((id) => ({ id, name: id, value: { kind: 'branch', name: id } })),
             enrollmentStartsAtMs: 1, newVisitorsUntilMs: 2, resultOnMs: 3, ideas: [] }),
     ];
+
+    it.each([
+        ['names the step that stopped where its reason has no words', 'visitor-pr', { code: 'invalid_condition' }, 'workflows.run.failedStepOnlySentence: Open the pull request'],
+        ['says it in words where the site refused the start', 'visitor-switch', { code: 'deployment_invalid', message: 'deployment_invalid' }, 'workflows.problem.deploymentInvalid'],
+    ] as const)('%s, on the page of an experiment with visitors', async (_, blockId, reason, words) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'workflow_failed', origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });
+        const details = [visitorRow(run.id, 'visitor-plan', 1, '1', 'completed', {}), visitorRow(run.id, blockId, 1, '2', 'failed', undefined, reason)];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { ...step!, id: 'visitor-pr', name: 'Open the pull request' }, { ...step!, id: 'visitor-switch', name: 'Start the visitor round' }] };
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.endFailed')));
+            expect(screen.getTextContent()).toContain(words);
+            expect(screen.getTextContent()).not.toContain(reason.code);
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('says why Stop didn’t bring the visitors back, and asks the site once more', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });

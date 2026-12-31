@@ -27760,6 +27760,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         replayStepNotContinuable: '此步驟要在一個從先前執行中重複使用的步驟的工作階段或資料夾中繼續，但已無法使用。請改為從那個更早的步驟開始。',
         testEventValueMissing: '此步驟使用了事件中的值。請選擇一個事件來測試，或輸入該值。',
         databaseFindingTriggerChanged: "再次啟動服務以使用修改後的觸發條件",
+        deploymentInvalid: "部署設定未被接受。",
         databaseFindingUnreadable: "這部電腦無法開啟資料庫偵測結果。如果你更改了復原金鑰，請再次啟動服務。",
         databaseFindingAlertsInactive: "這次服務的提醒未啟用。",
         databaseFindingRestartForTrigger: "如果此服務在他人的電腦上執行，請再次啟動服務以使用此觸發條件。",

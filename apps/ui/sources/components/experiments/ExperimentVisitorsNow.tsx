@@ -57,7 +57,7 @@ export function ExperimentVisitorsNow(props: Readonly<{
             return now.problem === undefined ? <ExperimentNowLine icon={works} title={t('experimentVisitors.now.reading')} />
                 : <ExperimentNowLine icon={mark('clock')} title={t('experimentVisitors.now.late')} line={`${now.problem} ${t('experimentVisitors.now.lateLine')}`.trim()} />;
         case 'question':
-            return <ExperimentVisitorQuestion onAnswer={null} answering={null} problem={null} {...props.answering} question={now} beside={beside || props.dock === true} />;
+            return <ExperimentVisitorQuestion onAnswer={null} answering={null} problem={null} chosenId={null} onChoose={() => {}} {...props.answering} question={now} beside={beside || props.dock === true} />;
         case 'too_late':
             return <ExperimentNowLine icon={mark('clock')} title={t('experimentVisitors.question.late')} line={t('experimentVisitors.question.lateLine')} />;
         case 'back': return <BackLine {...props} now={now} />;

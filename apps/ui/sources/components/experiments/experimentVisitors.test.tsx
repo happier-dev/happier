@@ -112,7 +112,11 @@ describe('an experiment whose visitors decide', () => {
         const { now } = read({ rounds: [{ ...FIRST, results }], question: { asks: ['winner'], nextVersionIds: [], answerUntilMs: NOW + DAY } }).visitors!;
         expect(now).toMatchObject({ kind: 'question', favoured: null, next: [], choices: [{ id: 'today' }, { id: 'a' }, { id: 'b' }] });
         const answers: unknown[] = [];
-        const screen = await renderScreen(<ExperimentVisitorsNow now={now!} answering={{ onAnswer: (...answer) => answers.push(answer), answering: null, problem: null }} />);
+        function Asked() {
+            const [chosenId, onChoose] = React.useState<string | null>(null);
+            return <ExperimentVisitorsNow now={now!} answering={{ onAnswer: (...answer) => answers.push(answer), answering: null, problem: null, chosenId, onChoose }} />;
+        }
+        const screen = await renderScreen(<Asked />);
         expect(screen.findByTestId('experiment-visitor-keep')?.props.disabled).toBe(true);
         // One with fewer sign-ups than the others is not called the best.
         expect(screen.getTextContent()).toContain('Before');

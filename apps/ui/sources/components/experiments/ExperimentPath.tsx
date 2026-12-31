@@ -9,9 +9,9 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, isBeforeFirstVisitors, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
@@ -66,6 +66,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     const quiet = theme.colors.text.tertiary;
     const currentNumber = view.current ? describeExperimentVisitorRound(view) ?? t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order }) : null;
     const best = readExperimentBestValue(view);
+    const place = layout?.unmeasured ?? null;
+    const beforeName = view.compared ? t('experiments.today') : t('experiments.before');
     const direction = measure.lowerIsBetter ? -1 : 1;
     const aimOpen = measure.aim !== null && best !== null && direction * (measure.aim - best) > 0
         && (measure.target === null || direction * (measure.aim - measure.target) > 0);
@@ -80,11 +82,13 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
             </View>}
             <View style={styles.canvas} onLayout={onLayout}>
                 {view.before.value === null && size.height > 0 ? (
-                    <View style={[styles.pending, { bottom: small ? 2 : M.captionsHeight }]}>
-                        <View style={styles.pendingStep}>
-                            <Text variant="body" emphasis="medium">{view.compared ? t('experiments.today') : t('experiments.before')}</Text>
-                            <Text variant="meta" style={styles.quiet}>{t(isBeforeFirstVisitors(view) ? 'experiments.noMeasurements' : view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured')}</Text>
-                        </View>
+                    <View style={[styles.pending, layout && place ? { bottom: size.height - layout.groundY, borderBottomWidth: 0 } : { bottom: small ? 2 : M.captionsHeight }]}>
+                        <HappierPressable testID={`experiment-step-${EXPERIMENT_BEFORE_ID}`} accessibilityRole="button" selected={openId === EXPERIMENT_BEFORE_ID}
+                            accessibilityLabel={`${beforeName}, ${describeExperimentUnmeasuredBefore(view)}`} onPress={() => onOpen(EXPERIMENT_BEFORE_ID)}
+                            style={[styles.pendingStep, place ? { width: place.width } : null, layout?.current && place && layout.current.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
+                            <Text variant="body" emphasis="medium">{beforeName}</Text>
+                            <Text variant="meta" style={styles.quiet}>{describeExperimentUnmeasuredBefore(view)}</Text>
+                        </HappierPressable>
                     </View>
                 ) : null}
                 {layout === null ? null : <>
@@ -154,7 +158,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             </Text>
                         </View>
                     )}
-                    {pictures === undefined ? null : [...layout.steps, ...(layout.current && view.current ? [{ ...layout.current, id: view.current.id, ownWidth: layout.current.width }] : [])].map((step) => {
+                    {pictures === undefined ? null : [...(place ? [place] : []), ...layout.steps, ...(layout.current && view.current ? [{ ...layout.current, id: view.current.id, ownWidth: layout.current.width }] : [])].map((step) => {
                         const picture = pictures[step.id];
                         const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - M.wordsInset - M.depthX);
                         return picture === undefined || width < PICTURE_MIN_WIDTH_PX ? null : (
@@ -167,7 +171,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         const item = step.item;
                         const from = item ? readExperimentBaseValue(view, item.baseId) : null;
                         const change = item && item.value !== null && from !== null ? measure.formatChange(from, item.value) : null;
-                        const name = item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'));
+                        const name = item?.name ?? beforeName;
                         const value = measure.format(item?.value ?? view.before.value!);
                         return (
                             <HappierPressable key={step.id} testID={`experiment-step-${step.id}`} accessibilityRole="button"
@@ -236,7 +240,10 @@ const styles = StyleSheet.create((theme) => ({
     edgeNote: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, marginTop: theme.space.s8 },
     canvas: { flex: 1, minHeight: 0 },
     pending: { position: 'absolute', left: 0, right: 0, borderBottomWidth: 1, borderBottomColor: theme.colors.border.default },
-    pendingStep: { width: 196, height: M.wordsHeight, paddingTop: theme.space.s8, paddingLeft: M.wordsInset, borderWidth: 1, borderBottomWidth: 0, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
+    pendingStep: { width: 196, height: M.wordsHeight, paddingTop: theme.space.s8 - 1, paddingLeft: M.wordsInset - 1, borderWidth: 1, borderBottomWidth: 0, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
+    /** The version that comes next draws the line between them. */
+    pendingBeside: { borderRightWidth: 0 },
+    pendingOpen: { borderColor: theme.colors.text.primary },
     target: { position: 'absolute', height: 24, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     words: { position: 'absolute', paddingTop: theme.space.s8, paddingLeft: M.wordsInset, paddingRight: theme.space.s2, alignItems: 'flex-start' },
     picture: { position: 'absolute', borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.base, boxShadow: '0 4px 12px rgba(40, 25, 10, 0.16)' },
