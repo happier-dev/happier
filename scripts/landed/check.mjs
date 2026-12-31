@@ -41,10 +41,12 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 // Each of these has a loop of its own: Server's five minutes don't wait for the App's half hour, and Protocol, which every
-// other package reads, doesn't wait for the round that all others share. The launcher gives all but Protocol a large place. They wait for their place in the order they came: with an hour's advance they
-// stood before tests that others had waited for since long before.
+// other package reads, doesn't wait for the round that all others share. The SDK builds half of the packages first, which
+// a slow worker did not manage in the time one package has there. The launcher gives the apps and the tests a large place.
+// They wait for their place in the order they came: with an hour's advance they stood before tests that others had waited
+// for since long before.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
-export const LARGE = [...APPS, 'packages/tests', 'packages/protocol'];
+export const LARGE = [...APPS, 'packages/tests', 'packages/protocol', 'packages/sdk'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
