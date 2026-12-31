@@ -93,26 +93,27 @@ export function executeComputerAnnotation(
         readEarlier?(): PictureMarks | null;
     }> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
-    const current = marks?.read();
-    if (!current || request.input.target.kind !== 'capture' || request.input.target.captureRef !== current.picture.id) {
-        return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
-    }
+    const unavailable = { status: 'unavailable', reason: 'annotation.targetUnavailable' } as const;
+    if (!marks || request.input.target.kind !== 'capture') return unavailable;
+    const current = marks.read();
+    const matchesCapture = current?.picture.id === request.input.target.captureRef;
     if (request.actionId === 'media.annotation.read') {
-        if (readComputerPictureConcealment(current.person)) {
-            return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
-        }
+        if (!current || !matchesCapture || readComputerPictureConcealment(current.person)) return unavailable;
         const image = { ...NORMALIZED_IMAGE_SIZE_V1, scale: 1 };
         return { document: { v: 1, image, marks: current.person.marks.map(mark => resizeImageMark(mark, current.picture.image, image)) },
             image, hasBlur: hasBlur(current.person) };
     }
+    if (request.input.reset) {
+        return !current || marks.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
+    }
+    const operations = request.input.operations!;
+    // Removing Voice marks needs no coordinates. Other edits still belong to the capture Voice saw.
+    if (!matchesCapture && (operations.length === 0 || !operations.every(operation =>
+        operation.kind === 'mark.remove' || operation.kind === 'reset'))) return unavailable;
+    if (!current) return { status: 'replaced' };
     // Voice counts in thousandths of the picture, here as in its clicks.
     const { image } = current.picture;
-    const unavailable = { status: 'unavailable', reason: 'annotation.targetUnavailable' } as const;
-    if (request.input.reset) {
-        return marks?.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
-    }
-    const earlier = marks?.readEarlier?.();
-    const operations = request.input.operations!;
+    const earlier = marks.readEarlier?.();
     // An edit to existing marks continues the earlier drawing. A new drawing starts on the clean picture.
     const continues = earlier && operations.some(operation =>
         operation.kind === 'mark.update' || operation.kind === 'mark.remove' || operation.kind === 'mark.reorder');
@@ -127,13 +128,14 @@ export function executeComputerAnnotation(
     for (const operation of operations) {
         const id = operation.kind === 'mark.update' ? operation.mark.id
             : operation.kind === 'mark.remove' || operation.kind === 'mark.reorder' ? operation.id : undefined;
-        if (id !== undefined && !next.marks.some(mark => mark.id === id)) return unavailable;
+        // A removed mark may already have left with the old capture.
+        if (matchesCapture && id !== undefined && !next.marks.some(mark => mark.id === id)) return unavailable;
         next = applyImageMarksOperations(next, ['mark' in operation
             ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, picture.image) } : operation]);
     }
     if (next.crop) return unavailable;
     if (next !== drawn && JSON.stringify(next.marks) !== JSON.stringify(drawn.marks)
-        && !marks?.update(picture, 'voice', next.marks)) return unavailable;
+        && !marks.update(picture, 'voice', next.marks)) return unavailable;
     return { status: 'replaced' };
 }
 

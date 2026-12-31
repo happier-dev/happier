@@ -224,7 +224,7 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     admitted.marks.present({ ...picture, id: 'capture-b' });
     expect(feature.recordComputerPoint(admitted, picture.id, { x: 8, y: 7 })).toBe(false);
     expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: { ...input, reset: true } }))
-        .toMatchObject({ status: 'unavailable' });
+        .toEqual({ status: 'reverted' });
     const seeOnly = await feature.reviewComputerShare({ ...proposal, access: 'see' },
         { sourceId: 'selected-source', accountLifetime, signal: mount.signal }).share();
     expect(seeOnly).toMatchObject({ access: 'see' });

@@ -393,6 +393,97 @@ describe('ComputerScreenViewer', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['replace', 'remove', 'reset'] as const)('handles %s across captures while Voice guidance is held', async change => {
+    const { AnnotatorCanvas } = await import('@/components/ui/media/annotation/AnnotatorCanvas');
+    const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
+    const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+    const { useMachineComputerVoiceShare } = await import('./useMachineComputerVoiceShare');
+    const attempt = new AbortController();
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const accountLifetime = { scope, isCurrent: () => !attempt.signal.aborted, onRetire: () => ({ dispose() {} }) };
+    const feature = await registerVoiceVisualFeature({ attemptId: 'repeat-guidance', signal: attempt.signal, readAccountScope: () => scope });
+    if (!feature.available) throw new Error('Expected the mounted visual attempt');
+    const source = { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } } as const;
+    const binding = await feature.reviewComputerShare({ source, access: 'use', processingDestination: 'Voice' }, {
+      sourceId: 'shared-window', signal: attempt.signal, accountLifetime,
+    }).share();
+    if (!('marks' in binding)) throw new Error('Expected the shared window');
+    const execute = createActionExecutor(createActionExecutorBoundaryFixture({
+      mediaAnnotation: async request => feature.executeComputerAnnotation(request),
+    })).execute;
+    const context = { surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+      serverId: scope.serverId, expectedAccountId: scope.accountId, runtimeAccountId: scope.accountId } as const;
+    const geometry = { captureWidth: 120, captureHeight: 80, nativeWidth: 120, nativeHeight: 80,
+      originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 120, height: 80 } };
+    async function capture(captureId: string, base64: string) {
+      const result = await feature.executeComputerAction('computer.capture', {}, scope, async () => ({ ok: true, result: {
+        status: 'captured', sourceId: binding.sourceId, target: source.target, provider: source.provider, captureId, geometry,
+        frame: { mimeType: 'image/png', base64 },
+      } }));
+      if (!result.ok || !result.result || typeof result.result !== 'object' || !('target' in result.result)) {
+        throw new Error('Expected the capture target returned to Voice');
+      }
+      return result.result.target;
+    }
+    function Viewer() {
+      const voice = useMachineComputerVoiceShare({ feature, accountLifetime,
+        scope: { serverId: scope.serverId, machineId: source.machineId, source: { kind: 'machine-person', personId: scope.accountId } },
+        selection: { sourceId: binding.sourceId, selectedTarget: source.target, provider: source.provider, access: 'use',
+          consentGranted: true, approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
+        execute,
+      });
+      return <><ComputerScreenViewer {...props({ heldAnnotation: voice.heldAnnotation })} />{voice.controls}</>;
+    }
+    const screen = await renderScreen(<Viewer />);
+    const arrow = (id: string, x: number) => ({ kind: 'mark.add', mark: { id, kind: 'arrow', color: 'blue', size: 'm',
+      from: { x: 100, y: 100 }, to: { x, y: 500 } } } as const);
+    async function apply(target: unknown, edit: object) {
+      let result: Awaited<ReturnType<typeof execute>> | undefined;
+      await act(async () => { result = await execute('media.annotation.apply', { scope, target, ...edit }, context); });
+      return result;
+    }
+    async function layOutHeldPicture() {
+      const stage = screen.findHostByTestId('computer-held-annotation')?.findAll(
+        node => typeof node.type === 'string' && typeof node.props.onLayout === 'function',
+      )[0];
+      if (!stage) throw new Error('Expected the held picture viewport');
+      await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+    }
+    const canvas = () => screen.root.findByType(AnnotatorCanvas).props;
+    try {
+      const first = await capture('first', 'AQID');
+      const firstDraw = await apply(first, { operations: [arrow('voice-arrow', 500)] });
+      expect(firstDraw, JSON.stringify(firstDraw)).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      await layOutHeldPicture();
+      expect(canvas().guidance.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 60, y: 40 } }]);
+
+      let second: unknown;
+      await act(async () => { second = await capture('second', 'BAUG'); });
+      expect(second).not.toEqual(first);
+      expect(await apply(second, { operations: [arrow('voice-arrow', 750)] })).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      await layOutHeldPicture();
+      expect(canvas().annotator.source.uri).toBe('data:image/png;base64,BAUG');
+      expect(canvas().guidance.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
+      if (change === 'replace') return;
+
+      await screen.pressByTestIdAsync('computer-voice-mark');
+      const { annotator } = screen.root.findByType(AnnotatorPalette).props;
+      const personMark = { ...arrow('person-arrow', 200).mark, to: { x: 80, y: 50 }, from: { x: 10, y: 10 } };
+      await act(async () => annotator.apply([{ kind: 'mark.add', mark: personMark }]));
+      // The old address must still be rejected for geometry-dependent operations.
+      expect(await apply(first, { operations: [arrow('stale-add', 250)] })).toMatchObject({
+        result: { status: 'unavailable', reason: 'annotation.targetUnavailable' },
+      });
+      expect(await apply(first, change === 'reset' ? { reset: true } : { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] }))
+        .toMatchObject({ ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } });
+      expect(canvas().guidance.marks).toEqual([]);
+      expect(annotator.store.getState().document.marks).toEqual([personMark]);
+    } finally {
+      await screen.unmount();
+      attempt.abort();
+    }
+  });
+
   it('uses the existing annotation palette over a held picture and leaves no live input surface beneath it', async () => {
     const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
     const send = vi.fn();
