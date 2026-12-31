@@ -57,9 +57,9 @@ export async function loadDiscussionGuestPassOnPictures(input: Readonly<{
                 const node = frame?.layerTree?.nodes[nodeId];
                 const asset = node?.kind === 'element' && node.assetId ? design.media?.assets.get(node.assetId) : undefined;
                 if (!asset?.mime.startsWith('image/')) continue;
-                // Design packages retain the asset ID and MIME type, without a filename.
+                // A Design keeps no file name, and people read this one in lists and downloads.
                 const extension = asset.mime.slice('image/'.length).split('+', 1)[0];
-                const name = `${asset.assetId}.${extension}`;
+                const name = `photo-${pictures.length + 1}.${extension}`;
                 const source = { kind: 'memory', bytes: asset.bytes, name, mimeType: asset.mime } as const;
                 const prepared = await prepareAttachmentPayloads({ drafts: [{ id: draftId, source }], maxFileBytes: input.maxFileBytes, signal });
                 pictures.push({ source, name, sizeBytes: asset.bytes.byteLength, mediaType: asset.mime, prepared });

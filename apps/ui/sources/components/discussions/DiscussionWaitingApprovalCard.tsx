@@ -153,7 +153,7 @@ function Card(props: Readonly<{
       reason: t('session.collaboration.discussion.draftReview.stillHere'), again: t('session.collaboration.discussion.draftReview.again') } : undefined}
   />;
   if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
-    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0} readersChanged={readersChanged}
+    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset} readersChanged={readersChanged}
     agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
     footer={bar} />;
   return (

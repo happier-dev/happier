@@ -240,7 +240,7 @@ async function openWithPassOn(name: string, namedReaders: readonly Readonly<{ ac
             homeReadable: false, namedReaders, hasUnnamedReaders: false, includesFutureTeamMembers: false } }) });
     // The Discussion page names its Home by the identity the Home signed in with, not by the saved profile's id.
     const homeId = `srv_public_review_${name}`;
-    offerGuestPassOn({ ...review.scope, serverId: homeId }, discussionId, { draft: passOnDraft(homeId), review: { artifactId: 'photos', title: 'photos' } });
+    offerGuestPassOn({ ...review.scope, serverId: homeId }, discussionId, { draft: passOnDraft(homeId), review: { artifactId: link.artifactId } });
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: 'Sam' })));
@@ -251,6 +251,8 @@ async function openWithPassOn(name: string, namedReaders: readonly Readonly<{ ac
 it('shows a guest’s words and who would read them, and posts them only on Pass it on', async () => {
     const { review, screen, posts } = await openWithPassOn('pass-on', [{ accountId: 'alice', name: 'Alice' }, { accountId: 'sam', name: 'Sam' }]);
     expect(screen.getTextContent()).toContain('These three I’d take again.');
+    // What the guest wrote on is named by its own title, also when nothing had read it before.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared page'));
     expect(posts()).toEqual([]);
     await screen.pressByTestIdAsync('discussion-guest-pass-on-send');
     await vi.waitFor(() => expect(screen.findHostByTestId('discussion-guest-pass-on')).toBeNull());

@@ -62,7 +62,7 @@ async function openHome(kind: typeof DESIGN_PREVIEW_ARTIFACT_KIND_V1 | typeof DE
 it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1])('locally prepares just the pinned image of %s', async kind => {
     const { fixture, input } = await openHome(kind);
     const result = await loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId }] });
-    const name = `${selected.assetId}.png`;
+    const name = 'photo-1.png';
     const source = { kind: 'memory', bytes: selected.bytes, name, mimeType: mime };
     const reference = { blobId: draftId, mime, sizeBytes: selected.bytes.length, sha256: sha256(selected.bytes) };
     expect(result).toEqual({ kind: 'ready', pictures: [{
@@ -84,8 +84,8 @@ it('prepares every marked image in the guest’s order and leaves out a mark wit
     const result = await loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId },
         { frameId: 'frame', nodeId: 'text', draftId: 'unused' }, { frameId: 'frame', nodeId: 'first', draftId: otherDraftId }] });
     expect(result).toMatchObject({ kind: 'ready', pictures: [
-        { source: { bytes: selected.bytes }, prepared: { attachments: [{ id: draftId }] } },
-        { source: { bytes: first.bytes }, prepared: { attachments: [{ id: otherDraftId }] } }] });
+        { name: 'photo-1.png', source: { bytes: selected.bytes }, prepared: { attachments: [{ id: draftId }] } },
+        { name: 'photo-2.png', source: { bytes: first.bytes }, prepared: { attachments: [{ id: otherDraftId }] } }] });
     expect(result.kind === 'ready' ? result.pictures.length : 0).toBe(2);
     expect(fixture.requests.filter(({ path }) => path.includes('/blobs/'))).toHaveLength(1);
 });

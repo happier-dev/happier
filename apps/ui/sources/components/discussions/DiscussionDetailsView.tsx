@@ -998,11 +998,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active, undefined, props.accountLifetime)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
-    const reviewedDocTitle = anchorDocTitle ?? t('artifacts.untitled');
     // A guest's words go from their review into another Discussion, which opens with them waiting for this person's yes.
     const passOnGuest = React.useCallback((draft: DiscussionGuestPassOnDraft, destinationId: string) => {
-        if (reviewedDocId) offerGuestPassOn(props.scope, destinationId, { draft, review: { artifactId: reviewedDocId, title: reviewedDocTitle } });
-    }, [props.scope, reviewedDocId, reviewedDocTitle]);
+        if (reviewedDocId) offerGuestPassOn(props.scope, destinationId, { draft, review: { artifactId: reviewedDocId } });
+    }, [props.scope, reviewedDocId]);
     const postGuestPassOn = React.useCallback(async (draft: DiscussionGuestPassOnDraft, audience: DiscussionAudiencePreviewV1) => {
         const prepared = prepareDiscussionGuestPassOn(draft, { serverId: props.scope.serverId, discussion: discussion!, audience });
         return prepared.ok ? repository.passOnGuestComment(prepared) : { ok: false as const, errorCode: prepared.error };
@@ -2211,8 +2210,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 onReview={reviewWaiting}
             />} />
     </View> : null;
-    const guestPassOnCard = discussionId && discussion?.capabilities.postMessages ? <View style={[threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
-        <DiscussionGuestPassOnCard scope={props.scope} discussionId={discussionId} repository={repository} post={postGuestPassOn}
+    const guestPassOnCard = discussionId && discussion?.capabilities.postMessages ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
+        <DiscussionGuestPassOnCard scope={props.scope} accountLifetime={props.accountLifetime} discussionId={discussionId} repository={repository} post={postGuestPassOn}
             outset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} />
     </View> : null;
     renderTimelineItemRef.current = ({ item }) => {

@@ -82,8 +82,7 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
     cardTestID: string;
     serverId: string;
     agent: Readonly<{ id: string | null; machineId: string | null; name: string }>;
-    /** What the thread insets its text by: the frame starts at the faces. */
-    outset: number;
+    outset?: number;
     /** The Home refused to post because other people can read it by now: they are named before the next answer. */
     readersChanged: boolean;
     footer: (facts: React.ReactElement) => React.ReactElement;

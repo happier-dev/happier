@@ -2,9 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter, type Href } from 'expo-router';
+import { HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { DiscussionAudiencePreviewV1 } from '@happier-dev/protocol/discussions/participants';
 
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -18,7 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { Text } from '@/components/ui/text/Text';
 import { encodeBase64 } from '@/encryption/base64';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -37,7 +39,7 @@ const FACE_PX = 26;
 /** One guest's words on their way into a Discussion: the choice is made in the review, the yes is given where they go. */
 type GuestPassOn = Readonly<{
     draft: DiscussionGuestPassOnDraft;
-    review: Readonly<{ artifactId: string; title: string }>;
+    review: Readonly<{ artifactId: string }>;
     kept: boolean;
 }>;
 
@@ -90,6 +92,7 @@ type PostGuestPassOn = (passOn: DiscussionGuestPassOnDraft, audience: Discussion
 /** At the end of the thread, over the free message field: a guest's words that only this person sees until they pass them on. */
 export function DiscussionGuestPassOnCard(props: Readonly<{
     scope: ServerAccountScope;
+    accountLifetime: ServerAccountScopeLifetime;
     discussionId: string;
     repository: DiscussionRepository;
     outset: number;
@@ -100,7 +103,7 @@ export function DiscussionGuestPassOnCard(props: Readonly<{
     // What was kept is said once, where it was decided.
     React.useEffect(() => () => { if (passOns.get(key)?.kept) setGuestPassOn(key, null); }, [key]);
     if (!passOn) return null;
-    return passOn.kept ? <KeptLine passOn={passOn} serverId={props.scope.serverId} />
+    return passOn.kept ? <KeptLine passOn={passOn} scope={props.scope} accountLifetime={props.accountLifetime} />
         : <WaitingCard key={passOn.draft.localId} {...props} passOn={passOn} onSettled={next => setGuestPassOn(key, next)} />;
 }
 
@@ -144,20 +147,20 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
         <GuestFace name={draft.guestName} size={FACE_PX} />
         <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{draft.guestName ?? t('teams.role.guest')}</Text>
         {draft.guestName ? <GuestMark /> : null}
-        <ReviewSentence words={t('session.collaboration.discussion.passOn.wroteOn')} passOn={passOn} serverId={scope.serverId} />
+        <ReviewSentence words={t('session.collaboration.discussion.passOn.wroteOn')} passOn={passOn} scope={scope} accountLifetime={props.accountLifetime} />
     </>}>
         <View style={styles.words}>
             {draft.question ? <ReplyQuote kind="message" source={{ state: 'available', label: t('session.collaboration.pane.you'), text: draft.question }} /> : null}
-            <Text testID="discussion-guest-pass-on-words" variant="body">{draft.words}</Text>
+            <Text testID="discussion-guest-pass-on-words" variant="body" style={styles.said}>{draft.words}</Text>
         </View>
         {pictures.kind === 'loading' ? <View style={styles.pictures}><View style={[styles.picture, styles.reading]}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></View>
-            : pictures.kind === 'unavailable' ? <SurfaceStateCard testID="discussion-guest-pass-on-picture-problem" size="line" kind="error"
-                title={discussionFailureLabel(pictures.errorCode)} action={{ label: t('common.retry'), onPress: readAgain }} />
+            : pictures.kind === 'unavailable' ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-picture-problem" size="line" kind="error"
+                title={discussionFailureLabel(pictures.errorCode)} action={{ label: t('common.retry'), onPress: readAgain }} /></View>
                 : pictures.pictures.length > 0 ? <View style={styles.pictures}>{pictures.pictures.map((picture, index) =>
                     <MarkedPicture key={index} picture={picture} label={t('session.collaboration.discussion.passOn.picture')} />)}</View> : null}
-        {problem ? <SurfaceStateCard testID="discussion-guest-pass-on-problem" size="line" kind="error" title={problem} /> : null}
+        {problem ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-problem" size="line" kind="error" title={problem} /></View> : null}
         <View style={phone ? styles.stacked : styles.line}>
-            <View style={styles.readers}>
+            <View style={[styles.readers, styles.flush]}>
                 <DiscussionAudienceLine testID="discussion-guest-pass-on-readers" audience={audience} viewerAccountId={scope.accountId} onRetry={retry} />
             </View>
             <ApprovalDecisionBar size={phone ? 'normal' : 'small'} quiet="reject" primaryFills layout="inline" disabled={sending}
@@ -174,23 +177,25 @@ function MarkedPicture({ picture, label }: Readonly<{ picture: DiscussionGuestPa
     return <SafeExpoImage testID="discussion-guest-pass-on-picture" source={source} contentFit="cover" accessibilityLabel={label} style={styles.picture} />;
 }
 
-function KeptLine({ passOn, serverId }: Readonly<{ passOn: GuestPassOn; serverId: string }>) {
+function KeptLine({ passOn, scope, accountLifetime }: Readonly<{ passOn: GuestPassOn; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
     const { theme } = useUnistyles();
     return <View testID="discussion-guest-pass-on-kept" accessibilityLiveRegion="polite" style={styles.kept}>
         <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         <ReviewSentence words={t('session.collaboration.discussion.passOn.kept', { name: passOn.draft.guestName ?? t('teams.role.guest') })}
-            passOn={passOn} serverId={serverId} />
+            passOn={passOn} scope={scope} accountLifetime={accountLifetime} />
     </View>;
 }
 
 /** A sentence that ends in the thing the guest wrote on; it opens the review at their words. */
-function ReviewSentence(props: Readonly<{ words: string; passOn: GuestPassOn; serverId: string }>) {
+function ReviewSentence(props: Readonly<{ words: string; passOn: GuestPassOn; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
     const router = useRouter();
     const { review, draft } = props.passOn;
+    const artifactIds = React.useMemo(() => [review.artifactId], [review.artifactId]);
+    const title = useArtifactTitleProjections(props.scope, artifactIds, true, undefined, props.accountLifetime)[0] ?? t('artifacts.untitled');
     return <View style={styles.sentence}>
         <Text variant="label" style={styles.quiet}>{props.words}</Text>
-        <TextLinkButton testID="discussion-guest-pass-on-review" presentation="inline" size="label" label={review.title}
-            onPress={() => router.push(artifactViewRoute(review.artifactId, { serverId: props.serverId, thread: draft.source.messageId }) as Href)} />
+        <TextLinkButton testID="discussion-guest-pass-on-review" presentation="inline" size="label" label={title}
+            onPress={() => router.push(artifactViewRoute(review.artifactId, { serverId: props.scope.serverId, thread: draft.source.messageId }) as Href)} />
     </View>;
 }
 
@@ -198,6 +203,9 @@ const styles = StyleSheet.create((theme) => ({
     name: { flexShrink: 1 },
     sentence: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s4, flexShrink: 1 },
     words: { gap: theme.space.s4 },
+    said: { lineHeight: 22 },
+    // A state line keeps its own side room; here its mark stands under the words.
+    flush: { marginHorizontal: -HAPPIER_STATE_LINE_METRICS.paddingHorizontalPx },
     pictures: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, maxWidth: 420 },
     // A third of the row, so one marked photo stands as large as each of three; a fourth starts the next row.
     picture: { width: '31.7%', aspectRatio: 1, borderRadius: 10, backgroundColor: theme.colors.surface.inset },
