@@ -21893,39 +21893,85 @@ describe('startDaemonSessionControlRuntime', () => {
         const spawn = vi.mocked(executeSpawnSessionRequest);
         spawn.mockReset();
         onTestFinished(() => { spawn.mockReset(); });
+        const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
         const replacements: NonNullable<TrackedSession['spawnOptions']>[] = [];
         let replacementInput = Promise.withResolvers<boolean>();
-        const replacementOptions = Promise.withResolvers<NonNullable<TrackedSession['spawnOptions']>>();
+        const piLaunch = Promise.withResolvers<Extract<Awaited<ReturnType<typeof prepareDaemonConnectedServices>>, { ok: true }>>();
         const launchedSelection = Promise.withResolvers<unknown>();
+        const prepareReplacement = async (input: Parameters<typeof executeSpawnSessionRequest>[0], targetSessionId: string) => {
+            const prepared = await prepareDaemonConnectedServices({
+                options: input.options, catalogAgentId: agent,
+                normalizedExistingSessionId: targetSessionId, requestedSessionId: targetSessionId,
+                effectiveResume: input.options.resume ?? '', credentials: input.credentials,
+                api: fixtureApi, connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                activatePurposeBindings: accounts.activatePurposeBindings,
+            });
+            if (!prepared.ok) {
+                expect.soft(prepared.ok, 'Replacement sign-in preparation failed: ' + prepared.result.errorCode + ' ' + prepared.result.errorMessage).toBe(true);
+                return prepared;
+            }
+            const materialization = prepared.auth;
+            onTestFinished(async () => {
+                await materialization?.materializationPurposeLease?.dispose();
+                await materialization?.cleanupOnExit?.();
+            });
+            return prepared;
+        };
+        const isMusePool = agent === 'muse';
+        const selectionFromEnvironment = (environment: Record<string, string> | undefined) =>
+            JSON.parse(environment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
         const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput) => {
-            const { options } = spawnInput;
-            replacements.push(options);
+            const prepared = await prepareReplacement(spawnInput, sessionId);
+            if (!prepared.ok) return prepared.result;
             if (piRecovery) {
-                replacementOptions.resolve(options);
+                piLaunch.resolve(prepared);
                 return { type: 'success', sessionId };
             }
-            let launchEnvironment = options.environmentVariables;
-            if (backgroundRun || scenario === 'idle pool key changed') {
-                const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
-                const prepared = await prepareDaemonConnectedServices({
-                    options, catalogAgentId: agent, normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
-                    effectiveResume: '', credentials: spawnInput.credentials,
-                    api: { getAccountEncryptionMode: async () => 'plain' } as typeof spawnInput.api,
-                    connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
-                    processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
-                    activatePurposeBindings: accounts.activatePurposeBindings,
+            let launchEnvironment = prepared.auth?.env;
+            if (scenario === 'second move after reattachment') {
+                const { prepareDaemonSpawnChildEnvironment } = await import('../spawn/prepareDaemonSpawnChildEnvironment');
+                const { createProviderLaunchResourceScope } = await import('@/providers/lifecycle/resourceScope');
+                const { createProviderRedactionLease } = await import('@/providers/spawn/redaction');
+                // Use the accepted launch projection for the marker. Only executable admission and the process are fixtures.
+                const child = await prepareDaemonSpawnChildEnvironment({
+                    options: prepared.options, resolvedAgentId: agent,
+                    admittedAgentCliLaunch: { ok: true, launchSpec: {
+                        source: 'override', resolvedPath: process.execPath, command: process.execPath, args: [],
+                    } },
+                    effectiveModelSelection: undefined, terminal: undefined, profileEnvironmentVariables: {},
+                    daemonSpawnHooks: null, processEnv: {}, pluginRuntimeRegistry: plugins,
+                    connectedServiceAuth: prepared.auth, connectedServiceMaterializationIdentity: prepared.materializationIdentity,
+                    providerBindingAttempt: null, providerAgentTargetKey: null,
+                    providerDiagnosticRedactionLease: createProviderRedactionLease({ values: [] }),
+                    launchResourceScope: createProviderLaunchResourceScope(),
                 });
-                if (!prepared.ok) return prepared.result;
-                if (prepared.auth?.materializationPurposeLease) {
-                    const lease = prepared.auth.materializationPurposeLease;
-                    onTestFinished(() => lease.dispose());
+                if (!child.ok) {
+                    expect.soft(child.ok, 'Replacement child launch preparation failed: ' + child.result.errorCode + ' ' + child.result.errorMessage).toBe(true);
+                    return child.result;
                 }
-                launchEnvironment = prepared.auth?.env;
-                if (scenario === 'idle pool key changed') {
-                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(accountA));
+                replacements.push(child.trackedSpawnOptions);
+                launchEnvironment = child.extraEnvForChild;
+            }
+            const selection = selectionFromEnvironment(launchEnvironment);
+            if (scenario === 'idle pool key changed' || readsAcrossPages) {
+                expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(readsAcrossPages ? accountB : accountA));
+            }
+            if (isMusePool || scenario === 'second move after reattachment') {
+                const expectedAccount = replacements.length === 2 ? accountA : accountB;
+                if (isMusePool) {
+                    const { MUSE_NATIVE_AUTH_FILE_ID, MUSE_NATIVE_HOME } =
+                        await import('../../../../../packages/plugins/muse/src/connectedAccounts/declarations');
+                    const nativeHome = launchEnvironment?.[MUSE_NATIVE_HOME.environmentKey];
+                    expect.soft(nativeHome).toBeDefined();
+                    if (nativeHome) {
+                        expect(JSON.parse(await readFile(join(nativeHome, MUSE_NATIVE_AUTH_FILE_ID), 'utf8')))
+                            .toMatchObject({ providers: { meta: { api_key: fixtureKey(expectedAccount), access_token: fixtureKey(expectedAccount) } } });
+                    }
+                } else {
+                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(expectedAccount));
                 }
             }
-            const selection = JSON.parse(launchEnvironment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
             launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
@@ -21943,8 +21989,11 @@ describe('startDaemonSessionControlRuntime', () => {
         if (readsAcrossPages) {
             spawn.mockImplementation(async input => {
                 if (input.options.existingSessionId !== peerSessionId) return await launchReplacement(input);
-                const selection = JSON.parse(input.options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
-                peerSelection(selection);
+                const prepared = await prepareReplacement(input, peerSessionId);
+                if (!prepared.ok) return prepared.result;
+                const environment = prepared.auth?.env;
+                peerSelection(selectionFromEnvironment(environment));
+                expect.soft(Object.values(environment ?? {})).toContain(fixtureKey(accountB));
                 return { type: 'success', sessionId: peerSessionId };
             });
         } else {
@@ -21962,10 +22011,14 @@ describe('startDaemonSessionControlRuntime', () => {
             resolveCredentialRevision: async account => account.accountId === accountB ? revisionB : revisionA,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
-            resolveTarget: async target => target.kind === 'group'
-                ? pool.accountId === null ? null : { account: { service, accountId: pool.accountId }, displayName: 'Anthropic',
-                    group: { groupId, generation: pool.generation } }
-                : target.kind === 'account' ? { account: target.account, displayName: 'Anthropic' } : null,
+            resolveTarget: async target => {
+                if (target.kind === 'account') return { account: target.account, displayName: 'Anthropic' };
+                if (target.kind !== 'group') return null;
+                const current = target.groupId === groupId ? pool
+                    : target.groupId === otherGroupId ? otherPool : null;
+                return current?.accountId ? { account: { service, accountId: current.accountId }, displayName: 'Anthropic',
+                    group: { groupId: target.groupId, generation: current.generation } } : null;
+            },
             materializeAccount: async ({ request, account, observeMaterializationSecretValues }): Promise<ConnectedAccountMaterialization> => {
                 const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
@@ -21987,6 +22040,16 @@ describe('startDaemonSessionControlRuntime', () => {
                         accessToken: oauth.accessToken, idToken: oauth.idToken, accountId: oauth.providerAccountId,
                         lastRefreshIso: new Date(1).toISOString(),
                     }))) } };
+                }
+                if (isMusePool && request.kind === 'files') {
+                    const { MUSE_NATIVE_AUTH_FILE_ID } = await import('../../../../../packages/plugins/muse/src/connectedAccounts/declarations');
+                    const { buildMuseNativeAuth } = await import('../../../../../packages/plugins/muse/src/connectedAccounts/nativeAuth');
+                    return { kind: 'files', files: Object.fromEntries(
+                        request.fileIds.filter(id => id === MUSE_NATIVE_AUTH_FILE_ID).map(id => [id, Buffer.from(JSON.stringify(
+                            buildMuseNativeAuth({ access_token: value, api_key: value, api_base_url: 'https://api.meta.ai/v1',
+                                mechanism: 'api_key', obtained_via: 'api_key' }),
+                        ))]),
+                    ) };
                 }
                 if (request.kind !== 'environment') throw new Error('Unexpected native material');
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, value])) };
@@ -23254,16 +23317,12 @@ describe('startDaemonSessionControlRuntime', () => {
             await settlement;
             expect(spawn).toHaveBeenCalledOnce();
             if (piRecovery) {
-                const options = await replacementOptions.promise;
-                const selection = JSON.parse(options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
-                expect(selection).toMatchObject({ activeProfileId: accountB, generation: 2 });
-                const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } = await import('../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
-                const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-                    agentId: agent, bindings: ConnectedServiceBindingsV2Schema.parse(options.connectedServices), contributions: plugins.contributes,
-                });
+                const { options, auth, qualifiedPurposeBindingSnapshot: snapshot } = await piLaunch.promise;
+                expect(selectionFromEnvironment(auth?.env)).toMatchObject({ activeProfileId: accountB, generation: 2 });
                 if (!snapshot) throw new Error('Missing Pi Connected Account purposes');
                 const purposeLease = accounts.activateSessionPurposeBindings({ sessionId, ...snapshot });
                 onTestFinished(() => purposeLease.dispose());
+                await auth?.materializationPurposeLease?.dispose();
                 const pi = plugins.agentRuntimesByAgentId.get(agent)?.sessionRunnerFactoryBinding;
                 if (!pi) throw new Error('Missing Pi Session runner binding');
                 const { createPiAgentRuntime } = await import('../../../../../packages/plugins/pi/src/agent/runtime/engine');
@@ -23380,7 +23439,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 processIdentityByPid: new Map([[replacementPid, observedIdentity]]),
             });
             expect(reattached.get(key)?.reattachedFromDiskMarker).toBe(true);
-            expect(JSON.parse(reattached.get(key)?.spawnOptions?.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0])
+            expect(selectionFromEnvironment(reattached.get(key)?.spawnOptions?.environmentVariables))
                 .toMatchObject({ activeProfileId: accountB, generation: 2, credentialRevision: revisionB });
 
             applyConnectedServiceAuthGenerationToTrackedSessionMock.mockImplementationOnce(application.applyConnectedServiceAuthGenerationToTrackedSession);
