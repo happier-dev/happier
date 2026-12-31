@@ -121,6 +121,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         }),
         recipeKind: response.run.recipeKind,
       executionInputEnvelope: response.run.executionInputEnvelope,
+      ...(response.run.workflowAdmission === undefined ? {} : { workflowAdmission: response.run.workflowAdmission }),
       ...(response.run.machineAdmission ? { machineAdmission: response.run.machineAdmission } : {}),
       ...(response.run.workflowAcceptedSnapshotEnvelope === undefined ? {} : {
         workflowAcceptedSnapshotEnvelope: response.run.workflowAcceptedSnapshotEnvelope,

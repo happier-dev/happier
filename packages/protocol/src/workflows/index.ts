@@ -9,7 +9,7 @@ export * from './workflowDefinitionResolverV1.js';
 export * from './workflowPluginSourceV1.js';
 export * from './workflowPluginSourceContractV1.js';
 export * from './builtins/catalog.js';
-export { prepareMorningDigestScheduleV1 } from './builtins/morningDigest.js';
+export { isMorningDigestWorkflowV1, prepareMorningDigestScheduleV1, readMorningDigestLeadsV1 } from './builtins/morningDigest.js';
 export { readMorningDigestV1, sendMorningDigestV1, type MorningDigestV1 } from './builtins/morningDigestProjection.js';
 export * from './builtins/machineUpdatesV1.js';
 export * from './triggers/triggerTargetV1.js';

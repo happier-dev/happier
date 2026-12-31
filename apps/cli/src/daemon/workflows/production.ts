@@ -30,6 +30,7 @@ import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mut
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -83,7 +84,7 @@ import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, 
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
-import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
+import { isMorningDigestWorkflowV1, readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
@@ -104,13 +105,13 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { isWorkflowLocatorRepairSourceEligible, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -4021,6 +4022,50 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (code !== 'visible_team_not_granted' && code !== 'run_access_denied') throw error;
         return refuse('home_admission', code);
       };
+      if (isMorningDigestWorkflowV1(created.snapshot.authoredDefinition)) {
+        const admission = claim.workflowAdmission;
+        if (!admission || !accountEncryption) return refuse('morning_digest_history', 'content_unavailable');
+        const historyRefusal = (reason: string) =>
+          createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason, effectAttempted: false });
+        const morningDigestSpan = await readMorningDigestAdmissionSpanV1({
+          accountId: params.accountId,
+          runId: claim.runId,
+          scope: { origin: 'automation', automationId: AutomationIdV1Schema.parse(claim.automationId), cause: claim.automationCause },
+          createdAt: admission.createdAt,
+          periodMs: admission.schedulePeriodMs,
+          readCandidateErrorCode: readAxiosResponseErrorCode,
+          readPage: async request => storage.execute({ operation: 'list', request,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, atHome),
+          isDigest: async runId => {
+            const raw = await storage.execute({ operation: 'get', runId }, atHome)
+              .catch(error => {
+                if (readAxiosResponseErrorCode(error) === 'run_not_found') return null;
+                throw error;
+              });
+            if (raw === null) return false;
+            const prior = parseRunSnapshot(raw);
+            if (prior.run.id !== runId || prior.keyCensus.runId !== runId || prior.keyCensus.ownerAccountId !== params.accountId) {
+              throw historyRefusal('run_access_denied');
+            }
+            const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: prior.keyCensus, accountMadeOnly: true });
+            if (resolved.kind !== 'available') throw historyRefusal(resolved.reason);
+            const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
+              ...openMode(resolved.encryption),
+              binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId },
+              envelope: parseWorkflowStoredContentEnvelopeV1(prior.acceptedEnvelope),
+            });
+            if (opened.kind !== 'available') throw historyRefusal(workflowStoredContentReadErrorCodeV1(opened));
+            return 'morningDigestSpan' in opened.content && opened.content.morningDigestSpan !== undefined;
+          },
+        }).catch(error => {
+          const code = readActionErrorCodeV1(error) ?? readAxiosResponseErrorCode(error);
+          if (code !== 'run_access_denied' && code !== 'history_not_readable' && code !== 'content_unavailable'
+            && code !== 'encryption_setup_required' && code !== 'waiting_for_keys') throw error;
+          return refuse('morning_digest_history', code);
+        });
+        if ('admission' in morningDigestSpan) return morningDigestSpan;
+        created = { ...created, snapshot: { ...created.snapshot, morningDigestSpan } };
+      }
       const keyCensus = accountEncryption?.witness.mode === 'e2ee'
         ? await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, atHome)
           .then(answer => WorkflowRunRecipientCensusResponseV1Schema.parse(answer), refuseAtHome)

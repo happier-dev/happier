@@ -13,8 +13,8 @@ import { SessionAwarenessProjectionV1Schema, type SessionAwarenessProjectionV1 }
 import { SessionRecapActionResultV1Schema, type SessionRecap } from '../../sessions/awareness/recap.js';
 import { WorkflowRunListResultV1Schema, type WorkflowRunListResultV1,
   type WorkflowRunGetResultV1, type WorkflowInvocationListResultV1 } from '../actionsV1.js';
-import { MORNING_DIGEST_DECISIONS, MORNING_DIGEST_LEAD_READS,
-  MORNING_DIGEST_LEADS_INPUT, MORNING_DIGEST_RETURNED } from './morningDigest.js';
+import { isMorningDigestWorkflowV1, MORNING_DIGEST_DECISIONS, MORNING_DIGEST_LEAD_READS,
+  MORNING_DIGEST_RETURNED, readMorningDigestLeadsV1 } from './morningDigest.js';
 
 type SessionLink = Readonly<{ kind: 'session'; sessionId: string; requestId?: string }>;
 type ResultLink = Readonly<{ kind: 'artifact'; artifactId: string; bodyVersion: number }>;
@@ -30,6 +30,7 @@ type DigestGap = DigestRow<SessionLink | RunLink> & Readonly<{
 export type MorningDigestV1 = Readonly<{
   runId: string;
   at: number;
+  since: number;
   leads: readonly Readonly<{
     source: DigestSource;
     state?: SessionAwarenessProjectionV1;
@@ -50,11 +51,12 @@ const orderByTime = (left: { at: number | null }, right: { at: number | null }) 
 export function projectMorningDigestV1(params: Readonly<{
   runId: string;
   at: number;
+  since: number;
   acceptedInputs: Readonly<Record<string, unknown>>;
   reads: readonly RetainedDigestRead[];
 }>): MorningDigestV1 | null {
-  const leadIds = params.acceptedInputs[MORNING_DIGEST_LEADS_INPUT];
-  if (!Array.isArray(leadIds) || !leadIds.length || !leadIds.every((id): id is string => typeof id === 'string')) return null;
+  const acceptedLeads = readMorningDigestLeadsV1(params.acceptedInputs);
+  if (!acceptedLeads) return null;
   const byBlock = new Map(params.reads.map(read => [read.blockId, read]));
   const leadResult = byBlock.get(MORNING_DIGEST_LEAD_READS)?.result;
   const iterations = new Map<number, Readonly<Record<string, unknown>>>();
@@ -70,7 +72,7 @@ export function projectMorningDigestV1(params: Readonly<{
   const changes: MorningDigestV1['changes'][number][] = [];
   const usefulResults: MorningDigestV1['usefulResults'][number][] = [];
 
-  const leads = leadIds.map((sessionId, index) => {
+  const leads = acceptedLeads.map(({ sessionId }, index) => {
     const reads = iterations.get(index);
     const awareness = SessionAwarenessProjectionV1Schema.safeParse(reads?.awareness).data;
     const state = awareness?.sessionId === sessionId ? awareness : undefined;
@@ -81,10 +83,12 @@ export function projectMorningDigestV1(params: Readonly<{
     if (!state) gap('awareness', 'unavailable');
 
     const recap = SessionRecapActionResultV1Schema.safeParse(reads?.recap).data;
-    if (recap?.sessionId === sessionId && recap.status === 'ready') {
-      changes.push({ at: recap.recap.atMs, source, link, recap: recap.recap });
-    } else {
-      gap('recap', recap?.sessionId === sessionId ? recap.status : 'unavailable');
+    if (recap?.sessionId !== sessionId) {
+      gap('recap', 'unavailable');
+    } else if (recap.status === 'ready') {
+      if (recap.recap.atMs >= params.since) changes.push({ at: recap.recap.atMs, source, link, recap: recap.recap });
+    } else if (recap.status !== 'empty') {
+      gap('recap', recap.status);
     }
     const helpers = parseSessionAwarenessListResultV1(reads?.helpers);
     if (!helpers) gap('helpers', 'unavailable');
@@ -99,15 +103,22 @@ export function projectMorningDigestV1(params: Readonly<{
     }
     for (const decision of decisionSource?.rows ?? []) {
       const row = { at: decision.at, source, link: { ...link, requestId: decision.requestId }, decision };
-      if (decision.status === 'pending') needsYou.push(row);
-      else changes.push(row);
+      if (decision.status === 'pending') {
+        needsYou.push(row);
+      } else if (decision.at === null) {
+        if (decisionSource?.status === 'partial') {
+          gaps.push({ at: null, source, link: row.link, read: 'decisions', reason: 'missing_time' });
+        }
+      } else if (decision.at >= params.since) {
+        changes.push(row);
+      }
     }
     return { source, ...(state ? { state } : {}), ...(helpers ? { helpers: helpers.sessions } : {}), ...(runs ? { runs: runs.runs } : {}) };
   });
 
   const artifactRead = byBlock.get(MORNING_DIGEST_RETURNED);
   const returned = ArtifactActionOutputSchemasV1['artifact.list'].safeParse(artifactRead?.result).data;
-  const returnedSelection = { sessionIds: new Set(leadIds) };
+  const returnedSelection = { sessionIds: new Set(sources.keys()), since: params.since };
   for (const item of returned?.items ?? []) {
     const returnedAt = readArtifactReturnedV1(item.header);
     if (!returnedAt || !matchesReturnedResultSelectionV1(returnedAt, returnedSelection)) continue;
@@ -124,7 +135,7 @@ export function projectMorningDigestV1(params: Readonly<{
       link: { kind: 'workflow_run', runId: params.runId },
       reason: returned ? 'partial' : artifactRead?.reason?.code ?? 'unavailable' });
   }
-  return { runId: params.runId, at: params.at, leads, needsYou: needsYou.sort(orderByTime), changes: changes.sort(orderByTime),
+  return { runId: params.runId, at: params.at, since: params.since, leads, needsYou: needsYou.sort(orderByTime), changes: changes.sort(orderByTime),
     usefulResults: usefulResults.sort(orderByTime), gaps };
 }
 
@@ -133,12 +144,12 @@ export function readMorningDigestV1(
   opened: WorkflowRunGetResultV1,
   details: NonNullable<WorkflowInvocationListResultV1['invocationDetails']>,
 ): MorningDigestV1 | null {
+  if (opened.run.visibleTeamId !== null || opened.checkpoint === null || !isMorningDigestWorkflowV1(opened.definition)) return null;
+  const span = 'morningDigestSpan' in opened.acceptedContext ? opened.acceptedContext.morningDigestSpan : undefined;
+  if (!span) return null;
+  const at = Date.parse(opened.run.createdAt);
+  const since = span.kind === 'previous_run' ? span.since : at - span.periodMs;
   const blockIds = new Set<string>([MORNING_DIGEST_DECISIONS, MORNING_DIGEST_RETURNED]);
-  const finalOutput = opened.definition.finalOutput;
-  if (opened.run.visibleTeamId !== null || opened.checkpoint === null
-    || finalOutput?.producer.blockId !== MORNING_DIGEST_LEAD_READS
-    || finalOutput.producer.scope.kind !== 'current' || finalOutput.path.length !== 0
-    || [...blockIds].some(id => !opened.definition.blocks.some(block => block.id === id))) return null;
   const reads = details.flatMap<RetainedDigestRead>(({ index, progress }) => {
     const { blockId, scope } = progress.invocationPath;
     return index.runId === opened.run.id && index.parentRecordId === opened.checkpoint?.rootRecordId
@@ -148,7 +159,8 @@ export function readMorningDigestV1(
   });
   return projectMorningDigestV1({
     runId: opened.run.id,
-    at: Date.parse(opened.run.createdAt),
+    at,
+    since,
     acceptedInputs: opened.acceptedContext.inputs,
     reads: [{ blockId: MORNING_DIGEST_LEAD_READS, result: opened.result }, ...reads],
   });

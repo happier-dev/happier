@@ -42,6 +42,12 @@ export function readAdmittedSocialBrokerPress(document: unknown): SignedBrokerPr
     return SignedBrokerPressV1Schema.safeParse(document.socialBrokerPress).data;
 }
 
+export function readAdmittedSchedulePeriodMs(document: unknown): number | undefined {
+    if (typeof document !== 'object' || document === null || !('schedulePeriodMs' in document)) return undefined;
+    const period = document.schedulePeriodMs;
+    return typeof period === 'number' && Number.isSafeInteger(period) && period > 0 ? period : undefined;
+}
+
 export function readAdmittedTriggerDefinition(document: unknown): string | undefined {
     if (typeof document !== 'object' || document === null || !('triggerDefinitionEnvelope' in document)) return undefined;
     return typeof document.triggerDefinitionEnvelope === 'string' ? document.triggerDefinitionEnvelope : undefined;

@@ -8,6 +8,7 @@ import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
+import { isWorkflowSessionListInputV1, readWorkflowInputSessionListV1 } from './workflowInputSessionV1.js';
 import { DiscussionAddressV1Schema, DiscussionAddressingV1Schema } from '../discussions/references.js';
 import { FollowPolicyV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
@@ -152,11 +153,14 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
       const effectiveInput = (name: string) => {
         const field = frame.definition.inputs.find(field => field.name === name);
         const supplied = Object.hasOwn(frame.inputs, name);
-        return { value: supplied ? frame.inputs[name] : field?.default,
+        return { value: supplied ? frame.inputs[name] : field?.default, field,
           fromOrigin: !supplied && field?.defaultFrom === 'origin_session' };
       };
       const sessionInput = (name: string) => {
-        const { value, fromOrigin } = effectiveInput(name);
+        const { value, field, fromOrigin } = effectiveInput(name);
+        if (field && isWorkflowSessionListInputV1(field)) {
+          return { sessionIds: readWorkflowInputSessionListV1(value, field)?.map(address => address.sessionId) ?? [], usesOriginSession: false };
+        }
         const address = ActionSessionAddressV1Schema.safeParse(value);
         return { sessionIds: address.success ? [address.data.sessionId] : fromOrigin && input.originSessionId ? [input.originSessionId] : [],
           usesOriginSession: fromOrigin };

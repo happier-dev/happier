@@ -112,16 +112,16 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
   optionsSourceId: z.optional(z.string().check(z.minLength(1))),
   inputType: zMini.optional(InputTypeReferenceV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  const hostType = value.inputType && 'hostType' in value.inputType ? value.inputType.hostType : undefined;
   if ((value.minItems !== undefined || value.uniqueItems !== undefined) && !value.multiple) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List constraints require a participant list' });
+    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List constraints require a list input' });
   }
-  if (value.multiple && (value.valueType !== 'json' || !value.inputType || !('hostType' in value.inputType)
-    || value.inputType.hostType !== 'agentParticipant')) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'Participant lists require the executable participant input type' });
+  if (value.multiple && (value.valueType !== 'json' || (hostType !== 'agentParticipant' && hostType !== 'session'))) {
+    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List inputs require the Session or executable participant type' });
   }
   if (value.defaultFrom === 'origin_session' && (value.default !== undefined || value.valueType !== 'json'
-    || !value.inputType || !('hostType' in value.inputType) || value.inputType.hostType !== 'session')) {
-    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a typed Session input without a literal default' });
+    || value.multiple || hostType !== 'session')) {
+    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a single typed Session input without a literal default' });
   }
   if (typeof value.defaultFrom === 'object' && (!value.required || value.valueType !== 'json'
     || value.default !== undefined || value.inputType)) {

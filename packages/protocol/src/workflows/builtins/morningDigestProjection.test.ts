@@ -5,16 +5,18 @@ import { buildSessionAwarenessListResultV1 } from '../../sessions/awareness/acti
 import { MORNING_DIGEST_DECISIONS, MORNING_DIGEST_LEAD_READS, MORNING_DIGEST_RETURNED } from './morningDigest.js';
 import { projectMorningDigestV1, sendMorningDigestV1 } from './morningDigestProjection.js';
 
+const leadAddress = (sessionId: string) => ({ serverId: 'digest-home', sessionId });
+
 describe('the retained Morning digest', () => {
-  it('keeps decisions addressable across Projects and calls an empty recap a gap', () => {
+  it('keeps older pending decisions while limiting changes to the brief span across Projects', () => {
     const projectOne = 'project-one-lead';
     const projectTwo = 'project-two-lead';
     const excluded = 'unselected-private-lead';
     const helpers = buildSessionAwarenessListResultV1({ sessions: [], nextCursor: null, hasNext: false });
     const recap = { view: 'recap', sessionId: projectOne, status: 'ready',
       recap: { source: 'synopsis', text: 'Design proposal recorded', atMs: 300 } };
-    const digest = projectMorningDigestV1({ runId: 'original-brief', at: 400,
-      acceptedInputs: { leads: [projectOne, projectTwo] }, reads: [
+    const digest = projectMorningDigestV1({ runId: 'original-brief', at: 400, since: 280,
+      acceptedInputs: { leads: [leadAddress(projectOne), leadAddress(projectTwo)] }, reads: [
         { blockId: MORNING_DIGEST_LEAD_READS, result: [
           { index: 0, results: { recap, helpers } },
           { index: 1, results: { recap: { view: 'recap', sessionId: projectTwo, status: 'empty', recap: null }, helpers } },
@@ -22,9 +24,12 @@ describe('the retained Morning digest', () => {
         { blockId: MORNING_DIGEST_DECISIONS, result: { status: 'decisions', sources: [
           { sessionId: projectOne, status: 'read', rows: [
             { sessionId: projectOne, requestId: 'needs-person', at: 250, kind: 'question', status: 'pending' },
+            { sessionId: projectOne, requestId: 'complete-undated', at: null, kind: 'question', status: 'approved' },
           ] },
           { sessionId: projectTwo, status: 'partial', reason: 'shared_projection', rows: [
-            { sessionId: projectTwo, requestId: 'settled', at: 275, kind: 'approval', status: 'denied' },
+            { sessionId: projectTwo, requestId: 'older', at: 275, kind: 'approval', status: 'denied' },
+            { sessionId: projectTwo, requestId: 'settled', at: 280, kind: 'approval', status: 'denied' },
+            { sessionId: projectTwo, requestId: 'undated', at: null, kind: 'approval', status: 'denied' },
           ] },
           { sessionId: excluded, status: 'read', rows: [
             { sessionId: excluded, requestId: 'private-question', at: 350, kind: 'question', status: 'pending' },
@@ -32,29 +37,36 @@ describe('the retained Morning digest', () => {
         ] } },
       ],
     });
+    expect(digest?.since).toBe(280);
     expect(digest?.needsYou.map(row => row.link)).toEqual([
       { kind: 'session', sessionId: projectOne, requestId: 'needs-person' },
     ]);
     expect(digest?.changes.map(row => [row.at, row.link])).toEqual([
       [300, { kind: 'session', sessionId: projectOne }],
-      [275, { kind: 'session', sessionId: projectTwo, requestId: 'settled' }],
+      [280, { kind: 'session', sessionId: projectTwo, requestId: 'settled' }],
     ]);
     expect(digest?.gaps).toEqual(expect.arrayContaining([
-      expect.objectContaining({ read: 'recap', reason: 'empty', source: { sessionId: projectTwo } }),
       expect.objectContaining({ read: 'decisions', reason: 'shared_projection', source: { sessionId: projectTwo } }),
+      expect.objectContaining({ at: null, read: 'decisions', reason: 'missing_time',
+        link: { kind: 'session', sessionId: projectTwo, requestId: 'undated' } }),
     ]));
+    expect(digest?.gaps).not.toContainEqual(expect.objectContaining({ read: 'recap' }));
+    expect(digest?.gaps).not.toContainEqual(expect.objectContaining({
+      link: { kind: 'session', sessionId: projectOne, requestId: 'complete-undated' },
+    }));
     expect(digest?.leads.map(lead => lead.source.sessionId)).toEqual([projectOne, projectTwo]);
   });
 
   it('keeps only results returned for its selected lead and opens the returned version', () => {
     const lead = 'selected-lead';
-    const item = (artifactId: string, by: { kind: string; id: string; sessionId?: string }) => ({
+    const item = (artifactId: string, by: { kind: string; id: string; sessionId?: string }, at = 20) => ({
       artifactId, access: 'owner', headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 10, updatedAt: 30,
-      header: { returned: { v: 1, by, at: 20, bodyVersion: 3 } },
+      header: { returned: { v: 1, by, at, bodyVersion: 3 } },
     });
-    const digest = projectMorningDigestV1({ runId: 'original-brief', at: 40,
-      acceptedInputs: { leads: [lead] }, reads: [{ blockId: MORNING_DIGEST_RETURNED, result: { items: [
+    const digest = projectMorningDigestV1({ runId: 'original-brief', at: 40, since: 19,
+      acceptedInputs: { leads: [leadAddress(lead)] }, reads: [{ blockId: MORNING_DIGEST_RETURNED, result: { items: [
         item('returned-by-lead', { kind: 'session', id: lead }),
+        item('returned-before-the-span', { kind: 'session', id: lead }, 18),
         item('account-posted', { kind: 'account', id: 'account', sessionId: lead }),
         item('returned-by-private-session', { kind: 'session', id: 'unselected-lead' }),
       ] } }] });

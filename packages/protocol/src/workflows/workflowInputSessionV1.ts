@@ -1,4 +1,31 @@
-import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from './workflowV1.js';
+import type { ActionSessionAddressV1 } from '../actions/sessionAddressV1.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
+import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowInputDefinition, type WorkflowStep } from './workflowV1.js';
+
+export function isWorkflowSessionListInputV1(field: WorkflowInputDefinition): boolean {
+  return field.valueType === 'json' && field.multiple === true && field.inputType !== undefined
+    && 'hostType' in field.inputType && field.inputType.hostType === 'session';
+}
+
+/** A Session list uses the ordinary qualified Session value for every selection. */
+export function readWorkflowInputSessionListV1(
+  value: unknown, { minItems, uniqueItems }: Pick<WorkflowInputDefinition, 'minItems' | 'uniqueItems'>,
+): ActionSessionAddressV1[] | null {
+  if (!Array.isArray(value) || (minItems !== undefined && value.length < minItems)) return null;
+  const addresses: ActionSessionAddressV1[] = [];
+  const seen = uniqueItems ? new Set<string>() : undefined;
+  for (const item of value) {
+    const parsed = VoiceTrackedSessionAddressV1Schema.safeParse(item);
+    if (!parsed.success) return null;
+    if (seen) {
+      const key = JSON.stringify([parsed.data.serverId, parsed.data.sessionId]);
+      if (seen.has(key)) return null;
+      seen.add(key);
+    }
+    addresses.push(parsed.data);
+  }
+  return addresses;
+}
 
 /** An existing Session keeps its own folder; only a fresh Agent or model can start in the workspace a step chooses. */
 export function workflowStepAcceptsExistingSessionV1(execution: WorkflowStep['execution']): boolean {

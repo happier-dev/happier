@@ -235,6 +235,77 @@ describe('Workflow inputs through real Action option resolution', () => {
         await screen.unmount();
     });
 
+    it('starts the Morning Digest from the ordinary Run card with two Sessions', async () => {
+        const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { serverId, homeFixtureId } = await connectHome();
+        const homeIdentity = 'srv_inputs';
+        const features = createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        harness.answer(homeFixtureId, '/v1/features', { body: features });
+        harness.answer(homeFixtureId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+        const leads = [
+            { id: 'release-lead', name: 'Release lead' },
+            { id: 'quality-lead', name: 'Quality lead' },
+        ].map(({ id, name }) => createSessionFixture({ id, serverId, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadataVersion: 2, seq: 2,
+            ownerMetadataView: { name, machineId: 'input-relay', path: '/checkout', host: 'laptop' } }));
+        harness.answer(homeFixtureId, '/v2/sessions/query', { body: {
+            sessions: leads.map(session => ({
+                ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.ownerMetadataView }),
+                viewer: createSessionOwnerViewerFixture(session),
+            })),
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        } });
+        for (const session of leads) {
+            harness.answer(homeFixtureId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+        }
+
+        const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'morning-digest')!;
+        const start = vi.fn<React.ComponentProps<typeof WorkflowRunComposer>['onRun']>();
+        function RunCard() {
+            const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({});
+            return <WorkflowRunComposer definition={definition} inputs={definition.inputs} values={values}
+                onChangeValues={setValues} onRun={start} onCancel={() => {}} serverId={serverId} />;
+        }
+
+        const screen = await renderScreen(<RunCard />);
+        const fieldTriggerId = 'workflow-run-inputs-leads.trigger';
+        try {
+            expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            // A raw JSON field has no Session menu.
+            expect(screen.findByTestId(fieldTriggerId), screen.getTextContent()).not.toBeNull();
+            await waitForHomeGovernance(() => expect(
+                screen.root.findByType(HappierInputField).props.options,
+            ).toEqual(expect.arrayContaining(leads.map(session => expect.objectContaining({
+                value: { serverId: homeIdentity, sessionId: session.id },
+            })))));
+            await screen.pressByTestIdAsync(fieldTriggerId);
+            for (const name of ['Release lead', 'Quality lead']) {
+                const row = screen.findAllByType('Pressable').find(node =>
+                    (node.props.accessibilityRole ?? node.props.role) === 'checkbox'
+                    && String(node.props.accessibilityLabel).startsWith(name));
+                expect(row, screen.getTextContent()).toBeDefined();
+                await pressTestInstanceAsync(row!, name);
+            }
+            await screen.pressByTestIdAsync(fieldTriggerId);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(start).toHaveBeenCalledTimes(1);
+            expect(start.mock.calls[0]?.[0]).toEqual({
+                leads: leads.map(session => ({ serverId: homeIdentity, sessionId: session.id })),
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     async function mount() {
         const { serverId, homeFixtureId } = await connectHome();
         const { sync } = await import('@/sync/sync');

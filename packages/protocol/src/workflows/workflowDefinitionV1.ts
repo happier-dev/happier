@@ -303,6 +303,12 @@ export const WorkflowRunExecutionSeedV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeedV1Schema>;
 
+export const WorkflowMorningDigestSpanV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('previous_run'), since: z.number().check(z.int(), z.nonnegative()) }),
+  z.strictObject({ kind: z.literal('first'), periodMs: z.number().check(z.int(), z.positive()) }),
+]));
+export type WorkflowMorningDigestSpanV1 = z.infer<typeof WorkflowMorningDigestSpanV1Schema>;
+
 /** On an encrypted Account, the Team the starting device knows this Run is for. Only its members get the Run's key. */
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
@@ -378,6 +384,7 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
   /** The pinned View read admitted by the Computer and reused when the Run resumes. */
   homeViewCheckCurrentValue: z.optional(z.number()),
+  morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
@@ -543,6 +550,7 @@ export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discri
 ]));
 
 const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObject({
+  morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
   definition: WorkflowDefinitionV1Schema,

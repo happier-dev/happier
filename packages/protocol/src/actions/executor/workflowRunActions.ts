@@ -67,6 +67,7 @@ import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelect
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
+import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
 import { workflowWaitDateSettlementReasonV1 } from '../../workflows/workflowProgressV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
@@ -78,7 +79,7 @@ import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
-  isWorkflowLocatorRepairSourceEligible, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
+  isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1, readSuppliedWorkflowShellCommandV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/routePolicyV1.js';
@@ -707,6 +708,7 @@ function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwner
     source: accepted.source,
     ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
     inputs: accepted.inputs,
+    ...('morningDigestSpan' in accepted && accepted.morningDigestSpan ? { morningDigestSpan: accepted.morningDigestSpan } : {}),
     ...('testSelection' in accepted && accepted.testSelection ? { testSelection: accepted.testSelection } : {}),
     machineId: accepted.machineId,
     executionTarget: accepted.executionTarget,
@@ -1544,7 +1546,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
     options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true; write?: true;
-      display?: ReturnType<typeof retainedDisplay> }>,
+      display?: ReturnType<typeof retainedDisplay>; accountEncryption?: WorkflowRunAccountEncryptionV1 }>,
   ) => {
     const display = options?.display;
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId,
@@ -1554,9 +1556,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const enc = await display.open(snapshot.keyCensus);
       return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: true };
     }
-    const callerEncryption = options?.projectionOnly ? await readEncryption(signal)
+    const callerEncryption = options?.accountEncryption ?? (options?.projectionOnly ? await readEncryption(signal)
       : !options?.accountMadeOnly && deps.resolveAcceptedRunEncryption
-        ? await deps.resolveAcceptedRunEncryption(runId, signal) : await encryption(signal);
+        ? await deps.resolveAcceptedRunEncryption(runId, signal) : await encryption(signal));
     const resolved = await resolveRunContentKey(snapshot.keyCensus, callerEncryption, signal, options);
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
@@ -3105,6 +3107,24 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const sourceArtifactId = readWorkflowSourceDefinitionId(accepted.source)
         ?? (accepted.source.kind === 'inline' ? replaySource?.snapshot.run.sourceArtifactId : undefined) ?? null;
+      if (!testStep && isMorningDigestWorkflowV1(accepted.authoredDefinition)) {
+        const signal = args.context.signal;
+        const morningDigestSpan = await readMorningDigestAdmissionSpanV1({
+          accountId, runId: input.runId, scope: { origin: 'direct', sourceArtifactId },
+          readPage: async request => deps.storage.execute({ operation: 'list', request,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, signal ? { signal } : {}),
+          isDigest: async runId => {
+            try {
+              const prior = await readAcceptedContent(runId, signal, undefined, undefined, { accountMadeOnly: true, accountEncryption: enc });
+              return prior.accountId === accountId && 'morningDigestSpan' in prior.accepted && prior.accepted.morningDigestSpan !== undefined;
+            } catch (error) {
+              if (isNotFound(error)) return false;
+              throw error;
+            }
+          },
+        }).catch(translateStorageError);
+        accepted = { ...accepted, morningDigestSpan };
+      }
       const census = enc.witness.mode === 'e2ee'
         ? admissionCensus ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.census',
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),

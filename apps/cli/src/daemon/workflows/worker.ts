@@ -2,7 +2,7 @@ import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
 } from '@happier-dev/protocol';
-import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowAdmission, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -39,6 +39,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
     ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
+    ...(claim.run.workflowAdmission === undefined ? {} : { workflowAdmission: claim.run.workflowAdmission }),
     automationCause: claim.run.cause,
     ...(claim.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: claim.admittedScheduleTimezone }),
     ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
@@ -108,6 +109,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Automation-owned live source and optional session scope, copied from the claim receipt. */
   workflowDefinitionId?: string | null;
   scopeSessionId?: string | null;
+  workflowAdmission?: AutomationV3WorkerWorkflowAdmission;
   /** Closing checkpoint of the newest succeeded occurrence of this scoped trigger. */
   lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
   /** Frozen cause depth from the server claim receipt, never recomputed by the daemon. */

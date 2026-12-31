@@ -18,7 +18,7 @@ import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationS
 import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
 import type { WorkflowIngressContextV1 } from './workflowV1.js';
-import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
+import { findWorkflowStepRefusingSessionV1, isWorkflowSessionListInputV1, readWorkflowInputSessionListV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -495,7 +495,13 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       || (input.valueType === 'number' && typeof value !== 'number')
       || (input.valueType === 'boolean' && typeof value !== 'boolean')
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) throw workflowInputErrorV1(input.name, 'invalid_input');
-    inputs[input.name] = value;
+    if (isWorkflowSessionListInputV1(input)) {
+      const addresses = readWorkflowInputSessionListV1(value, input);
+      if (!addresses) throw workflowInputErrorV1(input.name, 'invalid_input');
+      inputs[input.name] = addresses;
+    } else {
+      inputs[input.name] = value;
+    }
   }
   if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && known.has('answer')) {
     if (inputs.answer === undefined) {

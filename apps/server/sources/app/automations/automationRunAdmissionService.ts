@@ -34,6 +34,7 @@ import { admitScheduledManagedPresetInTx, type ResolvedManagedAcquirePreset } fr
 import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
+import { readAutomationPriorSchedulePeriodMs, type AutomationScheduleTiming } from './automationSchedulingService';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -199,6 +200,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     cause: AutomationRunCause;
     /** Effective calendar zone for the occurrence already selected by the scheduler. */
     scheduleTimezone?: string | null;
+    /** Timing of the schedule occurrence already selected by the scheduler. */
+    schedule?: AutomationScheduleTiming;
     triggerEvidenceEnvelope?: RunOccurrenceEvidenceInput | null;
     executionTriggerEvidenceEnvelope?: string | null;
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
@@ -1114,6 +1117,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         now: request.now,
         pendingRows,
     });
+    const schedulePeriodMs = workflowDefinitionEnvelope !== null && terminal === null && request.schedule && scheduledFor !== undefined
+        ? readAutomationPriorSchedulePeriodMs(request.schedule, new Date(scheduledFor)) : undefined;
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
         ? workflowSource.artifactId
         : null;
@@ -1171,13 +1176,16 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: storedTriggerEvidenceEnvelope,
             executionInputEnvelope,
-            admittedPresetPlacement: withAdmittedTriggerDefinition(
-                presetTarget && (!scheduledPreset || managedCreationId)
-                    ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
-                        ...(privateProvisionPress ? { privateProvisionPress } : {}) }
-                    : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) },
-                terminal === null ? params.admission.triggerDefinitionEnvelope : null,
-            ),
+            admittedPresetPlacement: {
+                ...withAdmittedTriggerDefinition(
+                    presetTarget && (!scheduledPreset || managedCreationId)
+                        ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
+                            ...(privateProvisionPress ? { privateProvisionPress } : {}) }
+                        : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) },
+                    terminal === null ? params.admission.triggerDefinitionEnvelope : null,
+                ),
+                ...(schedulePeriodMs === undefined ? {} : { schedulePeriodMs }),
+            },
             executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor

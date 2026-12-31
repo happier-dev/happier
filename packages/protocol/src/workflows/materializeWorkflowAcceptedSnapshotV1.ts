@@ -67,7 +67,7 @@ import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } fro
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import { readSessionStartConnectedAccountLayersV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
-import { workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
+import { isWorkflowSessionListInputV1, readWorkflowInputSessionListV1, workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewEnginePresetIdV1, readReviewReviewerListsV1,
   readReviewSessionScopeAddressesV1, ReviewStartInputSchema } from '../reviews/reviewStart.js';
@@ -854,9 +854,10 @@ async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, Wo
         for (const [name, reference] of Object.entries(leaf.input)) inputs[name] = boundValue(reference, frameContext, leaf.id, purpose, item);
         if (purpose === 'run') {
           try {
-            // Ordinary data may still depend on a prior invocation. Only
-            // Session context defaults must be concrete at parent admission.
+            // Ordinary data may still depend on a prior invocation. Session
+            // selections and participants must be concrete at parent admission.
             const contextFields = child.inputs.filter(field => field.defaultFrom === 'origin_session'
+              || isWorkflowSessionListInputV1(field)
               || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
             Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { ...child, inputs: contextFields },
               inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
@@ -1405,18 +1406,22 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           // Session's context defaults and deferred values stay unresolved.
           if (purpose === 'definition' && (value === undefined || hasUnresolvedValue(value))) continue;
           if (value === undefined && !field.required) continue;
-          const target = value === undefined ? null : await resolveSessionTarget?.(value);
-          if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) {
-            return invalidInput(leaves[0]?.id, workflowInputErrorV1(field.name, 'invalid_input').issues);
+          const addresses = isWorkflowSessionListInputV1(field)
+            ? readWorkflowInputSessionListV1(value, field) : value === undefined ? null : [value];
+          if (!addresses) return invalidInput(leaves[0]?.id, workflowInputErrorV1(field.name, 'invalid_input').issues);
+          for (const address of addresses) {
+            const target = await resolveSessionTarget?.(address);
+            if (!target || !sameStrictJsonValue(target.address, address) || !target.machineId.trim()) {
+              return invalidInput(leaves[0]?.id, workflowInputErrorV1(field.name, 'invalid_input').issues);
+            }
+            // Validate each concrete frame target before recording Session authority.
+            if (input.effects.admitSessionAuthority) {
+              if (!await input.effects.admitSessionAuthority(target)) return { ok: false, error: { code: 'subtree_denied', blockId: leaves[0]?.id } };
+            } else if (!mayAdmitSessionWithoutDedicatedAuthority(input)) {
+              return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable', blockId: leaves[0]?.id } };
+            }
+            if (!targets.some(accepted => sameStrictJsonValue(accepted, target))) targets.push(structuredClone(target));
           }
-          // Check each concrete frame target before recording authority. The
-          // declaration and ordinary Account access are not a Session grant.
-          if (input.effects.admitSessionAuthority) {
-            if (!await input.effects.admitSessionAuthority(target)) return { ok: false, error: { code: 'subtree_denied', blockId: leaves[0]?.id } };
-          } else if (!mayAdmitSessionWithoutDedicatedAuthority(input)) {
-            return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable', blockId: leaves[0]?.id } };
-          }
-          if (!targets.some(accepted => sameStrictJsonValue(accepted, target))) targets.push(structuredClone(target));
         }
         if (targets.length > 0) authorityBindings.push({ inputName: field.name, targets });
       }

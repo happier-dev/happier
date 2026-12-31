@@ -1,5 +1,6 @@
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
+import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionFailureCauseV1.js';
 import { WorkflowLocatorRepairAcceptV1Schema, WorkflowLocatorRepairSearchV1Schema, WorkflowLocatorV1Schema } from './workflowLocatorRepairV1.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -78,6 +79,8 @@ import {
   WorkflowAcceptedAutomationSourceV1Schema,
   WorkflowAcceptedDirectSourceV1Schema,
   WorkflowAcceptedSnapshotV1Schema,
+  WorkflowMorningDigestSpanV1Schema,
+  type WorkflowMorningDigestSpanV1,
   WorkflowRunMockOutputsV1Schema,
   WorkflowTriggerEventValuesV1Schema,
 } from './workflowDefinitionV1.js';
@@ -873,6 +876,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         source: typeof WorkflowAcceptedAutomationSourceV1Schema;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        morningDigestSpan: zMini.ZodMiniOptional<typeof WorkflowMorningDigestSpanV1Schema>;
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
@@ -888,6 +892,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         source: z.ZodMiniUnion<readonly [typeof WorkflowAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
         metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
         inputs: typeof WorkflowInputsV1Schema;
+        morningDigestSpan: zMini.ZodMiniOptional<typeof WorkflowMorningDigestSpanV1Schema>;
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
@@ -910,6 +915,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     source: WorkflowAcceptedAutomationSourceV1Schema,
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
@@ -928,6 +934,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     ]),
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
+    morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
@@ -1526,6 +1533,71 @@ export type WorkflowActivityListRequestV1 = z.infer<typeof WorkflowActivityListR
 export type WorkflowActivityListResultV1 = z.infer<typeof WorkflowActivityListResultV1Schema>;
 export type WorkflowRunListRequestV1 = z.infer<typeof WorkflowRunListRequestV1Schema>;
 export type WorkflowRunListResultV1 = z.infer<typeof WorkflowRunListResultV1Schema>;
+
+const WorkflowRunMembershipStoragePageV1Schema = lazyZodSchema(() => z.object({
+  projection: z.literal('membership'),
+  runs: WorkflowRunListResultV1Schema.shape.runs,
+  nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor,
+}));
+
+type WorkflowMorningDigestScope =
+  | { origin: 'direct'; sourceArtifactId: WorkflowRunSummaryV1['sourceArtifactId'] }
+  | { origin: 'automation'; automationId: NonNullable<WorkflowRunListRequestV1['automationId']>;
+      cause: NonNullable<Extract<WorkflowRunSummaryV1['origin'], { kind: 'automation' }>['cause']> };
+
+function isSameMorningDigestScope(run: WorkflowRunSummaryV1, scope: WorkflowMorningDigestScope): boolean {
+  if (scope.origin === 'direct') return run.origin.kind === 'direct' && run.sourceArtifactId === scope.sourceArtifactId;
+  if (run.origin.kind !== 'automation' || run.origin.automationId !== scope.automationId) return false;
+  const cause = run.origin.cause;
+  if (!cause || cause.kind !== scope.cause.kind) return false;
+  return ('triggerId' in cause ? cause.triggerId : undefined)
+    === ('triggerId' in scope.cause ? scope.cause.triggerId : undefined);
+}
+
+/** Freeze the span from the caller's existing Run history before sealing accepted content. */
+export async function readMorningDigestAdmissionSpanV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  scope: WorkflowMorningDigestScope;
+  createdAt?: number;
+  periodMs?: number;
+  readPage: (request: WorkflowRunListRequestV1) => Promise<unknown>;
+  isDigest: (runId: string) => Promise<boolean>;
+  readCandidateErrorCode?: (error: unknown) => string | null;
+}>): Promise<WorkflowMorningDigestSpanV1> {
+  const { scope } = params;
+  const first = { kind: 'first', periodMs: params.periodMs ?? 24 * 60 * 60 * 1000 } as const;
+  let filters: Pick<WorkflowRunListRequestV1, 'sourceArtifactId' | 'automationId' | 'triggerId'>;
+  if (scope.origin === 'direct') {
+    if (scope.sourceArtifactId === null) return first;
+    filters = { sourceArtifactId: scope.sourceArtifactId };
+  } else {
+    filters = { automationId: scope.automationId, ...('triggerId' in scope.cause ? { triggerId: scope.cause.triggerId } : {}) };
+  }
+  let cursor: WorkflowRunListRequestV1['cursor'];
+  do {
+    const page = WorkflowRunMembershipStoragePageV1Schema.parse(await params.readPage({
+      origin: scope.origin, starter: 'current_account', states: ['succeeded'], projection: 'membership', ...filters,
+      ...(cursor === undefined ? {} : { cursor }),
+    }));
+    for (const run of page.runs) {
+      if (run.id === params.runId || run.ownerAccountId !== params.accountId || run.state !== 'succeeded'
+        || run.finishedAt === null || !isSameMorningDigestScope(run, scope)) continue;
+      const since = Date.parse(run.createdAt);
+      if (params.createdAt !== undefined && (since >= params.createdAt || Date.parse(run.finishedAt) > params.createdAt)) continue;
+      try {
+        if (await params.isDigest(run.id)) return { kind: 'previous_run', since };
+      } catch (error) {
+        const code = params.readCandidateErrorCode?.(error) ?? readActionErrorCodeV1(error);
+        if (code !== 'content_unavailable' && code !== 'history_not_readable'
+          && code !== 'waiting_for_keys' && code !== 'encryption_setup_required') throw error;
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return first;
+}
+
 export type WorkflowRunGetRequestV1 = z.infer<typeof WorkflowRunGetRequestV1Schema>;
 export type WorkflowRunGetResultV1 = z.infer<typeof WorkflowRunGetResultV1Schema>;
 export type WorkflowRunWaitRequestV1 = z.infer<typeof WorkflowRunWaitRequestV1Schema>;

@@ -518,6 +518,10 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 now: params.now,
                 queuedRunDisposition: item.queuedRunDisposition,
                 scheduleTimezone: resolveAutomationScheduleOccurrenceTimezone(item.scheduleKind, item.trigger.timezone),
+                schedule: {
+                    scheduleKind: item.scheduleKind, everyMs: item.trigger.everyMs,
+                    scheduleExpr: item.trigger.scheduleExpr, timezone: item.trigger.timezone,
+                },
                 cause: {
                     kind: "trigger",
                     triggerId: item.triggerId,

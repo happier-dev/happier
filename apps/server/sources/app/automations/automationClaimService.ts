@@ -57,7 +57,7 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { readAdmittedSchedulePeriodMs, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
     automationRunItemSelect,
@@ -247,6 +247,9 @@ function projectAutomationV3ClaimReceiptResult(
     if (!result.run.leaseExpiresAt) throw new Error("Automation claim requires leaseExpiresAt");
     const cause = decodeAutomationRunCause(result.run);
     const subject = projectMetricCheckSubject(result.run);
+    const workflowAdmission = result.run.workflowCustodyState !== null && result.run.workflowAcceptedSnapshotEnvelope === null
+        ? { createdAt: result.run.createdAt.getTime(), schedulePeriodMs: readAdmittedSchedulePeriodMs(result.run.admittedPresetPlacement) }
+        : undefined;
     const run: AutomationV3WorkerClaimedRun = {
         id: result.run.id,
         automationId: result.run.automationId,
@@ -261,6 +264,7 @@ function projectAutomationV3ClaimReceiptResult(
         recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
         ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
         executionInputEnvelope: result.run.executionInputEnvelope,
+        ...(workflowAdmission === undefined ? {} : { workflowAdmission }),
         ...(result.run.workflowAcceptedSnapshotEnvelope === null ? {} : {
             workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
         }),

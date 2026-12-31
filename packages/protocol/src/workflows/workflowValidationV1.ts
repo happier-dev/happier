@@ -823,6 +823,10 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     validateValueReference(state, { kind: 'input', name: effective.conversation.name }, joinPath(path, 'execution', 'conversation'), step.id);
     if (step.kind !== 'step') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
       'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', step.id));
+    if (state.workflowInputByName.get(effective.conversation.name)?.multiple) {
+      state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
+        'A conversation requires a single Session input.', step.id));
+    }
   }
   if (step.kind === 'step' && effective.agentTarget == null && effective.profileId == null && !engine && !participant && !boundConversation
     && (execution?.permissionMode !== 'read-only' || readWorkflowLocatorRepairSearchStepV1(state.definition)?.step !== step)) {

@@ -240,7 +240,18 @@ export type WorkflowValueReference =
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
 export function readWorkflowValuePathV1(value: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
   let selected: JsonValue | undefined = value;
-  for (const segment of path) {
+  for (const [index, segment] of path.entries()) {
+    if (Array.isArray(selected) && segment === '*') {
+      const suffix = path.slice(index + 1);
+      const values: JsonValue[] = [];
+      for (const item of selected) {
+        const value = readWorkflowValuePathV1(item, suffix);
+        // Missing members make the projection unresolved instead of changing its scope.
+        if (value === undefined) return undefined;
+        values.push(value);
+      }
+      return values;
+    }
     selected = Array.isArray(selected)
       ? typeof segment === 'number' ? selected[segment] : segment === 'last' ? selected.at(-1) : undefined
       : selected !== null && typeof selected === 'object' && typeof segment === 'string'

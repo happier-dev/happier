@@ -76,6 +76,7 @@ import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
+import { morningDigest } from '../../workflows/builtins/morningDigest.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { ApiTokenGrantV1Schema } from '../../auth/apiTokenGrantSchemaV1.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -1358,6 +1359,99 @@ it('starts a new private period from a completed Discussion Run', async () => {
   await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
     .resolves.toMatchObject({ admission: 'existing', run: { id: nextRunId } });
   expect(admitted).toHaveLength(2);
+});
+
+it.each([
+  { name: 'starts a Morning Digest after an unreadable brief and freezes the older span for reopening', saved: true },
+  { name: 'starts an unsaved Morning Digest without reading past Runs', saved: false },
+])('$name', async ({ saved }) => {
+  const previousId = 'cda512cf-0a7d-4863-8161-fd3fe71469e9';
+  const unreadableId = 'a4d5fb35-be34-4049-965e-217079bff5e7';
+  const sourceArtifactId = 'def-1';
+  const firstCreatedAt = '2026-01-02T08:30:00.000Z';
+  const firstFinishedAt = '2026-01-02T08:35:00.000Z';
+  const fixture = runSnapshot();
+  const snapshots = new Map<string, ReturnType<typeof runSnapshot>>();
+  const inputs = { leads: [{ serverId: 'home', sessionId: 'lead-a' }, { serverId: 'home', sessionId: 'lead-b' }] };
+  let historyAvailable = true;
+  let readsAfterHistoryDisabled = 0;
+  const rejectHistoryRead = () => {
+    readsAfterHistoryDisabled += 1;
+    throw new Error('Run history is unavailable');
+  };
+  let historicalReadError: Error | undefined;
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      if (!historyAvailable && operation.runId !== runId) rejectHistoryRead();
+      if (operation.runId === unreadableId && historicalReadError) throw historicalReadError;
+      const stored = snapshots.get(String(operation.runId));
+      if (stored) return stored;
+      throw Object.assign(new Error('missing Run'), { code: 'run_not_found' });
+    }
+    if (operation.operation === 'list') {
+      if (!historyAvailable) rejectHistoryRead();
+      const request = WorkflowRunListRequestV1Schema.parse(operation.request);
+      expect(request).toMatchObject({ origin: 'direct', starter: 'current_account', states: ['succeeded'], sourceArtifactId });
+      const rows = [...snapshots.values()].filter(snapshot => snapshot.run.state === 'succeeded').reverse();
+      const page = request.cursor === undefined ? rows.slice(0, 1) : rows.slice(1);
+      return { runs: page.map(snapshot => projectWorkflowRunMembershipV1(snapshot.run)),
+        ...(request.projection === undefined ? {} : { projection: request.projection }),
+        ...(rows.length > 1 && request.cursor === undefined ? { nextCursor: 'older-completed-runs' } : {}),
+        acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+    }
+    if (operation.operation === 'invocations.list') return { invocations: [], parentRevision: 0 };
+    if (operation.operation !== 'admit') throw new Error('Unexpected Run storage operation');
+    const id = String(operation.runId);
+    const succeeded = id !== runId;
+    const run = WorkflowRunSummaryV1Schema.parse({ ...fixture.run, id, sourceArtifactId: operation.sourceArtifactId,
+      state: succeeded ? 'succeeded' : 'queued', workflowCustodyState: succeeded ? 'settled' : 'pending',
+      createdAt: id === previousId ? firstCreatedAt : id === unreadableId ? '2026-01-02T09:00:00.000Z' : '2026-01-03T08:30:00.000Z',
+      finishedAt: id === previousId ? firstFinishedAt : id === unreadableId ? '2026-01-02T09:05:00.000Z' : null,
+    });
+    snapshots.set(id, { ...fixture, run, keyCensus: { ...fixture.keyCensus, runId: id },
+      acceptedEnvelope: String(operation.acceptedEnvelope) });
+    return { kind: 'created', run };
+  } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      resolveSessionTarget: async value => {
+        const selected = ActionSessionAddressV1Schema.safeParse(value);
+        return selected.success && inputs.leads.some(({ sessionId }) => selected.data.serverId === 'home' && selected.data.sessionId === sessionId)
+          ? { address: selected.data, machineId: 'machine-a' } : null;
+      },
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+  });
+  const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const press = (id: string, savedSource = true) => owner.execute({
+    actionId: 'workflow.run.start', context, input: WorkflowRunStartRequestV1Schema.parse({
+      runId: id, source: { kind: 'inline', definition: morningDigest, ...(savedSource ? { sourceArtifactId } : {}) }, inputs,
+    }),
+  });
+  await expect(press(previousId)).resolves.toMatchObject({ admission: 'created' });
+  await expect(press(unreadableId)).resolves.toMatchObject({ admission: 'created' });
+  if (saved) {
+    historicalReadError = Object.assign(new Error('forbidden'), { response: { status: 403, data: { error: 'run_access_denied' } } });
+    await expect(press(runId)).rejects.toMatchObject({ code: 'run_access_denied' });
+    historicalReadError = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    await expect(press(runId)).rejects.toMatchObject({ code: 'storage_unavailable' });
+    historicalReadError = undefined;
+
+    const unreadable = snapshots.get(unreadableId)!;
+    snapshots.set(unreadableId, { ...unreadable, acceptedEnvelope: 'missing accepted content' });
+  } else {
+    historyAvailable = false;
+  }
+  await expect(press(runId, saved)).resolves.toMatchObject({ admission: 'created' });
+
+  historyAvailable = false;
+  snapshots.delete(previousId);
+  snapshots.delete(unreadableId);
+  const morningDigestSpan = saved ? { kind: 'previous_run', since: Date.parse(firstCreatedAt) } : { kind: 'first', periodMs: 24 * 60 * 60 * 1000 };
+  await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context }))
+    .resolves.toMatchObject({ acceptedContext: { morningDigestSpan } });
+  expect(readsAfterHistoryDisabled).toBe(0);
 });
 
 it.each([true, false])('keeps passed test films only when the Home supports the explicit request (%s)', async supported => {

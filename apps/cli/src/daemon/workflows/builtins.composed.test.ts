@@ -1267,7 +1267,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
         target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
     const start = await h.executeAction(WORKFLOW_RUN_START_ACTION_ID_V1, {
-      runId, source: { kind: 'inline', definition: starter.definition }, inputs: { leads },
+      runId, source: { kind: 'inline', definition: starter.definition },
+      inputs: { leads: leads.map(sessionId => ({ serverId: 'home', sessionId })) },
     }, { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', actionCaller: { kind: 'host' },
       runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', actionRequestId: requestId,
       externalActionTarget: target, externalActionContinuation: true,
@@ -1296,8 +1297,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   it.each([2, 20])('approves exact reads of %s chosen leads and retains the brief without waking them', async count => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'morning-digest')!;
     const leads = Array.from({ length: count }, (_, index) => `project-${index % 2}-lead-${index}`);
+    const selectedSessions = leads.map(sessionId => ({ serverId: 'home', sessionId }));
     const { steps } = await readWorkflowTriggerActionConsent({ definition: starter.definition,
-      project: workspace, context: { inputs: { leads } }, triggerId: 'digest',
+      project: workspace, context: { inputs: { leads: selectedSessions } }, triggerId: 'digest',
       resolveWorkflow: async () => { throw new Error('Unexpected child Workflow'); } });
     expect(steps.filter(step => step.actionId === 'session.activity.get').map(step => step.input)).toEqual([
       ...leads.map(sessionId => ({ sessionId, view: 'awareness' })),
@@ -1317,7 +1319,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' } });
     });
     const h = harness({ sessionActivityGet: readActivity });
-    const run = await h.run(starter.definition, { leads }, false, 'morning-brief');
+    const run = await h.run(starter.definition, { leads: selectedSessions }, false, 'morning-brief');
     expect(run.finalOutput).toMatchObject([
       { index: 0, status: 'completed', results: { awareness: { sessionId: leads[0], runtime: 'offline' },
         recap: { sessionId: leads[0], status: 'empty' } } },

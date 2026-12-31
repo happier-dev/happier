@@ -1543,6 +1543,12 @@ const WorkflowWorkerMachineAdmissionSchema = lazyZodSchema(() => z.omit(
   SocketRpcMachineAdmissionContextV1Schema, { structuredMessageRouting: true },
 ));
 
+export const AutomationV3WorkerWorkflowAdmissionSchema = lazyZodSchema(() => z.strictObject({
+  createdAt: TIMESTAMP_SCHEMA,
+  schedulePeriodMs: z.optional(z.number().check(z.int(), z.positive())),
+}));
+export type AutomationV3WorkerWorkflowAdmission = z.infer<typeof AutomationV3WorkerWorkflowAdmissionSchema>;
+
 const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.strictObject({
   id: IDENTIFIER_SCHEMA,
   automationId: IDENTIFIER_SCHEMA,
@@ -1564,6 +1570,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   triggerDefinitionEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
   /** Absent before daemon materialization; subsequent claims reuse the admitted Run snapshot. */
   workflowAcceptedSnapshotEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
+  /** Run-owned timing for the first accepted Workflow snapshot. */
+  workflowAdmission: z.optional(AutomationV3WorkerWorkflowAdmissionSchema),
   /** The claiming installation's frozen Workflow assignment. */
   machineAdmission: z.optional(WorkflowWorkerMachineAdmissionSchema),
   triggerId: zMini.nullable(AutomationTriggerIdSchema),

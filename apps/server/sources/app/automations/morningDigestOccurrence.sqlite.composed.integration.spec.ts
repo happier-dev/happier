@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { ActionIdSchema, createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol';
+import { ActionIdSchema, ActionSessionAddressV1Schema, createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -44,7 +44,7 @@ beforeAll(async () => {
 afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => { await harness?.close(); });
 
-it('opens the same Morning brief after replaying its scheduled occurrence', async () => {
+it('reopens the first two-lead Morning brief and skips unreadable history for a later occurrence', async () => {
     const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const keys = tweetnacl.sign.keyPair();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
@@ -54,9 +54,14 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
     const directory = process.cwd();
     const { id: sessionId } = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain',
         metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });
-    const dueAt = new Date(Date.now() + 60_000);
-    const schedule = prepareMorningDigestScheduleV1({ project: { machineId, directory }, leads: [sessionId],
-        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } });
+    const { id: otherSessionId } = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain',
+        metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });
+    const serverId = await getOrCreateServerIdentityId();
+    const everyMs = 30 * 60_000;
+    vi.setSystemTime(new Date(Date.now() - 3 * everyMs));
+    const schedule = prepareMorningDigestScheduleV1({ project: { machineId, directory },
+        leads: [{ serverId, sessionId }, { serverId, sessionId: otherSessionId }],
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } });
     if (schedule.target?.kind !== 'inline') throw new Error('Expected the Morning brief starter');
     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
     const automation = await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
@@ -69,6 +74,8 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
     }) });
     const where = { accountId, automationId: automation.id };
     expect(await db.automationRun.count({ where })).toBe(0);
+    const { nextRunAt: dueAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+    if (!dueAt) throw new Error('Expected the schedule to be due');
     vi.setSystemTime(dueAt);
     await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
     const scheduledRuns = await db.automationRun.findMany({ where });
@@ -80,7 +87,6 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
 
     const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
     const credentials = { token, encryption: null };
-    const serverId = await getOrCreateServerIdentityId();
     await withAuthenticatedTestApp(app => {
         registerAutomationV3Routes(app);
         registerWorkflowRunStorageRoutes(app);
@@ -96,7 +102,10 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
                 const storage = createWorkflowRunStorageClient({ token, serverHttpBaseUrl: origin, machineId, createPublisherHeader });
                 const claimed = await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' });
                 if (claimed.run === null) throw new Error('Expected the scheduled Run to be claimed');
-                expect(claimed.run.id).toBe(run.id);
+                expect(claimed.run).toMatchObject({
+                    id: run.id,
+                    workflowAdmission: { createdAt: run.createdAt.getTime(), schedulePeriodMs: everyMs },
+                });
                 const encryption = { kind: 'available' as const, witness: claimed.accountCurrentness };
                 const workflowContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' } as const;
                 const readActionContract = async (id: string) =>
@@ -113,7 +122,16 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
                     token, accountId, machineId, storage, resolveAccountEncryption: async () => encryption,
                     isAcceptedAuthorizationCurrent: async () => true, resolveControllerContext: async () => workflowContext,
                     resolveMaterializationHost: async ({ workDepth }) => ({
-                        effects: { resolveTargetAvailability: async () => true, readActionContract },
+                        effects: {
+                            resolveTargetAvailability: async () => true,
+                            readActionContract,
+                            resolveSessionTarget: async value => {
+                                const selected = ActionSessionAddressV1Schema.safeParse(value);
+                                if (!selected.success || selected.data.serverId !== serverId) return null;
+                                const session = await db.session.findFirst({ where: { accountId, id: selected.data.sessionId }, select: { id: true } });
+                                return session ? { address: selected.data, machineId } : null;
+                            },
+                        },
                         admitLeaf: async () => ({ ok: true, stamped: { workDepth } }),
                     }),
                     workspaceScm: { realizeWorktree: unexpected, inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
@@ -128,8 +146,13 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
                         }), observeRun: unexpected },
                     },
                 });
-                await executeClaimedRun({ machineId, claimClient, claimed, heartbeatMs: 5_000, leaseDurationMs: 30_000,
-                    resolveAutomationAccountEncryption: async () => encryption, coordinateWorkflowRun: coordinate });
+                const execute = async (claim: Parameters<typeof executeClaimedRun>[0]['claimed']) => {
+                    await executeClaimedRun({ machineId, claimClient, claimed: claim, heartbeatMs: 5_000, leaseDurationMs: 30_000,
+                        resolveAutomationAccountEncryption: async () => encryption, coordinateWorkflowRun: coordinate });
+                    await expect(db.automationRun.findUniqueOrThrow({ where: { id: claim.run.id },
+                        select: { state: true, errorCode: true } })).resolves.toEqual({ state: 'succeeded', errorCode: null });
+                };
+                await execute(claimed);
 
                 // Replay the scheduler's retained occurrence through the same admission owner after execution.
                 const replay = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now: dueAt, cause }));
@@ -141,16 +164,50 @@ it('opens the same Morning brief after replaying its scheduled occurrence', asyn
                     randomBytes, prepareWorkspace: unexpected, resolveMaterializationContext: unexpected,
                 });
                 const context = { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' } as const;
-                const opened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await reader.execute({
-                    actionId: 'workflow.run.get', input: { runId: run.id }, context,
-                }));
-                expect(opened.run).toMatchObject({ id: run.id, state: 'succeeded' });
-                const history = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await reader.execute({
-                    actionId: 'workflow.run.invocations.list', input: { runId: run.id, includeContent: true }, context,
-                }));
-                expect(readMorningDigestV1(opened, history.invocationDetails ?? [])).toMatchObject({
-                    runId: run.id, leads: [{ source: { sessionId }, state: { sessionId } }],
+                const openBrief = async (runId: string) => {
+                    const opened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await reader.execute({
+                        actionId: 'workflow.run.get', input: { runId }, context,
+                    }));
+                    expect(opened.run).toMatchObject({ id: runId, state: 'succeeded' });
+                    const history = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await reader.execute({
+                        actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context,
+                    }));
+                    return { createdAt: Date.parse(opened.run.createdAt), brief: readMorningDigestV1(opened, history.invocationDetails ?? []) };
+                };
+                const first = await openBrief(run.id);
+                expect(first.brief).toMatchObject({
+                    runId: run.id, since: first.createdAt - everyMs,
+                    leads: [
+                        { source: { sessionId }, state: { sessionId } },
+                        { source: { sessionId: otherSessionId }, state: { sessionId: otherSessionId } },
+                    ],
                 });
+
+                const executeNextOccurrence = async () => {
+                    const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+                    if (!nextRunAt) throw new Error('Expected another occurrence');
+                    const later = new Date(nextRunAt.getTime() + 10_000);
+                    vi.setSystemTime(later);
+                    await expect(runAutomationScheduleWorkerPass({ now: later })).resolves.toMatchObject({ progressed: true, failed: false });
+                    const next = await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' });
+                    if (next.run === null) throw new Error('Expected the next scheduled Run to be claimed');
+                    await execute(next);
+                    return next.run.id;
+                };
+                const secondRunId = await executeNextOccurrence();
+                expect(await db.automationRun.count({ where })).toBe(2);
+                const second = await openBrief(secondRunId);
+                expect(second.createdAt - everyMs).not.toBe(first.createdAt);
+                expect(second.brief?.since).toBe(first.createdAt);
+                expect(await openBrief(run.id)).toEqual(first);
+
+                // Keep the completed occurrence in membership history while its accepted content is unavailable.
+                await db.automationRun.update({ where: { id: secondRunId }, data: { workflowAcceptedSnapshotEnvelope: null } });
+                await expect(openBrief(secondRunId)).rejects.toMatchObject({ code: 'content_unavailable' });
+
+                const third = await openBrief(await executeNextOccurrence());
+                expect(await db.automationRun.count({ where })).toBe(3);
+                expect(third.brief?.since).toBe(first.createdAt);
             });
         } finally {
             restore();
