@@ -107,7 +107,10 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
             void (async () => {
                 let input: PluginUiActionControlPreparationV1 | null;
                 try {
-                    const prepared = await params.controller.prepare({ signal: preparation.abort.signal });
+                    // A ready input is submitted in this same turn: preparing may redraw the page
+                    // without this control, and that must not take the press back.
+                    const preparing = params.controller.prepare({ signal: preparation.abort.signal });
+                    const prepared = preparing && 'then' in preparing ? await preparing : preparing;
                     input = prepared === null ? null : PluginUiActionControlPreparationV1Schema.parse(prepared);
                 } catch (error) {
                     if (!current()) return;

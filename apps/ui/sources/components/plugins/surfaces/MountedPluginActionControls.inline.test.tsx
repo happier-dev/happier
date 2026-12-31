@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { act } from 'react';
 import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Action } from '@happier-dev/plugin-ui';
@@ -111,6 +112,53 @@ describe('host Action control placement in a same-realm author tree', () => {
       adapter.dispose?.();
       host.dispose?.();
       controls.dispose();
+    }
+  });
+
+  it.each([
+    ['its result', { ok: true as const, result: { closed: true } }],
+    ['its refusal', { ok: false as const, errorCode: 'permission_denied', error: 'Not allowed' }],
+  ] as const)('sends the press and returns %s when preparing it takes the pressed button off the page', async (_name, outcome) => {
+    const execute = vi.fn(async () => outcome);
+    const lifetime = new AbortController();
+    const controls = createPluginSurfaceActionControls({
+      pluginId: requestSurface.pluginId, surfaceId: requestSurface.surfaceId,
+      hostAction: { execute, context: {} }, signal: lifetime.signal,
+      isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true,
+    });
+    const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
+    const context = createPluginSurfaceContextFixture();
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: context, requestSurface,
+      handleRequest: host.handleRequest, installedMethods: [...host.admissionMethods], isCurrent: () => true });
+    const onSettled = vi.fn();
+    const action = 'projects.compute.exec';
+    // The page shows the new status at once, so the button that set it is no longer drawn.
+    let showNewValue = () => {};
+    const prepare = () => { queueMicrotask(showNewValue); return { input: { status: 'closed' } }; };
+    function Page() {
+      const [closed, setClosed] = React.useState(false);
+      showNewValue = () => { act(() => setClosed(true)); };
+      if (closed) return <View testID="closed" />;
+      return <Action.Control action={action} title="Close" controller={{ prepare, onSettled }} />;
+    }
+    const screen = await renderScreen(
+      <PluginHostApiProvider hostApi={adapter.api}>
+        <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context)}
+          presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
+          <Page />
+        </PluginUiHostPresentationScope>
+      </PluginHostApiProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(controls.getSnapshot()).toHaveLength(1));
+      // Outside `act`, so that the redraw commits while the press is still on its way, as in the browser.
+      screen.findByTestId(`plugin-surface-action-control:${controls.getSnapshot()[0]!.id}`)!.props.onPress();
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(screen.findByTestId('closed')).not.toBeNull();
+      expect(execute).toHaveBeenCalledExactlyOnceWith(action, { status: 'closed' }, expect.objectContaining({ authority: 'present_user' }));
+      expect(onSettled).toHaveBeenCalledWith(outcome);
+    } finally {
+      await screen.unmount(); lifetime.abort(); adapter.dispose?.(); host.dispose?.(); controls.dispose();
     }
   });
 

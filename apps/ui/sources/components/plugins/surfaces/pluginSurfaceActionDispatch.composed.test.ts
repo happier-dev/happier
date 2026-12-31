@@ -1460,6 +1460,50 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         expect(outcome).toEqual({ ok: true, result: { saved: mount !== 'inactive mount' } });
     });
 
+it.each(['its computer answers', 'its computer is away'] as const)(
+    'asks and runs a write whose listed row has no occurrence yet with the one its computer declares (%s)', async state => {
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+        const machineId = 'issue-tracker-machine';
+        const identity = { pluginId: 'example.tracker', localId: 'issue/close' };
+        const declaration = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity), scopes: ['global'],
+            dangerLevel: 'writesRemote', confirmation: { title: 'Close this issue?' }, confirmationWhen: { presentUserUi: true } });
+        // Until the App has bound the row to this Machine's running plugin, the row names no occurrence.
+        const listed = { ...declaration, occurrenceId: undefined, hostSupplies: [] } as unknown as typeof declaration;
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId: lifetime.scope.accountId, machine: { activeAt: Date.now() } })]);
+        const writes: unknown[] = [];
+        daemonRpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                if (state === 'its computer is away') throw Object.assign(new Error('offline'), { code: 'MACHINE_RPC_TIMEOUT' });
+                return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+                    actionsById: { [buildQualifiedPluginContributionKey(identity)]: declaration } }) };
+            }
+            if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+                expect(request.payload).toMatchObject({ expectedOccurrenceId: declaration.occurrenceId });
+                return { ok: true, inputSchema: { type: 'object' } };
+            }
+            throw new Error('Unexpected Machine RPC ' + request.method);
+        });
+        const asked: unknown[] = [];
+        const outcome = await dispatchPluginSurfaceAction({ action: identity, input: { issue: 41 }, actionRequestId: 'close-41',
+            actionAccountLifetime: lifetime, contributedAction: { machineId, serverId: home.id, accountLifetime: lifetime,
+                execute: async (_machineId, request) => { writes.push(request.input); return { supported: true, result: { ok: true, result: { closed: true } } }; } },
+            resolveContributedAction: () => listed,
+            requestCurrentIntent: async ({ action, fingerprint }) => { asked.push(action.occurrenceId); return { status: 'approved', fingerprint }; },
+        });
+        if (state === 'its computer answers') {
+            expect(outcome).toEqual({ ok: true, result: { closed: true } });
+            expect(asked).toEqual([declaration.occurrenceId]);
+            expect(writes).toEqual([{ issue: 41 }]);
+        } else {
+            expect(outcome).toMatchObject({ ok: false, reason: 'plugin_surface_action_projection_unavailable', actionHandlerInvocation: 'notStarted' });
+            expect({ asked, writes }).toEqual({ asked: [], writes: [] });
+        }
+    });
+
 it('presents the checkout Ask from a confirmed mounted Start while its signed reply waits for the linked Session', async () => {
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');

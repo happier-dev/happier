@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PluginUiActionControlEventV1Schema, type PluginUiActionControlRequestV1 } from '@happier-dev/protocol/plugins/ui/actionControl';
 import { PluginError } from '../errors.js';
 import { createPluginUiActionControlBinding, type PluginUiActionControlExecution } from './actionControl.js';
+import { invokePluginUiActionBinding } from './actionBinding.js';
 
 describe('mounted Action preparation refusals', () => {
     it.each(['direct', 'framed'] as const)('preserves the typed refusal in %s delivery without submitting an effect', async (delivery) => {
@@ -48,5 +49,32 @@ describe('mounted Action preparation refusals', () => {
                 { kind: 'prepared', subscriptionId: 'binding', requestId: 'gesture-1', preparation: null },
             ]);
         } finally { await control.dispose(); }
+    });
+});
+
+describe('inline Action commit', () => {
+    it.each(['ready', 'later'] as const)('decides an input that is %s when the pressed row leaves the page', async (preparation) => {
+        const row = new AbortController();
+        const execution = { ok: true as const, result: null };
+        const execute = vi.fn(async (_action: unknown, _preparation: unknown, _signal: AbortSignal) => execution);
+        const onSettled = vi.fn();
+        const input = { input: { status: 'closed' } };
+        await invokePluginUiActionBinding({
+            action: 'projects.compute.exec',
+            prepare: () => {
+                // The redraw with the new value runs before anything awaited here.
+                queueMicrotask(() => row.abort());
+                return preparation === 'ready' ? input : new Promise(resolve => setTimeout(() => resolve(input), 0));
+            },
+            onSettled,
+        }, 'closed', { signal: new AbortController().signal, preparationSignal: row.signal, available: true,
+            isCurrent: () => true, captureCurrentBinding: () => () => true, execute });
+        if (preparation === 'ready') {
+            expect(execute).toHaveBeenCalledExactlyOnceWith('projects.compute.exec', input, expect.objectContaining({ aborted: false }));
+            expect(onSettled).toHaveBeenCalledExactlyOnceWith(execution);
+        } else {
+            expect(execute).not.toHaveBeenCalled();
+            expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errorCode: 'aborted' }));
+        }
     });
 });

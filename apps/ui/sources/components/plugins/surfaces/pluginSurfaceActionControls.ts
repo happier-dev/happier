@@ -466,10 +466,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 } };
                 binding.publish({ kind: 'prepare', requestId });
             });
-            if (!preparation || !live(id, binding)) return;
+            // Withdrawing the control before it submitted resolved null. A submitted press outlives its
+            // control: the page may already show the new value and no longer draw this button.
+            if (!preparation || !current()) return;
             if (!isCurrentBinding()) {
-                binding.publish({ kind: 'settled', requestId,
-                    execution: { ok: false, errorCode: 'stale_surface', error: 'stale_surface' } });
+                const stale = { ok: false as const, errorCode: 'stale_surface', error: 'stale_surface' };
+                complete(stale);
+                if (live(id, binding)) binding.publish({ kind: 'settled', requestId, execution: stale });
                 return;
             }
             const execution = await execute(binding.action, preparation, executionSignal, requestId, reviewed);
