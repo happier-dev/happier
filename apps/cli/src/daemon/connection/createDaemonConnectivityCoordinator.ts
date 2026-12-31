@@ -8,6 +8,7 @@ type ManagedDaemonConnectivityResource = Readonly<{
 
 type DaemonConnectivityCoordinator = Readonly<{
   applyState: (state: ManagedConnectionState) => Promise<void>;
+  pause: () => Promise<void>;
   registerResource: (resource: ManagedDaemonConnectivityResource) => Promise<void>;
 }>;
 
@@ -20,8 +21,7 @@ export function createDaemonConnectivityCoordinator(params: Readonly<{
   onTransitionError?: (resourceName: string, error: unknown) => void;
 }>): DaemonConnectivityCoordinator {
   const resources = [...params.resources];
-  let paused = false;
-  let initialized = false;
+  let transition: Readonly<{ paused: boolean; done: Promise<void> }> | undefined;
 
   async function applyTransition(nextPaused: boolean): Promise<void> {
     await Promise.all(resources.map(async resource => {
@@ -34,23 +34,22 @@ export function createDaemonConnectivityCoordinator(params: Readonly<{
     }));
   }
 
-  return {
-    async applyState(state: ManagedConnectionState): Promise<void> {
-      const nextPaused = shouldBePaused(state.phase);
-      if (initialized && nextPaused === paused) {
-        return;
-      }
+  function setPaused(paused: boolean): Promise<void> {
+    if (transition?.paused === paused) return transition.done;
+    const done = applyTransition(paused);
+    transition = { paused, done };
+    return done;
+  }
 
-      initialized = true;
-      paused = nextPaused;
-      await applyTransition(nextPaused);
-    },
+  return {
+    applyState: state => setPaused(shouldBePaused(state.phase)),
+    pause: () => setPaused(true),
     async registerResource(resource: ManagedDaemonConnectivityResource): Promise<void> {
       resources.push(resource);
-      if (!initialized) {
+      if (!transition) {
         return;
       }
-      if (paused) {
+      if (transition.paused) {
         await resource.pause();
         return;
       }

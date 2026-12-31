@@ -9,6 +9,7 @@ import {
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 import {
+    clearActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshot,
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
@@ -1177,6 +1178,56 @@ describe('startExternalSessionPassiveObservation', () => {
 
         await lifecycle.dispose();
         resetActiveAccountSettingsSnapshotForTests();
+    });
+
+    it('finishes the Account scope release before local shutdown can retire the source', async () => {
+        setActiveAccountSettingsSnapshot({
+            source: 'network',
+            settings: accountSettingsWithPassiveRestore(true),
+            settingsVersion: 1,
+            loadedAtMs: 1_000,
+            settingsSecretsReadKeys: [],
+            scopeKey: 'account-scope-a',
+        });
+        const sessionId = 'session-before-shutdown';
+        const observation = resolvedInput(sessionId);
+        const releaseStarted = Promise.withResolvers<void>();
+        const finishFollowRelease = Promise.withResolvers<void>();
+        const sequence: string[] = [];
+        const removeLink = vi.fn(async () => ({ removed: true as const }));
+        const lifecycle = startExternalSessionPassiveObservation({
+            machineId: 'machine-1',
+            projection: {
+                reconcileLink: async () => ({ state: 'observing' as const }),
+                removeLink,
+                releaseLink: async () => {
+                    sequence.push('observation released');
+                    return { removed: true as const };
+                },
+            },
+            listCurrentLinks: async () => [{ sessionId, observation }],
+            restoreFollowPolicy: async () => {},
+            releaseFollowSession: async () => {
+                releaseStarted.resolve();
+                await finishFollowRelease.promise;
+            },
+            startPaused: true,
+        });
+
+        await lifecycle.resume();
+        clearActiveAccountSettingsSnapshot();
+        await releaseStarted.promise;
+
+        const shutdown = lifecycle.pause().then(() => {
+            sequence.push('source retired');
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        finishFollowRelease.resolve();
+        await shutdown;
+        await lifecycle.dispose();
+
+        expect(sequence).toEqual(['observation released', 'source retired']);
+        expect(removeLink).not.toHaveBeenCalled();
     });
 
     it('serializes rapid account rotations and inventories only the latest scope', async () => {

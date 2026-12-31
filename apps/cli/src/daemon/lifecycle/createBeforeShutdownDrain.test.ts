@@ -511,6 +511,10 @@ describe('createBeforeShutdownDrain', () => {
             drainBackgroundServerWork: async () => {
                 calls.push('backgroundDrain');
             },
+            releaseMachineConnectivityResources: async () => {
+                await Promise.resolve();
+                calls.push('machineConnectivityReleased');
+            },
             disposePluginRuntimeRegistry: async () => {
                 calls.push('pluginRuntimeDispose');
             },
@@ -518,6 +522,29 @@ describe('createBeforeShutdownDrain', () => {
 
         await beforeShutdown();
 
-        expect(calls).toEqual(['rpcDrain', 'backgroundDrain', 'pluginRuntimeDispose']);
+        expect(calls).toEqual(['rpcDrain', 'backgroundDrain', 'machineConnectivityReleased', 'pluginRuntimeDispose']);
+    });
+
+    it('retires the plugins when a connectivity release never settles', async () => {
+        const disposePluginRuntimeRegistry = vi.fn(async () => {});
+        const beforeShutdown = createBeforeShutdownDrain({
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
+            shutdownSpawnDrainGraceMs: 100,
+            shutdownSpawnDrainPollMs: 10,
+            getApiMachineForSessions: () => null,
+            buildUnexpectedSpawnResult: () => ({
+                type: 'error',
+                errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+                errorMessage: 'unexpected',
+            }),
+            releaseMachineConnectivityResources: () => new Promise<void>(() => {}),
+            disposePluginRuntimeRegistry,
+        });
+
+        await beforeShutdown();
+
+        expect(disposePluginRuntimeRegistry).toHaveBeenCalledTimes(1);
     });
 });

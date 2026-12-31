@@ -1751,6 +1751,10 @@ export async function startDaemon(
         serverFeaturesSnapshotRefreshLoop.stop();
         await daemonServerWorkScheduler?.flushAll(2_000);
       },
+      // Give up local Follow custody before retiring executable plugin generations.
+      releaseMachineConnectivityResources: async () => {
+        await daemonConnectivityCoordinator?.pause();
+      },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
     });
     let archivedManagedCheckoutExitRetry: ReturnType<typeof createArchivedManagedCheckoutExitRetry> | null = null;

@@ -1158,7 +1158,11 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
     };
 
     const pause = async (): Promise<void> => {
-        if (disposed || !online) return;
+        if (disposed) return;
+        if (!online) {
+            await lifecycleTransition;
+            return;
+        }
         online = false;
         generation += 1;
         localCustodyReleasedThroughGeneration = Math.max(
@@ -1174,6 +1178,8 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 await params.projection.releaseLink(observation.link).catch(() => undefined);
             }
         }));
+        // Account-scope cleanup may already own the observation release.
+        await lifecycleTransition;
     };
 
     const applyRestoreSettingChange = (): Promise<void> => {
