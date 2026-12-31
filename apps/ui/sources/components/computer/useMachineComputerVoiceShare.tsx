@@ -167,9 +167,9 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         ? {
             id: picture.id, source: { uri: picture.uri, ...picture.image }, document: marks.person,
             guidance: guidance ?? undefined,
-            // The person works on this picture now, so it stays when they took back the last mark.
+            // The person works on this picture now, so it stays when Voice's last mark goes.
             onGuidanceChange: next => { setEditing(true); active.marks.update(picture, 'voice', next.marks); },
-            onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
+            onDocumentChange: document => { setEditing(true); active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
             ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream || watchingRegion } : {}),

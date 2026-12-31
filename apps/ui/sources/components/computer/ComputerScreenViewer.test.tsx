@@ -393,7 +393,7 @@ describe('ComputerScreenViewer', () => {
     } finally { await screen.unmount(); }
   });
 
-  it.each(['replace', 'remove', 'reset'] as const)('handles %s across captures while Voice guidance is held', async change => {
+  it.each(['replace', 'remove', 'remove without Annotate', 'reset'] as const)('handles %s across captures while Voice guidance is held', async change => {
     const { AnnotatorCanvas } = await import('@/components/ui/media/annotation/AnnotatorCanvas');
     const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
     const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
@@ -466,7 +466,8 @@ describe('ComputerScreenViewer', () => {
       expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
       if (change === 'replace') return;
 
-      await screen.pressByTestIdAsync('computer-voice-mark');
+      // Voice's mark already holds the picture, so the person can draw there without pressing Annotate.
+      if (change !== 'remove without Annotate') await screen.pressByTestIdAsync('computer-voice-mark');
       const { annotator } = screen.root.findByType(AnnotatorPalette).props;
       const personMark = { ...arrow('person-arrow', 200).mark, to: { x: 80, y: 50 }, from: { x: 10, y: 10 } };
       await act(async () => annotator.apply([{ kind: 'mark.add', mark: personMark }]));
