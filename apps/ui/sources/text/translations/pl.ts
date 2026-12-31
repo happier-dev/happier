@@ -5923,6 +5923,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       catalogCancelled: "Zmiana połączonego konta została anulowana. Spróbuj ponownie, gdy będziesz gotowy.",
       catalogDefaultsUnavailable: "Happier nie mógł wczytać domyślnych połączonych kont. Odśwież połączone konta, a następnie ponów tę czynność.",
       accountSaveUnavailable: "Happier nie mógł zapisać ani odczytać stanu konta. Sprawdź połączenie z Home, odśwież stronę i przejrzyj konto, zanim przejdziesz dalej.",
+      signInNotFinished: "Nie udało się dokończyć tego logowania. Zacznij je od nowa i ponownie wpisz sekret klienta, jeśli pojawi się o to prośba.",
       signInDeviceUnavailable: "To urządzenie nie może dokończyć logowania dla tego Home.",
       signInNeedsEncryption: "W Happier Cloud to logowanie wymaga szyfrowania end-to-end. Włącz je w ustawieniach konta, a potem spróbuj ponownie.",
       signInLoadFailed: ({ service }: { service: string }) => `Nie udało się wczytać logowania do ${service}. Spróbuj ponownie.`,
@@ -21058,6 +21059,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "Z wcześniejszej wersji. Nie udało się przenieść do zapisanych sekretów.",
       unavailableName: "Zapisany sekret",
       goneTitle: "Nie znaleziono sekretu",
       goneReason: "Mógł zostać usunięty albo nie jest Ci udostępniony.",

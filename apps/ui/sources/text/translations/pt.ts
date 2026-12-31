@@ -6186,6 +6186,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       catalogCancelled: "A alteração da conta conectada foi cancelada. Tente novamente quando quiser.",
       catalogDefaultsUnavailable: "O Happier não conseguiu carregar as contas conectadas padrão. Atualize as contas conectadas e tente esta ação novamente.",
       accountSaveUnavailable: "O Happier não conseguiu salvar nem ler o estado da conta. Verifique a conexão com o Home, atualize esta página e revise a conta antes de continuar.",
+      signInNotFinished: "Não foi possível concluir este login. Comece de novo e insira o segredo do cliente novamente, se for pedido.",
       signInDeviceUnavailable: "Este dispositivo não consegue concluir este início de sessão para este Home.",
       signInNeedsEncryption: "No Happier Cloud, este login precisa de criptografia de ponta a ponta. Ative-a nas configurações da sua conta e tente novamente.",
       signInLoadFailed: ({ service }: { service: string }) => `Não foi possível carregar o início de sessão de ${service}. Tente novamente.`,
@@ -21700,6 +21701,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "De uma versão anterior. Não foi possível movê-lo para os segredos salvos.",
       unavailableName: "Segredo salvo",
       goneTitle: "Segredo não encontrado",
       goneReason: "Ele pode ter sido excluído ou não está compartilhado com você.",

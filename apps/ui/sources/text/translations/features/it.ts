@@ -26280,6 +26280,7 @@ const it: WorkflowTriggersCopy = {
             brokerChanged: "Questo Home ora usa una chiave diversa per eseguire i workflow cifrati, quindi il tuo permesso è stato disattivato e non è stato inviato nulla. Se l’ha cambiata chi gestisce questo Home, consentilo di nuovo.",
             brokerUnavailable: "Il servizio che avvia questo computer cloud non ha confermato il workflow, quindi non è stato salvato nulla. Riprova. Se succede di nuovo, chi gestisce questo Home potrebbe dover aggiornare quel servizio.",
             brokerNotSetUp: "Questo Home non è configurato per avviare un computer cloud per questo workflow, quindi non è stato salvato nulla. Scegli uno dei tuoi computer o chiedi a chi gestisce questo Home.",
+            scheduleNeedsEncryption: "Su Happier Cloud una pianificazione richiede la crittografia end-to-end per conservare prompt, accessi e impostazioni. Attivala nelle impostazioni del tuo account, poi salva di nuovo.",
             savedKeyUnusable: "Happier non ha potuto usare una chiave o un account collegato necessario a questo workflow. Collegalo di nuovo, poi riavvia il workflow.",
             presetManagedByOtherMember: "Il computer di un altro membro crea i computer di questo preset, quindi non può avviare workflow per te. Creane uno tuo in Dove o scegli un altro computer.",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `Il computer di un altro membro crea i computer di “${preset}”, quindi non può avviare workflow per te. Creane uno tuo in Dove o scegli un altro computer.`,

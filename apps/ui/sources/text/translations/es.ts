@@ -6060,6 +6060,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       catalogCancelled: "Se canceló el cambio de la cuenta conectada. Vuelve a intentarlo cuando quieras.",
       catalogDefaultsUnavailable: "Happier no pudo cargar las cuentas conectadas predeterminadas. Actualiza las cuentas conectadas y vuelve a intentar esta acción.",
       accountSaveUnavailable: "Happier no pudo guardar ni leer el estado de la cuenta. Comprueba la conexión con el Home, actualiza esta página y revisa la cuenta antes de continuar.",
+      signInNotFinished: "No se pudo completar este inicio de sesión. Empiézalo de nuevo y vuelve a introducir el secreto del cliente si te lo pide.",
       signInDeviceUnavailable: "Este dispositivo no puede completar este inicio de sesión para este Home.",
       signInNeedsEncryption: "En Happier Cloud, este inicio de sesión necesita cifrado de extremo a extremo. Actívalo en los ajustes de tu cuenta y vuelve a intentarlo.",
       signInLoadFailed: ({ service }: { service: string }) => `No se pudo cargar el inicio de sesión de ${service}. Inténtalo de nuevo.`,
@@ -21237,6 +21238,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "De una versión anterior. No se pudo trasladar a los secretos guardados.",
       unavailableName: "Secreto guardado",
       goneTitle: "Secreto no encontrado",
       goneReason: "Puede que se haya eliminado o que no esté compartido contigo.",

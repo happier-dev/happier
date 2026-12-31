@@ -426,7 +426,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                 ))}
                 {unreadableOlder.map(secret => (
                     <CorruptSecretRow key={`older:${secret.secretId}`} testID={`saved-secret-older-unreadable:${secret.secretId}`}
-                        relationship="owner" name={secret.name} disabled={props.sharedMutationsDisabled}
+                        relationship="owner" name={secret.name} status={t('secrets.catalog.olderNotMoved')} disabled={props.sharedMutationsDisabled}
                         onDelete={props.onDeleteUnreadableOlder ? () => props.onDeleteUnreadableOlder?.(secret) : undefined} />
                 ))}
             </ItemGroup>
@@ -1045,12 +1045,14 @@ function CorruptSecretRow(props: Readonly<{
     relationship: 'owner' | 'recipient';
     /** Known only for a secret whose name is stored readable beside its value. */
     name?: string;
+    /** Why it can’t be used, when its data isn’t known to be damaged. */
+    status?: string;
     onDelete?: () => void | Promise<void>;
     deleteTestID?: string;
     disabled?: boolean;
 }>) {
     const name = props.name ?? t('secrets.catalog.unavailableName');
-    const status = t('secrets.catalog.status.resource_corrupt');
+    const status = props.status ?? t('secrets.catalog.status.resource_corrupt');
     return (
         <Item
             testID={props.testID}

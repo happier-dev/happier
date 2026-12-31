@@ -37,6 +37,13 @@ describe('connected-service settings errors', () => {
       setPreferredLanguageFromSettings(null);
     }
   });
+  it('asks to start a sign-in again only where a sign-in failed', () => {
+    const error = { code: 'broker_operation_unavailable', status: 'unavailable' };
+    const again = t('connectedServices.errors.signInNotFinished');
+    expect(resolveConnectedServiceSettingsErrorMessage(error, { phase: 'signIn' })).toBe(again);
+    expect(resolveConnectedServiceSettingsErrorMessage(error, { phase: 'oauthCompletion' })).toBe(again);
+    expect(resolveConnectedServiceSettingsErrorMessage(error)).not.toBe(again);
+  });
   it('repairs missing account configuration without asking for a new sign-in', () => {
     expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
     expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();

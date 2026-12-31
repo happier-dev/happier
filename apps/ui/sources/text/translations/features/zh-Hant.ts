@@ -26177,6 +26177,7 @@ const zhHant: WorkflowTriggersCopy = {
             brokerChanged: "此 Home 現在使用另一個金鑰執行加密的工作流程，因此你的許可已關閉，沒有傳送任何內容。如果是此 Home 的營運者更換了金鑰，請再次允許。",
             brokerUnavailable: "啟動這部雲端電腦的服務沒有確認此工作流程，因此未儲存任何內容。請再試一次。如果再次發生，此 Home 的營運者可能需要更新該服務。",
             brokerNotSetUp: "此 Home 未設定為可為此工作流程啟動雲端電腦，因此未儲存任何內容。請選擇您自己的電腦，或聯絡此 Home 的營運者。",
+            scheduleNeedsEncryption: "在 Happier Cloud 上，排程需要端對端加密才能保存其提示詞、登入和設定。請在帳戶設定中開啟加密，然後再次儲存。",
             savedKeyUnusable: "Happier 無法使用此工作流程所需的金鑰或已連結帳號。請重新連結，然後再執行一次工作流程。",
             presetManagedByOtherMember: "此預設的電腦由另一位成員的電腦建立，因此無法為你啟動工作流程。請在「位置」中建立你自己的，或選擇另一部電腦。",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `「${preset}」的電腦由另一位成員的電腦建立，因此無法為你啟動工作流程。請在「位置」中建立你自己的，或選擇另一部電腦。`,

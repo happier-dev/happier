@@ -5492,6 +5492,7 @@ const enConnectedServices = {
     catalogDefaultsUnavailable: "Happier couldn’t load the default Connected Accounts. Refresh Connected Accounts, then try this action again.",
     accountSaveUnavailable:
       'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+    signInNotFinished: "This sign-in couldn’t be finished. Start it again, and enter the client secret again if it asks for one.",
     signInDeviceUnavailable: "This device can't complete this sign-in for this Home.",
     signInNeedsEncryption: "On Happier Cloud, this sign-in needs end-to-end encryption. Turn it on in your Account settings, then try again.",
     signInLoadFailed: ({ service }: { service: string }) => `Couldn’t load ${service}’s sign-in. Try again.`,
@@ -23634,6 +23635,7 @@ const enFeed = {
 
 const enSecrets = {
   catalog: {
+    olderNotMoved: 'From an older version. It couldn’t be moved to Saved Secrets.',
     unavailableName: 'Saved secret',
     goneTitle: 'Secret not found',
     goneReason: 'It may have been deleted, or it isn’t shared with you.',

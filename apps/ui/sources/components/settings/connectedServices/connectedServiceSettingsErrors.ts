@@ -165,6 +165,8 @@ export type ConnectedServiceSettingsErrorContext =
     | Readonly<{ phase: 'load'; serviceName: string }>
     /** `usage`: reading or refreshing an account's usage; an unexplained failure says usage couldn't refresh. */
     | Readonly<{ phase: 'usage' }>
+    /** `signIn`: a sign-in the person started; it can be started again. */
+    | Readonly<{ phase: 'signIn' }>
     | Readonly<{ phase: 'oauthCompletion' }>;
 
 export function resolveConnectedServiceSettingsErrorMessage(error: unknown, context?: ConnectedServiceSettingsErrorContext): string {
@@ -185,6 +187,9 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
     }
     const cause = readAuthenticationCauseMessage(errorLike);
     if (cause) return cause;
+    if (code === 'broker_operation_unavailable' && (context?.phase === 'signIn' || context?.phase === 'oauthCompletion')) {
+        return t('connectedServices.errors.signInNotFinished');
+    }
 
     switch (code) {
         case 'client_update_required':

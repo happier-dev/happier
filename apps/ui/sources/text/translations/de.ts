@@ -5689,6 +5689,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             catalogCancelled: "Die Änderung des verbundenen Kontos wurde abgebrochen. Versuche es erneut, wenn du bereit bist.",
             catalogDefaultsUnavailable: "Happier konnte die Standardkonten nicht laden. Aktualisiere die verbundenen Konten und versuche diese Aktion erneut.",
             accountSaveUnavailable: "Happier konnte die Kontodaten nicht speichern oder lesen. Prüfe die Verbindung zum Home, lade dann die Seite neu und sieh dir das Konto an, bevor du weitermachst.",
+            signInNotFinished: "Diese Anmeldung konnte nicht abgeschlossen werden. Starte sie neu und gib das Client-Secret erneut ein, falls danach gefragt wird.",
             signInDeviceUnavailable: "Dieses Gerät kann die Anmeldung für dieses Home nicht abschließen.",
             signInNeedsEncryption: "In Happier Cloud braucht diese Anmeldung Ende-zu-Ende-Verschlüsselung. Schalte sie in deinen Kontoeinstellungen ein und versuche es dann erneut.",
             signInLoadFailed: ({ service }: { service: string }) => `Die Anmeldung für ${service} konnte nicht geladen werden. Versuche es noch einmal.`,
@@ -21418,6 +21419,7 @@ settingsSession: {
 
     secrets: {
         catalog: {
+            olderNotMoved: 'Aus einer älteren Version. Es konnte nicht in die gespeicherten Secrets übernommen werden.',
             unavailableName: 'Gespeichertes Secret',
             goneTitle: 'Secret nicht gefunden',
             goneReason: 'Es wurde womöglich gelöscht oder ist nicht mit dir geteilt.',

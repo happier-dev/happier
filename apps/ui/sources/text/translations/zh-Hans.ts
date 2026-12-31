@@ -5845,6 +5845,7 @@ export const zhHans: TranslationStructure = {
       catalogCancelled: "已取消更改已连接账户。准备好后可重试。",
       catalogDefaultsUnavailable: "Happier 无法加载默认的已连接账户。请刷新已连接账户，然后重试此操作。",
       accountSaveUnavailable: "Happier 无法保存或读取账号状态。请检查 Home 连接，刷新此页面并查看账号后再继续。",
+      signInNotFinished: "未能完成此次登录。请重新开始，如有要求，请再次输入客户端密钥。",
       signInDeviceUnavailable: "此设备无法完成此 Home 的登录。",
       signInNeedsEncryption: "在 Happier Cloud 上，此登录需要端到端加密。请在账户设置中开启加密，然后重试。",
       signInLoadFailed: ({ service }: { service: string }) => `无法加载 ${service} 的登录。请重试。`,
@@ -21232,6 +21233,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "来自旧版本，未能移至已保存的密钥。",
       unavailableName: "已保存的密钥",
       goneTitle: "未找到机密",
       goneReason: "它可能已被删除，或未与您共享。",

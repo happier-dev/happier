@@ -723,6 +723,7 @@ export const en = {
             brokerChanged: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again.",
             brokerUnavailable: "The service that starts this cloud computer didn’t confirm the workflow, so nothing was saved. Try again. If it happens again, the person who runs this Home may need to update that service.",
             brokerNotSetUp: "This Home isn’t set up to start a cloud computer for this workflow, so nothing was saved. Choose one of your own computers, or ask the person who runs this Home.",
+            scheduleNeedsEncryption: "On Happier Cloud, a schedule needs end-to-end encryption to keep its prompts, sign-ins and settings. Turn it on in your Account settings, then save again.",
             savedKeyUnusable: "Happier couldn’t use a key or connected account this workflow needs. Connect it again, then run the workflow again.",
             presetManagedByOtherMember: "Another member’s computer creates the computers for this preset, so it can’t start workflows for you. Make your own in Where, or choose another computer.",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `Another member’s computer creates the computers for “${preset}”, so it can’t start workflows for you. Make your own in Where, or choose another computer.`,

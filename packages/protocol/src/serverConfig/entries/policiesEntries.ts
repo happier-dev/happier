@@ -398,7 +398,7 @@ export const POLICIES_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'policies',
         group: 'workos',
-        description: 'WorkOS API key that enables Team single sign-on and directory sync.',
+        description: 'WorkOS API key this Home uses for Team single sign-on and directory sync. Not used while the private Broker holds the WorkOS connection.',
     },
     WORKOS_CLIENT_ID: {
         type: 'string',

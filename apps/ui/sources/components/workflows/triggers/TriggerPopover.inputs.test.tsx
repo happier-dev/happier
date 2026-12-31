@@ -1157,6 +1157,29 @@ describe('Run a workflow trigger inputs', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.triggers.popover.nextOccurrence'));
     });
 
+    it.each([
+        ['https://api.happier.dev', undefined, 'workflows.triggers.custody.refusals.scheduleNeedsEncryption'],
+        ['https://api.happier.dev', { kind: 'preset', homeId: 'home', presetId: 'preset' }, 'workflows.problem.generic'],
+        ['https://own-home.test', undefined, 'workflows.problem.generic'],
+    ] as const)('says that a refused schedule needs encryption only on Happier Cloud and for a computer (%s, %o)', async (serverUrl, sessionPlacement, reason) => {
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const homeId = await home.addHome({ name: 'Schedule Home', serverUrl, accountId: 'account-a' });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        home.answer(homeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        getStorage().setState({ profileScope: { serverId: homeId, accountId: 'account-a' }, settingsScope: { serverId: homeId, accountId: 'account-a' } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const screen = await renderScreen(<TriggerPopover testID="refused-schedule" anchorRef={React.createRef()}
+            accountLifetime={captureActiveServerAccountScopeLifetime()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} serverId={homeId} sessionPlacement={sessionPlacement}
+            initial={{ when: { kind: 'schedule', expression: '0 9 * * *', timezone: null,
+                schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 } }, enabled: true,
+                then: { kind: 'notifyMe', title: '', message: 'Release reminder', channels: [] } }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>().mockRejectedValue(
+                new WorkflowActionError({ message: 'refused', rawCode: 'broker_operation_unavailable' }))} />);
+        await screen.pressByTestIdAsync('refused-schedule-submit');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+    });
+
     it('stops promising the saved occurrence when the schedule draft changes', async () => {
         const screen = await renderScreen(<TriggerPopover testID="schedule-preview" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['schedule', 'pluginEvent']} sessionId={null}

@@ -2187,6 +2187,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     // inheriting the Simplified base for a destructive disclosure.
     secrets: {
         catalog: {
+            olderNotMoved: '來自舊版本，無法移至已儲存的密鑰。',
             unavailableName: '已儲存的密鑰',
             goneTitle: '找不到機密',
             goneReason: '它可能已被刪除，或未與您共用。',
@@ -4065,6 +4066,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             catalogCancelled: "已取消變更已連接帳戶。準備好後可重試。",
             catalogDefaultsUnavailable: "Happier 無法載入預設的已連接帳戶。請重新整理已連接帳戶，然後重試此操作。",
             accountSaveUnavailable: "Happier 無法儲存或讀取帳號狀態。請檢查 Home 連線，重新整理此頁面並查看帳號後再繼續。",
+            signInNotFinished: "無法完成此次登入。請重新開始，如有要求，請再次輸入用戶端密鑰。",
             signInDeviceUnavailable: "這部裝置無法完成此 Home 的登入。",
             signInNeedsEncryption: "在 Happier Cloud 上，此登入需要端對端加密。請在帳戶設定中開啟加密，然後再試一次。",
             signInLoadFailed: ({ service }: { service: string }) => `無法載入 ${service} 的登入。請再試一次。`,

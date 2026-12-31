@@ -6274,6 +6274,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       catalogCancelled: "La modifica dell’account connesso è stata annullata. Riprova quando vuoi.",
       catalogDefaultsUnavailable: "Happier non ha potuto caricare gli account connessi predefiniti. Aggiorna gli account connessi e riprova questa azione.",
       accountSaveUnavailable: "Happier non è riuscito a salvare o leggere lo stato dell’account. Controlla la connessione a Home, aggiorna la pagina e verifica l’account prima di continuare.",
+      signInNotFinished: "Non è stato possibile completare questo accesso. Ricomincialo e inserisci di nuovo il segreto client se viene richiesto.",
       signInDeviceUnavailable: "Questo dispositivo non può completare questo accesso per questo Home.",
       signInNeedsEncryption: "Su Happier Cloud questo accesso richiede la crittografia end-to-end. Attivala nelle impostazioni del tuo account, poi riprova.",
       signInLoadFailed: ({ service }: { service: string }) => `Impossibile caricare l’accesso a ${service}. Riprova.`,
@@ -21605,6 +21606,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "Da una versione precedente. Non è stato possibile trasferirlo nei segreti salvati.",
       unavailableName: "Segreto salvato",
       goneTitle: "Segreto non trovato",
       goneReason: "Potrebbe essere stato eliminato o non è condiviso con te.",

@@ -5791,6 +5791,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             catalogCancelled: "S’ha cancel·lat el canvi del compte connectat. Torna-ho a provar quan vulguis.",
             catalogDefaultsUnavailable: "Happier no ha pogut carregar els comptes connectats predeterminats. Actualitza els comptes connectats i torna a provar aquesta acció.",
             accountSaveUnavailable: "Happier no ha pogut desar o llegir l’estat del compte. Comprova la connexió amb el Home, actualitza la pàgina i revisa el compte abans de continuar.",
+            signInNotFinished: "No s’ha pogut acabar aquest inici de sessió. Torna’l a començar i, si te’l demana, torna a introduir el secret del client.",
             signInDeviceUnavailable: "Aquest dispositiu no pot completar aquest inici de sessió per a aquest Home.",
             signInNeedsEncryption: "A Happier Cloud, aquest inici de sessió necessita xifratge d’extrem a extrem. Activa’l a la configuració del teu compte i torna-ho a provar.",
             signInLoadFailed: ({ service }: { service: string }) => `No s’ha pogut carregar l’inici de sessió de ${service}. Torna-ho a provar.`,
@@ -20484,6 +20485,7 @@ La meva pregunta: `,
 
     secrets: {
         catalog: {
+            olderNotMoved: 'D’una versió anterior. No s’ha pogut traslladar als secrets desats.',
             unavailableName: 'Secret desat',
             goneTitle: 'No s’ha trobat el secret',
             goneReason: 'Potser s’ha suprimit o no es comparteix amb tu.',

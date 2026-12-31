@@ -5,6 +5,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
@@ -35,6 +36,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from '@/components/ui/popover/phoneSheetPush';
 import { Text } from '@/components/ui/text/Text';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -57,6 +59,7 @@ import { useWorkflowExistingSessionOptions } from '@/components/workflows/screen
 import { resolveWorkflowSessionChoice, WORKFLOW_SESSION_RETRY_ITEM_ID, workflowSessionMenuState, workflowSessionOptionState } from '@/components/workflows/presentation/workflowSessionChoice';
 import { workflowSessionOptionRow } from '@/components/workflows/presentation/workflowSessionOptionRow';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -547,6 +550,11 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const refusedPresetId = failure?.code === 'placement_preset_managed_by_other_member' && props.sessionPlacement?.kind === 'preset'
         ? props.sessionPlacement.presetId : '';
     const { state: { value: refusedPreset } } = useMachinePreset(refusedPresetId ? originServerId ?? '' : '', refusedPresetId);
+    // Happier Cloud keeps a schedule for one of the person's computers only while their Account is encrypted.
+    const cloudScheduleRefused = failure?.code === 'broker_operation_unavailable' && when.kind === 'schedule'
+        && props.sessionPlacement?.kind !== 'preset'
+        && isHappierCloudHomeOrigin(getServerProfileById(originServerId ?? '')?.serverUrl ?? '');
+    const scheduleNeedsEncryption = useAccountEncryptionMode({ enabled: cloudScheduleRefused, binding: props.accountLifetime }) === 'plain';
     const [rawInputText, setRawInputText] = React.useState<Readonly<Record<string, string>>>({});
     const [examplesOpen, setExamplesOpen] = React.useState(false);
     const [eventEditing, setEventEditing] = React.useState(props.autoOpenEventEditor ?? Boolean(props.initialEventSeed));
@@ -719,7 +727,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
         // The saved schedule's own notice says what happened; only the reason is new.
         || committedSchedule ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
-            ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name }) : failure.message}`);
+            ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name })
+            : scheduleNeedsEncryption ? t('workflows.triggers.custody.refusals.scheduleNeedsEncryption') : failure.message}`);
     const commandScope = props.currentUiContextCommandScope;
     const commands = useCurrentUiContextLocalCommands(commandScope === undefined ? [] : [{
         key: 'submit', title: props.submitLabel ?? t('workflows.triggers.popover.done'),

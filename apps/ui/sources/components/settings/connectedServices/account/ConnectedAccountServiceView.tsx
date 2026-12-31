@@ -2041,7 +2041,7 @@ const ConnectedAccountServiceController = React.memo(
             // screen never re-decides which failures are explainable.
             title={readConnectedAccountOAuthDenialReason(setupError) ?? resolveConnectedServiceSettingsErrorMessage(setupError, errorPhase === 'load'
                 ? { phase: 'load', serviceName: title }
-                : errorPhase === 'oauthCompletion' ? { phase: 'oauthCompletion' } : undefined)}
+                : { phase: errorPhase === 'oauthCompletion' ? 'oauthCompletion' : 'signIn' })}
             action={existingAccountId !== null ? {
                 label: t('machineAgents.useThisAccount'),
                 testID: 'connected-account:error:use-existing',

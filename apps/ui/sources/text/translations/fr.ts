@@ -5903,6 +5903,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       catalogCancelled: "La modification du compte connecté a été annulée. Réessaie quand tu le souhaites.",
       catalogDefaultsUnavailable: "Happier n’a pas pu charger les comptes connectés par défaut. Actualise les comptes connectés, puis réessaie cette action.",
       accountSaveUnavailable: "Happier n’a pas pu enregistrer ou lire l’état du compte. Vérifie la connexion au Home, puis actualise cette page et contrôle le compte avant de continuer.",
+      signInNotFinished: "Cette connexion n’a pas pu être terminée. Recommence-la et saisis à nouveau le secret client s’il est demandé.",
       signInDeviceUnavailable: "Cet appareil ne peut pas terminer cette connexion pour ce Home.",
       signInNeedsEncryption: "Sur Happier Cloud, cette connexion nécessite le chiffrement de bout en bout. Activez-le dans les réglages de votre compte, puis réessayez.",
       signInLoadFailed: ({ service }: { service: string }) => `Impossible de charger la connexion à ${service}. Réessayez.`,
@@ -21119,6 +21120,7 @@ settingsSession: {
 
   secrets: {
     catalog: {
+      olderNotMoved: "Provient d’une ancienne version. Il n’a pas pu être transféré dans les secrets enregistrés.",
       unavailableName: "Secret enregistré",
       goneTitle: "Secret introuvable",
       goneReason: "Il a peut-être été supprimé, ou il n’est pas partagé avec toi.",
