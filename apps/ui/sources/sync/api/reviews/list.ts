@@ -1,4 +1,4 @@
-import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, type ReviewResultEvidenceV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, type ReviewResultEvidenceV1, type ReviewRoundEvidenceAddressV1, type ReviewRoundEvidenceFactsV1, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readReviewRoundRangeV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -10,6 +10,8 @@ import { supportsReviewOriginRun } from './originRun';
 
 export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'roundEvidence'> & {
     evidence?: ReviewResultEvidenceV1;
+    /** Facts for explicitly requested rounds whose Review body opened on this device. */
+    addressedRoundFacts?: readonly ReviewRoundEvidenceFactsV1[];
     /** Opened evidence for the current edition. SCM observations can change without reopening the Artifact. */
     evidenceInput?: Pick<Parameters<typeof projectReviewResultEvidenceV1>[0], 'address' | 'record' | 'facts'>;
     openedTitle?: string;
@@ -62,6 +64,7 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
         const record = records.get(row.reviewId);
         const currentRound = record?.rounds.find(({ ordinal }) => ordinal === row.currentRoundOrdinal);
         let evidenceInput: OpenedReviewListRow['evidenceInput'];
+        const addressedRoundFacts: ReviewRoundEvidenceFactsV1[] = [];
         for (const facts of roundEvidence.rounds) {
             const address = { reviewId: row.reviewId, roundOrdinal: facts.roundOrdinal };
             const current = record?.rounds.find(({ ordinal }) => ordinal === facts.roundOrdinal);
@@ -73,12 +76,14 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             const basis = { address, facts, record: openedRound ? { reviewId: row.reviewId, rounds: [openedRound] } : null };
             evidenceByRound.set(reviewRoundEvidenceKeyV1(address),
                 projectReviewResultEvidenceV1({ ...basis, admitted: true }));
+            if (demand !== true && current) addressedRoundFacts.push(facts);
             if (facts.roundOrdinal === row.currentRoundOrdinal) evidenceInput = basis;
         }
         const evidence = evidenceInput && evidenceByRound.get(reviewRoundEvidenceKeyV1(evidenceInput.address));
         return {
             ...row,
             evidence,
+            ...(addressedRoundFacts.length ? { addressedRoundFacts } : {}),
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
                 ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind, requestedBy: record.requestedBy,

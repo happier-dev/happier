@@ -537,11 +537,12 @@ describe('/projects/results', () => {
             if (url.pathname !== '/v1/reviews/list' || !init?.body) return null;
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
             asked.push(query);
-            const matching = newest.filter(({ sourceSessionId, rounds }) => query.subjectKind === 'document' ? rounds.at(-1)?.subject
-                : sourceSessionId !== null && query.sourceSessionIds?.includes(sourceSessionId));
+            const matching = newest.filter(({ reviewId, sourceSessionId, rounds }) => query.reviewIds ? query.reviewIds.includes(reviewId)
+                : query.subjectKind === 'document' ? rounds.at(-1)?.subject
+                    : sourceSessionId !== null && query.sourceSessionIds?.includes(sourceSessionId));
             const from = Number(query.cursor ?? 0);
             const next = from + query.limit!;
-            return Response.json(createReviewListResponseFixture(matching.slice(from, next), fixture.accountId, next < matching.length ? String(next) : null));
+            return Response.json(createReviewListResponseFixture(matching.slice(from, next), fixture.accountId, next < matching.length ? String(next) : null, query.includeRoundEvidence));
         };
         return asked;
     }
@@ -599,18 +600,20 @@ describe('/projects/results', () => {
         expect(standing(3)).toEqual(['Not accepted yet']);
         expect(standing(4)).toEqual(['Not accepted yet']);
         for (const reviewId of ['r-letter', 'r-prices', 'r-other']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
-        expect(asked).toHaveLength(2);
+        expect(asked).toHaveLength(3);
     });
 
     it('shows the returned edition’s own Review when later editions have been reviewed', async () => {
-        fixture.inventory = [document(1, 'Letter', { returned }, 2), document(2, 'Memo', { returned }, 2)];
-        holdReviews([
+        fixture.inventory = [document(1, 'Letter', { returned }, 2), document(2, 'Memo', { returned }, 2),
+            document(3, 'Notes', { returned }, 1)];
+        const asked = holdReviews([
             ofDocument('letter-v1', id(1), 1, updatedAt + 1, { state: 'partial' }),
             ofDocument('letter-v2', id(1), 2, updatedAt + 2),
             { ...ofDocument('memo', id(2), 2, updatedAt + 3), rounds: [
-                { state: 'partial', finishedAt: updatedAt + 2, subject: { artifactId: id(2), bodyVersion: 1 } },
+                { state: 'completed', changesRequested: true, finishedAt: updatedAt + 2, subject: { artifactId: id(2), bodyVersion: 1 } },
                 { state: 'completed', finishedAt: updatedAt + 3, subject: { artifactId: id(2), bodyVersion: 2 } },
             ] },
+            { ...ofDocument('notes', id(3), 1, updatedAt + 4), cannotReadAddressedEvidence: true },
         ]);
         const page = await openPage({ serverId: serverId(), sessionId });
         const standing = (index: number) => textOf(page.findHostByTestId(`${row(index)}:standing`)!);
@@ -618,8 +621,19 @@ describe('/projects/results', () => {
             version: 1, outcome: t('reviewWalkthrough.detail.glancePartialNoFindings'),
         })));
         expect(standing(2)).toContain(t('sessionWork.allResults.reviewed', {
-            version: 1, outcome: t('reviewWalkthrough.collection.statePartial'),
+            version: 1, outcome: t('reviewWalkthrough.detail.verdictChangesRequested'),
         }));
+        expect(page.findHostByTestId(row(3))).not.toBeNull();
+        expect(page.findHostByTestId(`${row(3)}:standing`)).toBeNull();
+        expect(page.findHostByTestId(reviewRow('notes'))).toBeNull();
+        expect(asked.filter(query => query.includeRoundEvidence)).toMatchObject([{
+            reviewIds: ['letter-v1', 'memo', 'notes'],
+            includeRoundEvidence: [
+                { reviewId: 'letter-v1', roundOrdinal: 1 },
+                { reviewId: 'memo', roundOrdinal: 1 },
+                { reviewId: 'notes', roundOrdinal: 1 },
+            ],
+        }]);
     });
 
     it('finds the Review of an old document behind sixty newer ones, and stops there', async () => {
@@ -630,8 +644,7 @@ describe('/projects/results', () => {
             ...Array.from({ length: 60 }, (_, index) => ofDocument(`older-${index}`, id(200 + index), 1, updatedAt - 5000 - index)),
         ]);
         const page = await openPage({ serverId: serverId(), sessionId });
-        await vi.waitFor(() => expect(page.findHostByTestId(`${row(1)}:standing`)).not.toBeNull());
-        expect(textOf(page.findHostByTestId(`${row(1)}:standing`)!)).toContain('Review: Nothing to fix');
+        await vi.waitFor(() => expect(page.getTextContent()).toContain('Review: Nothing to fix'));
         expect(asked.filter(query => query.subjectKind === 'document').map(query => query.cursor ?? null)).toEqual([null, '50']);
     });
 

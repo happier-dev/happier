@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListRequestV1, type ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { isArtifactTextDocument } from '@/components/artifacts/artifactBrowserModel';
-import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
+import { reviewRowFact } from '@/components/reviews/list/reviewRowFact';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -33,6 +33,8 @@ const NO_ROWS: readonly OpenedReviewListRow[] = Object.freeze([]);
 const PAGE = { includeRoundEvidence: true, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } as const;
 /** The Home can't tell which document a Review is about, so it can only be asked for all of them. */
 const DOCUMENTS: ReviewListRequestV1 = { ...PAGE, subjectKind: 'document' };
+const NO_ADDRESSED_REVIEWS: ReviewListRequestV1 = { limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 };
+type DocumentReviewAddress = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number; at: number }>;
 
 const lastChange = (items: readonly OpenedReviewListRow[]) => items.at(-1)?.updatedAt ?? 0;
 
@@ -66,6 +68,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const oldestDocument = React.useMemo(() => Math.min(...Array.from(documents.values(), document => document.createdAt)), [documents]);
 
     const toRows = React.useCallback((items: readonly OpenedReviewListRow[]) => items.flatMap(row => {
+        if (row.subjectKind === 'document' && !row.rounds) return [];
         const newest = readFinishedRounds(row, serverId)[0];
         return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ ...newest, serverId }] : [];
     }), [documents, serverId]);
@@ -84,32 +87,53 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const cursor = held.scope === scope && held.items ? held.cursor : here.cursor;
 
     const rounds = React.useMemo(() => toRows(items), [items, toRows]);
-    const outcomes = React.useMemo(() => {
-        const newest = new Map<string, DocumentReviewOutcome>();
-        for (const row of [...items, ...ofDocuments.items ?? NO_ROWS]) {
+    const documentReviews = React.useMemo(() => {
+        const newest = new Map<string, DocumentReviewAddress>();
+        for (const row of ofDocuments.items ?? NO_ROWS) {
             for (const round of readFinishedRounds(row, serverId)) {
                 if (!round.subject) continue;
                 const { artifactId, bodyVersion } = round.subject;
                 if (documents.get(artifactId)?.returnedVersion !== bodyVersion) continue;
                 const before = newest.get(artifactId);
                 if (before && before.at >= round.at) continue;
-                // The list includes detailed facts for the current round only. An earlier round still has its saved state.
-                const outcome = round.ordinal === row.currentRoundOrdinal ? round.outcome : reviewStateLabel(round.state);
-                if (outcome !== null) newest.set(artifactId, { bodyVersion, outcome, at: round.at });
+                newest.set(artifactId, { reviewId: row.reviewId, roundOrdinal: round.ordinal, bodyVersion, at: round.at });
             }
         }
         return newest;
-    }, [documents, items, ofDocuments.items, serverId]);
+    }, [documents, ofDocuments.items, serverId]);
+    const addressedRequest = React.useMemo((): ReviewListRequestV1 => {
+        if (documentReviews.size === 0) return NO_ADDRESSED_REVIEWS;
+        const addresses = [...documentReviews.values()].map(({ reviewId, roundOrdinal }) => ({ reviewId, roundOrdinal }))
+            .sort((left, right) => left.reviewId.localeCompare(right.reviewId) || left.roundOrdinal - right.roundOrdinal);
+        const reviewIds = [...new Set(addresses.map(({ reviewId }) => reviewId))];
+        return { reviewIds, limit: reviewIds.length, includeRoundEvidence: addresses };
+    }, [documentReviews]);
+    const wantsAddressed = enabled && documentReviews.size > 0;
+    const addressed = useReviewList(addressedRequest, { scope, enabled: wantsAddressed && !ofDocuments.loading });
+    const outcomes = React.useMemo(() => {
+        const byId = new Map(addressed.items?.map(row => [row.reviewId, row]));
+        const known = new Map<string, DocumentReviewOutcome>();
+        for (const [artifactId, { reviewId, roundOrdinal, bodyVersion }] of documentReviews) {
+            const row = byId.get(reviewId);
+            const facts = row?.addressedRoundFacts?.find(fact => fact.roundOrdinal === roundOrdinal);
+            const round = row && readFinishedRounds(row, serverId).find(round => round.ordinal === roundOrdinal);
+            if (!row || !facts || round?.subject?.artifactId !== artifactId || round.subject.bodyVersion !== bodyVersion) continue;
+            const outcome = reviewRowFact(row, false, { facts, state: round.state })?.label;
+            if (outcome) known.set(artifactId, { bodyVersion, outcome, at: round.at });
+        }
+        return known;
+    }, [addressed.items, documentReviews, serverId]);
 
     const { loadMore, refresh } = here;
     const busy = here.loading || here.status === 'loading_more';
     const refreshDocuments = ofDocuments.refresh;
+    const refreshAddressed = addressed.refresh;
     return {
         rounds,
         outcomes,
         more: React.useMemo(() => cursor === null ? null : { after: lastChange(items), load: () => { void loadMore(); }, busy }, [busy, cursor, items, loadMore]),
         loading: here.loading,
-        failed: here.failed || ofDocuments.failed,
-        retry: React.useCallback(() => { void refresh(); void refreshDocuments(); }, [refresh, refreshDocuments]),
+        failed: here.failed || ofDocuments.failed || (wantsAddressed && addressed.error !== null && addressed.error.kind !== 'unsupported'),
+        retry: React.useCallback(() => { void refresh(); void refreshDocuments(); void refreshAddressed(); }, [refresh, refreshDocuments, refreshAddressed]),
     };
 }
