@@ -5,7 +5,7 @@ import { answerReader, createStoredReadSchema, defineStoredReadProjection, exact
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
-import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
+import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
@@ -104,7 +104,7 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   installationKeySelfBindingV1: z.catch(z.optional(MachineInstallationKeySelfBindingV1Schema), undefined),
   contentPublicKeyFingerprint: z.optional(z.nullable(z.string())),
   runnerContentKeyBinding: z.optional(z.nullable(RunnerMachineContentKeyBindingV1Schema)),
-  operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1Schema)), null),
+  operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1StoredReadSchema)), null),
   operationProtocolCapabilitiesRevision: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   replacedByMachineId: z.optional(z.nullable(z.string())),
   replacedAt: z.optional(z.nullable(z.number())),

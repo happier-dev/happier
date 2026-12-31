@@ -1,6 +1,6 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { hostedVoiceConversationChangedSchema } from '../voice/hostedVoice.js';
 import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
@@ -406,10 +406,10 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   // Advisory Account wake routing for Homes that do not consume a changes page.
   // Older readers still accept the unchanged strict Account wake body.
   discussionSettingsChangedIds: z.optional(z.array(z.string())),
-  discussionAppend: z.catch(z.optional(z.strictObject({
+  discussionAppend: z.catch(z.optional(createStoredReadSchema(z.strictObject({
     discussionId: z.string().check(z.minLength(1)),
     seq: z.number().check(z.int(), z.minimum(1)),
-  })), undefined),
+  }))), undefined),
   // A private Session cursor wake carries no Team count impact over its own commit range.
   teamSharedResourcesAffect: z.catch(z.optional(z.literal(false)), undefined),
   // Only fully addressed Account wake ranges include these routing facts.

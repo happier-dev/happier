@@ -31,6 +31,19 @@ describe('updates forward compatibility', () => {
       .toBe(false);
   });
 
+  it('retains Discussion append routing from a newer Home update', () => {
+    const envelope = {
+      id: 'push-1', seq: 1, createdAt: 1,
+      body: { t: 'pending-changed', sid: 'session', pendingVersion: 1, pendingCount: 1 },
+    };
+    const discussionAppend = { discussionId: 'discussion-1', seq: 2 };
+    const clean = updateContainerAnswer.parse({ ...envelope, discussionAppend });
+    expect(clean.discussionAppend).toEqual(discussionAppend);
+    expect(updateContainerAnswer.parse({ ...envelope, discussionAppend: { ...discussionAppend, futureHint: true } })).toEqual(clean);
+    expect(updateContainerAnswer.parse({ ...envelope, discussionAppend: { ...discussionAppend, seq: 0 } }).discussionAppend)
+      .toBeUndefined();
+  });
+
   it('accepts extra fields in session broadcast containers', () => {
     const parsed = SessionBroadcastContainerSchema.safeParse({
       id: 'b1',
