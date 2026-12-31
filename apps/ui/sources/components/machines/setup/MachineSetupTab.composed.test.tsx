@@ -19,7 +19,7 @@ import {
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineSetupAppChildV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MACHINE_PAIRING_STATUS_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachinePresetItemV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { openManagedMachinePresetRecipientProjectionV1, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -2392,8 +2392,8 @@ describe('Machine → Setup tab (P-M1)', () => {
     // Unticking drops one item from the copy; the Machine's own setup is not edited.
     await modal.pressByTestIdAsync(agentId);
     const save = () => (setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> }).footer.props.primary;
-    const pairingStatusReadPath = `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1`;
-    const readsBeforeSave = harness.requestsFor(pairingStatusReadPath).length;
+    const machineReadPath = `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1&${MACHINE_RENTAL_WAKE_OWNER_QUERY_V1}=1`;
+    const readsBeforeSave = harness.requestsFor(machineReadPath).length;
     await act(async () => save().onPress());
     await waitForHomeGovernance(() => expect(created).toBeDefined());
     expect(created!.setup.items).toEqual([journal, docker, keep]);
@@ -2401,7 +2401,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     expect(created).not.toHaveProperty('launch');
     expect(created).not.toHaveProperty('controller');
     expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1);
-    expect(harness.requestsFor(pairingStatusReadPath).slice(readsBeforeSave).map(request => request.input)).toEqual([{ machineIds: ['devbox'] }]);
+    expect(harness.requestsFor(machineReadPath).slice(readsBeforeSave).map(request => request.input)).toEqual([{ machineIds: ['devbox'] }]);
     expect(setupActions()).toEqual(planned);
     expect(harness.requestsFor('/v1/actions/machines.setup.apply')).toHaveLength(0);
     await waitForHomeGovernance(() => expect(routerHandle.current?.spies.push.mock.calls.at(-1)?.[0])
