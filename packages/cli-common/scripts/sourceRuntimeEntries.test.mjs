@@ -14,6 +14,15 @@ import { CLI_RUNTIME_SIDECAR_ENTRIES } from '../cliRuntimeSidecars.mjs';
 
 import { initialize, resolve as resolveSourceImport } from '../sourceRuntimeEntries.mjs';
 
+function sourceRuntimeEnv() {
+  const env = { ...process.env };
+  // The worker launcher opts into its own one-shot transform cache. These
+  // fixtures launch the source runtime in its ordinary mode.
+  delete env.HAPPIER_SOURCE_RUNTIME_ONE_SHOT;
+  delete env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR;
+  return env;
+}
+
 describe('CLI source entry ownership', () => {
   it.each([
     ['the tsx CLI', createRequire(import.meta.url).resolve('tsx/cli')],
@@ -39,7 +48,7 @@ net.createConnection = function(target, ...args) {
   return socket;
 };
 `);
-      const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+      const env = { ...sourceRuntimeEnv(), HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
       delete env.NODE_OPTIONS;
       const run = promisify(execFile);
       const args = [launcher, entry];
@@ -505,7 +514,7 @@ const esm = await import(${JSON.stringify(pathToFileURL(esm).href)});
 const cjs = createRequire(import.meta.url)(${JSON.stringify(cjs)});
 console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer, (await import('node:os')).tmpdir()]));
 `,
-      ], { env: { ...process.env, NODE_OPTIONS: '', TSX_DISABLE_CACHE: '', TMPDIR: fixture, TEMP: fixture, TMP: fixture } });
+      ], { env: { ...sourceRuntimeEnv(), NODE_OPTIONS: '', TSX_DISABLE_CACHE: '', TMPDIR: fixture, TEMP: fixture, TMP: fixture } });
       expect(JSON.parse(stdout)).toEqual([42, 43, fixture]);
       expect(existsSync(marker), 'source-tool bootstrap must not retain the shared cache directory index').toBe(false);
       expect(existsSync(socketProbe), 'non-CLI tools must not look up a parent socket in the shared cache').toBe(false);
@@ -557,7 +566,7 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
       await writeFile(value, 'export enum Value { answer = 42 }');
       const run = async (args = ['actions', 'invoke', 'inbox.get']) => {
         const { stdout } = await promisify(execFile)(process.execPath, ['--import', observer, entry, ...args], {
-          env: { ...process.env, NODE_OPTIONS: '', TSX_DISABLE_CACHE: '1', TMPDIR: fixture, TEMP: fixture, TMP: fixture },
+          env: { ...sourceRuntimeEnv(), NODE_OPTIONS: '', TSX_DISABLE_CACHE: '1', TMPDIR: fixture, TEMP: fixture, TMP: fixture },
         });
         const result = JSON.parse(stdout);
         expect(result.temp).toBe(fixture);
