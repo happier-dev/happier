@@ -4672,8 +4672,11 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
+          import { createEasLocalBuildEnv } from './scripts/pipeline/expo/eas-local-build-env.mjs';
           import { resolveEasBuildProfileEnv } from './scripts/pipeline/expo/resolve-eas-build-profile-env.mjs';
-          const env = resolveEasBuildProfileEnv({ easJsonPath: 'apps/ui/eas.json', profileId: 'preview' });
+          const profile = resolveEasBuildProfileEnv({ easJsonPath: 'apps/ui/eas.json', profileId: 'preview' });
+          // Android takes the release build's memory limits for hosted runners.
+          const env = '${{ matrix.platform }}' === 'android' ? createEasLocalBuildEnv({ baseEnv: profile, platform: 'android' }) : profile;
           for (const [key, value] of Object.entries(env)) appendFileSync(process.env.GITHUB_ENV, `${key}=${value}\n`);
           NODE
 
@@ -4697,13 +4700,16 @@ jobs:
 
       - uses: ./.github/actions/omit-fsl-workspaces
       - name: Install dependencies
+        env:
+          # Expo prebuild verifies the libsodium archive through release-runtime.
+          HAPPIER_INSTALL_SCOPE: release-runtime
+          HAPPIER_EAS_ENSURE_UI_WORKSPACES_BUILT: "0"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
 
-      - name: Prepare UI workspaces
-        working-directory: apps/ui
-        run: node scripts/ensureWorkspacePackagesBuilt.mjs
+      - name: Prepare Rust for the native modules
+        run: node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform ${{ matrix.platform }}
 
       # Patched react-android (plugins/withReactNativeAndroidArtifact.js): with a cached artifact for
       # this exact patch + toolchain, prebuild links it instead of compiling React Native from source.
@@ -4783,7 +4789,7 @@ jobs:
             make -j"$(nproc)"
             make install
           )
-          node --test --test-name-pattern="Android worker opens shared content vectors" apps/ui/modules/happier-activity-notifications/tests/nativeAlertTurnIdentityJvm.test.mjs
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --test --test-name-pattern="Android worker opens shared content vectors" apps/ui/modules/happier-activity-notifications/tests/nativeAlertTurnIdentityJvm.test.mjs
 
       - name: Resolve iOS native cache inputs
         if: ${{ matrix.platform == 'ios' }}

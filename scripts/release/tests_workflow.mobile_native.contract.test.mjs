@@ -114,10 +114,15 @@ test('selected pre-release native validation compiles Android and iOS without pu
   const commands = steps.map(step => step.run ?? '').join('\n');
   assert.match(commands, /resolveEasBuildProfileEnv/);
   assert.match(commands, /profileId: 'preview'/);
-  const prepare = steps.findIndex(step => /node scripts\/ensureWorkspacePackagesBuilt\.mjs/.test(step.run ?? ''));
+  assert.match(commands, /createEasLocalBuildEnv\(\{ baseEnv: profile, platform: 'android' \}\)/);
+  const install = steps.findIndex(step => step.uses === './.github/actions/install-pnpm-dependencies');
+  assert.equal(steps[install]?.env?.HAPPIER_INSTALL_SCOPE, 'release-runtime');
+  assert.equal(steps[install]?.env?.HAPPIER_EAS_ENSURE_UI_WORKSPACES_BUILT, '0');
+  assert.doesNotMatch(commands, /ensureWorkspacePackagesBuilt/);
+  const rust = steps.findIndex(step => /ensure-rust-toolchain\.mjs --platform \$\{\{ matrix\.platform \}\}/.test(step.run ?? ''));
   const prebuild = steps.findIndex(step => /expo prebuild --platform/.test(step.run ?? ''));
   const patches = steps.findIndex(step => /run eas-build-post-install|yarn -s eas-build-post-install/.test(step.run ?? ''));
-  assert.ok(prepare >= 0 && prebuild > prepare && patches > prebuild, 'prepare workspaces, generate native projects, then apply canonical native patches');
+  assert.ok(install >= 0 && rust > install && prebuild > rust && patches > prebuild, 'install dependencies and Rust targets, generate native projects, then apply canonical native patches');
   const android = steps.find(step => /\.\/gradlew/.test(step.run ?? ''));
   assert.equal(android?.if, "${{ matrix.platform == 'android' }}");
   assert.match(android.run, /\.\/gradlew :app:assembleDebug/);
