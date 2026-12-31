@@ -17,7 +17,7 @@ import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
-import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
+import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import childPermission from './recordings/claude-child-permission.conversation.json';
 import { applyReducedMessages } from '@happier-dev/session-core/transcript/orderedMessages';
@@ -1408,7 +1408,11 @@ it('continues a Claude Session from its Happier history after native retention d
       expect(await source.outcome()).toMatchObject({ status: 'completed' });
       const originalId = vendor.prompts[0]!.conversation;
       expect(source.readMetadata()?.runtimeDescriptorV1).toMatchObject({
-        nativeExternalTranscriptSource: { remoteSessionId: originalId, source: { configDir: engine.cwd, projectId: 'engine-project' } },
+        nativeExternalTranscriptSource: {
+          machineId: ENGINE_MACHINE_ID,
+          remoteSessionId: originalId,
+          source: { kind: 'claudeConfig', configDir: engine.cwd, projectId: 'engine-project' },
+        },
       });
       await rm(join(engine.cwd, 'projects', 'engine-project', `${originalId}.jsonl`));
       const waiting = 'MSGC what did I say?';

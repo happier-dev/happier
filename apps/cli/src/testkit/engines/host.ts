@@ -78,6 +78,8 @@ import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolve
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agent/runtime/session/loop/lifecycle';
+import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { projectAgentRuntimeDaemonSessionOpenAttestationRequestV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
@@ -117,6 +119,17 @@ import { logger } from '@/ui/logger';
 import type { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 import type { CloudEngine, CloudVendor, SimulatedEngine } from './types';
 
+const attestSessionOpen: NonNullable<Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['attestSessionOpen']> =
+  async ({ request, providerSessionId, failure }) => {
+    // The projection parses the full runner request before producing the daemon's durable record.
+    AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse({
+      request: projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(request),
+      providerSessionId,
+      ...(failure ? { failure } : {}),
+    });
+    // The offline daemon acknowledges the open without overriding model intent or goals.
+  };
+
 export type CloudHome = Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 type CloudHomeSession = Awaited<ReturnType<CloudHome['createSession']>>;
 
@@ -144,6 +157,7 @@ export async function openCloudSession(engine: CloudEngine, vendor: CloudVendor,
       richDefinition: { provenance: 'first_party', definition } },
     backend: { ...backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
     lease: { ...createLease(agentId), pluginId, pluginVersion }, runtime, createSessionHostServiceOwners,
+    attestSessionOpen,
     createInvocationServices: async () => ({
       ...vendor.services,
       logger: {
@@ -652,6 +666,7 @@ export async function openSession(
   });
   const plan = await createNativeAgentRuntimeSessionPlanFixture({
     ...engine.sessionPlan,
+    attestSessionOpen,
     ...(configured ? { sessionCapabilities: configured.sessionCapabilities, sessionProjection: configured.sessionProjection,
       resolveAcpHostLaunch: configured.resolveHostLaunch, acpRuntimeDefinition: configured.runtimeDefinition } : {}),
     runtime: engine.runtime, agent, backend, lease: { ...createLease(agent.id), pluginId },
