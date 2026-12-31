@@ -122,7 +122,8 @@ export type AcpLaunchInstallParams = AcpLaunchParams & Readonly<{
   canReplaceExistingCurrent?: () => boolean;
 }>;
 export type AcpLaunchInstallResult = Readonly<{ ok: true; checksum?: 'verified' | 'not_published' }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: string; failureCause?: ActionFailureCauseV1; logPath: string | null }>;
+  | Readonly<{ ok: false; errorMessage: string; errorCode?: string; failureCause?: ActionFailureCauseV1;
+      logPath: string | null; rateLimitResetAtMs?: number | null }>;
 
 export async function installAcpLaunch(params: AcpLaunchInstallParams,
   deps: Readonly<{ installerDeps?: Parameters<typeof installAgentCliForRuntime>[0]['deps'] }> = {},
