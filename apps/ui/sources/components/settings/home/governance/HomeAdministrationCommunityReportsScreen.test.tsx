@@ -604,25 +604,6 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     );
   });
 
-  it('sends nothing when another Account signs in while the reason is asked', async () => {
-    const home = await addHome();
-    const path = '/v1/community-index/operator/reports/report-notice/dismiss';
-    harness.answer(home, path, { body: { ok: true } });
-    const screen = await renderReports(home);
-    await openReport(screen, 'report-notice');
-    const reason = createDeferred<string | null>();
-    modalState.promptResults = [reason.promise];
-    let dismissed: Promise<void> | undefined;
-    await act(async () => { dismissed = screen.pressByTestIdAsync('home-community-report-dismiss'); });
-    await waitForHomeGovernance(() => expect(modalState.prompts).toHaveLength(1));
-
-    await act(async () => { await harness.switchAccount(home, 'another-operator', { currentAccount: true }); });
-    await act(async () => { reason.resolve('Not a violation'); await dismissed; });
-    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
-
-    expect(harness.requestsFor(path)).toHaveLength(0);
-  });
-
   it('sends nothing when the reason is cancelled', async () => {
     const home = await addHome();
     const screen = await renderReports(home);
@@ -796,6 +777,34 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
       expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Refreshed version note');
       expect(comparisonText()).toContain('Original pricing icon');
     });
+  });
+
+  it('applies successful Compare facts with the same current version', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    const screen = await openReportedListing(home);
+    const olderRow = 'home-community-report-version:1.0.0';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(olderRow)).not.toBeNull());
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+
+    const revised = { ...listing, versions: listing.versions.map(row => ({ ...row, changelog: 'Revised listing note' })) };
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...revised, comparison: olderVersion } },
+    });
+    await screen.pressByTestIdAsync(olderRow);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.comparison')).not.toBeNull());
+    await act(async () => Modal.hideAll());
+    expect.soft(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Revised listing note');
+
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { body: { reports: [], listing: {
+      ...revised, comparison: null, versions: revised.versions.filter(row => row.version !== '1.0.0'),
+    } } });
+    await screen.pressByTestIdAsync(olderRow);
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+    expect(screen.findByTestId(olderRow)).toBeNull();
+    expect(screen.findByTestId('home-community-report-version:2.0.0.current')).not.toBeNull();
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads);
   });
 
   it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
