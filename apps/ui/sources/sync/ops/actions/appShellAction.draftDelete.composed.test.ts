@@ -1,7 +1,8 @@
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios, { type AxiosAdapter } from 'axios';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -287,6 +288,7 @@ describe('CLI approved draft delete through the executing app', () => {
     it.each(['plain', 'e2ee'] as const)('deletes a cold %s draft and persists a successful approval receipt', async mode => {
         const { cli, credentials, serverId, accountId, address } = await setup(mode);
         expect(getSessionDraftSnapshot({ serverId, accountId }, address)).toBeNull();
+        onTestFinished(await loadVitestPackageForNodeRequire('@happier-dev/protocol/actions/actionSpecs'));
         const command = listCompiledActionCliCommands().find(command => command.actionId === 'session.draft.delete')!;
         const output = captureConsoleJsonOutput();
         let artifactId: string;
