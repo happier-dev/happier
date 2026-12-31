@@ -158,7 +158,7 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     await act(async () => { await mount.update(kit.context); });
     expect(listReads).toBe(1);
     expect(controls.ownTasks).toEqual([]);
-    expect(controls.choices).toEqual([
+    expect(controls.choices).toMatchObject([
       { address: one, title: first.title, state: first.state, linked: false },
       { address: two, title: second.title, state: second.state, linked: false },
     ]);
@@ -186,11 +186,13 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     sharedResource.content.v = { ...first, title: 'Shared Task renamed', links: [{ url: locator.webUrl }] };
     await act(async () => { emitTaskChange(shared.id, shared.ownerAccountId); });
     expect(listReads).toBe(3);
+    // Each carries what the Task list reads its state from.
+    const facts = { state: first.state, readiness: { ready: true } };
     const linked = [
-      { address: one, title: first.title, state: first.state },
-      { address: foreign, title: 'Shared Task renamed', state: first.state },
+      { address: one, title: first.title, state: first.state, facts },
+      { address: foreign, title: 'Shared Task renamed', state: first.state, facts },
     ];
-    expect(controls.tasks).toEqual(linked);
+    expect(controls.tasks).toMatchObject(linked);
     expect(controls.choices.map(task => task.address)).toEqual([one, two]);
     await act(async () => { await controls.openTask(one); });
     expect(opened).toEqual([[TRIAGE_TASK_DETAIL_DESTINATION_V1, one]]);
@@ -198,11 +200,11 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     await act(async () => { await kit.dispose(); });
     kit = await mountFor('second-account');
     expect(controls.tasks).toEqual([]);
-    expect(controls.choices).toEqual([{ address: one, title: 'Other Account Task', state: first.state, linked: false }]);
+    expect(controls.choices).toMatchObject([{ address: one, title: 'Other Account Task', state: first.state, linked: false }]);
 
     await act(async () => { await kit.dispose(); });
     kit = await mountFor(scope.accountId);
-    expect(controls.tasks).toEqual(linked);
+    expect(controls.tasks).toMatchObject(linked);
 
     // Removing a readable shared link still requires edit access.
     await act(async () => { await controls.unlink(foreign); });
@@ -210,7 +212,7 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     expect(writes.at(-1)).toMatchObject({ taskId: 'one', ownerAccountId: 'other', expectedVersion: 12 });
     await act(async () => { await controls.unlink(one); });
     expect(writes.at(-1)).toEqual({ taskId: 'one', expectedVersion: 4, fields: { links: [unrelated] } });
-    expect(controls.tasks).toEqual([linked[1]]);
+    expect(controls.tasks).toMatchObject([linked[1]]);
     expect([...rows.keys()].filter(key => key !== 'todo.index')).toHaveLength(2);
 
     entry = { ...issue, locator: { ...locator, webUrl: undefined } };

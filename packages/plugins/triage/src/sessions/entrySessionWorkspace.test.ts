@@ -61,7 +61,7 @@ describe('resolveEntrySessionWorkspace', () => {
         const source = createTestkitPrepareReviewWorkspace({ results: [unavailable] });
         expect(await resolveEntrySessionWorkspace(source.deps, REQUEST)).toEqual({ status: 'failed', failure: {
             reason: 'failed', retryable: true,
-            failure: { codes: ['checkout_unavailable'], requestId: 'workspace-17' },
+            failure: { codes: ['checkout_unavailable'], requestId: 'workspace-17', source: unavailable.failure },
         } });
     });
     it('prepares a native-bound workspace without a synthetic selected connected account', async () => {
