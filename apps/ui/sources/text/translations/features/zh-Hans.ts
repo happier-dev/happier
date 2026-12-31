@@ -27527,6 +27527,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} 未完成。`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} 已中断。`,
         nothingFinishedSentence: '没有步骤完成。',
+        endStepsNotRunSentence: 'Happier 无法确定某个步骤是否已完成，因此最后的步骤没有运行。',
         stepNumber: ({ ordinal }: { ordinal: string }) => `步骤 ${ordinal}`,
         failedSentence: '已完成的工作会保留。',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join('和')}继续运行。`,

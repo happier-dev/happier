@@ -27690,6 +27690,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step}: не завершено.`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step}: прервано.`,
         nothingFinishedSentence: 'Ни один шаг не завершён.',
+        endStepsNotRunSentence: 'Happier не смог определить, завершился ли один из шагов, поэтому шаги в конце не выполнились.',
         stepNumber: ({ ordinal }: { ordinal: string }) => `Шаг ${ordinal}`,
         failedSentence: 'Завершённая работа сохранена.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' и ')} ${lanes.length === 1 ? 'продолжает' : 'продолжают'} работу.`,

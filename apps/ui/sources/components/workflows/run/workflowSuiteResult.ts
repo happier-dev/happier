@@ -27,10 +27,16 @@ import {
 import { readWorkflowAuthoredWait, type WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 
 /**
- * One test's state in a suite's Run: its recorded outcome, or where it stands while the Run goes on.
+ * One test's state in a suite's Run: its recorded outcome, or where it stands while the Run goes on. A test the Run
+ * ended in the middle of never gets an outcome: `stopped` by a person, or `uncertain` after its computer restarted.
  * `null` is a settled test whose outcome has not been read yet; it is never guessed from a lifecycle.
  */
-export type WorkflowSuiteTestStatus = WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen';
+export type WorkflowSuiteTestStatus = WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen' | 'stopped' | 'uncertain';
+
+/** Lifecycles that end a test without an outcome, so none is still to be read. */
+const ENDED_WITHOUT_OUTCOME: Partial<Record<WorkflowRunInvocationIndexV1['lifecycle'], WorkflowSuiteTestStatus>> = {
+    cancelled: 'stopped', outcome_uncertain: 'uncertain',
+};
 
 export type WorkflowSuiteTest = Readonly<{
     key: string;
@@ -107,8 +113,9 @@ export function projectWorkflowSuiteTests(params: Readonly<{
             const status = running && !params.settled
                 ? invocation.lifecycle === 'pending' || invocation.lifecycle === 'waiting_for_capacity' ? 'waiting' : 'running'
                 : result?.outcome === 'skipped' && params.selection ? 'not_chosen' : result?.outcome ?? null;
+            const ended = params.settled && params.memberResults !== null && invocation ? ENDED_WITHOUT_OUTCOME[invocation.lifecycle] ?? null : null;
             const index = rowKey === '' ? null : Number(rowKey.slice(rowKey.lastIndexOf(':') + 1));
-            return test(rowKey, index, status, invocation?.id ?? result?.invocationId ?? null);
+            return test(rowKey, index, status ?? ended, invocation?.id ?? result?.invocationId ?? null);
         }).sort((left, right) => (left.rowIndex ?? 0) - (right.rowIndex ?? 0));
     });
 }
@@ -124,7 +131,7 @@ export type WorkflowSuiteCounts = Readonly<Record<WorkflowSuiteTestStatus, numbe
 
 export function countWorkflowSuiteTests(tests: readonly WorkflowSuiteTest[]): WorkflowSuiteCounts {
     const counts: Record<WorkflowSuiteTestStatus, number> = {
-        passed: 0, flaky: 0, failed: 0, not_set_up: 0, skipped: 0, not_run: 0, running: 0, waiting: 0, not_chosen: 0,
+        passed: 0, flaky: 0, failed: 0, not_set_up: 0, skipped: 0, not_run: 0, running: 0, waiting: 0, not_chosen: 0, stopped: 0, uncertain: 0,
     };
     for (const test of tests) if (test.status !== null) counts[test.status] += 1;
     return {
@@ -137,7 +144,7 @@ export function countWorkflowSuiteTests(tests: readonly WorkflowSuiteTest[]): Wo
 
 /** What a finished suite shows first: what is wrong with the app, then what could not be tested, then the rest. */
 const SETTLED_ORDER: Readonly<Record<WorkflowSuiteTestStatus, number>> = {
-    failed: 0, not_set_up: 1, flaky: 2, running: 3, waiting: 3, passed: 4, not_run: 5, skipped: 6, not_chosen: 7,
+    failed: 0, not_set_up: 1, flaky: 2, uncertain: 3, stopped: 3, running: 3, waiting: 3, passed: 4, not_run: 5, skipped: 6, not_chosen: 7,
 };
 
 /** Rows never move while the Run goes on, so nothing changes place under the pointer. */
@@ -221,13 +228,16 @@ export function describeWorkflowSuiteTestStatus(status: WorkflowSuiteTestStatus)
         case 'waiting': return { label: t('workflowSuites.word.waiting'), variant: 'neutral', marker: shape('pending'), named: false, quiet: true };
         case 'not_run': return { label: t('workflowSuites.word.notRun'), variant: 'neutral', marker: NOT_SET_UP_MARKER, named: false, quiet: true };
         case 'skipped': return { label: t('workflowSuites.word.skipped'), variant: 'neutral', marker: shape('skipped'), named: false, quiet: true };
+        case 'stopped': return { label: t('workflowSuites.word.stopped'), variant: 'neutral', marker: shape('cancelled'), named: true, quiet: false };
+        case 'uncertain': return { ...describeWorkflowInvocationLifecycle('outcome_uncertain'), named: true, quiet: false };
         case 'not_chosen': return { label: t('workflowSuites.word.notChosen'), variant: 'neutral', marker: shape('skipped'), named: false, quiet: true };
     }
 }
 
 /** "1 failed · 1 not set up · 12 passed", in the order the list shows them. */
 export function formatWorkflowSuiteCounts(counts: WorkflowSuiteCounts): string {
-    return ([['failed', 'countFailed'], ['not_set_up', 'countNotSetUp'], ['flaky', 'countSecondTry'], ['running', 'countRunning'],
+    return ([['failed', 'countFailed'], ['not_set_up', 'countNotSetUp'], ['flaky', 'countSecondTry'],
+        ['uncertain', 'countUncertain'], ['stopped', 'countStopped'], ['running', 'countRunning'],
         ['passed', 'countPassed'], ['waiting', 'countWaiting'], ['not_run', 'countNotRun'], ['skipped', 'countSkipped']] as const)
         .flatMap(([status, key]) => counts[status] === 0 ? [] : [t(`workflowSuites.counts.${key}`, { count: counts[status] })]).join(' · ');
 }
@@ -267,7 +277,9 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
         }
     }
     for (const test of params.tests) {
-        if (test.invocationId !== null && test.status !== null && test.status !== 'running' && test.status !== 'waiting') {
+        if (test.invocationId !== null && test.status !== null && test.status !== 'running' && test.status !== 'waiting'
+            // Here the step's own lifecycle already says it.
+            && test.status !== 'stopped' && test.status !== 'uncertain') {
             statuses.set(test.invocationId, describeWorkflowSuiteTestStatus(test.status));
         }
     }

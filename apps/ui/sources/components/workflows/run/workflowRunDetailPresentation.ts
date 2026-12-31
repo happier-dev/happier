@@ -780,6 +780,39 @@ function indexWorkflowDefinitionBlocks(definition: WorkflowDefinitionV1): Readon
     return byId;
 }
 
+/** The Workflow an occurrence stands in: the Run's own, or the one its innermost call opened. */
+function readCalledWorkflowDefinition(root: WorkflowDefinitionV1, frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> | undefined,
+    occurrence: WorkflowInvocationStructureEntry['occurrence']): WorkflowDefinitionV1 | undefined {
+    let definition: WorkflowDefinitionV1 | undefined = root;
+    for (const coordinate of occurrence) {
+        if (coordinate.kind !== 'workflow' || !definition) continue;
+        const call = indexWorkflowDefinitionBlocks(definition).get(coordinate.blockId);
+        definition = call?.kind === 'workflow' ? frozenChildren?.[call.workflowRef] : undefined;
+    }
+    return definition;
+}
+
+/**
+ * A step with an unknown outcome ends the Run at once, so what always runs at the end was never entered: neither the
+ * Run's own steps nor those of the test it stood in. Only the complete history shows that none of them has a record.
+ */
+function leftOutWorkflowEndSteps(params: Parameters<typeof formatWorkflowRunConsequenceSentence>[0]): boolean {
+    const { definition: root, structure, invocations } = params;
+    if (!root || params.historyComplete !== true) return false;
+    return invocations.some((row) => {
+        const entry = structure.get(row.id);
+        if (!entry?.blockId || entry.isFrame && entry.blockId !== '$root') return false;
+        const definition = entry.blockId === '$root' ? root : row.lifecycle !== 'outcome_uncertain' ? undefined
+            : readCalledWorkflowDefinition(root, params.frozenChildren, [...entry.occurrence, { kind: 'workflow', blockId: entry.blockId }]);
+        const endSteps = definition?.alwaysAtEnd;
+        return !!endSteps?.length && invocations.every((member) => {
+            if (member.parentRecordId !== row.id) return true;
+            const blockId = structure.get(member.id)?.blockId;
+            return blockId != null && !endSteps.some((step) => step.id === blockId);
+        });
+    });
+}
+
 /** The quiet second outcome line, derived from frozen structure and exact live rows. */
 export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     run: WorkflowRunSummaryV1;
@@ -790,6 +823,9 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     historyComplete?: boolean;
     machineReachable?: boolean;
 }>): string | null {
+    if (params.run.state === 'outcome_uncertain') {
+        return leftOutWorkflowEndSteps(params) ? t('workflows.run.endStepsNotRunSentence') : null;
+    }
     if (!params.definition || params.machineReachable === false
         || (params.run.state !== 'running' && params.run.state !== 'claimed')) return null;
     // Select current physical attempts before looking at lane states. A prior held/failed attempt
@@ -811,12 +847,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     for (const row of rows) {
         const entry = params.structure.get(row.id);
         if (!entry?.blockId || entry.isFrame || row.lifecycle !== 'running') continue;
-        let definition: WorkflowDefinitionV1 | undefined = params.definition;
-        for (const coordinate of entry.occurrence) {
-            if (coordinate.kind !== 'workflow' || !definition) continue;
-            const call = indexWorkflowDefinitionBlocks(definition).get(coordinate.blockId);
-            definition = call?.kind === 'workflow' ? params.frozenChildren?.[call.workflowRef] : undefined;
-        }
+        const definition = readCalledWorkflowDefinition(params.definition, params.frozenChildren, entry.occurrence);
         if (!definition) continue;
         const block = indexWorkflowDefinitionBlocks(definition).get(entry.blockId);
         if (block?.kind !== 'parallel') continue;

@@ -28,6 +28,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         countFailed: ({ count }) => `${count} failed`, countNotSetUp: ({ count }) => `${count} not set up`,
         countSecondTry: ({ count }) => `${count} on a second try`, countPassed: ({ count }) => `${count} passed`,
         countRunning: ({ count }) => `${count} running`, countWaiting: ({ count }) => `${count} waiting`,
+        countUncertain: ({ count }) => `${count} uncertain`, countStopped: ({ count }) => `${count} stopped`,
         countNotRun: ({ count }) => `${count} not run`, countSkipped: ({ count }) => `${count} skipped`,
     },
     tests: 'Tests',

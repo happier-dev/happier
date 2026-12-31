@@ -28,6 +28,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         countFailed: ({ count }) => `不合格 ${count}`, countNotSetUp: ({ count }) => `準備できず ${count}`,
         countSecondTry: ({ count }) => `2回目で合格 ${count}`, countPassed: ({ count }) => `合格 ${count}`,
         countRunning: ({ count }) => `実行中 ${count}`, countWaiting: ({ count }) => `待機中 ${count}`,
+        countUncertain: ({ count }) => `結果不明 ${count}`, countStopped: ({ count }) => `停止 ${count}`,
         countNotRun: ({ count }) => `未実行 ${count}`, countSkipped: ({ count }) => `スキップ ${count}`,
     },
     tests: 'テスト',

@@ -1220,6 +1220,7 @@ export const en = {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} didn’t finish.`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} was interrupted.`,
         nothingFinishedSentence: 'No step finished.',
+        endStepsNotRunSentence: 'Happier couldn’t tell whether a step finished, so the steps at the end didn’t run.',
         stepNumber: ({ ordinal }: { ordinal: string }) => `Step ${ordinal}`,
         failedSentence: 'Completed work is kept.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' and ')} ${lanes.length === 1 ? 'keeps' : 'keep'} going.`,

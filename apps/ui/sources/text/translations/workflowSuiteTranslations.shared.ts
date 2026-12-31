@@ -32,6 +32,7 @@ export type WorkflowSuiteCopy = Readonly<{
     counts: Readonly<{
         countFailed: (params: Count) => string; countNotSetUp: (params: Count) => string; countSecondTry: (params: Count) => string;
         countPassed: (params: Count) => string; countRunning: (params: Count) => string; countWaiting: (params: Count) => string;
+        countUncertain: (params: Count) => string; countStopped: (params: Count) => string;
         countNotRun: (params: Count) => string; countSkipped: (params: Count) => string;
     }>;
     tests: string;

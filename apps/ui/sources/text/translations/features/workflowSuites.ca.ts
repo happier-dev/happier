@@ -28,6 +28,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         countFailed: ({ count }) => count === 1 ? '1 fallida' : `${count} fallides`, countNotSetUp: ({ count }) => `${count} sense preparar`,
         countSecondTry: ({ count }) => `${count} al segon intent`, countPassed: ({ count }) => count === 1 ? '1 superada' : `${count} superades`,
         countRunning: ({ count }) => `${count} en curs`, countWaiting: ({ count }) => `${count} en espera`,
+        countUncertain: ({ count }) => `${count} amb resultat incert`, countStopped: ({ count }) => count === 1 ? '1 aturada' : `${count} aturades`,
         countNotRun: ({ count }) => `${count} sense executar`, countSkipped: ({ count }) => count === 1 ? '1 omesa' : `${count} omeses`,
     },
     tests: 'Proves',

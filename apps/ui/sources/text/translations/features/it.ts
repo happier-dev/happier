@@ -27651,6 +27651,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} non è terminato.`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} è stato interrotto.`,
         nothingFinishedSentence: 'Nessun passaggio è stato completato.',
+        endStepsNotRunSentence: 'Happier non ha potuto stabilire se un passaggio fosse terminato, quindi i passaggi finali non sono stati eseguiti.',
         stepNumber: ({ ordinal }: { ordinal: string }) => `Passaggio ${ordinal}`,
         failedSentence: 'Il lavoro completato viene conservato.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' e ')} ${lanes.length === 1 ? 'continua' : 'continuano'}.`,

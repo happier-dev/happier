@@ -27668,6 +27668,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} no ha acabat.`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} s’ha interromput.`,
         nothingFinishedSentence: 'Cap pas no ha acabat.',
+        endStepsNotRunSentence: 'Happier no ha pogut saber si un pas havia acabat, així que els passos del final no s’han executat.',
         stepNumber: ({ ordinal }: { ordinal: string }) => `Pas ${ordinal}`,
         failedSentence: 'La feina completada es conserva.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' i ')} ${lanes.length === 1 ? 'continua' : 'continuen'}.`,

@@ -28,6 +28,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         countFailed: ({ count }) => `Не пройдено: ${count}`, countNotSetUp: ({ count }) => `Не подготовлено: ${count}`,
         countSecondTry: ({ count }) => `Со второй попытки: ${count}`, countPassed: ({ count }) => `Пройдено: ${count}`,
         countRunning: ({ count }) => `Выполняется: ${count}`, countWaiting: ({ count }) => `Ожидает: ${count}`,
+        countUncertain: ({ count }) => `С неясным результатом: ${count}`, countStopped: ({ count }) => `Остановлено: ${count}`,
         countNotRun: ({ count }) => `Не запускалось: ${count}`, countSkipped: ({ count }) => `Пропущено: ${count}`,
     },
     tests: 'Тесты',

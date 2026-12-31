@@ -27587,6 +27587,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} が完了しませんでした。`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} は中断されました。`,
         nothingFinishedSentence: '完了したステップはありません。',
+        endStepsNotRunSentence: 'ステップが完了したかどうかを確認できなかったため、最後のステップは実行されませんでした。',
         stepNumber: ({ ordinal }: { ordinal: string }) => `ステップ ${ordinal}`,
         failedSentence: '完了した作業は保持されます。',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join('と')}は続行します。`,
