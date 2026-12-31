@@ -377,16 +377,18 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
           },
         });
         expect(inherited.modelSelection).toEqual(handoff.selection);
-        expect(inherited.connectedServices).toEqual(connectedServices);
+        expect(inherited.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
         const run = await prepareExecutionRunProviderLaunch({
           selection: inherited.modelSelection, backendTarget, machineId, agentId, runId: 'gateway-finite-run',
-          connectedServices: inherited.connectedServices, featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
+          connectedServices: inherited.connectedServices, providerConnectedServices: inherited.providerConnectedServices,
+          featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
           accountSettingsSnapshot: snapshot, readModelProjection: models.projectModels,
           runtimeRegistryLease: fixture.lease, resolveManagedPurposeBindingIntentSelection: resolveSelection,
           connectedAccountProviderLaunch: directAccountRuntime,
         });
         defer(async () => { await run.cleanupOnExit?.(); });
         expect(run.providerBinding?.model.id).toBe(modelId);
+        expect(run.retainedConnectedServices).toEqual(connectedServices);
         expect(projectRunnerExecutionRunProviderLaunch(run).providerBinding).toMatchObject({
           source: { kind: 'connected_account', account, purpose }, model: { id: modelId },
         });
