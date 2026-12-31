@@ -50,6 +50,7 @@ type Props = Readonly<{
     /** The one change that is open. */
     changeKey: string | undefined;
     round?: number;
+    fromEvent?: string;
     open: (subPath: string) => void;
 }>;
 
@@ -72,7 +73,7 @@ export function DeploymentVersionsPage(props: Props) {
     return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><VersionsPage {...props} /></DeploymentVersionPictures>;
 }
 
-function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, open }: Props) {
+function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, fromEvent, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
@@ -109,7 +110,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     const version = change?.environments.find(candidate => candidate.environmentId === environmentId);
     // A roundless link can open either kind of change. Only a test has a round to open.
     const detailLens = lens === 'tests' && asked === undefined && version && !version.test ? 'flags' : lens;
-    const back = React.useCallback(() => open(deploymentInsightsPath(address, detailLens)), [address, detailLens, open]);
+    const back = React.useCallback(() => open(fromEvent ? deploymentInsightsPath(address, 'events', fromEvent) : deploymentInsightsPath(address, detailLens)), [address, detailLens, fromEvent, open]);
     // A link to the round that still runs opens the test itself.
     const round = asked !== undefined && version?.test?.reading?.state === 'live' && version.test.reading.comparison.round === asked ? undefined : asked;
     const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);

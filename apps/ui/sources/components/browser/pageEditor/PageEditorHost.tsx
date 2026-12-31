@@ -132,7 +132,7 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
         const [today, ...others] = version.choices;
         const each = Math.floor(share / Math.max(1, others.length));
         const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map(choice => ({ versionId: choice.id, percent: each }))] : undefined;
-        const result = await openTestStart({ change, version, counted: true, pageAddress: request.address, shares, onOpenApproval: openApproval,
+        const result = await openTestStart({ change, version, counted: true, pageAddress: request.address, goalEvent: request.goalEvent, shares, onOpenApproval: openApproval,
             onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId },
                 deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
             numberSource: { lifetime, projectSourceId, demand: DEMAND },
@@ -143,7 +143,7 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
         if (result?.status === 'done') presentResult(await reopenStarted(), openApproval);
     };
     const publish = () => void openPagePublish({
-        editor, path, address: request.address, name: title?.trim() || path, flag: false,
+        editor, path, address: request.address, name: title?.trim() || path, flag: request.flag === true,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
         publish: editor.publish, onOpenApproval: openApproval, onStartTest: (comparison, share) => { void startComparison(comparison, share); },
         onCheckAddress: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })),

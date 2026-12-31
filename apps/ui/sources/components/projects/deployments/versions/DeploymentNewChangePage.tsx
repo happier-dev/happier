@@ -48,12 +48,13 @@ type Props = Readonly<{
     projectSourceId: string;
     environmentId: string;
     kind: 'test' | 'flag';
+    goalEvent?: string;
     /** It stands in the place of the empty list. */
     first?: boolean;
     open: (subPath: string) => void;
 }>;
 
-function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open, asked }: Props & Readonly<{ asked: NewFlagStart | null }>) {
+function NewChangePage({ lifetime, projectSourceId, environmentId, kind, goalEvent, first, open, asked }: Props & Readonly<{ asked: NewFlagStart | null }>) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const presented = useLayoutPresentationActive();
@@ -98,16 +99,16 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
     const event = useAddEvent(lifetime, { projectSourceId, environmentId });
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
-        const result = await openTestStart({ change, version, counted, actions, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
+        const result = await openTestStart({ change, version, counted, actions, goalEvent, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
             numberSource: { lifetime, projectSourceId, demand }, onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')),
             ...(siteAddress === null ? {} : { onAddEvent: () => event.add(siteAddress) }),
             onOpenApproval: (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)) });
         if (result?.status === 'approval') requestApproval(result.approvalId);
         if (result?.status === 'done') open(deploymentInsightsPath(address, 'tests', change.key));
-    }, [actions, address, counted, demand, event, lifetime, open, projectSourceId, requestApproval, router, serverId, siteAddress]);
+    }, [actions, address, counted, demand, event, goalEvent, lifetime, open, projectSourceId, requestApproval, router, serverId, siteAddress]);
     const changePage = React.useCallback(async (pageAddress: string) => {
-        presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address: pageAddress }), requestApproval);
-    }, [environmentId, openEditor, projectSourceId, requestApproval]);
+        presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address: pageAddress, flag: kind === 'flag', goalEvent }), requestApproval);
+    }, [environmentId, goalEvent, kind, openEditor, projectSourceId, requestApproval]);
     const buildDesign = React.useCallback(async (designId: string) => {
         const result = await buildFinishedDesign(designId, { lifetime, projectSourceId, environmentId, navigateToSession });
         if (result.kind === 'approvalNeeded') requestApproval(result.approvalId);

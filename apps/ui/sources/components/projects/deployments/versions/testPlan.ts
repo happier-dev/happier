@@ -114,12 +114,12 @@ export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'week
 }
 
 /** What a start window begins with. Null while nothing arrived that could be a goal. */
-export function initialTestPlan(numbers: TestStartNumbers): TestPlan | null {
-    const event = numbers.events[0];
+export function initialTestPlan(numbers: TestStartNumbers, goalEvent?: string): TestPlan | null {
+    const event = numbers.events.find(({ name }) => name === goalEvent) ?? numbers.events[0];
     if (!event) return null;
     return {
         goal: { event: event.name, title: event.title, condition: null, count: 'once', withinDays: 7 },
-        also: numbers.events.slice(1, 3).map(({ name, title }) => ({ event: name, title })),
+        also: numbers.events.filter(({ name }) => name !== event.name).slice(0, 2).map(({ name, title }) => ({ event: name, title })),
         limits: numbers.limitChoices, participation: 100, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
     };
 }

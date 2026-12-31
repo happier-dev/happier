@@ -265,3 +265,29 @@ describe('changing a page in the Browser', () => {
     });
 
 });
+
+it('keeps flag Publish after the browser reopens and the unpublished edit is closed and opened again', async () => {
+    const { screen, handle, slot } = await browser();
+    const request = { projectSourceId: 'site', environmentId: 'production', address: view.currentUrl, flag: true };
+    const open = () => openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
+        onOpened({ ...view, reload: async () => null, setLiveRequestRules: async () => ({ ok: true, changed: false }) });
+        return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
+    } });
+    await act(async () => { await open(); });
+    await act(async () => {
+        slot.getSnapshot()?.editing?.active.editor.change({ kind: 'put', entry: {
+            id: 'buy-label', hidden: false, device: 'both', partKind: 'button', partName: 'Buy',
+            payload: { kind: 'text', target: { kind: 'id', id: 'buy', matchCount: 1 }, text: 'Buy now' },
+        } });
+    });
+    await act(async () => { await handle.current?.reopenPage(() => {}); });
+    await screen.pressByTestIdAsync('page-editor.close');
+    await act(async () => { await open(); });
+    await screen.pressByTestIdAsync('page-editor.publish');
+    expect(screen.findByTestId('page-publish.go')).not.toBeNull();
+    expect(screen.findByTestId('page-publish.name')?.props.value).toBe('Shop');
+    expect(screen.findByTestId('page-publish.audience.onlyUs')?.props.accessibilityState?.checked).toBe(true);
+    await screen.pressByTestIdAsync('page-publish.audience.share');
+    expect(screen.findByTestId('page-publish.share')?.props.value).toBe('10');
+    expect(screen.findByTestId('page-publish.compare')?.props.value).toBe(false);
+});

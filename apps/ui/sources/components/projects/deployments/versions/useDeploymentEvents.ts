@@ -12,6 +12,9 @@ import {
     resolveDeploymentTelemetryFunnelsV1,
 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { findMonitoringMetricCheck, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
+import { resolveTriggerEditorHref, type TriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { readViewChecks } from '@/components/workflows/checks/viewCheck';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
@@ -45,7 +48,10 @@ export type DeploymentEventView = {
     missing: { address: string; sinceMs: number } | null;
     /** Where it is counted, and the saved change that counts it. */
     place: { address: string; key: string } | null;
-    uses: readonly { kind: 'funnel' | 'test' | 'check' | 'product'; id: string; title: string }[];
+    uses: readonly (
+        | { kind: 'funnel' | 'test' | 'product'; id: string; title: string }
+        | { kind: 'check'; id: string; title: string; href: ReturnType<typeof buildNumberCheckHref> | TriggerEditorHref }
+    )[];
 };
 
 export type DeploymentEventsResult = Readonly<{
@@ -254,19 +260,25 @@ export function useDeploymentEvents(
     const { sets, status: checkStatus, failure: checkError, retry: retryChecks } = useWorkflowTriggerSets(
         checkDemand ? ACCOUNT_INLINE : null, lifetime, { demanded: active && checkDemand },
     );
+    const homeId = lifetime?.scope.serverId;
     const references = React.useMemo((): DeploymentEventReference[] => [
         ...versionEvents.references,
-        ...(productViews?.flatMap(({ view, names }) => {
-            const checks = readViewChecks(sets, view.artifactId).map((check): DeploymentEventView['uses'][number] => ({
-                kind: 'check', id: check.set.automationId,
-                title: check.set.name ?? (check.kind === 'window' && 'title' in check.value ? check.value.title : view.title),
-            }));
+        ...(homeId ? productViews?.flatMap(({ view, names }) => {
+            const checks = readViewChecks(sets, view.artifactId).map((check): DeploymentEventView['uses'][number] => {
+                const { set, triggerId } = check;
+                const identity = { automationId: set.automationId, triggerId: triggerId ?? undefined, serverId: homeId };
+                const number = triggerId ? findMonitoringMetricCheck(projectMonitoringMetricChecks([set]), { automationId: set.automationId, triggerId }) : undefined;
+                const href = number && number.sourceKind !== 'list' ? buildNumberCheckHref({ ...identity, triggerId: number.triggerId })
+                    : resolveTriggerEditorHref({ ...identity, scopeSessionId: set.scopeSessionId, workflowDefinitionId: set.target?.kind === 'workflow' ? set.target.ref : undefined });
+                return { kind: 'check', id: set.automationId, href,
+                    title: set.name ?? (check.kind === 'window' && 'title' in check.value ? check.value.title : view.title) };
+            });
             return names.flatMap(name => [
                 { name, use: { kind: 'product' as const, id: view.artifactId, title: view.title } },
                 ...checks.map(use => ({ name, use })),
             ]);
-        }) ?? []),
-    ], [productViews, sets, versionEvents.references]);
+        }) ?? [] : []),
+    ], [homeId, productViews, sets, versionEvents.references]);
     const refresh = React.useCallback(async () => {
         const reader = scheduled.current;
         if (!reader || reader.reads !== reads) return refreshEnvironment();

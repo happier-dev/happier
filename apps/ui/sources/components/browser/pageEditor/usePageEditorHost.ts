@@ -143,12 +143,12 @@ function keepWaiting(draft: OpenDraft): void {
 }
 
 /** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
-function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from }: OpenPageEditorRequest): OpenDraft | undefined {
+function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from, flag }: OpenPageEditorRequest): OpenDraft | undefined {
     return findLast([...waitingDrafts.values()], ({ request, source, asked, lifetime: { scope } }) => {
         if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
             || request.environmentId !== environmentId || request.address !== address) return false;
         const { saved, changed } = readPageEditorDraftState(source);
-        return changed && (key ? request.key === key : !saved && !asked.key && asked.from?.key === from?.key && asked.from?.versionId === from?.versionId);
+        return changed && (key ? request.key === key : !saved && !asked.key && Boolean(asked.flag) === Boolean(flag) && asked.from?.key === from?.key && asked.from?.versionId === from?.versionId);
     });
 }
 
@@ -234,9 +234,9 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
                     && current.draft.viewId === viewId) {
                     // A recovered page has new delivery handlers and keeps the editor's draft.
                     if (reopened) return { draft: current.draft, deliveryControl };
-                    if (waiting?.source === current.draft.source) return current;
+                    if (waiting?.source === current.draft.source && current.draft.request.goalEvent === request.goalEvent) return current;
                 }
-                const draft = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false }
+                const draft = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined, goalEvent: request.goalEvent }, reopen: false }
                     : openDraft(owner, request);
                 return { draft, deliveryControl };
             });

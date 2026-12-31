@@ -32,6 +32,8 @@ export type OpenPageEditorRequest = Readonly<{
     address: string;
     key?: string;
     from?: Readonly<{ key: string; versionId: string }>;
+    flag?: boolean;
+    goalEvent?: string;
     visitorTest?: DesignLivePageVisitorTest;
     event?: Readonly<{ name?: string; key?: string }>;
     /** Only shows the saved change as different people get it: who gets this version, and how many of a hundred. */
@@ -83,9 +85,9 @@ export function subscribePageEditorRequest(lifetime: ServerAccountScopeLifetime,
 }
 
 /** A page of its own beside a visited one, and the same one again for the same page. It goes to the computer, so it names no people. */
-function pageEditorTargetId({ projectSourceId, environmentId, address, key, from, look }: OpenPageEditorRequest): string {
+function pageEditorTargetId({ projectSourceId, environmentId, address, key, from, look, flag }: OpenPageEditorRequest): string {
     return `page-editor:${JSON.stringify([projectSourceId, environmentId, address, key ?? null,
-        from ? [from.key, from.versionId] : null, look ? [look.versionId, look.us] : null])}`;
+        from ? [from.key, from.versionId] : null, look ? [look.versionId, look.us] : null, ...(flag ? ['flag'] : [])])}`;
 }
 
 export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace,

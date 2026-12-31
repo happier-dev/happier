@@ -60,6 +60,11 @@ describe('Insights navigation', () => {
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newTest')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newTest' });
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newFlag')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newFlag' });
         for (const lens of ['newTest', 'newFlag'] as const) expect(isDeploymentVersionInsightsLocation(readDeploymentInsightsPath(deploymentInsightsPath(environment, lens)))).toBe(true);
+        const event = 'Order paid/€';
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'newTest', event))).toMatchObject({ lens: 'newTest', key: event });
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'tests', 'payment', { fromEvent: event })))
+            .toMatchObject({ lens: 'tests', key: 'payment', fromEvent: event });
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'tests', 'payment', 2))).toMatchObject({ lens: 'tests', key: 'payment', round: 2 });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/flags/%ZZ')).toEqual({ kind: 'index' });
     });
 });

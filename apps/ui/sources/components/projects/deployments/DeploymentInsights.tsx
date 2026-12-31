@@ -263,18 +263,18 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
-                lens={location.lens} changeKey={location.key} round={location.round} open={open} />
+                lens={location.lens} changeKey={location.key} round={location.round} fromEvent={location.fromEvent} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && location.lens === 'events') {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-            <LazyDeploymentEventsPage key={location.environmentId} lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId} open={open} />
+            <LazyDeploymentEventsPage key={location.environmentId} lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId} eventName={location.key} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'newTest' || location.lens === 'newFlag')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentNewChangePage key={location.environmentId + location.lens} lifetime={lifetime} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
-                kind={location.lens === 'newTest' ? 'test' : 'flag'} open={open} />
+                kind={location.lens === 'newTest' ? 'test' : 'flag'} goalEvent={location.key} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment') {

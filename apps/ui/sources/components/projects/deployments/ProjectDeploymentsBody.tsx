@@ -174,7 +174,7 @@ function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<
     <React.Suspense fallback={<PageLoadingRows testID="project-deployments.loading" header />}>
       {lens === 'newTest' || lens === 'newFlag'
         ? <DeploymentNewChangePage key={lens} lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId}
-            kind={lens === 'newTest' ? 'test' : 'flag'} open={open} />
+            kind={lens === 'newTest' ? 'test' : 'flag'} goalEvent={location.key} open={open} />
         : <DeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={projectSourceId}
             environmentId={environmentId} lens={lens} changeKey={location.key} round={location.round} open={open} />}
     </React.Suspense>
