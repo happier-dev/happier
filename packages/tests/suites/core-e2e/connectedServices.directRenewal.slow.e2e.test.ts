@@ -1,3 +1,6 @@
+import { requestSessionInputLiveWork } from '../../../../apps/cli/src/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { classifyActionCliResult } from '../../../../apps/cli/src/cli/actions/commandPresentation';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -19,10 +22,15 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/sessions/spawnSession';
-import { teamCredentialDirectMaterialPathV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import {
+  computeTeamCredentialSourceMemberKeyV1,
+  TeamCredentialDirectMaterialPreparationResponseV1Schema,
+  teamCredentialDirectMaterialPathV1,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -52,19 +60,21 @@ async function action(person: Person, id: ActionId, input: unknown) {
 }
 
 it.each([
-  { agent: 'claude', mode: 'e2ee', sharing: 'Team' },
-  { agent: 'codex', mode: 'plain', sharing: 'friend' },
-  { agent: 'claude', mode: 'plain', sharing: 'editor' },
-  { agent: 'claude', mode: 'plain', sharing: 'friend' },
-] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in refusal', async ({ agent, mode, sharing }) => {
+  { agent: 'claude', mode: 'e2ee', sharing: 'Team', journey: 'refusal' },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal' },
+  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal' },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'refusal' },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'withdrawal' },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'withdrawal' },
+] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in $journey', async ({ agent, mode, sharing, journey }) => {
   const testsStoppedStarts = agent === 'claude' && sharing === 'friend';
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(`${agent}-${sharing}`);
+  const testDir = run.testDir(`${agent}-${sharing}-${journey}`);
   const oldToken = `synthetic-old-${randomUUID()}`;
   const renewedToken = `synthetic-new-${randomUUID()}`;
   const queueRenewedToken = `synthetic-queue-renewed-${randomUUID()}`;
-  let acceptedToken = oldToken;
+  let acceptedToken: string | null = oldToken;
   const signIns = new Map([[oldToken, 'old'], [renewedToken, 'renewed'], [queueRenewedToken, 'queue-renewed']]);
   const vendorCalls: string[] = [];
   const vendorPrompts: string[] = [];
@@ -212,8 +222,13 @@ it.each([
     return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(result.data);
   };
   const first = await save(oldToken);
-  const candidate = TeamCredentialSourceCandidateListOutputV1Schema.parse(await action(owner, 'teams.credentials.sources.list', { teamId }))
+  const sources = async () => TeamCredentialSourceCandidateListOutputV1Schema.parse(await action(owner, 'teams.credentials.sources.list', { teamId }))
     .candidates.find(row => row.source.kind === 'connected_account' && row.source.target.account.accountId === ref.accountId);
+  let candidate: Awaited<ReturnType<typeof sources>>;
+  await waitFor(async () => {
+    candidate = await sources();
+    return candidate?.directExportSupport === 'supported';
+  }, { intervalMs: 1_000, timeoutMs: 65_000, context: 'the lender publishes Direct support for the saved sign-in' });
   if (!candidate) throw new Error('The saved sign-in is missing from shareable sources');
   const resourceId = randomUUID();
   await action(owner, 'teams.credentials.create', { teamId, resourceId, displayName: 'Direct sign-in', source: candidate.source,
@@ -241,8 +256,8 @@ it.each([
   const connectedServices = { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
     source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref,
   } } } as const;
-  const start = async ({ selectModel = true } = {}) => joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
-    executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+  const start = async ({ selectModel = true, creationKey = randomUUID() } = {}) => joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
+    creationKey, executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
     agentTarget, ...(selectModel ? { modelSelection } : {}),
     terminal: { mode: 'plain' }, ...(teamId ? { primaryTeamId: teamId } : {}),
     ...(agent === 'codex' ? { teamCredentialBindings: [{
@@ -251,7 +266,19 @@ it.each([
     }] } : {}),
     connectedServices,
   }));
-  const started = await start();
+
+  const firstCreationKey = randomUUID();
+  let started = await start({ creationKey: firstCreationKey });
+  const isPendingBirth = (result: typeof started) => {
+    const birth = result.ok ? SessionSpawnNewActionResultV1Schema.parse(result.result) : null;
+    return birth?.type === 'pending' && birth.retryWithSameCreationKey === true;
+  };
+  if (isPendingBirth(started)) {
+    await waitFor(async () => {
+      started = await start({ creationKey: firstCreationKey });
+      return !isPendingBirth(started);
+    }, { timeoutMs: DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS, failFast: true, context: 'the initial Session birth settles under its key' });
+  }
   if (!started.ok) throw new Error(`Session spawn refused: ${started.errorCode} ${started.error}`);
   const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
   if (session.type !== 'success') throw new Error(`Session did not open: ${JSON.stringify(session)}`);
@@ -276,40 +303,142 @@ it.each([
         status: row.latestTurnStatus, issue: row.lastRuntimeIssue?.code, pending: row.pendingCount })}`);
     });
   };
+  if (agent === 'codex') {
+    // The creation receipt can arrive before the child registers its provider input RPC.
+    await waitFor(async () => {
+      if (!(await state()).active) return false;
+      await runWithServerHttpBaseUrl(baseUrl, () => requestSessionInputLiveWork({
+        callRpc: (method, request) => callSessionRpc({ token: member.credentials.token, sessionId, mode: 'plain', method, request }),
+      }));
+      return true;
+    }, { intervalMs: 1_000, timeoutMs: DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS, context: 'Codex can receive the first Send' });
+  }
   await send('previous successful message');
   await waitForNative(async () => vendorCalls.length === 1 && (await nativeTurns()).length === 1 && (await state()).latestTurnStatus === 'completed',
     'old sign-in starts a conversation');
+  const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+  const teamCredential = { v: 1, resourceId, reasonCode: reconnect };
+  const setLenderHealth = async (credential: Awaited<ReturnType<typeof save>>, health: ConnectedServiceCredentialHealthV1) => {
+    const result = await fetchJson(`${baseUrl}/v4/connect/qualified/credential/health`, {
+      method: 'PATCH', headers: authHeaders,
+      body: JSON.stringify({ ref, expectedCredentialRevision: credential.credentialRevision,
+        expectedConfigurationRevision: credential.configurationRevision, health }),
+    });
+    expect(result.status, JSON.stringify(result.data)).toBe(200);
+  };
+  const openSelected = () => fetchJson<{ status?: unknown; reason?: unknown; error?: unknown }>(`${baseUrl}${teamCredentialDirectMaterialPathV1({ teamId, resourceId })}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${member.credentials.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resourceId, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity,
+      purpose: agent === 'codex' ? 'primary' : 'model_upstream' } }, disclosedMember: ref, consumer: { kind: 'session', sessionId } }),
+  });
+  const sendWithCli = async (cli: Awaited<ReturnType<Person['actionsFromEnrolledCli']>>, message: string) => {
+    const result = await cli.execute('session.message.send', { sessionId, message, reply: 'none' });
+    if (!result.ok) {
+      const detail = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'errorDetail') : undefined;
+      return { detail: normalizeSpawnSessionErrorDetail(detail), message: result.error };
+    }
+    const payload = SessionMessageSendResultV1Schema.parse(result.result);
+    const detail = 'errorDetail' in payload ? payload.errorDetail : 'startFailure' in payload ? payload.startFailure : undefined;
+    const failure = await classifyActionCliResult('session.message.send', payload);
+    const launch = normalizeSpawnSessionErrorDetail(detail);
+    return { detail: launch, message: failure?.errorMessage ?? (launch?.kind === 'launch_error' ? launch.message : undefined) };
+  };
+  const readLenderPublication = async () => {
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({
+      kind: 'connected_account', service, connectedAccountId: ref.accountId,
+    });
+    const publication = await fetchJson(`${baseUrl}${teamCredentialDirectMaterialPathV1({ teamId, resourceId })}`
+      + `?view=preparation&sourceMemberKey=${encodeURIComponent(sourceMemberKey)}`, { headers: authHeaders });
+    expect(publication.status).toBe(200);
+    return TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(publication.data);
+  };
+  const assertBorrowerStartRefusals = async (cli: Awaited<ReturnType<Person['actionsFromEnrolledCli']>>) => {
+    const resumed = await member.executeAsPerson('session.open', { sessionId, intent: 'resume' });
+    expect.soft(resumed).toMatchObject({ ok: false, errorCode: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
+      details: { errorDetail: { kind: 'launch_error', code: reconnect, teamCredential } } });
+    const sent = await sendWithCli(cli, 'Stopped Send after the lender signs out');
+    expect.soft(sent.detail).toMatchObject({ kind: 'launch_error', code: reconnect, teamCredential });
+    expect.soft(sent.message).toEqual(expect.any(String));
+    expect.soft(sent.message).not.toContain('PluginError(');
+    const born = await start();
+    const birthDetails = born.ok ? born.result : born.details;
+    const birthFailure = SessionSpawnNewActionResultV1Schema.safeParse(birthDetails).data;
+    const newRefusal = birthFailure?.type === 'error'
+      ? birthFailure.code === 'session_team_credential_binding_rejected' ? birthFailure.reason
+        : 'launchError' in birthFailure ? birthFailure.launchError?.teamCredential?.reasonCode : undefined
+      : undefined;
+    expect.soft(newRefusal ?? (!born.ok ? born.failureCause?.errorCode : undefined), JSON.stringify(born)).toBe(reconnect);
+    const cliStart = await home.createSessionFromArgv(machine, [
+      '--agent', agent, '--connected-services-json', JSON.stringify(connectedServices),
+    ], 'new-session-after-lender-signs-out');
+    expect.soft(cliStart).toMatchObject({ ok: false, error: {
+      message: expect.stringMatching(/reconnect.*person who shared/is),
+    } });
+  };
+  const assertLenderWithdrawalAndRecovery = async (currentCredential: Awaited<ReturnType<typeof save>>) => {
+    const published = await readLenderPublication();
+    expect(published.publishedSourceVersion).toEqual(expect.any(String));
+    expect(published.recipients).toContainEqual(expect.objectContaining({ recipientAccountId: memberId, storedTupleCurrent: true }));
+    const firstOpen = await openSelected();
+    expect(firstOpen.status).toBe(200);
+    expect(firstOpen.data).toMatchObject({ status: 'ready' });
+
+    // Keep the lender running. Its Account change handler withdraws the published tuple.
+    acceptedToken = null;
+    await setLenderHealth(currentCredential, {
+      v: 1, status: 'needs_reauth', reconnectRequired: true, providerErrorCode: 'invalid_grant',
+    });
+    await waitForNative(async () => {
+      const current = await readLenderPublication();
+      return current.publishedSourceVersion === null
+        && current.recipients.some(recipient => recipient.recipientAccountId === memberId && recipient.expectedStoredSourceVersion === null);
+    }, 'the lender daemon withdraws the signed-out publication');
+    const withdrawn = await openSelected();
+    expect.soft({ status: withdrawn.status, error: withdrawn.data?.error, reason: withdrawn.data?.reason })
+      .toMatchObject({ status: 400, error: reconnect });
+
+    const runningPrompt = 'Running Send after the lender withdraws the sign-in';
+    const beforeRunning = await state();
+    expect(beforeRunning.active).toBe(true);
+    await send(runningPrompt);
+    await waitForNative(async () => !!await readRefusedTurn(beforeRunning.lastRuntimeIssue?.occurredAt),
+      'the running borrower receives a new refusal');
+    const refused = await readRefusedTurn(beforeRunning.lastRuntimeIssue?.occurredAt);
+    expect.soft(refused?.lastRuntimeIssue?.teamCredential).toEqual(teamCredential);
+
+    await action(member, 'session.stop', { sessionId });
+    await waitForNative(async () => !(await state()).active, 'borrower Session stops before the next start');
+    const beforeStopped = [...vendorCalls];
+    const nativeTurnsBeforeStopped = await nativeTurns();
+    await assertBorrowerStartRefusals(await member.actionsFromEnrolledCli(machine));
+    expect.soft(vendorCalls).toEqual(beforeStopped);
+    expect.soft(await nativeTurns()).toEqual(nativeTurnsBeforeStopped);
+
+    // Reconnect settles against the fresh revisions returned by the credential save.
+    acceptedToken = queueRenewedToken;
+    const reconnected = await save(queueRenewedToken, currentCredential);
+    await setLenderHealth(reconnected, { v: 1, status: 'connected', reconnectRequired: false });
+    await waitForNative(async () => {
+      const reopened = await openSelected();
+      return reopened.status === 200 && reopened.data?.status === 'ready';
+    }, 'the lender republishes the reconnected sign-in');
+    const beforeRecovery = await nativeTurns();
+    expect(beforeRecovery[0]?.conversation).toEqual(expect.any(String));
+    const recoveryPrompt = 'Next Send after the lender republishes the sign-in';
+    await send(recoveryPrompt);
+    await waitForNative(async () => (await nativeTurns()).length === beforeRecovery.length + 1
+      && (await state()).latestTurnStatus === 'completed', 'the stopped borrower continues the same native conversation');
+    expect((await nativeTurns()).at(-1)?.conversation).toBe(beforeRecovery[0]?.conversation);
+    expect(vendorCalls).toEqual([...beforeStopped, 'queue-renewed']);
+  };
+  if (journey === 'withdrawal') {
+    await assertLenderWithdrawalAndRecovery(first);
+    return;
+  }
   if (testsStoppedStarts) {
     await action(member, 'session.stop', { sessionId });
     await waitForNative(async () => !(await state()).active, 'borrower Session stops before the next start');
     const cli = await member.actionsFromEnrolledCli(machine);
-    const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
-    const teamCredential = { v: 1, resourceId, reasonCode: reconnect };
-    const setLenderHealth = async (credential: Awaited<ReturnType<typeof save>>, health: ConnectedServiceCredentialHealthV1) => {
-      const result = await fetchJson(`${baseUrl}/v4/connect/qualified/credential/health`, {
-        method: 'PATCH', headers: authHeaders,
-        body: JSON.stringify({ ref, expectedCredentialRevision: credential.credentialRevision,
-          expectedConfigurationRevision: credential.configurationRevision, health }),
-      });
-      expect(result.status, JSON.stringify(result.data)).toBe(200);
-    };
-    const openSelected = () => fetchJson(`${baseUrl}${teamCredentialDirectMaterialPathV1({ teamId, resourceId })}`, {
-      method: 'POST', headers: { Authorization: `Bearer ${member.credentials.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ resourceId, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity,
-        purpose: 'model_upstream' } }, disclosedMember: ref, consumer: { kind: 'session', sessionId } }),
-    });
-    const sendWithCli = async (message: string) => {
-      const result = await cli.execute('session.message.send', { sessionId, message, reply: 'none' });
-      if (!result.ok) {
-        const detail = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'errorDetail') : undefined;
-        return { detail: normalizeSpawnSessionErrorDetail(detail), message: result.error };
-      }
-      const payload = SessionMessageSendResultV1Schema.parse(result.result);
-      const detail = 'errorDetail' in payload ? payload.errorDetail : 'startFailure' in payload ? payload.startFailure : undefined;
-      const failure = await classifyActionCliResult('session.message.send', payload);
-      const launch = normalizeSpawnSessionErrorDetail(detail);
-      return { detail: launch, message: failure?.errorMessage ?? (launch?.kind === 'launch_error' ? launch.message : undefined) };
-    };
     // Only the lender can republish Direct material. Keep the lender daemon down while opening the old publication.
     let currentCredential = first;
     await ownerMachine.restart(async () => {
@@ -331,7 +460,7 @@ it.each([
       ], 'new-session-while-direct-source-changes');
       expect.soft(cliStart).toMatchObject({ ok: false, error: { message: waiting } });
 
-      const staleSend = await sendWithCli('Stopped Send while the source changes');
+      const staleSend = await sendWithCli(cli, 'Stopped Send while the source changes');
       expect.soft(staleSend.detail).toMatchObject({ kind: 'launch_error', code: 'plugin_connected_account_direct_material_source_changed' });
       expect.soft(staleSend.message).toEqual(expect.any(String));
       expect.soft(staleSend.message).not.toContain('PluginError(');
@@ -340,19 +469,7 @@ it.each([
         v: 1, status: 'needs_reauth', reconnectRequired: true, providerErrorCode: 'invalid_grant',
       });
 
-      const resumed = await member.executeAsPerson('session.open', { sessionId, intent: 'resume' });
-      expect.soft(resumed).toMatchObject({ ok: false, errorCode: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
-        details: { errorDetail: { kind: 'launch_error', code: reconnect, teamCredential } } });
-      const sent = await sendWithCli('Stopped Send after the lender signs out');
-      expect.soft(sent.detail).toMatchObject({ kind: 'launch_error', code: reconnect, teamCredential });
-      const born = await start();
-      const birthDetails = born.ok ? born.result : born.details;
-      const birthFailure = SessionSpawnNewActionResultV1Schema.safeParse(birthDetails).data;
-      const newRefusal = birthFailure?.type === 'error'
-        ? birthFailure.code === 'session_team_credential_binding_rejected' ? birthFailure.reason
-          : 'launchError' in birthFailure ? birthFailure.launchError?.teamCredential?.reasonCode : undefined
-        : undefined;
-      expect.soft(newRefusal ?? (!born.ok ? born.failureCause?.errorCode : undefined), JSON.stringify(born)).toBe(reconnect);
+      await assertBorrowerStartRefusals(cli);
       expect.soft(await nativeTurns()).toHaveLength(1);
       expect.soft(vendorCalls).toEqual(['old']);
     });

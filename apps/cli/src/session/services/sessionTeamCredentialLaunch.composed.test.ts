@@ -49,9 +49,9 @@ import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResource
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
-import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -272,12 +272,12 @@ describe('Session Team launch composition', () => {
       });
       expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
       expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
-        .toBe('The selected model is not allowed by this Team share. Choose another model.');
+        .toBe('The selected model is not allowed by this share. Choose another model.');
     } finally { http.mockRestore(); }
   });
 
   it.each([
-    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this Team share. Choose another model.' },
+    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this share. Choose another model.' },
     { modelId: 'absent-model', expectedCode: 'provider_model_not_found', expectedMessage: describeProviderRefusalV1(createProviderErrorV1('provider_model_not_found')) },
   ])('preserves the Direct model refusal $expectedCode through a new Session Action', async ({ modelId, expectedCode, expectedMessage }) => {
     const offered = resource.providerModels[0]!;
@@ -322,6 +322,41 @@ describe('Session Team launch composition', () => {
         })!;
         expect(projectSessionSpawnFailure(failure)).toMatchObject({ launchError: { code: expectedCode, message: expectedMessage } });
       }
+    } finally { http.mockRestore(); }
+  });
+
+  it('tells the recipient of a signed-out Direct share who needs to reconnect on a new CLI start', async () => {
+    const code = 'connected_service_credential_reconnect_required';
+    const signedOut = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'preparing',
+      deliveryPolicy: { preferredAllowedModes: ['direct'] }, allowedRoutes: ['direct'],
+      connectedServiceSelections: [], providerModels: [],
+      readiness: { kind: 'source_unavailable', reason: code }, recoveryAction: 'source_owner_action',
+    });
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({
+      status: 200, data: { resources: [signedOut], nextCursor: null },
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({
+        options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref: {
+          source: 'team_resource', agentTargetKey: target, modelId: resource.providerModels[0]!.selection.modelId,
+          teamId: signedOut.teamId, resourceId: signedOut.id, expectedResourceRevision: signedOut.resourceRevision, deliveryMode: 'direct',
+        } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      }).catch(failure => failure);
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected shared launch refusal', { cause: error });
+      const failure = projectSessionRunnerLaunchAdmissionFailure({
+        kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+      })!;
+      const action = projectSessionSpawnNewRefusalFailureV1(projectSessionSpawnFailure(failure));
+      expect(action.failureCause?.errorCode).toBe(code);
+      expect(normalizeActionExecuteResult(action)).toMatchObject({
+        ok: false, errorMessage: 'Connected account needs reconnect. Ask the person who shared this credential to fix it.',
+      });
     } finally { http.mockRestore(); }
   });
 

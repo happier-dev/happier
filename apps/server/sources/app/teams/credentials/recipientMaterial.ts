@@ -703,9 +703,14 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             connectedAccountId: input.disclosedMember.accountId,
         })
         : input.sourceMemberKey;
+    // A pinned Connected Account can explain a refusal even after its publication
+    // is withdrawn. Pool members still need their published source basis.
+    const pinnedAccount = admitted.sourceBinding.kind === "connected_account";
     const sources = projectTeamCredentialDirectSourceCurrentnesses(admitted.sourceBinding, admitted.source)
         .map(member => ({ ...member, key: computeTeamCredentialSourceMemberKeyV1(member.sourceMember) }))
-        .filter(({ key }) => namedMemberKey === undefined ? publishedSourceVersions[key] !== undefined : key === namedMemberKey);
+        .filter(({ key, authenticationFailure }) => namedMemberKey === undefined
+            ? publishedSourceVersions[key] !== undefined || (pinnedAccount && authenticationFailure !== undefined)
+            : key === namedMemberKey);
     const sourceCurrentness = sources[0];
     if (!sourceCurrentness || sources.length !== 1) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
@@ -713,20 +718,14 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (input.consumer.kind === "provider_model_catalog" && sourceCurrentness.sourceMember.kind !== "provider_credential_slot") {
         return { ok: false, outcome: "unavailable", reason: "access_removed" };
     }
-    const sourceMemberKey = sourceCurrentness.key;
+    const { key: sourceMemberKey, authenticationFailure, sourceVersion } = sourceCurrentness;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
-    // A Connected Account share pins the credential incarnation at admission.
-    // Once that exact member is published, its health can explain a refusal
-    // even while its newer revision waits for publication. A Pool pins only
-    // the Pool itself, so its selected member still needs an exact basis.
-    const reconnectForPinnedAccount = admitted.sourceBinding.kind === "connected_account" && sourceCurrentness.authenticationFailure !== undefined;
-    if (sourceCurrentness.sourceVersion !== null
-        && (publishedSourceVersion === null || (!reconnectForPinnedAccount
-            && !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion)))) {
+    if (sourceVersion !== null && !(pinnedAccount && authenticationFailure !== undefined)
+        && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceVersion))) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
-    if (sourceCurrentness.authenticationFailure) {
-        return { ok: false, outcome: "operation_error", error: sourceCurrentness.authenticationFailure };
+    if (authenticationFailure) {
+        return { ok: false, outcome: "operation_error", error: authenticationFailure };
     }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },

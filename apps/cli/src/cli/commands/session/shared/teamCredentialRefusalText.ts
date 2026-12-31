@@ -43,8 +43,12 @@ export function describeDirectSharedSignInRefusal(code: unknown): string | undef
   return undefined;
 }
 
+export function describeTeamCredentialBindingRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
+  return SENTENCES[reason];
+}
+
 export function describeTeamCredentialRefusal(errorCode: string | undefined, details: unknown): string | undefined {
   if (errorCode !== 'session_team_credential_binding_rejected' || !isRecord(details)) return undefined;
   const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(details.reason);
-  return reason.success ? SENTENCES[reason.data] : undefined;
+  return reason.success ? describeTeamCredentialBindingRejection(reason.data) : undefined;
 }

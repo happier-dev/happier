@@ -1,9 +1,9 @@
 import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { describeDirectSharedSignInRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
+import { describeDirectSharedSignInRefusal, describeTeamCredentialBindingRejection } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/resourceReadinessV1';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
-import { ConnectedServiceUxDiagnosticCodeV1Schema, type ConnectedServiceUxDiagnosticCodeV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema, type ConnectedServiceUxDiagnosticCodeV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { projectSessionRuntimeFailureCause, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionPreparationFailureCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -62,6 +62,8 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
     /** The sentence of a caller that knows more than the code, such as the connection's name. */ message?: string) {
     super(message ?? describeDirectSharedSignInRefusal(code) ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
+      : code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      ? describeTeamCredentialBindingRejection(code)
       : code === 'provider_catalog_unavailable' && phase !== 'resource_catalog'
       ? 'Couldn’t list models on this machine.'
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'

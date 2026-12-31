@@ -7,10 +7,11 @@ import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/pro
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { PAIRING_CONTENT_RELINK_REQUIRED } from "@happier-dev/protocol/crypto/pairingProvisioning";
 import { createConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountMaterialSnapshot,
     type ConnectedAccountEstablishedRuntimeRegistry, type ConnectedAccountEstablishedReadScope } from "@happier-dev/cli-common/connectedAccounts";
 import { PluginConnectedAccountDescriptorContributionV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountListResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -552,7 +553,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     readAccountEncryptionMode: async () => unavailable.mode });
                 await expect(unavailableClient.open({ teamId: team.id, resourceId: resource.id,
                     consumer: { kind: "session", sessionId: session.id }, slot: { kind: "connected_service_purpose", purpose },
-                    disclosedMember: account })).resolves.toEqual({ ok: false, reason: "recipient_binding_changed" });
+                    disclosedMember: account })).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
             }
             const startBeforeRemoval = await signedStart(session.id);
             const sessionOpen = { ...selection.use, consumer: { kind: "session" as const, sessionId: session.id } };
@@ -607,7 +608,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             });
             expect(unpublished.status).toBe(200);
             expect(await unpublished.json()).toEqual({ status: "withdrawn" });
-            await expect.soft(client.open({ teamId: team.id, ...sessionOpen })).resolves.toEqual({ ok: false, reason: "source_changed" });
+            await expect.soft(client.open({ teamId: team.id, ...sessionOpen })).resolves.toEqual({
+                ok: false, operationError: { error: reconnect },
+            });
 
             const deleted = await app.inject({
                 method: "POST", url: "/v1/teams/credential-resources/delete", headers,
@@ -752,7 +755,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         }
     });
 
-    it.each(["Team", "friend"] as const)("reports sign-out on a %s share while its published credential revision is stale", async audience => {
+    it.each(["Team", "friend"] as const)("reports sign-out on a %s share with stale and withdrawn Direct material", async audience => {
         const fixture = await createTeamDirectActionMaterialFixture({
             homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
             personalShare: audience === "friend",
@@ -824,12 +827,15 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             await updateHealth(true);
             const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
             const { teamId: _teamId, ...openBody } = sessionOpen;
-            const unavailable = await app.inject({ method: "POST", url: path,
-                headers: { authorization: "Bearer borrower" }, payload: openBody });
-            expect.soft({ status: unavailable.statusCode, body: unavailable.json() }).toEqual({
-                status: teamCredentialErrorHttpStatusV1(reconnect), body: { error: reconnect },
-            });
-            await expect.soft(client.open(sessionOpen)).resolves.toEqual({ ok: false, operationError: { error: reconnect } });
+            const expectReconnect = async () => {
+                const unavailable = await app.inject({ method: "POST", url: path,
+                    headers: { authorization: "Bearer borrower" }, payload: openBody });
+                expect.soft({ status: unavailable.statusCode, body: unavailable.json() }).toEqual({
+                    status: teamCredentialErrorHttpStatusV1(reconnect), body: { error: reconnect },
+                });
+                await expect.soft(client.open(sessionOpen)).resolves.toEqual({ ok: false, operationError: { error: reconnect } });
+            };
+            await expectReconnect();
             await expect(createClient("custodian").open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
             await expect(client.open({ ...sessionOpen, disclosedMember: { ...sourceAccount, accountId: "unpublished" } }))
                 .resolves.toEqual({ ok: false, reason: "source_changed" });
@@ -864,18 +870,68 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             });
 
             await updateHealth(true);
-            const withdrawn = await app.inject({
-                method: "POST", url: "/v1/teams/credential-resources/delete", headers,
-                payload: { resourceId: resource.id, expectedRevision: resource.revision },
+            const { plainShareAdmission } = await importTestModule<{ plainShareAdmission(): unknown }>(
+                "../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit");
+            const { createDaemonTeamCredentialDirectMaterialReconciler } = await importTestModule<{
+                createDaemonTeamCredentialDirectMaterialReconciler(input: Readonly<{
+                    token: string; accountId: string; serverUrl: string; shareAdmission: unknown;
+                    homeDomainAction: NonNullable<ActionExecutorDeps["homeDomainAction"]>;
+                    listAccounts(): Promise<ReturnType<typeof QualifiedConnectedAccountListResponseV4Schema.parse>>;
+                    establishedRuntimeOwner: Readonly<{ readMaterialSnapshot(): never }>;
+                    readGroup(): never; resolveProviderSource(): never;
+                }>): Readonly<{ reconcile(reason: "account-changes"): Promise<unknown> }>;
+            }>("../../../../../cli/src/daemon/connectedServices/directMaterial/daemonTeamCredentialDirectMaterialReconciler");
+            const daemon = createDaemonTeamCredentialDirectMaterialReconciler({
+                token: "custodian", accountId: custodian.id, serverUrl: `http://127.0.0.1:${address.port}`,
+                shareAdmission: plainShareAdmission(),
+                homeDomainAction: async ({ input }) => {
+                    const response = await app.inject({ method: "POST", url: "/v1/teams/credential-resources/list",
+                        headers: { ...headers, "content-type": "application/json" }, payload: JSON.stringify(input) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+                listAccounts: async () => {
+                    const query = new URLSearchParams({ service: JSON.stringify(sourceAccount.service) });
+                    const response = await app.inject({ url: `/v4/connect/qualified/accounts?${query}`, headers });
+                    expect(response.statusCode).toBe(200);
+                    return QualifiedConnectedAccountListResponseV4Schema.parse(response.json());
+                },
+                establishedRuntimeOwner: { readMaterialSnapshot: () => { throw new Error("Signed-out material must not be read"); } },
+                readGroup: () => { throw new Error("The share pins a Connected Account"); },
+                resolveProviderSource: () => { throw new Error("The share pins a Connected Account"); },
             });
-            expect(withdrawn.statusCode).toBe(200);
+            await expect(daemon.reconcile("account-changes")).resolves.toMatchObject({
+                failures: [{ sourceMemberKey, reason: "source_unavailable" }],
+            });
+            const cleared = await app.inject({
+                method: "GET", url: `${path}?view=preparation&sourceMemberKey=${sourceMemberKey}`, headers,
+            });
+            expect(cleared.statusCode).toBe(200);
+            const withdrawnPreparation = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(cleared.json());
+            expect(withdrawnPreparation.publishedSourceVersion).toBeNull();
+            expect(withdrawnPreparation.recipients.find(item => item.recipientAccountId === recipient.id))
+                .toMatchObject({ expectedStoredSourceVersion: null });
+            await expectReconnect();
+            await expect(createClient("custodian").open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
+            await expect(client.open({ ...sessionOpen, disclosedMember: { ...sourceAccount, accountId: "unpublished" } }))
+                .resolves.toEqual({ ok: false, reason: "source_changed" });
+
+            await updateHealth(false);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "source_changed" });
+            await updateHealth(true);
+            const withdrawn = await app.inject({
+                method: "POST", url: "/v1/teams/credential-resources/audience/set", headers,
+                payload: { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null,
+                    groupGrants: [], memberGrants: [], ...(audience === "friend" ? { accountGrants: [] } : {}) },
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
             await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
         } finally {
             await app.close();
         }
     });
 
-    it("opens the exact published Pool member after active rotation according to its own health", async () => {
+    it("reports Pool member health only while that exact member is published", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Rotated Direct Pool" } });
@@ -987,6 +1043,18 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             await updateHealth(selected, selectedRevision, false);
             await updateHealth(replacement, replacementRevision, true);
             expect.soft(await openSelected()).toMatchObject({ status: 200, body: { status: "ready" } });
+
+            await updateHealth(selected, selectedRevision, true);
+            const published = members.find(({ sourceMember }) => sourceMember.kind === "connected_account"
+                && sourceMember.connectedAccountId === selected.accountId);
+            if (!published?.sourceVersion) throw new Error("Missing selected Pool member version");
+            const withdrawn = await app.inject({
+                method: "DELETE", url: teamCredentialDirectMaterialPathV1({ teamId: team.id, resourceId: resource.id }), headers,
+                payload: { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(published.sourceMember),
+                    expectedResourceRevision: resource.revision, expectedPublishedSourceVersion: published.sourceVersion },
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(await openSelected()).toEqual({ status: 200, body: { status: "unavailable", reason: "source_changed" } });
         } finally {
             await app.close();
         }
