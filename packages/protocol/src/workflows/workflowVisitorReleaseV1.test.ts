@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { executeWorkflowVisitorPhaseV1, WorkflowVisitorFinishInputV1Schema, WorkflowVisitorRecordInputV1Schema } from './workflowVisitorReleaseV1.js';
+import {
+    executeWorkflowVisitorPhaseV1, recordWorkflowVisitorRoundsV1, WorkflowVisitorFinishInputV1Schema, WorkflowVisitorPreviewsInputV1Schema,
+    WorkflowVisitorRecordInputV1Schema, WorkflowVisitorRoundRecordV1Schema,
+} from './workflowVisitorReleaseV1.js';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
 import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from './workflowWorkspaceV1.js';
 
@@ -67,6 +70,33 @@ describe('visitor round release', () => {
 });
 
 describe('visitor recorded view', () => {
+    it('calls a version by its maker’s name, also in the round after it was kept', async () => {
+        const context = { nowMs: 1_000, runId: 'run-a' };
+        const kept = { id: 'run-a-1-1', branch: 'run-a-1-1', share: 50 };
+        const next = { id: 'run-a-2-1', branch: 'run-a-2-1', share: 50 };
+        const previews = (planned: typeof kept, name: string) => executeWorkflowVisitorPhaseV1(WorkflowVisitorPreviewsInputV1Schema.parse({
+            phase: 'visitor_previews', planned: [planned], baselineShare: 50, fallback: true, previews: [{ versionId: planned.id, available: true }],
+            made: [{ versionId: planned.id, address: 'https://site.test/preview', name }],
+        }), context);
+        const first = await previews(kept, 'What comes on Friday');
+        const second = await previews(next, 'Free returns, said first');
+        if (!('ideas' in second)) throw new Error('Expected the checked versions');
+        const branch = (id: string) => ({ id, value: { kind: 'branch' as const, name: id } });
+        const running = { items: [{ ...list.items[0]!, serving: { ...list.items[0]!.serving,
+            versions: [branch(kept.id), branch(next.id), { id: 'original', value: { kind: 'branch' as const, name: 'main' } }],
+            test: { id: 'test', round: 2, allocationRevision: 12, ruleId: 'ordinary', startedAtMs: 1, newVisitorsUntilMs: 2_000, resultOnMs: 3_000,
+                endsAtMs: 4_000, state: 'running' as const, endedAtMs: null, keptVersionId: null,
+                shares: [{ versionId: kept.id, percent: 50 }, { versionId: next.id, percent: 50 }] },
+        } }] };
+        const view = await executeWorkflowVisitorPhaseV1({ phase: 'visitor_view', address, list: running,
+            started: { environmentId: 'site', key: 'trial', revision: 12, testId: 'test', round: 2, allocationRevision: 12 }, ideas: [...second.ideas] }, context);
+        const recorded = recordWorkflowVisitorRoundsV1([{ round: 1, keep: null, previews: first }, { round: 2, keep: null, previews: second, view }]
+            .map(row => WorkflowVisitorRoundRecordV1Schema.parse(row)));
+        expect(recorded.versions).toEqual([
+            expect.objectContaining({ id: kept.id, name: 'What comes on Friday' }),
+            expect.objectContaining({ id: next.id, name: 'Free returns, said first' }),
+        ]);
+    });
     it.each(['results', 'person', 'refused'] as const)('returns only the chosen build in the final result (%s)', async by => {
         const context = { nowMs: 100_000_000, runId: 'run-a' };
         const endsAtMs = 200_000_000;

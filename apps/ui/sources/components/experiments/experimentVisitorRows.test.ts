@@ -32,7 +32,7 @@ const BARE: ExperimentView = {
 };
 
 /** The rows a Run retains, each result made by the same step that makes it in a Run; only the site itself is simulated. */
-function visitorRun(winner: Winner = 'person') {
+function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
     const runId = 'run-a';
     const rows: ExperimentInvocation[] = [];
     const put = (blockId: string, round: number | null, value?: unknown, lifecycle: Lifecycle = 'completed', reason?: { code: string; message?: string }, inner: readonly { kind: 'iteration'; blockId: string; index: number }[] = [], input?: unknown) => {
@@ -56,7 +56,7 @@ function visitorRun(winner: Winner = 'person') {
     const shares = [50, 25, 25];
     const serving = { originalVersionId: 'original', allowedOrigins: ['https://site.test'], rules: [{ id: 'ordinary', kind: 'everyone', off: false, versionId: 'original' }] };
     const site = (test: unknown, versions: readonly string[]) => DeploymentVersionReadableItemV1Schema.parse({
-        environmentId: 'site', environmentName: 'Shop, live', key: 'signup', production: true, mayChange: true, revision, content: null, changedAtMs: 1, lastAskedOnDay: null,
+        environmentId: 'site', environmentName, key: 'signup', production: true, mayChange: true, revision, content: null, changedAtMs: 1, lastAskedOnDay: null,
         serving: { ...serving, test, versions: ['original', ...versions].map((id) => ({ id, value: { kind: 'branch', name: id === 'original' ? 'main' : id } })) },
     });
     let item = site(null, []);
@@ -307,6 +307,15 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const run = visitorRun();
         await run.first();
         expect(run.look(state, cancel, stop as ExperimentVisitorStop).now).toEqual({ kind: 'back', place: 'Shop, live', ...back });
+    });
+
+    it('leaves the site’s name to the App where the Home can only list its ID', async () => {
+        const run = visitorRun('person', 'site');
+        await run.first();
+        const { experiment, now } = run.look('cancelled', true, { pending: true });
+        expect(experiment.visitors).toMatchObject({ unnamedPlaceId: 'site' });
+        expect(experiment.visitors?.place).toBeUndefined();
+        expect(now).toEqual({ kind: 'back', state: 'asked', again: true });
     });
 
     it.each(['failed', 'interrupted'] as const)('ends with the reason of the step that broke the round: %s', async (state) => {

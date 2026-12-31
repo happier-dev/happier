@@ -127,6 +127,8 @@ export type WorkflowVisitorSplitV1 = Omit<WorkflowVisitorAddressV1, 'kind' | 'ru
 
 export type WorkflowVisitorIdeaV1 = Readonly<{
     versionId: string;
+    /** What its maker calls it. The version ID is an address. */
+    name?: string;
     picture?: Readonly<{ uri: string }>;
     fate?: 'shown' | 'lost' | 'broken';
 }>;
@@ -170,8 +172,8 @@ export function projectWorkflowVisitorRoundV1(
     const [bestVersionId, ...shown] = shares.map(share => share.versionId);
     const participating = new Set(shares.map(share => share.versionId));
     const versions = (row.serving?.versions ?? []).filter(version => participating.has(version.id)).map(version => {
-        const picture = ideas.find(idea => idea.versionId === version.id)?.picture;
-        return { ...version, name: version.value.kind === 'branch' ? version.value.name : version.id,
+        const { name, picture } = ideas.find(idea => idea.versionId === version.id) ?? {};
+        return { ...version, name: name ?? (version.value.kind === 'branch' ? version.value.name : version.id),
             ...(picture ? { picture } : {}) };
     });
     return {

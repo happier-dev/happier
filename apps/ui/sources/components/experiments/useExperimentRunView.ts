@@ -3,6 +3,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -49,7 +50,9 @@ export function useExperimentRunView(input: Readonly<{
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }, originalCommittedRevision), [experiment, maxTries, originalCommittedRevision, paused, spending, title]);
-    const visitors = experiment?.visitors;
+    const recorded = experiment?.visitors;
+    const { name: place } = useEnvironmentName(accountLifetime.scope.serverId, recorded?.unnamedPlaceId ?? null);
+    const visitors = React.useMemo(() => recorded === undefined || place === null ? recorded : { ...recorded, place }, [place, recorded]);
     const view = React.useMemo(() => tried === null || visitors === undefined ? tried : readExperimentVisitorView(tried, visitors, EXPERIMENT_VISITOR_WORDS), [tried, visitors]);
     return { view, experiment, failure };
 }

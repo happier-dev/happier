@@ -37,7 +37,7 @@ const share = z.number().check(z.gt(0), z.lte(100));
 const version = z.strictObject({ id: name, branch: name, share });
 const picture = z.strictObject({ uri: name });
 const checked = z.strictObject({ versionId: name, available: z.boolean(), picture: z.optional(picture) });
-const idea = z.strictObject({ versionId: name, picture: z.optional(picture), fate: z.optional(z.enum(['shown', 'lost', 'broken'])) });
+const idea = z.strictObject({ versionId: name, name: z.optional(name), picture: z.optional(picture), fate: z.optional(z.enum(['shown', 'lost', 'broken'])) });
 const winner = z.enum(['person', 'results']);
 const nextRound = z.enum(['ask', 'continue']);
 const measure = asProtocolZod(AnalyticsVersionComparisonMeasureV1Schema);
@@ -85,6 +85,7 @@ export const WorkflowVisitorPlanInputV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export const WorkflowVisitorPreviewsInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_previews'), planned: z.array(version), baselineShare: share, previews: z.array(checked), fallback: z.boolean(),
+    made: z.optional(z.array(z.object({ versionId: name, name: z.optional(name) }))),
     priorIdeas: z.optional(z.array(idea)),
 }));
 export const WorkflowVisitorReleaseInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -230,6 +231,7 @@ export type WorkflowVisitorRoundRecordV1 = z.infer<typeof WorkflowVisitorRoundRe
 /** Every round read together, also while the last one is still open. */
 export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoundRecordV1[]) {
     const versions = new Map<string, z.infer<typeof visitorView>['versions'][number]>();
+    const names = new Map<string, string>();
     const roundViews = new Map<number, z.infer<typeof visitorView> | { round: number; ideas: z.infer<typeof idea>[] }>();
     const readings = new Map<number, NonNullable<z.infer<typeof visitorReading>['tries']>>();
     let keep: WorkflowVisitorRoundRecordV1['keep'] = null;
@@ -242,13 +244,15 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
         const view = row.view && 'split' in row.view ? row.view : undefined;
         const ideas = view?.ideas ?? row.previews?.ideas;
         if (ideas) {
-            for (const { versionId, picture } of ideas) {
-                versions.set(versionId, { id: versionId, name: versionId, value: { kind: 'branch', name: versionId },
+            for (const { versionId, name: madeName, picture } of ideas) {
+                if (madeName !== undefined) names.set(versionId, madeName);
+                versions.set(versionId, { id: versionId, name: madeName ?? versionId, value: { kind: 'branch', name: versionId },
                     ...(picture ? { picture } : {}) });
             }
             roundViews.set(view?.round ?? row.round, view ?? { round: row.round, ideas });
         }
-        for (const version of view?.versions ?? []) versions.set(version.id, version);
+        // A later round shows the kept version again without having made it.
+        for (const version of view?.versions ?? []) versions.set(version.id, { ...version, name: names.get(version.id) ?? version.name });
         if (row.reading) {
             stage = 'reading';
             readingProblem = row.reading.readingRefusal;
@@ -322,9 +326,12 @@ export async function executeWorkflowVisitorPhaseV1(
             const byId = new Map(input.previews.map(preview => [preview.versionId, preview]));
             const versions = input.planned.filter(candidate => byId.get(candidate.id)?.available === true);
             const ideas = new Map((input.priorIdeas ?? []).map(row => [row.versionId, row]));
+            const names = new Map((input.made ?? []).map(row => [row.versionId, row.name]));
             for (const candidate of input.planned) {
                 const preview = byId.get(candidate.id);
+                const madeName = names.get(candidate.id);
                 const row: WorkflowVisitorIdeaV1 = { ...ideas.get(candidate.id), versionId: candidate.id,
+                    ...(madeName === undefined ? {} : { name: madeName }),
                     ...(preview?.picture ? { picture: preview.picture } : {}),
                     ...(preview?.available ? {} : { fate: 'broken' as const }) };
                 ideas.set(candidate.id, row);

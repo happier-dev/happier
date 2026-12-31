@@ -82,7 +82,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const stage = ended || step === 'decided' ? undefined : step ?? recorded.stage;
     const { question, wait } = readQuestion(last?.steps, recorded.question);
     const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop);
-    const place = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
+    const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     // The step that broke the round says why it ended; the Run around it only knows that a step failed.
     const failed = run.state === 'failed' || run.state === 'interrupted' && !run.availability.resumeBoundary ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')
         .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress.reason : undefined;
@@ -94,7 +94,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
             rounds: [...recorded.rounds.map((round) => 'results' in round && round.results !== undefined
                 ? { ...round, results: round.results.map((entry) => ({ ...entry, ...(decided.has(entry.versionId) ? { outcome: decided.get(entry.versionId) } : {}) })) } : round),
             ...(makes ? [{ round: last.round }] : [])],
-            ...(place === undefined ? {} : { place }), ...(endsAtMs === undefined ? {} : { endsAtMs }), ...(stage ? { stage } : {}),
+            ...(place === undefined ? {} : { place }), ...(unnamedPlaceId === undefined ? {} : { unnamedPlaceId }), ...(endsAtMs === undefined ? {} : { endsAtMs }), ...(stage ? { stage } : {}),
             ...(recorded.readingProblem === undefined ? {} : { readingProblem: recorded.readingProblem }),
             ...(question ? { question } : {}),
             // While the next round is made or shown, that is the news; what was kept before stands in the path.
@@ -142,13 +142,14 @@ function readKeep(steps: Steps): ExperimentVisitorRecord['keep'] {
     }
 }
 
-/** The site by the name its own list gave it, last. */
-function readPlace(rounds: readonly Steps[], environmentId: string | undefined): string | undefined {
-    if (environmentId === undefined) return undefined;
-    return rounds.flatMap((steps) => ['visitor-admission-list', 'visitor-running-list'].flatMap((blockId) => {
+/** The site by the name its own list gave it, last. The Home can't open the name in an encrypted Project and lists the ID there. */
+function readPlace(rounds: readonly Steps[], environmentId: string | undefined): Pick<ExperimentVisitorRecord, 'place' | 'unnamedPlaceId'> {
+    if (environmentId === undefined) return {};
+    const place = rounds.flatMap((steps) => ['visitor-admission-list', 'visitor-running-list'].flatMap((blockId) => {
         const items = result(steps, blockId)?.items;
         return Array.isArray(items) ? items.flatMap((item) => object(item)?.environmentId === environmentId ? text(object(item)?.environmentName) ?? [] : []) : [];
     })).at(-1);
+    return place === environmentId ? { unnamedPlaceId: environmentId } : place === undefined ? {} : { place };
 }
 
 /** A question stands only while its own wait is open. A wait that ended without an answer was skipped by its day. */

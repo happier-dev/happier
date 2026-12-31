@@ -36,7 +36,7 @@ export type ExperimentVisitorRecordRound = Readonly<{
     made?: number;
     dropped?: readonly Readonly<{ name: string; reason: string }>[];
     /** `fate` stays out until something was found out about it. */
-    ideas?: readonly Readonly<{ versionId: string; picture?: Readonly<{ uri: string }>; fate?: 'shown' | 'lost' | 'broken' }>[];
+    ideas?: readonly Readonly<{ versionId: string; name?: string; picture?: Readonly<{ uri: string }>; fate?: 'shown' | 'lost' | 'broken' }>[];
     enrollmentStartsAtMs?: number;
     newVisitorsUntilMs?: number;
     resultOnMs?: number;
@@ -51,6 +51,8 @@ export type ExperimentVisitorRecord = Readonly<{
     endsAtMs?: number;
     /** The site, as its own page names it. */
     place?: string;
+    /** The site's Environment where the Home can't read that name itself. */
+    unnamedPlaceId?: string;
     versions: readonly ExperimentVisitorRecordVersion[];
     rounds: readonly ExperimentVisitorRecordRound[];
     stage?: 'making' | 'checking' | 'comparing' | 'publishing' | 'visitors' | 'reading';
