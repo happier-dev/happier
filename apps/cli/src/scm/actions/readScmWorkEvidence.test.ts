@@ -166,7 +166,7 @@ describe('SCM batched work evidence', () => {
             // provenance and graph commands remain per Session.
             const setupLaunches = (reads: readonly ScmCommandInput[], cwd: string) => reads.filter(command =>
                 command.cwd === cwd && (command.args.includes('--is-inside-work-tree')
-                    || command.args.includes('--format=%(refname:short)\t%(HEAD)\t%(upstream:short)')
+                    || (command.args[0] === 'for-each-ref' && command.args.includes('refs/heads'))
                     || command.args.includes('--show-stash')
                     || command.args.includes('worktree') || command.args.includes('remote')
                     || command.args.includes('refs/remotes/*/HEAD') || command.args.includes('MERGE_HEAD')));

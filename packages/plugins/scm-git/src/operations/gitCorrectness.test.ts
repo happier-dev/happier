@@ -454,6 +454,22 @@ describe('Git correctness and recovery', () => {
         } finally { cleanup(); }
     });
 
+    it('lists the exact local branch name when Git has a matching remote ref', async () => {
+        const { cwd, context, cleanup } = workspace();
+        try {
+            git(cwd, 'remote', 'add', 'origin', cwd);
+            git(cwd, 'update-ref', 'refs/remotes/origin/fix', 'HEAD');
+            git(cwd, 'branch', 'fix');
+            git(cwd, 'branch', 'origin/fix');
+            const result = await runWithRealGitScmRuntime(() => gitBranchList({
+                context, request: { includeRemotes: true },
+            }));
+            expect(result.success).toBe(true);
+            expect(result.branches?.filter(branch => branch.type === 'local').map(branch => branch.name).sort())
+                .toEqual(['fix', 'main', 'origin/fix']);
+        } finally { cleanup(); }
+    });
+
     it('selects the exact local branch when its name also matches a remote branch', async () => {
         const { cwd, context, cleanup } = workspace();
         try {
