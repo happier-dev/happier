@@ -753,7 +753,8 @@ describe('Social native surfaces', () => {
 
   it.each(['published', 'partial', 'failed'] as const)('refreshes two open Posts clients after Home settles %s and keeps the unsaved copy', async status => {
     const { default: surface } = await import('./SocialPostsSurface.js');
-    const outcomePost = { id: 'home-post', url: 'https://x.com/alice/status/home-post' };
+    const outcomePost = { id: 'home-post', url: 'https://localhost:34128/@sched2/sched2-default' };
+    const open = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openExternalLink']>>();
     const outcome = status === 'published' ? { status, publishedAt: NOW + 1_000, posts: [outcomePost] }
       : status === 'partial' ? { status, posts: [outcomePost], failedIndex: 1, cause: { code: 'rate_limited' } }
       : { status, code: 'rate_limited' };
@@ -773,6 +774,7 @@ describe('Social native surfaces', () => {
         } },
       });
     }, {
+      openExternalLink: open,
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
@@ -824,6 +826,12 @@ describe('Social native surfaces', () => {
     expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1,
       parts: [{ text: 'Keep my unsaved draft' }, { text: 'Remainder' }] }]);
     expect(field?.value).toBe('Keep my unsaved draft');
+
+    if (status === 'published') {
+      // The post the person had open in the queue now shows where it went.
+      await a.press(await a.getByRole('link', { name: 'View on X' }));
+      expect(open.mock.calls.map(([request]) => request.url)).toEqual([outcomePost.url]);
+    }
   });
 
   it.each([
@@ -1598,6 +1606,18 @@ describe('Growth → Social → Posts', () => {
     await postsPage({ tab: 'published', published });
     expect(document.body.textContent).toContain('Sent immediately');
     expect(document.body.textContent).toContain('Sent by Automation');
+  });
+
+  it('opens each post of a published thread at its own link', async () => {
+    const { page, calls } = await postsPage({ tab: 'published' });
+    await page.press(await buttonNamed(page, 'Lumen 1.41'));
+    const receipt = byTestId('social.published.receipt');
+    expect(receipt?.textContent).toContain('Posted a 2-part thread');
+    const parts = PUBLISHED[0]!.parts.map(({ text }, index) => `${index + 1}/2 ${text}`);
+    for (const name of ['View on X', ...parts]) await page.press(await page.getByRole('link', { name }));
+    expect(calls.filter(([intent]) => intent === 'openLink').map(([, url]) => url)).toEqual([
+      'https://x.com/lumendev/status/1', 'https://x.com/lumendev/status/1', 'https://x.com/lumendev/status/2',
+    ]);
   });
 
   it('leads the queue with what needs you, then the days posts go out, as one header, tabs and search', async () => {

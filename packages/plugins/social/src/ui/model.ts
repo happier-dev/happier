@@ -195,6 +195,8 @@ export type SocialPublishedPost = Readonly<{
   parts: readonly SocialPartFacts[];
   publishedAt: number;
   url: string;
+  /** Every post's own link, one per part that went out. */
+  postUrls: readonly string[];
   metrics: SocialPostMetrics | null;
   site: SocialSiteAttribution;
   replies: readonly SocialReply[];
@@ -392,6 +394,7 @@ export function projectSocialPublished(input: Readonly<{
     const replyReadFailures = inboxEntries?.filter(entry => entry.status === 'unavailable');
     const postTexts = inboxEntries && new Map(outcome.posts.map((entry, index) => [entry.id, post.parts[index]?.text]));
     return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
+      postUrls: outcome.posts.map(posted => posted.url),
       metrics: null, site,
       replies: (inboxEntries ?? []).flatMap(entry => {
         if (entry.status !== 'available') return [];

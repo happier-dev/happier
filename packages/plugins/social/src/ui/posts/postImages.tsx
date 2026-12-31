@@ -86,19 +86,22 @@ export function PostImage(props: Readonly<{ media: SocialMediaFacts; uri: string
 
 /** Growth Pack lab `socialHub:unified`, `.gp-mini`: a card's pictures at a glance. */
 const TILE = { width: 64, height: 40, radius: 8, gap: 6 } as const;
+/** `.gp-receipt .gp-media.sm`: the same picture on a posted part's row. */
+const RECEIPT_TILE = { ...TILE, width: 44, height: 28, radius: 6 } as const;
 
 /**
  * What a post carries, drawn small on its card: the picture where Happier keeps it, else a mark for its kind, and in
  * the danger ink the file that is no longer there.
  */
-export function PostMediaStrip(props: Readonly<{ parts: readonly SocialPartFacts[]; missingFile?: string }>): ReactElement | null {
+export function PostMediaStrip(props: Readonly<{ parts: readonly SocialPartFacts[]; missingFile?: string; size?: 'receipt' }>): ReactElement | null {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const media = props.parts.flatMap((part) => part.media ?? []);
   const imageOf = usePostImages(media);
   if (media.length === 0) return null;
+  const tile = props.size === 'receipt' ? RECEIPT_TILE : TILE;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: TILE.gap }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: tile.gap }}>
       {media.map((entry, index) => {
         const uri = imageOf(entry);
         const missing = props.missingFile !== undefined && mediaFileName(entry.path) === props.missingFile;
@@ -110,7 +113,7 @@ export function PostMediaStrip(props: Readonly<{ parts: readonly SocialPartFacts
             {...(uri ? {} : { role: 'img' as const, 'aria-label': missing
               ? t('plugins.social.media.missing', '{file}, missing', { file: name }) : entry.altText || name })}
             style={{
-              width: TILE.width, height: TILE.height, borderRadius: TILE.radius, overflow: 'hidden',
+              width: tile.width, height: tile.height, borderRadius: tile.radius, overflow: 'hidden',
               alignItems: 'center', justifyContent: 'center',
               backgroundColor: missing ? undefined : theme.colors.control,
             }}
@@ -119,7 +122,7 @@ export function PostMediaStrip(props: Readonly<{ parts: readonly SocialPartFacts
             {uri ? <PostImage media={entry} uri={uri} fit="cover" />
               : <Icon name={video ? 'run' : 'image'} size="small" tone={missing ? 'danger' : 'secondary'} />}
             <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
-              borderRadius: TILE.radius, borderWidth: 1, borderColor: missing ? theme.colors.danger : theme.colors.divider }} />
+              borderRadius: tile.radius, borderWidth: 1, borderColor: missing ? theme.colors.danger : theme.colors.divider }} />
           </View>
         );
       })}

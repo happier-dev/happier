@@ -1,4 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
+import { View } from 'react-native';
 import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import {
   Avatar,
@@ -22,13 +23,15 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  HappierPressable,
+  happierFocusRingStyle,
   HappierSocialThreadPreview,
   toHappierLocalDateTimeDraft,
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
 import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
-import { mediaFileName, mediaKind, PostImage, usePostImages } from './postImages.js';
+import { mediaFileName, mediaKind, PostImage, PostMediaStrip, usePostImages } from './postImages.js';
 import { canRescheduleSocialPost, formatSocialDate, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
@@ -43,6 +46,7 @@ import type {
   SocialSiteAttribution,
 } from '../model.js';
 import {
+  accountTitle,
   attentionWords,
   compactNumber,
   networkName,
@@ -514,6 +518,74 @@ export function SocialDetailScroll(props: Readonly<{ children: ReactNode }>): Re
   return <ScrollArea contentContainerStyle={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>{props.children}</ScrollArea>;
 }
 
+/** Growth Pack lab `.gp-receipt`. */
+const RECEIPT = { radius: 12, inset: 12, headInset: 10, rowInset: 8, number: 28 } as const;
+
+/** What went out, from which account and when, and the way to it on its network; a thread names each post's own link. */
+function PostedReceipt(
+  props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; mark: SocialNetworkMark; openLink: SocialPostIntents['openLink'] }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const theme = usePluginTheme();
+  const { post, clock } = props;
+  const viewOn = t('plugins.social.published.viewOn', 'View on {network}', {
+    network: networkName(post.account.network, post.account.networkLabel) });
+  const count = post.postUrls.length;
+  return (
+    <View testID="social.published.receipt" style={{ borderRadius: RECEIPT.radius, borderWidth: 1, borderColor: theme.colors.divider, overflow: 'hidden' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: RECEIPT.inset, paddingVertical: RECEIPT.headInset }}>
+        {props.mark(post.account.network, post.account.networkLabel)}
+        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 }}>
+          <Text variant="body" emphasis="semiBold" value={count > 1
+            ? t('plugins.social.published.thread', 'Posted a {count}-part thread', { count })
+            : t('plugins.social.published.post', 'Posted')} />
+          <Text variant="meta" tone="muted" value={`${accountTitle(post.account)} · ${whenWords(t, post.publishedAt, clock)}`} />
+        </View>
+        <HappierPressable
+          accessibilityRole="link"
+          accessibilityLabel={viewOn}
+          onPress={() => props.openLink(post.url)}
+          hitSlop={RECEIPT.headInset}
+          testID="social.published.open"
+          style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 2, borderRadius: 4,
+            opacity: state.pressed ? 0.7 : 1,
+            ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus }) })}
+        >
+          <Text variant="meta" tone="secondary" value={viewOn} />
+          <Icon name="external" size="small" tone="secondary" />
+        </HappierPressable>
+      </View>
+      {count > 1 ? post.postUrls.map((url, index) => {
+        const media = post.parts[index]?.media?.slice(0, 1);
+        return (
+          <HappierPressable
+            key={index}
+            accessibilityRole="link"
+            accessibilityLabel={`${index + 1}/${count} ${post.parts[index]?.text ?? ''}`}
+            accessibilityHint={viewOn}
+            onPress={() => props.openLink(url)}
+            testID={`social.published.open.${index + 1}`}
+            style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36,
+              paddingHorizontal: RECEIPT.inset, paddingVertical: RECEIPT.rowInset,
+              borderTopWidth: 1, borderTopColor: theme.colors.divider,
+              ...(state.hovered || state.pressed ? { backgroundColor: theme.colors.control } : {}),
+              ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }) })}
+          >
+            <View style={{ width: RECEIPT.number }}>
+              <Text variant="meta" tone="muted" value={`${index + 1}/${count}`} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text variant="body" numberOfLines={1} value={post.parts[index]?.text ?? ''} />
+            </View>
+            {media?.length ? <PostMediaStrip size="receipt" parts={[{ text: '', media }]} /> : null}
+            <Icon name="external" size="small" tone="muted" />
+          </HappierPressable>
+        );
+      }) : null}
+    </View>
+  );
+}
+
 /** A published post: four quiet numbers, the thread as it went out, and what came back. */
 export function PublishedPostDetail(
   props: Readonly<{
@@ -552,6 +624,7 @@ export function PublishedPostDetail(
           meta={timeWords(post.publishedAt, clock)}
         />
       </Stack>
+      <PostedReceipt post={post} clock={clock} mark={props.mark} openLink={props.intents.openLink} />
       {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post, props.replyPostId ?? post.id) : <ItemGroup
         surface="none"
         title={t('plugins.social.detail.replies', 'Replies')}
