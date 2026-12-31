@@ -172,7 +172,7 @@ describe('ExecutionRunSecretReferenceOverlayField', () => {
         expect(reopened.getTextContent()).toContain(entry.name);
         expect(reopened.getTextContent()).not.toContain(entry.ref);
         await reopened.update(render(undefined));
-        expect(onChange).toHaveBeenLastCalledWith({ readiness: { ok: false, reason: 'secret_requirement_unsatisfied' } });
+        expect(onChange).toHaveBeenLastCalledWith({ readiness: { ok: false, reason: 'secret_requirement_unsatisfied', names: ['OPENAI_API_KEY'] } });
     });
 
     it('uses the Connect presenter on wide layouts and returns only the exact reference', async () => {

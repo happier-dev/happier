@@ -16,7 +16,7 @@ import type {
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
-import type { HostSessionStartMachine, HostSessionStartReadiness } from '../hostApi/sessionStartReadiness.public.js';
+import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '../hostApi/sessionStartReadiness.public.js';
 import type { HostChangedFilesDisplay } from '../hostApi/changedFilesDisplay.public.js';
 import type { HappierFocusable } from '../presentation/portableTypes.js';
 import type { PluginUiEphemeralSharedScope } from '../hostApi/ephemeralSharedScope.public.js';
@@ -85,6 +85,7 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
   /** What the host's start window says about a Machine (`useHostSessionStartReadiness`), called as the same-realm hook would be. */
   sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null;
+  sessionStartSetupReadiness?: (setup: HostSessionStartSetup | null) => readonly HostSessionStartSetupBlock[];
   /** The host's change list display (`useHostChangedFilesDisplay`), called as the same-realm hook would be. */
   changedFilesDisplay?: () => HostChangedFilesDisplay;
   /**
@@ -237,6 +238,7 @@ function createSemanticPresentationHost(input: Readonly<{
     }),
     ...(input.options.peopleDirectory === undefined ? {} : { usePeopleDirectory: input.options.peopleDirectory }),
     ...(input.options.sessionStartReadiness === undefined ? {} : { useSessionStartReadiness: input.options.sessionStartReadiness }),
+    ...(input.options.sessionStartSetupReadiness === undefined ? {} : { useSessionStartSetupReadiness: input.options.sessionStartSetupReadiness }),
     ...(input.options.changedFilesDisplay === undefined ? {} : { useChangedFilesDisplay: input.options.changedFilesDisplay }),
     ...(input.options.changedFilesReview === true ? { renderChangedFilesReview: (request: HappierChangedFilesReviewRequest) => {
       input.options.observeChangedFilesReview?.(request);
@@ -673,6 +675,7 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         && options.scmIncludeCoAuthoredBy === undefined
         && options.peopleDirectory === undefined
         && options.sessionStartReadiness === undefined
+        && options.sessionStartSetupReadiness === undefined
         && options.changedFilesDisplay === undefined
         && options.changedFilesReview !== true
         && options.find === undefined

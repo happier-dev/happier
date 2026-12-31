@@ -3,11 +3,12 @@ import { View, type ViewStyle } from 'react-native';
 import { Button as PluginButton } from '@happier-dev/plugin-ui';
 import type { PluginUiMachineTarget, PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
-import type { HostSessionStartMachine } from '@happier-dev/plugin-ui/hostApi';
+import type { HostSessionStartMachine, HostSessionStartSetup } from '@happier-dev/plugin-ui/hostApi';
 
 import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
+import { useSessionStartSetupReadiness } from '@/components/sessions/new/useSessionStartSetupReadiness';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -84,6 +85,9 @@ export function createMountedPluginUiPresentationHost(
             return useMountedSessionStartReadiness(
                 machine !== null && machine !== 'page' ? machine.serverId : automations?.accountLifetime?.scope.serverId ?? null,
                 machine === 'page' ? pageMachineId : machine?.machineId ?? null);
+        },
+        useSessionStartSetupReadiness(setup: HostSessionStartSetup | null) {
+            return useSessionStartSetupReadiness(automations?.isCurrent() ? lifetime ?? null : null, setup);
         },
         ...(automations ? {
             databaseWorkbench: {

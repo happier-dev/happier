@@ -41,8 +41,9 @@ export function getRequiredConfigEnvVarNames(profile: Partial<Pick<AIBackendProf
 export function getMissingRequiredConfigEnvVarNames(
   profile: Pick<AIBackendProfile, 'envVarRequirements'> | null | undefined,
   machineEnvReadyByName: Record<string, boolean | null | undefined> | null | undefined,
+  options?: Readonly<{ observedOnly?: boolean }>,
 ): string[] {
   if (!profile) return [];
   return getRequiredConfigEnvVarNames(profile)
-    .filter((name) => machineEnvReadyByName?.[name] !== true);
+    .filter((name) => options?.observedOnly ? machineEnvReadyByName?.[name] === false : machineEnvReadyByName?.[name] !== true);
 }

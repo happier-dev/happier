@@ -27,12 +27,14 @@ type PreviewEnvDisplay = 'full' | 'redacted' | 'hidden' | 'unset';
 
 interface PreviewEnvRequest {
     keys: string[];
+    presenceOnlyKeys?: string[];
     extraEnv?: Record<string, string>;
     sensitiveKeys?: string[];
 }
 
 interface PreviewEnvValue {
     value: string | null;
+    isSet: boolean;
     isSensitive: boolean;
     isForcedSensitive: boolean;
     sensitivitySource: PreviewEnvSensitivitySource;
@@ -57,6 +59,7 @@ describe('registerCommonHandlers preview-env', () => {
         'ANTHROPIC_AUTH_TOKEN',
         'HAPPIER_ENV_PREVIEW_SECRET_NAME_REGEX',
         'BAR_TOKEN',
+        'UNSET_PRESENCE_FIXTURE',
     ] as const;
     const baselineEnv: Record<string, string | undefined> = Object.fromEntries(
         trackedEnvKeys.map((key) => [key, process.env[key]]),
@@ -245,6 +248,29 @@ describe('registerCommonHandlers preview-env', () => {
         expect(result.policy).toBe('full');
         expect(result.values.ANTHROPIC_AUTH_TOKEN.display).toBe('full');
         expect(result.values.ANTHROPIC_AUTH_TOKEN.value).toBe('sk-1234567890');
+    });
+
+    it.each(['full', 'redacted'])('returns only set status under the %s policy for a presence request', async policy => {
+        process.env.SECRET_TOKEN = 'fixture-secret-value';
+        process.env.APP_CONFIG = 'fixture-config-value';
+        delete process.env.UNSET_PRESENCE_FIXTURE;
+        process.env.HAPPIER_ENV_PREVIEW_SECRETS = policy;
+        const { call } = createTestRpcManager();
+
+        const result = await call<PreviewEnvResponse, PreviewEnvRequest>(RPC_METHODS.PREVIEW_ENV, {
+            keys: [],
+            presenceOnlyKeys: ['SECRET_TOKEN', 'APP_CONFIG', 'UNSET_PRESENCE_FIXTURE'],
+            sensitiveKeys: ['SECRET_TOKEN'],
+        });
+
+        const statuses = Object.fromEntries(Object.entries(result.values).map(([name, row]) =>
+            [name, { isSet: row.isSet, hasValue: row.value !== null, display: row.display }],
+        ));
+        expect(statuses).toEqual({
+            SECRET_TOKEN: { isSet: true, hasValue: false, display: 'hidden' },
+            APP_CONFIG: { isSet: true, hasValue: false, display: 'hidden' },
+            UNSET_PRESENCE_FIXTURE: { isSet: false, hasValue: false, display: 'unset' },
+        });
     });
 
     it('supports overriding the secret name regex via HAPPIER_ENV_PREVIEW_SECRET_NAME_REGEX', async () => {

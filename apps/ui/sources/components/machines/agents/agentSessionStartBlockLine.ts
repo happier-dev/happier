@@ -7,6 +7,8 @@ import { resolveAgentSessionStartBlock } from './machineAgentPresentation';
 /** The composer's one-line state when the chosen agent cannot start on the chosen machine, with its ways forward. */
 export type AgentSessionStartBlockLine = Readonly<{
     text: string;
+    code?: NonNullable<ReturnType<typeof resolveAgentSessionStartBlock>>
+        | NonNullable<MachineAgent['signIn']['connectedAccountFailure']>['code'];
     /** The longer reason behind the short sentence (shown as the line's tooltip). */
     detail?: string;
     /** The sentence names the place, so a phone wraps it rather than cutting that off. */
@@ -56,12 +58,14 @@ export function resolveAgentSessionStartBlockLine(params: Readonly<{
     const recovery = block === 'signedOut' ? params.connectedServicesRecoveryAction ?? null : null;
     if (block === 'signedOut' && agent.signIn.connectedAccountFailure) {
         return {
+            code: agent.signIn.connectedAccountFailure.code,
             text: t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required'),
             detail: t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'),
             action: recovery ?? { ...setUp, label: t('connectedServices.detail.actions.reconnect'), disabled: true },
         };
     }
     return {
+        code: block,
         // The line says the cause once and short (it stays one line on a phone, where the machine chip sits
         // right below it); which machine, and what to do about it, is its detail.
         text: block === 'notInstalled'

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
-import type { HostSessionStartMachine, HostSessionStartReadiness } from '@happier-dev/plugin-ui/hostApi';
+import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
@@ -31,12 +31,13 @@ let fixture: PluginUiTestkit;
 afterEach(async () => { await act(async () => { await fixture?.dispose(); }); });
 
 async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {},
-  sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null) {
+  sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null,
+  setupHost: { sessionStartSetupReadiness?: (setup: HostSessionStartSetup | null) => readonly HostSessionStartSetupBlock[] } = {}) {
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'job-start-view', mountNonce: 'job-start-view' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(Surface), surfaceContext: createSurfaceContextFixture(),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...(sessionStartReadiness === undefined ? {} : { sessionStartReadiness }) }), handlers,
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...setupHost, ...(sessionStartReadiness === undefined ? {} : { sessionStartReadiness }) }), handlers,
   }); });
 }
 
@@ -253,5 +254,51 @@ it('offers to add a computer when there is no other one to choose', async () => 
 it.each([['unknown'], ['older App']] as const)('claims nothing about the computer while it knows nothing (%s)', async state => {
   await mount(Phase, {}, state === 'unknown' ? () => ({ status: 'unknown', machineName: 'Shop computer' }) : undefined);
   expect(document.body.textContent).not.toContain('One thing is missing');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it.each([true, false])('says what the Launch Profile lacks until it is repaired and leaves Start open (opened phase: %s)', async isPhase => {
+  const fix = actions.find(action => action.actionId === 'fix')!;
+  const resolveForExecution = vi.fn();
+  const repair = vi.fn();
+  // On the whole job a second way to start needs nothing.
+  const configuredActions = { actions: [{ ...fix, profileId: 'build-profile' }, ...(isPhase ? [] : [{ ...fix, actionId: 'other', label: 'Another way', titleKey: undefined }])], resolveForExecution };
+  let resolved = false;
+  let pushChange = () => {};
+  await mount(function Surface() {
+    return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart isPhase={isPhase} configuredActions={configuredActions}>
+      <ProfilePage />
+    </TriageJobStartScope>;
+    function ProfilePage() {
+      const start = useTriageJobStartHere();
+      const words = useTriageJobWords(model);
+      return <>
+        <TriageJobLead model={model} isPhase={isPhase} />
+        <TriageJobTop model={model} words={words} start={start} onOpen={() => undefined}
+          onSeeCanStart={() => undefined} renderWho={() => null} {...(isPhase ? { around: model } : {})} />
+      </>;
+    }
+  }, {}, undefined, {
+    sessionStartSetupReadiness(setup) {
+      const [, redraw] = React.useState(0);
+      pushChange = () => redraw(value => value + 1);
+      return resolved || setup?.profileId !== 'build-profile' ? []
+        : [{ code: 'secret_requirement_unsatisfied', reason: 'A required key is missing', repair: { label: 'Edit profile', onPress: repair } }];
+    },
+  });
+  const missing = document.querySelector('[data-testid="triage-job-missing"]');
+  expect(missing?.textContent).toContain('A required key is missing');
+  expect(missing?.textContent).toContain('One thing is missing');
+  expect(missing?.textContent).toContain(isPhase ? '2 Tasks need it.' : '“Fix” needs it.');
+  // The start window still offers another computer or Agent, so this never takes the start away.
+  expect(startButton().textContent).toBe('Start 2 Tasks');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+  await pressButton('Edit profile');
+  expect(repair).toHaveBeenCalledOnce();
+  expect(resolveForExecution).not.toHaveBeenCalled();
+  await act(async () => { resolved = true; pushChange(); });
+  expect(document.querySelector('[data-testid="triage-job-missing"]')).toBeNull();
+  expect(startButton().textContent).toBe('Start 2 Tasks');
   expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
 });

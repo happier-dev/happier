@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { useHostSessionStartReadiness } from '@happier-dev/plugin-ui/hostApi';
+import { useHostSessionStartReadiness, useHostSessionStartSetupReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { buildTriageEntryAttachmentPresentation } from '../../../composer/mutationPlan.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../../internalTasks/contribution.js';
 import { projectInternalTaskSessionDisplayV1 } from '../../../internalTasks/source.js';
@@ -35,6 +35,7 @@ const DESTINATION = 'oneSessionPerEntry';
 
 export function useTriageJobStart(input: Readonly<{
   model: TriageJobModel | null;
+  isPhase?: boolean;
   sourceInstanceId: string;
   canStart: boolean;
   disabledReason?: string | undefined;
@@ -60,8 +61,12 @@ export function useTriageJobStart(input: Readonly<{
       .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
   [configuredActions.actions, entries]);
   const chosen = choice !== null && choice.rootKey === model?.root.key ? choice.machine : null;
-  // An action with a Launch Profile may run elsewhere, which only its press reads.
-  const computer = useHostSessionStartReadiness(actions[0]?.profileId === null ? chosen ?? 'page' : null);
+  const profileId = actions[0]?.profileId;
+  const startsHere = input.isPhase === true || model?.phases.every(({ task }) => task === null);
+  const computer = useHostSessionStartReadiness(profileId === null ? chosen ?? 'page' : null);
+  // A job Start shares the action and placement across every eligible internal Task.
+  const { active } = usePluginSurfaceActivity();
+  const blockers = useHostSessionStartSetupReadiness(active && startsHere && profileId != null ? { profileId, machine: chosen } : null);
   if (!canStart || model === null) return null;
 
   const { phase } = bulk;
@@ -111,8 +116,12 @@ export function useTriageJobStart(input: Readonly<{
     }
   }
 
+  /** What the chosen Launch Profile still lacks. It only informs: the start window can still take another computer or Agent. */
+  const missingSetup = running === null && blockers.length > 0
+    ? { blockers, tasks: entries.map(entry => ({ key: entry.key, title: entry.presentation.label })) } : undefined;
   return {
     actions,
+    ...(missingSetup === undefined ? {} : { missingSetup }),
     disabledReason,
     /** The computer the work would run on, while the start window would refuse it. */
     computer: computer === null || computer.status === 'ready' || computer.status === 'unknown' || running !== null ? null : computer,

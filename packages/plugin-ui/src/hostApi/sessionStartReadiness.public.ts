@@ -24,3 +24,23 @@ export type HostSessionStartReadiness = Readonly<{
 export function useHostSessionStartReadiness(machine: HostSessionStartMachine): HostSessionStartReadiness | null {
   return useOptionalPluginUiPresentationHost()?.useSessionStartReadiness?.(machine) ?? null;
 }
+
+/** A Launch Profile and the explicit override for this start, if any. */
+export type HostSessionStartSetup = Readonly<{
+  profileId: string;
+  machine: Exclude<HostSessionStartMachine, 'page'>;
+}>;
+
+export type HostSessionStartSetupBlock = Readonly<{
+  code: 'secret_requirement_unsatisfied' | 'saved_secret_selection_unavailable' | 'profile_requirement_missing'
+    | 'notInstalled' | 'signedOut' | 'connected_service_credential_reconnect_required';
+  reason: string;
+  repair?: Readonly<{ label: string; onPress(): void }>;
+}>;
+
+const NO_SETUP_BLOCKS: readonly HostSessionStartSetupBlock[] = Object.freeze([]);
+
+/** Known blockers only. A null setup or an older host reports none. */
+export function useHostSessionStartSetupReadiness(setup: HostSessionStartSetup | null): readonly HostSessionStartSetupBlock[] {
+  return useOptionalPluginUiPresentationHost()?.useSessionStartSetupReadiness?.(setup) ?? NO_SETUP_BLOCKS;
+}

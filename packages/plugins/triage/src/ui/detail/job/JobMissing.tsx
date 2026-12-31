@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Button, Icon, Row, Spinner, Stack, Surface, Text } from '@happier-dev/plugin-ui';
+import { Button, Icon, Row, Spinner, Stack, Surface, Text, type HappierIconName } from '@happier-dev/plugin-ui';
+import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
 import type { TriageJobWords } from './jobWords.js';
 
@@ -15,8 +16,8 @@ export function triageJobMissingComputerTitle(computer: Computer, text: TriageJo
     : text('plugins.triage.tasks.job.missing.offline', '{name} is offline', { name });
 }
 
-/** What keeps these Tasks from starting, said before the press and with its repair (lab 13-3). */
-export function TriageJobMissing({ computer, chooseComputer, words, narrow }: Readonly<{
+/** The computer these Tasks would run on, while it can't take them. */
+function TriageJobMissingComputer({ computer, chooseComputer, words, narrow }: Readonly<{
   computer: Computer;
   chooseComputer: Start['chooseComputer'];
   words: TriageJobWords;
@@ -41,27 +42,76 @@ export function TriageJobMissing({ computer, chooseComputer, words, narrow }: Re
     </Row>
   );
   return (
+    <Missing words={words} count={1} detail={status === 'offline' ? text('plugins.triage.tasks.job.missing.untilBack', 'Nothing can start before the computer is back.')
+      : status === 'unavailable' ? text('plugins.triage.tasks.job.missing.untilSettled', 'Nothing can start on this computer right now.')
+        : text('plugins.triage.tasks.job.missing.untilAwake', 'Nothing can start before the computer is awake.')}>
+      <MissingRow icon="desktop" narrow={narrow} title={triageJobMissingComputerTitle(computer, text)} steps={steps}
+        detail={status !== 'unavailable' && reason !== undefined ? reason : text('plugins.triage.tasks.job.missing.runsThere', 'The work would run there.')} />
+    </Missing>
+  );
+}
+
+function Missing({ words, count, detail, children }: Readonly<{ words: TriageJobWords; count: number; detail?: string; children: React.ReactNode }>): React.ReactElement {
+  return (
     <Surface tone="inset" padding="medium">
       <Stack gap="medium" testID={TRIAGE_JOB_MISSING_TEST_ID_V1}>
         <Stack gap="xsmall">
-          <Text variant="heading" value={text('plugins.triage.tasks.job.missing.one', 'One thing is missing')} />
-          <Text tone="secondary" value={status === 'offline' ? text('plugins.triage.tasks.job.missing.untilBack', 'Nothing can start before the computer is back.')
-            : status === 'unavailable' ? text('plugins.triage.tasks.job.missing.untilSettled', 'Nothing can start on this computer right now.')
-              : text('plugins.triage.tasks.job.missing.untilAwake', 'Nothing can start before the computer is awake.')} />
+          <Text variant="heading" value={words.count('tasks.job.missing', count, { one: 'One thing is missing', other: '{count} things are missing' })} />
+          {detail === undefined ? null : <Text tone="secondary" value={detail} />}
         </Stack>
-        <Row gap="medium" align={narrow ? 'flex-start' : 'center'}>
-          <Icon name="desktop" size="medium" tone="attention" />
-          <Stack grow gap="small">
-            <Stack gap="none">
-              <Text emphasis="semiBold" value={triageJobMissingComputerTitle(computer, text)} />
-              <Text tone="secondary" value={status !== 'unavailable' && reason !== undefined ? reason
-                : text('plugins.triage.tasks.job.missing.runsThere', 'The work would run there.')} />
-            </Stack>
-            {narrow ? steps : null}
-          </Stack>
-          {narrow ? null : steps}
-        </Row>
+        {children}
       </Stack>
     </Surface>
+  );
+}
+
+function MissingRow({ icon, title, detail, steps, narrow }: Readonly<{
+  icon: HappierIconName; title: string; detail: string; steps: React.ReactNode; narrow: boolean;
+}>): React.ReactElement {
+  return (
+    <Row gap="medium" align={narrow ? 'flex-start' : 'center'}>
+      <Icon name={icon} size="medium" tone="attention" />
+      <Stack grow gap="small">
+        <Stack gap="none">
+          <Text emphasis="semiBold" value={title} />
+          <Text tone="secondary" value={detail} />
+        </Stack>
+        {narrow ? steps : null}
+      </Stack>
+      {narrow ? null : steps}
+    </Row>
+  );
+}
+
+const SETUP_ICON: Readonly<Record<NonNullable<Start['missingSetup']>['blockers'][number]['code'], HappierIconName>> = {
+  secret_requirement_unsatisfied: 'key', saved_secret_selection_unavailable: 'key', profile_requirement_missing: 'settings',
+  notInstalled: 'asset', signedOut: 'link', connected_service_credential_reconnect_required: 'link',
+};
+
+/** What these Tasks lack, said before the press and with its repair (lab 13-3). */
+export function TriageJobMissing({ start, showComputer, words, narrow }: Readonly<{
+  start: Start;
+  showComputer: boolean;
+  words: TriageJobWords;
+  narrow: boolean;
+}>): React.ReactElement | null {
+  const { missingSetup, computer, chooseComputer } = start;
+  if (missingSetup === undefined) {
+    return showComputer && computer !== null ? <TriageJobMissingComputer
+      computer={computer} chooseComputer={chooseComputer} words={words} narrow={narrow} /> : null;
+  }
+  const { blockers, tasks } = missingSetup;
+  // One start gives all its Tasks the same setup. Beside other ways to start, only the first one needs it.
+  const [action, ...others] = start.actions;
+  const titleKey = action === undefined ? null : readTriageActionTitleKeyV1(action);
+  const only = action !== undefined && others.length > 0 ? titleKey === null ? action.label : words.text(titleKey, action.label)
+    : tasks.length === 1 ? tasks[0]!.title : undefined;
+  const needs = only !== undefined ? words.text('plugins.triage.tasks.job.missing.neededBy', '“{name}” needs it.', { name: only })
+    : words.count('tasks.job.missing.needs', tasks.length, { one: '{count} Task needs it.', other: '{count} Tasks need it.' });
+  return (
+    <Missing words={words} count={blockers.length}>
+      {blockers.map(({ code, reason, repair }) => <MissingRow key={code} icon={SETUP_ICON[code]} narrow={narrow} title={reason} detail={needs}
+        steps={repair === undefined ? null : <Row><Button variant="secondary" title={repair.label} onPress={repair.onPress} /></Row>} />)}
+    </Missing>
   );
 }

@@ -9,6 +9,7 @@ type EnvPreviewSecretsPolicy = 'none' | 'redacted' | 'full';
 
 interface PreviewEnvRequest {
     keys: string[];
+    presenceOnlyKeys?: string[];
     extraEnv?: Record<string, string>;
     /**
      * Keys that should be treated as sensitive at minimum (UI/user/docs provided).
@@ -86,7 +87,9 @@ export function registerPreviewEnvHandler(rpcHandlerManager: RpcHandlerRegistrar
     // - Optionally applies profile-provided extraEnv with the same ${VAR} expansion semantics used for spawns
     // - Applies daemon-controlled secret visibility policy (HAPPIER_ENV_PREVIEW_SECRETS)
     rpcHandlerManager.registerHandler<PreviewEnvRequest, PreviewEnvResponse>(RPC_METHODS.PREVIEW_ENV, async (data) => {
-        const keys = Array.isArray(data?.keys) ? data.keys : [];
+        const presenceOnly = data?.presenceOnlyKeys !== undefined;
+        const requestedKeys = presenceOnly ? data.presenceOnlyKeys : data?.keys;
+        const keys = Array.isArray(requestedKeys) ? requestedKeys : [];
         const maxKeys = 200;
         const trimmedKeys = keys.slice(0, maxKeys);
         for (const key of trimmedKeys) {
@@ -135,14 +138,14 @@ export function registerPreviewEnvHandler(rpcHandlerManager: RpcHandlerRegistrar
                     ? 'hinted'
                     : 'none';
 
-            if (!isSet) {
+            if (!isSet || presenceOnly) {
                 values[key] = {
                     value: null,
-                    isSet: false,
+                    isSet,
                     isSensitive,
                     isForcedSensitive,
                     sensitivitySource,
-                    display: 'unset',
+                    display: isSet ? 'hidden' : 'unset',
                 };
                 continue;
             }

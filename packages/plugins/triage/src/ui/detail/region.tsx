@@ -2513,7 +2513,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       const detailBody = renderDetailBody(task, top, answering || pinned);
       const jobChat = job.shown.model === null ? undefined : job.activity.get(job.shown.model.root.key);
       const inJobStart = (page: React.ReactNode) => (
-        <TriageJobStartScope model={job.shown.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
+        <TriageJobStartScope model={job.shown.model} isPhase={job.shown.parent !== null} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
           disabledReason={startDisabledReason} configuredActions={props.actions}
           settleDeletion={() => settleJobDeletion.current?.(undefined, { keepUnrelatedNotice: true })}
           refreshStartModel={job.refreshStartModel}>{page}</TriageJobStartScope>

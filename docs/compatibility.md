@@ -2101,6 +2101,14 @@ without the field. The inspected 0.2 frontier at `24731ff73c` has no Session
 readiness contract. Earlier strict 0.3 development readers require matching
 sources. There is no persisted format change.
 
+## Machine environment presence (unreleased 0.3)
+
+The App sends `preview-env` with `presenceOnlyKeys` and an empty `keys` array
+when checking a Job’s setup. Current daemons return explicit `isSet` flags and null
+values under every preview policy. Earlier daemons return an empty result,
+which leaves presence unknown. Requests with ordinary `keys` continue to use
+the configured value-preview policy.
+
 ## Provider-qualified Connected Account model selection (unreleased 0.3)
 
 A Connected Account model selection carries the qualified Provider purpose,

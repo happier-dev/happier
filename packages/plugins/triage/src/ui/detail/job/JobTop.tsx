@@ -181,8 +181,8 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       {narrow && empty ? null : phase || !isShortTriageJob(model) || atWork.size === 0 || atWork.size > MOST_SCREENS ? picture
         // A few agents on a few Tasks: each one's own screen (lab 3). A large job keeps its blocks (lab 13).
         : <TaskWorkerScreens workers={[...atWork].map(([sessionId, piece]) => ({ key: piece.key, title: piece.title, sessionId, onOpen: () => props.onOpen(piece) }))} otherwise={picture} />}
-      {props.start?.computer == null || (!phase && !isShortTriageJob(model)) ? null
-        : <TriageJobMissing computer={props.start.computer} chooseComputer={props.start.chooseComputer} words={words} narrow={narrow} />}
+      {props.start == null ? null
+        : <TriageJobMissing start={props.start} showComputer={phase || isShortTriageJob(model)} words={words} narrow={narrow} />}
       {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - done === 1} />}
       {asks.length === 0 && next === null ? null : (
         <Row align="flex-start" wrap style={COLUMNS}>
