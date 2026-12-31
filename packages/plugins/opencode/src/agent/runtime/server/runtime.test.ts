@@ -1521,9 +1521,16 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionCreate).not.toHaveBeenCalled();
   });
 
-  it('forks through a selected paged V2 turn and sends only to its child before and after reopening', async () => {
+  it('forks through a selected paged V2 turn and completes exchanges only in its child before and after reopening', async () => {
     const requests: ManagedServiceRequest[] = [];
-    let promptCount = 0;
+    const childHistory: unknown[] = [];
+    const forkedProviderId = 'ses-forked';
+    const encoder = new TextEncoder();
+    let eventStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const emit = (event: unknown) => {
+      if (!eventStream) throw new Error('OpenCode V2 event stream did not open');
+      eventStream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    };
     // Only the managed vendor HTTP boundary is substituted. Pagination, synthetic-message
     // filtering, native fork projection, Session send and resume identity are production code.
     const handle = managedServiceHandle({ baseUrl: 'http://native.invalid', request: async request => {
@@ -1536,8 +1543,12 @@ describe('createOpenCodeServerRuntime', () => {
       if (path === '/api/event') return {
         ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
         body: new ReadableStream<Uint8Array>({ start(controller) {
-          controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
-          request.signal?.addEventListener('abort', () => controller.close(), { once: true });
+          eventStream = controller;
+          emit({ type: 'server.connected', data: {} });
+          request.signal?.addEventListener('abort', () => {
+            if (eventStream === controller) eventStream = undefined;
+            controller.close();
+          }, { once: true });
         } }),
       };
       if (request.pathAndQuery === '/api/session/ses-parent/message?order=asc') return json([
@@ -1549,9 +1560,21 @@ describe('createOpenCodeServerRuntime', () => {
           content: [{ id: 'answer-part', type: 'text', text: 'Keep this answer' }] },
         { id: 'msg-user-excluded', type: 'user', text: 'Exclude this turn' },
       ], {});
-      if (path === '/api/session/ses-parent/fork') return json({ id: 'ses-forked' });
-      if (path === '/api/session/ses-forked') return json({ id: 'ses-forked' });
-      if (path === '/api/session/ses-forked/prompt') return json({ id: `msg-child-input-${++promptCount}` });
+      if (path === '/api/session/ses-parent/fork') return json({ id: forkedProviderId });
+      if (path === `/api/session/${forkedProviderId}`) return json({ id: forkedProviderId });
+      if (path === `/api/session/${forkedProviderId}/message`) return json(childHistory);
+      if (path === `/api/session/${forkedProviderId}/prompt`) {
+        const { text } = JSON.parse(new TextDecoder().decode(request.body)) as { text: string };
+        const created = Date.now();
+        const id = `msg-child-input-${childHistory.length}`;
+        childHistory.push(
+          { id, type: 'user', text, time: { created } },
+          { id: `${id}-answer`, type: 'assistant', parentID: id, finish: 'stop',
+            content: [{ type: 'text', text: `Answer to ${text}` }], time: { created: created + 1, completed: created + 2 } },
+          { id: `${id}-idle`, type: 'idle', outcome: 'succeeded', time: { created: created + 3 } },
+        );
+        return json({ id });
+      }
       if (path === '/api/plugin') return json([{ id: 'models-dev' }]);
       if (path === '/api/session/active') return json({});
       return json([], {});
@@ -1559,29 +1582,40 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createOpenCodeServerClient({ dialect: 'v2', directory: '/repo',
       transport: createOpenCodeServerTransport({ managedService: handle }) });
     const ctx = createContextFixture().ctx;
-    const open = async (reopening: boolean) => {
-      const request: AgentSessionOpenRequest = reopening
-        ? { kind: 'resume', sessionId: 'happy-child', cwd: '/repo', providerSessionId: 'ses-forked' }
+    const open = async (providerSessionId?: string) => {
+      const request: AgentSessionOpenRequest = providerSessionId
+        ? { kind: 'resume', sessionId: 'happy-child', cwd: '/repo', providerSessionId }
         : { kind: 'fork', sessionId: 'happy-child', cwd: '/repo', source: { providerSessionId: 'ses-parent',
           providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-user-selected' } } };
       const operations = createOpenCodeServerRuntime({ ctx, directory: '/repo',
         happierSessionId: 'happy-child', baseUrl: 'http://native.invalid', client, dialect: 'v2',
         mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
-      await operations.openSession(request);
-      return createOpenCodeSessionRuntime({ operations, request,
+      const openedProviderId = await operations.openSession(request);
+      const runtime = createOpenCodeSessionRuntime({ operations, request,
         disposeOperations: () => operations.resetOrDisposeRuntime(),
         runtimeCapabilities: { sessionCapabilities: {}, tools: { delivery: 'native_mcp', support: 'supported' } },
       });
+      return { openedProviderId, runtime };
     };
-    for (const reopening of [false, true]) {
-      const runtime = await open(reopening);
+    const exchange = async (runtime: Awaited<ReturnType<typeof open>>['runtime'], providerSessionId: string,
+      turnId: string, text: string) => {
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watching = runtime.watch(event => events.push(event));
       try {
-        await expect(runtime.send({ inputIds: [reopening ? 'reopened-input' : 'child-input'],
-          input: { text: reopening ? 'Continue the reopened child' : 'Continue the new child' },
-          delivery: { kind: 'newTurn', turnId: reopening ? 'reopened-turn' : 'child-turn' },
+        await expect(runtime.send({ inputIds: [`${turnId}-input`], input: { text }, delivery: { kind: 'newTurn', turnId },
         })).resolves.toMatchObject({ status: 'admitted' });
-      } finally { await runtime.dispose(); }
-    }
+        emit({ type: 'session.execution.succeeded', location: { directory: '/repo' }, data: { sessionID: providerSessionId } });
+        await vi.waitFor(() => {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId }));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', turnId,
+            role: 'assistant', text: `Answer to ${text}` }));
+        });
+      } finally { watching.dispose(); await runtime.dispose(); }
+    };
+    const child = await open();
+    await exchange(child.runtime, child.openedProviderId, 'child-turn', 'Continue the new child');
+    const reopened = await open(child.openedProviderId);
+    await exchange(reopened.runtime, reopened.openedProviderId, 'reopened-turn', 'Continue the reopened child');
     const forks = requests.filter(request => request.pathAndQuery === '/api/session/ses-parent/fork');
     expect(forks).toHaveLength(1);
     expect(JSON.parse(new TextDecoder().decode(forks[0]?.body))).toEqual({ before: 'msg-user-excluded' });
