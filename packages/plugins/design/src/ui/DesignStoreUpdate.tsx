@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { classifyStoreCopyReadFailureV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, storeCopyUpdateUpstreamV1, type ArtifactRevisionV1,
@@ -82,6 +82,7 @@ export function DesignStoreUpdate(props: Readonly<{
     const [message, setMessage] = useState<string>();
     const [pending, setPending] = useState(false);
     const [life, setLife] = useState<AbortSignal>();
+    const [attempt, checkAgain] = useReducer((count: number) => count + 1, 0);
     useEffect(() => {
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
@@ -95,14 +96,21 @@ export function DesignStoreUpdate(props: Readonly<{
                 ? storeCopyUpdateUpstreamV1(observation.upstream, copy.lineage.source.version) : { kind: 'unreachable' }));
         }).catch(error => {
             if (!active.aborted) setStatus(evaluate(classifyStoreCopyReadFailureV1(error)));
+        }).finally(() => {
+            if (!active.aborted) setPending(false);
         });
         return () => controller.abort();
-    }, [copy, executeAction, kind, signal, props.artifactId]);
+    }, [attempt, copy, executeAction, kind, signal, props.artifactId]);
 
     if (!status || !life || status.state === 'up_to_date') return props.children({});
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {
         const notice = status.state === 'restricted' ? status.reason ?? say('plugins.design.ui.thisListingIsRestricted', 'This listing is restricted.')
             : status.state === 'removed' ? say('plugins.design.ui.thisStoreListingIsUnavailable', 'This Store listing is unavailable.') : say('plugins.design.ui.cantCheckUpdates', 'Can’t check updates.');
+        if (status.state === 'unreachable') return props.children({ notice: <div className="dce-repo-notice">
+            <p role="status">{notice}</p>
+            <button type="button" className="dce-btn ghost" disabled={pending}
+                onClick={() => { setPending(true); checkAgain(); }}>{say('plugins.design.ui.retry', 'Retry')}</button>
+        </div> });
         return props.children({ notice: <div className="dce-repo-notice" role="status">{notice}</div> });
     }
     const source = { ...copy.lineage.source, version: status.latestVersion };

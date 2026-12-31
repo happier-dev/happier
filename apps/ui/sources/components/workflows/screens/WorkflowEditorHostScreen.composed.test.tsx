@@ -2293,6 +2293,49 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(deliveries).toEqual([{ sessionId: caller.sessionId, accountId: 'account-a' }]);
     });
 
+    it('checks an unreachable Store source again on Retry and keeps the unsaved name', async () => {
+        const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+        const wait = (text: string) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'review', document: { text, references: [], attachments: [] },
+        }] });
+        const definition = wait('Review version one');
+        const publication = freezeRegistryWorkflowV1({ version: '2', definition: wait('Review version two') });
+        if (!publication) throw new Error('Expected a valid Store Workflow fixture');
+        const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
+        const registryPaths: string[] = [];
+        const serveListing = serveWeeklyReviewListing(source, publication, registryPaths);
+        let offline = true;
+        const boundary = await serveMountedDraftActionHome(definition, true, undefined, undefined, 'plain', [], [], undefined,
+            undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
+                kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: request => {
+                    const response = serveListing(request);
+                    return offline && response ? Response.json({}, { status: 503 }) : response;
+                } });
+        boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+            kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'My weekly review', storeCopy: { lineage: { source,
+                baseContentHash: hashRegistryCopyContentV1(definition) }, automations: [] } }, previewSteps: [],
+        }));
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-retry')).not.toBeNull(), { timeout: 5_000 });
+        await act(async () => {
+            readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'My unsaved name' }, 'Rename');
+            readBodyProps()!.onCommitChange?.();
+        });
+
+        await screen.pressByTestIdAsync('workflow-editor-store-update-retry');
+        await vi.waitFor(() => expect(registryPaths).toHaveLength(2));
+        expect(screen.findHostByTestId('workflow-editor-store-update-retry')).not.toBeNull();
+
+        offline = false;
+        await screen.pressByTestIdAsync('workflow-editor-store-update-retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
+        expect(screen.findHostByTestId('workflow-editor-store-update-retry')).toBeNull();
+        expect(readBodyProps()!.draftStore.get().name).toBe('My unsaved name');
+        expect(boundary.updates).toEqual([]);
+    });
+
     it('quietly presents a Store check refusal from the real Machine Action HTTP boundary', async () => {
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');

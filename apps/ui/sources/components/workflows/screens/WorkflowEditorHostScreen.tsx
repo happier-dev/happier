@@ -2409,23 +2409,31 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 : currentStoreCopyUpdate.reason ?? describeRegistrySourceFailure(currentStoreCopyUpdate.sourceStatus ?? null)
             : null;
     const storeCopyComparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
-    React.useEffect(() => {
+    const checkStoreCopy = useEventCallback(async (signal?: AbortSignal) => {
         const opening = savedRef.current;
         const lifetime = accountLifetime;
-        if (opening === null || storeCopyOpenKey === null || lifetime === null) return;
-        const lineage = opening.metadata.storeCopy?.lineage;
-        if (lineage === undefined || checkedStoreCopyOpenRef.current === storeCopyOpenKey) return;
+        const lineage = opening?.metadata.storeCopy?.lineage;
+        if (opening === null || lineage === undefined || lifetime === null) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        const result = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: opening.definitionId, lineage,
+            definition: opening.definition, recipient: lifetime, signal });
+        if (signal?.aborted || !sourceIsCurrent() || !lifetime.isCurrent()) return;
+        setStoreCopyUpdate(result);
+    });
+    React.useEffect(() => {
+        if (storeCopyOpenKey === null || accountLifetime === null || savedRef.current?.metadata.storeCopy === undefined
+            || checkedStoreCopyOpenRef.current === storeCopyOpenKey) return;
         checkedStoreCopyOpenRef.current = storeCopyOpenKey;
-        const sourceGeneration = sourceGenerationRef.current;
         const controller = new AbortController();
-        void checkStoreCopyUpdate({ kind: 'workflow', definitionId: opening.definitionId, lineage,
-            definition: opening.definition, recipient: lifetime, signal: controller.signal,
-        }).then(result => {
-            if (controller.signal.aborted || sourceGenerationRef.current !== sourceGeneration || !lifetime.isCurrent()) return;
-            setStoreCopyUpdate(result);
-        });
+        void checkStoreCopy(controller.signal);
         return () => controller.abort();
-    }, [accountLifetime, storeCopyOpenKey]);
+    }, [accountLifetime, checkStoreCopy, storeCopyOpenKey]);
+    const retryStoreCopyCheck = useEventCallback(async () => {
+        const sourceIsCurrent = captureSourceGeneration();
+        setStoreCopyUpdatePending(true);
+        try { await checkStoreCopy(); }
+        finally { if (sourceIsCurrent()) setStoreCopyUpdatePending(false); }
+    });
     const applyStoreCopyUpdate = useEventCallback(async (mode: 'replace' | 'copy_separate') => {
         const update = currentStoreCopyUpdate;
         const lifetime = accountLifetime;
@@ -3214,6 +3222,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdate', title: t('common.update'), testID: 'workflow-editor-menu-store-update',
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
                     loading: storeCopyUpdatePending, onSelect: () => applyStoreCopyUpdate('replace') });
+            } else if (currentStoreCopyUpdate.state === 'unreachable') {
+                actions.push({ id: 'storeUpdateRetry', title: t('common.retry'), testID: 'workflow-editor-menu-store-update-retry',
+                    subtitle: storeCopyRefusal ?? undefined, disabled: storeCopyUpdatePending, loading: storeCopyUpdatePending,
+                    onSelect: retryStoreCopyCheck });
             } else if (storeCopyRefusal !== null) {
                 actions.push({ id: 'storeUpdateUnavailable', title: t('common.update'),
                     testID: 'workflow-editor-menu-store-update-unavailable', disabled: true,
@@ -3647,6 +3659,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         ? resolveWorkflowProblemPresentation(currentStoreCopyUpdate.failure).title : t('common.update')}
                     reason={storeCopyRefusal}
                     accessibilitySemantics="status"
+                    action={currentStoreCopyUpdate?.state === 'unreachable' ? { label: t('common.retry'),
+                        testID: 'workflow-editor-store-update-retry', disabled: storeCopyUpdatePending,
+                        busy: storeCopyUpdatePending, onPress: retryStoreCopyCheck } : undefined}
                 /> : null}
             {/* The editor body owns this page's one scroll, because it also owns
                 the pinned command surface that must stay on screen while the

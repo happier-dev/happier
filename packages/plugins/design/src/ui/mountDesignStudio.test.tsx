@@ -417,6 +417,28 @@ it('opens a saved System from Project Design directly to its actual component li
   expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
 });
 
+it('checks an unreachable Store source again on Retry while the editor stays open', async () => {
+  let checks = 0;
+  const { root } = await mountStudio({ subPath: 'work/scratch', storeCopy: true, workAction: async id => {
+    if (id !== 'registries.updates.check') throw new Error(id);
+    checks += 1;
+    if (checks < 3) throw new Error('offline');
+    return { checkedAt: 1, results: [{ kind: 'designTemplate', key: 'northstar',
+      upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+  } });
+  await vi.waitFor(() => expect(root.textContent).toContain('Can’t check updates.'));
+  const editor = root.querySelector('.dce-main');
+  expect(editor).not.toBeNull();
+  const retry = () => button(root.querySelector<HTMLElement>('.dce-repo-notice')!, 'Retry');
+  await act(async () => retry().click());
+  await vi.waitFor(() => expect(checks).toBe(2));
+  await vi.waitFor(() => expect(retry().disabled).toBe(false));
+  await act(async () => retry().click());
+  await vi.waitFor(() => expect(root.textContent).toContain('Update available · v2'));
+  expect(root.textContent).not.toContain('Can’t check updates.');
+  expect(root.querySelector('.dce-main')).toBe(editor);
+});
+
 it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const isSystem = subPath.startsWith('system');
