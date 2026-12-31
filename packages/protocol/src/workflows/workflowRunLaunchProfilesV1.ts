@@ -1,5 +1,5 @@
 import type { prepareWorkflowReplaySourceV1 } from '../actions/executor/workflowRunActions.js';
-import type { RunStartChoiceV1 } from '../execution/runs/runStartChoicesReceiptV1.js';
+import type { openRunStartChoicesReceiptV1 } from '../execution/runs/runStartChoicesReceiptV1.js';
 import type { WorkflowRunOriginSelectionV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '../execution/runs/runPrimitives.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -324,7 +324,7 @@ export function readWorkflowReplaySignInChoicesV1(sources: WorkflowLaunchSources
 
 export function readWorkflowStartLaunchChoicesV1(input: WorkflowLaunchSources & Readonly<{
   replay: WorkflowReplayLaunchSource;
-  originalChoices?: readonly RunStartChoiceV1[] | null;
+  originalChoices?: ReturnType<typeof openRunStartChoicesReceiptV1>;
   reviewId?: string;
   restricted: boolean;
 }>) {

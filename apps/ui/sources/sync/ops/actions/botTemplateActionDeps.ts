@@ -150,7 +150,7 @@ export async function readUiOwnedSessionForAction(account: LazyActionAccountCont
         const selected = await readOwnSessionCaptureRequestsForAuthority({
             authority, session, requesterAccountId: account.accountId, assertCurrent, messageIds, signal: context.signal,
         });
-        if ('ok' in selected) throw createActionExecuteFailureError(selected);
+        if (selected.ok === false) throw createActionExecuteFailureError(selected);
         const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
         const modelSelection = agentTarget ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) : null;
         return { ...base, agentTarget, modelSelection, requests: selected.items };

@@ -196,7 +196,7 @@ export function createCliBotTemplateActionDeps(
           },
           openMessage: row => openSessionMessageContent({ ...target, content: row.content }),
         });
-        if ('ok' in selected) throw createActionExecuteFailureError(selected);
+        if (selected.ok === false) throw createActionExecuteFailureError(selected);
         return { ...base, agentTarget, modelSelection, requests: selected.items };
       },
       writeSourceDraftRef: async (source, ref) => {

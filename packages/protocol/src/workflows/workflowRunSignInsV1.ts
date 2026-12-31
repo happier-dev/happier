@@ -407,7 +407,7 @@ export type WorkflowPoolModelChoiceV1 = Readonly<{
 
 /** The signed Workflow carrier identifies the lent model without pinning a mutable resource revision. */
 export function readWorkflowLentBrokeredModelReferenceV1(
-  selection: TeamCredentialProviderModelSelectionV1 | undefined,
+  selection: TeamCredentialProviderModelSelectionV1 | null | undefined,
 ): BrokeredWorkflowTeamModelSelectionV1 | undefined {
   if (!selection || selection.deliveryMode !== 'brokered') return undefined;
   const { expectedResourceRevision: _expectedResourceRevision, nativeDelivery: _nativeDelivery, ...reference } = selection;
@@ -421,7 +421,7 @@ export function readWorkflowLentBrokeredModelsV1(
 ): BrokeredWorkflowTeamModelSelectionV1[] {
   const result: BrokeredWorkflowTeamModelSelectionV1[] = [];
   const add = (selection: TeamCredentialProviderModelSelectionV1 | null | undefined) => {
-    const reference = selection ? readWorkflowLentBrokeredModelReferenceV1(selection) : undefined;
+    const reference = readWorkflowLentBrokeredModelReferenceV1(selection);
     if (reference && !result.some(candidate => sameStrictJsonValue(candidate, reference))) result.push(reference);
   };
   for (const { modelRef, teamCredentialModel } of choices) {
