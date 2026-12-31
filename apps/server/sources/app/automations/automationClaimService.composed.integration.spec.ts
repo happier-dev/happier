@@ -77,6 +77,7 @@ import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_RE
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
@@ -864,6 +865,73 @@ describe("automationClaimService (integration)", () => {
         }
     });
 
+    it.each(["available", "archived", "deleted", "owned by another Account"] as const)(
+        "routes the scheduled occurrence to the selected Session at due time (%s)", async targetState => {
+        const originMachineId = randomUUID();
+        const selectedMachineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(originMachineId, "plain");
+        const selectedAccountId = targetState === "owned by another Account"
+            ? (await createAccountWithMachine(selectedMachineId, "plain")).accountId
+            : accountId;
+        if (selectedAccountId === accountId) {
+            await db.machine.create({ data: { id: selectedMachineId, accountId, metadata: "{}" } });
+        }
+        await Promise.all([publishInstalledTestMachine(originMachineId), publishInstalledTestMachine(selectedMachineId)]);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: selectedMachineId } });
+        if (!installationId) throw new Error("Expected an installed computer");
+        const origin = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" } });
+        const selected = await db.session.create({
+            data: { accountId: selectedAccountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" },
+        });
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [originMachineId], name: "Repeat in another Session" });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/saved-project", prompt: "Work",
+            conversation: { kind: "existing_session", sessionId: selected.id, machineId: originMachineId } });
+        if (recipe.workflow.t !== "plain") throw new Error("Expected plain recipe fixture");
+        await db.automation.update({ where: { id: rule.id }, data: {
+            targetType: null, workflowDefinitionId: null, scopeSessionId: origin.id,
+            templateCiphertext: JSON.stringify({ ...recipe, selectedSessionId: selected.id, workflow: {
+                t: "plain", v: { ...recipe.workflow.v, scopeSessionId: origin.id, selectedSessionId: selected.id },
+            } }),
+        } });
+        if (targetState === "deleted") {
+            await db.session.delete({ where: { id: selected.id } });
+        } else {
+            const homeId = await getOrCreateServerIdentityId(process.env);
+            await db.accessKey.create({ data: { accountId: selectedAccountId, sessionId: selected.id, machineId: selectedMachineId, data: "{}" } });
+            await inTx(tx => writeSessionRuntimeMachineTargetInTx(tx, { id: selected.id }, {
+                homeId, accountId: selectedAccountId, sessionId: selected.id, machineId: selectedMachineId, installationId,
+            }));
+            if (targetState === "archived") {
+                await db.session.update({ where: { id: selected.id }, data: { archivedAt: new Date() } });
+            }
+        }
+
+        const now = new Date();
+        await db.automationTrigger.update({ where: { id: rule.triggerId }, data: { nextRunAt: now } });
+        await runAutomationScheduleWorkerPass({ now });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id },
+            select: { id: true, state: true, errorCode: true, automationScopeSessionId: true,
+                assignments: { select: { machineId: true, admittedMachineInstallationId: true } } },
+        });
+        if (targetState !== "available") {
+            expect(run).toMatchObject({ state: "failed", errorCode: "workflow_conversation_unavailable", assignments: [] });
+            return;
+        }
+
+        expect(run).toMatchObject({ state: "queued", errorCode: null, automationScopeSessionId: origin.id,
+            assignments: [{ machineId: selectedMachineId, admittedMachineInstallationId: installationId }] });
+        const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+        await expect(claim(originMachineId)).resolves.toMatchObject({ run: null });
+        const claimRequest = { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) };
+        const claimSelected = () => claimAutomationRun({ accountId, machineId: selectedMachineId, leaseDurationMs: 30_000,
+            scope: "workflow", claimRequest });
+        const response = toAutomationV3WorkerClaimResponse(await claimSelected());
+        expect(response.run).toMatchObject({ id: run.id, admittedSelectedSessionId: selected.id });
+        const replay = toAutomationV3WorkerClaimResponse(await claimSelected());
+        expect(replay.run).toMatchObject({ id: run.id, attempt: response.run?.attempt,
+            admittedSelectedSessionId: selected.id });
+    });
+
     it.each(["portable", "chat-write", "report-only", "encrypted-report-only", "encrypted-chat-with-report-hints"] as const)("moves one scheduled occurrence when its admitted scope permits it (%s)", async binding => {
         const firstMachine = randomUUID();
         const newMachine = randomUUID();
@@ -1636,6 +1704,7 @@ describe("automationClaimService (integration)", () => {
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.accessKey.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.team.deleteMany(),

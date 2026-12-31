@@ -58,7 +58,7 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { allowsScheduledAutomationRunScopeMove, hasAdmittedReportOnlyPlacement, readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { allowsScheduledAutomationRunScopeMove, hasAdmittedReportOnlyPlacement, readAdmittedSelectedSessionId, readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { readSharedChartCheckRecipients } from './sharedChartCheckConsent';
 import {
     automationRunCauseSelect,
@@ -134,7 +134,7 @@ type AutomationClaimResult = Readonly<{
 
 type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunWithAutomationSelect;
-}> & Readonly<{ triggerRetired?: boolean; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
+}> & Readonly<{ triggerRetired?: boolean; admittedSelectedSessionId?: string; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
     machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'];
     sharedChartCheckArtifactId?: string;
@@ -275,6 +275,7 @@ function projectAutomationV3ClaimReceiptResult(
         ...(result.run.workflowCustodyState !== null
             ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
             : {}),
+        ...(result.run.admittedSelectedSessionId === undefined ? {} : { admittedSelectedSessionId: result.run.admittedSelectedSessionId }),
         ...(result.run.triggerDefinitionEnvelope !== undefined
             ? { triggerDefinitionEnvelope: result.run.triggerDefinitionEnvelope }
             : {}),
@@ -922,6 +923,7 @@ async function projectClaimedRunWithTriggerCurrentness(
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
+        admittedSelectedSessionId: readAdmittedSelectedSessionId(run.admittedPresetPlacement),
         triggerDefinitionEnvelope: readAdmittedTriggerDefinition(run.admittedPresetPlacement),
         ...sharedChartRelay,
         ...(run.workflowAcceptedSnapshotEnvelope === null && hasAdmittedReportOnlyPlacement(run.admittedPresetPlacement)

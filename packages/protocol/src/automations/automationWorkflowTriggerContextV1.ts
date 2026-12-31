@@ -33,5 +33,7 @@ export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.st
   roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
   /** Preview lifecycle source; the claimant reads current saved template intent. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  /** Identifies the chat’s Repeat editor as the owner of this schedule. */
+  repeatResult: z.optional(z.literal(true)),
   onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
 }));

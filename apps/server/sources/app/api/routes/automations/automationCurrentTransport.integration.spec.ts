@@ -940,7 +940,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
     });
 
-    it("saves a chat schedule at the owner's existing Session Project on a granted computer", async () => {
+    it("saves and edits a chat Repeat at the owner's existing Session Project on a granted computer", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const guest = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: {
@@ -967,7 +967,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
         if (template.workflow.t !== "plain") throw new Error("Expected the plain Workflow recipe fixture");
         const recipe = { ...template, workflow: { t: "plain", v: {
-            ...template.workflow.v, onComplete: { kind: "originating_session" },
+            ...template.workflow.v, repeatResult: true, onComplete: { kind: "originating_session" },
         } } };
         const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
         await withAuthenticatedTestApp(automationRoutes, async app => {
@@ -981,7 +981,7 @@ describe("Automation current transport and retained 0.2 data", () => {
             } });
             expect(saved.statusCode, saved.body).toBe(200);
             const original = AutomationDefinitionDetailSchema.parse(saved.json());
-            expect(original).toMatchObject({ scopeSessionId: id, assignments });
+            expect(original).toMatchObject({ scopeSessionId: id, assignments, executionRecipe: recipe });
             const edited = await app.inject({ method: "PUT", url: `/v3/automations/${original.id}`, headers, payload: {
                 ...fields, name: "Renamed chat report", expectedTemplateVersion: original.templateVersion, assignments,
                 removedTriggers: [], triggers: original.triggers.map(trigger => ({
@@ -989,7 +989,9 @@ describe("Automation current transport and retained 0.2 data", () => {
                 })),
             } });
             expect(edited.statusCode, edited.body).toBe(200);
-            expect(AutomationDefinitionDetailSchema.parse(edited.json())).toMatchObject({ scopeSessionId: id, assignments });
+            expect(AutomationDefinitionDetailSchema.parse(edited.json())).toMatchObject({
+                scopeSessionId: id, assignments, executionRecipe: { workflow: { t: "plain", v: { repeatResult: true } } },
+            });
         }, { authentication: "real" });
     });
 

@@ -8443,6 +8443,85 @@ describe('production workflow coordinator', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(['admitted', 'different'] as const)('checks a scheduled write in the selected Session current workspace (%s)', async binding => {
+    const originSessionId = 'c987654321098765432109876';
+    const selectedSessionId = 'c123456789012345678901234';
+    const directory = '/current-selected-project';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null };
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+    const evidence = { v: 1, kind: 'schedule', scheduledFor: 1 } as const;
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+      triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }) });
+    const readinessGet = vi.mocked(axios.get).getMockImplementation()!;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (url.endsWith('/v2/account/session-follow-preferences')) return { status: 200, data: {
+        ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1,
+      } };
+      if (url.endsWith(`/v2/sessions/${originSessionId}`)) return { status: 404 };
+      if (url.endsWith(`/v2/sessions/${selectedSessionId}`)) {
+        expect(config?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
+        return { status: 200, data: { session: createSessionRecordFixture({ id: selectedSessionId, active: true,
+          encryptionMode: 'plain', machineId, metadata: JSON.stringify({ machineId, path: directory,
+            claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+          }) }) } };
+      }
+      return readinessGet(url, config);
+    });
+    const captured = new Error('accepted_snapshot_captured');
+    const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
+      expect(operation).toMatchObject({ operation: 'accepted-snapshot.resolve', originSessionId });
+      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
+      });
+      expect(opened).toMatchObject({ kind: 'available', content: {
+        workspaceTarget: { project: { machineId, directory } },
+        materializedLeaves: [{ selection: { conversation: { kind: 'existing_session', sessionId: selectedSessionId, machineId } } }],
+        origin: { originSessionId }, resultDelivery: { kind: 'originating_session', originSessionId },
+      } });
+      throw captured;
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      token: credentials.token, accountId, machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      execution: { ...productionExecution(), credentials,
+        resolveExistingSessionConversation: async identity => await resolveWorkflowSessionConversation({ credentials, ...identity }) },
+      onCommittedTransition: vi.fn(), storage: { observeChanges: quietStorageChanges, execute },
+      prepareAcceptedWorkspaceTarget: async ({ projectTarget }) => ({ ok: true, workspaceTarget: {
+        project: { machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory },
+      } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { resolveTargetAvailability: async (leaf, { sessionIds }) =>
+          sessionIds.every(id => id === selectedSessionId) && leaf.selection.conversation?.kind === 'existing_session'
+            && leaf.selection.conversation.machineId === machineId } };
+      },
+    });
+    try {
+      const result = coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1',
+        accountCurrentness, automationCause, causeWorkDepth: 0, scopeSessionId: originSessionId,
+        admittedSelectedSessionId: binding === 'admitted' ? selectedSessionId : 'another-home-admitted-session',
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          scopeSessionId: originSessionId, selectedSessionId, onComplete: { kind: 'originating_session' },
+          inlineDefinition: { version: 1, inputs: [], defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+            conversation: { kind: 'existing_session', sessionId: selectedSessionId, machineId: 'the-saved-computer' },
+          }, blocks: [onlyStep] }, workspace: { directory: '/saved-selected-project' }, executionTarget: { kind: 'session' },
+        } }),
+      });
+      if (binding === 'admitted') {
+        await expect(result).rejects.toBe(captured);
+      } else {
+        await expect(result).resolves.toMatchObject({ state: 'failed', reason: 'workflow_conversation_unavailable' });
+        expect(get.mock.calls.some(([url]) => url.endsWith(`/v2/sessions/${selectedSessionId}`))).toBe(false);
+      }
+    } finally { get.mockRestore(); }
+  });
+
   it.each([3, 4])('materializes an inline claim at its frozen firing depth %s before any row effect', async (causeWorkDepth) => {
     const captured = new Error('accepted_snapshot_captured');
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {

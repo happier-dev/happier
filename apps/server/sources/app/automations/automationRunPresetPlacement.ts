@@ -53,6 +53,11 @@ export function readAdmittedChartCheckArtifactId(document: unknown): string | un
     return typeof document.chartCheckArtifactId === 'string' ? document.chartCheckArtifactId : undefined;
 }
 
+export function readAdmittedSelectedSessionId(document: unknown): string | undefined {
+    if (typeof document !== 'object' || document === null || !('selectedSessionId' in document)) return undefined;
+    return typeof document.selectedSessionId === 'string' ? document.selectedSessionId : undefined;
+}
+
 export function readAdmittedTriggerDefinition(document: unknown): string | undefined {
     if (typeof document !== 'object' || document === null || !('triggerDefinitionEnvelope' in document)) return undefined;
     return typeof document.triggerDefinitionEnvelope === 'string' ? document.triggerDefinitionEnvelope : undefined;

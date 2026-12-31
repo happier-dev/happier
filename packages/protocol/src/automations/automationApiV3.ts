@@ -1597,6 +1597,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   executionInputEnvelope: z.nullable(AutomationRunExecutionInputEnvelopeSchema),
   /** Automation-origin workflow input evidence, kept separate from the immutable accepted definition. */
   automationEvidenceEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
+  /** Selected Session bound by the Home's scheduled Run admission. */
+  admittedSelectedSessionId: z.optional(IDENTIFIER_SCHEMA),
   /** Automation-origin trigger definition envelope carrying per-source defaults (e.g. defaultApprovalProfileId). */
   triggerDefinitionEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
   /** This occurrence was admitted for a saved Chart Check. */

@@ -138,6 +138,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.run.automationEvidenceEnvelope !== undefined
         ? { automationEvidenceEnvelope: response.run.automationEvidenceEnvelope }
         : {}),
+      ...(response.run.admittedSelectedSessionId === undefined ? {} : { admittedSelectedSessionId: response.run.admittedSelectedSessionId }),
       ...(response.run.triggerDefinitionEnvelope !== undefined
         ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
         : {}),

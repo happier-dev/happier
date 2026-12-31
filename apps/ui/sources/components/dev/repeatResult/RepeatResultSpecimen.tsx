@@ -100,7 +100,7 @@ function SpecimenWindow({ scene, result, ...chrome }: Readonly<{ scene: Scene; r
     return <RepeatResultView {...chrome} step={step} onStep={setStep} result={result} form={form} onChange={setForm}
         onChangeWhen={when => setForm(current => ({ ...current, when }))} dates={scene.dates ?? (readRepeatWord(form.when) === 'month' ? MONTHLY_DATES : WEEKLY_DATES)}
         datesProblem={scene.problem ?? null} trial={trial} onMakeNow={() => setTrial({ kind: 'making', period: PERIOD, onStop: () => setTrial(null) })}
-        sources={SOURCES} sessionTitle="Marketing report" chatProject={null} machineName="Nora’s laptop" machineWaits facts={facts} pending={null} problem={scene.status ?? null} status={null}
+        sources={SOURCES} sessionId="marketing" sessionTitle="Marketing report" chatProject={null} machineName="Nora’s laptop" machineWaits facts={facts} pending={null} problem={scene.status ?? null} status={null}
         canSave={!scene.problem} onSave={() => setStep('on')} onTurnOff={chrome.onClose} />;
 }
 

@@ -146,6 +146,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
+  /** The explicit Session in a scheduled Repeat supplies execution placement. */
+  selectedSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
   /** The schedule uses its lifetime Session only as the report address. */
   reportOnly: z.optional(z.literal(true)),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
@@ -204,7 +206,7 @@ export const AutomationStoredWorkflowDefinitionV2ReadSchema: typeof AutomationSt
  * context and an inline target's definition. Workflow references resolve live
  * at claim and are never copied into this payload.
  */
-function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown; reportOnly?: true }>) {
+function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown; reportOnly?: true; selectedSessionId?: string }>) {
   return z.strictObject({
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -220,6 +222,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     })),
     /** Content-free Machine Pool of the trigger's own Account. The Pool chooses the Run's computer at admission. */
     poolTarget: z.optional(lazyZodSchema(() => zMini.pick(WorkflowPoolPlacementV1Schema, { homeId: true, poolId: true }))),
+    /** The selected Session supplies committed execution placement at admission. */
+    selectedSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
     /** The writer's report-only schedule admission, readable without opening its private Workflow. */
     reportOnly: z.optional(z.literal(true)),
     /** A private Broker may start this. Readable without its content, so it can be turned off when that can't be opened. */
@@ -238,6 +242,10 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
       && (value.presetTarget || value.poolTarget || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
       context.addIssue({ code: 'custom', path: ['placement'], message: 'A source Session supplies the entire placement' });
     }
+    if (value.selectedSessionId && (value.placement || value.reportOnly || value.presetTarget || value.poolTarget
+      || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['selectedSessionId'], message: 'A picked Session supplies the execution placement' });
+    }
     if (value.workflow.t === 'plain') {
       const definition = definitionSchema.safeParse(value.workflow.v);
       if (!definition.success || (definition.data.workspace === undefined) !== (value.placement !== undefined)) {
@@ -246,6 +254,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
           path: ['workflow'],
           message: 'Automation workflow definition is invalid for its placement',
         });
+      } else if (value.selectedSessionId !== definition.data.selectedSessionId) {
+        context.addIssue({ code: 'custom', path: ['selectedSessionId'], message: 'Selected Session metadata must match its Workflow' });
       } else if (value.reportOnly && !definition.data.reportOnly) {
         context.addIssue({ code: 'custom', path: ['reportOnly'], message: 'Report-only metadata must match its Workflow' });
       }

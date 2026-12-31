@@ -267,10 +267,11 @@ it.each(['account', 'chat Repeat'] as const)('Workflows keeps one next date abov
     if (!saved || saved.kind !== 'add' || 'observationOnly' in saved.request) {
         throw new Error('Expected the Repeat form to build an executable schedule');
     }
-    const { display, target, trigger } = saved.request;
+    const { display, target, trigger, executionTarget, repeatResult } = saved.request;
     if (!display || !target || target.kind !== 'inline') throw new Error('Expected a named Repeat schedule with an inline workflow');
     const set = WorkflowTriggerSetV1Schema.parse({ name: display.name, automationId: 'report', scopeSessionId, revision: 1, enabled: true,
-        health: 'available', target, triggers: [{ ...trigger, id: triggerId, revision: 1, nextRunAt: next,
+        health: 'available', target, ...(chat ? { context: { executionTarget, repeatResult } } : {}),
+        triggers: [{ ...trigger, id: triggerId, revision: 1, nextRunAt: next,
             createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null }] });
     storage.setState({ workflowTriggerSetsById: { report: set } });
     const repeatSchedules = findRepeatResultSchedules([set]);

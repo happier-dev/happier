@@ -156,4 +156,17 @@ describe('workflow destination presentation', () => {
     expect(result.unresolvedWorkflowRefs).toEqual([]);
     expect(maxInFlight).toBe(childIds.length);
   });
+
+  it('projects session.message.send from the exact Session input path', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [
+      { name: 'chat', valueType: 'json', required: true, inputType: { hostType: 'session' } },
+    ], blocks: [{ kind: 'action', id: 'report', actionId: 'session.message.send', input: {
+      sessionId: { kind: 'input', name: 'chat', path: ['selected'] },
+    }, }] });
+    expect(deriveWorkflowDestinationsV1({ definition, inputs: { chat: {
+      selected: { serverId: 'home', sessionId: 'write-target' },
+      unrelated: { serverId: 'home', sessionId: 'wrong-target' },
+    } } }).targetSessionIds).toEqual(['write-target']);
+  });
+
 });

@@ -1,5 +1,5 @@
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import {
@@ -19,9 +19,12 @@ import { readAnswerApprovalSaves, readSavedResults, type AnswerResult } from '..
 import type { WorkflowRunNowRequest } from '../run/useWorkflowRunNowController';
 import {
     buildTriggerDefinition,
+    buildTriggerExecutionTarget,
     buildTriggerTarget,
     readWorkflowTriggerSetForm,
     type ExecutableTriggerFormValue,
+    type TriggerRunsIn,
+    type TriggerThenKind,
     type TriggerThenValue,
     type TriggerWhenValue,
 } from '../triggers/sessionTriggerForm';
@@ -38,8 +41,9 @@ export type RepeatResultForm = ExecutableTriggerFormValue & Readonly<{
     /** Null uses the Project of the chat that owns the repeat. */
     project: WorkflowRunsOnTargetV1 | null;
     when: Extract<TriggerWhenValue, { kind: 'schedule' }>;
-    then: Extract<TriggerThenValue, { kind: 'sendPrompt' }>;
+    then: Exclude<TriggerThenValue, { kind: 'kept' }>;
 }>;
+type RepeatPromptForm = RepeatResultForm & Readonly<{ then: Extract<TriggerThenValue, { kind: 'sendPrompt' }> }>;
 export type RepeatResultPeriod = Readonly<{ startDate: string; endDate: string }>;
 export type RepeatResultSchedule = Readonly<{
     set: WorkflowTriggerSetV1;
@@ -48,6 +52,19 @@ export type RepeatResultSchedule = Readonly<{
 export type RepeatResultWrite =
     | Readonly<{ kind: 'add'; request: WorkflowTriggerAddRequestV1 }>
     | Readonly<{ kind: 'update'; request: WorkflowTriggerUpdateRequestV1 }>;
+
+/**
+ * Which of the schedule editor's choices still bring the result back as this one's next. The window draws exactly these.
+ * A choice joins once this module writes it and reads it back as this repeat, and its Run reports to this chat:
+ * today only a prompt's own step does, and only in the chat itself or in a new Session.
+ */
+export type RepeatResultReach = Readonly<{
+    then: readonly TriggerThenKind[];
+    runsIn: readonly TriggerRunsIn['kind'][];
+    /** `A session…` may be another one than the chat the result belongs to. */
+    otherSessions: boolean;
+}>;
+export const REPEAT_RESULT_REACH: RepeatResultReach = { then: ['sendPrompt', 'runWorkflow', 'doAction', 'notifyMe'], runsIn: ['newSession', 'session', 'backgroundRun'], otherSessions: true };
 
 const REPEAT_STEP_ID = 'repeat-result';
 const RETURN_TO_CHAT = { kind: 'originating_session' } as const;
@@ -66,34 +83,36 @@ function readPromptStep(definition: WorkflowDefinitionV1) {
     return step?.kind === 'step' && step.inputMode !== 'none' ? step : null;
 }
 
-function readRepeatScheduleSource(set: WorkflowTriggerSetV1) {
-    if (set.target?.kind !== 'inline') return null;
-    const { definition } = set.target;
-    const step = readPromptStep(definition);
-    if (!step) return null;
-    const conversation = step.execution?.conversation ?? definition.defaults.conversation;
-    const project = conversation?.kind === 'fresh' ? set.project ?? null : null;
-    return { definition, step, conversation, project };
+export function readRepeatResultDelivery(then: RepeatResultForm['then']): Readonly<{ returnsReport: boolean | undefined }> {
+    if (then.kind === 'runWorkflow') return { returnsReport: undefined };
+    return { returnsReport: then.kind === 'sendPrompt' };
 }
 
-function buildRepeatResultTarget({ then, project }: RepeatResultForm) {
-    if (project !== null) return buildTriggerTarget({ ...then, runsIn: { kind: 'newSession' } });
-    const source = then.sourceDefinition;
-    const step = source && readPromptStep(source);
-    if (!source || !step || (step.execution?.conversation ?? source.defaults.conversation)?.kind !== 'fresh') {
-        return buildTriggerTarget(then);
+function repeatDelivery(form: RepeatResultForm, sessionId: string) {
+    if (readRepeatResultDelivery(form.then).returnsReport === false) return undefined;
+    if (form.then.kind === 'sendPrompt') {
+        const { runsIn } = form.then;
+        if (runsIn?.kind === 'session' && runsIn.sessionId === sessionId) return undefined;
+        if (runsIn === undefined && form.project === null) return undefined;
     }
+    return RETURN_TO_CHAT;
+}
+
+function buildRepeatResultTarget(form: RepeatResultForm, sessionId: string) {
+    if (form.then.kind !== 'sendPrompt') return buildTriggerTarget(form.then);
+    const runsIn = form.then.runsIn ?? (form.project === null ? undefined : { kind: 'newSession' } as const);
+    const inOrigin = runsIn === undefined || (runsIn.kind === 'session' && runsIn.sessionId === sessionId);
+    const source = form.then.sourceDefinition ?? buildRepeatPromptDefinition(form.then.prompt, form.when.schedule?.repeat === 'monthlyWeekday');
+    const step = readPromptStep(source);
+    if (!step) return null;
     const conversation = { kind: 'origin_session' } as const;
-    return buildTriggerTarget({ ...then, runsIn: undefined, sourceDefinition: {
+    return buildTriggerTarget({ ...form.then, runsIn: inOrigin ? undefined : runsIn, sourceDefinition: {
         ...source,
-        defaults: { ...source.defaults, conversation },
-        blocks: [step.execution?.conversation
-            ? { ...step, execution: { ...step.execution, conversation } }
-            : step],
+        ...(inOrigin ? { defaults: { ...source.defaults, conversation } } : {}),
+        blocks: [inOrigin && step.execution?.conversation ? { ...step, execution: { ...step.execution, conversation } } : step],
     } });
 }
 
-/** What the steps of one turn saved, as the held conversation shows it. */
 function readSavedInTurn(
     turn: SessionTurnV1, session: RepeatResultSession, approvals: ReturnType<typeof readAnswerApprovalSaves>,
 ): readonly AnswerResult[] {
@@ -129,55 +148,47 @@ export function createRepeatResultForm(input: Readonly<{
     result: RepeatResultSubject;
     session?: RepeatResultSession;
     timezone: string;
-}>): RepeatResultForm {
+}>): RepeatPromptForm {
     const prompt = readRepeatTurnPrompt(findRepeatResultTurn(input.result, input.session), input.session);
     const schedule = { repeat: 'monthlyWeekday', ordinal: 'first', day: 1, hour: 9, minute: 0 } as const;
     return {
         enabled: true,
         project: null,
         when: { kind: 'schedule', schedule, expression: buildSimpleScheduleCron(schedule), timezone: input.timezone },
-        then: { kind: 'sendPrompt', prompt, sourceDefinition: {
-            version: 1,
-            defaults: { conversation: { kind: 'origin_session' } },
-            inputs: [PERIOD_INPUT],
-            blocks: [{
-                kind: 'step', id: REPEAT_STEP_ID, document: { text: prompt, references: [], attachments: [] },
-                input: [PERIOD_BINDING], result: { kind: 'text' },
-            }],
-        } },
+        then: { kind: 'sendPrompt', prompt, sourceDefinition: buildRepeatPromptDefinition(prompt, true) },
+    };
+}
+
+function buildRepeatPromptDefinition(prompt: string, monthly: boolean): WorkflowDefinitionV1 {
+    return {
+        version: 1,
+        defaults: { conversation: { kind: 'origin_session' } },
+        inputs: monthly ? [PERIOD_INPUT] : [],
+        finalOutput: { kind: 'result', producer: { blockId: REPEAT_STEP_ID, scope: { kind: 'current' } }, path: [] },
+        blocks: [{
+            kind: 'step', id: REPEAT_STEP_ID, document: { text: prompt, references: [], attachments: [] },
+            input: monthly ? [PERIOD_BINDING] : [], result: { kind: 'text' },
+        }],
     };
 }
 
 export function findRepeatResultSchedules(sets: readonly WorkflowTriggerSetV1[], sessionId?: string): RepeatResultSchedule[] {
-    const found: RepeatResultSchedule[] = [];
-    for (const set of sets) {
-        const scopeSessionId = set.scopeSessionId;
-        if (!scopeSessionId || (sessionId !== undefined && scopeSessionId !== sessionId) || set.health !== 'available'
-            || set.context?.executionTarget?.kind === 'detached_run') continue;
-        const source = readRepeatScheduleSource(set);
-        if (!source) continue;
-        const { definition, step, conversation, project } = source;
-        const writesIntoOrigin = conversation?.kind === 'origin_session'
-            || (conversation?.kind === 'existing_session' && conversation.sessionId === scopeSessionId);
-        const isRepeatStep = step.id === REPEAT_STEP_ID;
-        if (!isRepeatStep && !definition.inputs.some(isCalendarPeriod)) continue;
-        if (!writesIntoOrigin && (!isRepeatStep || project === null)) continue;
-        for (const trigger of set.triggers) {
-            if (trigger.kind === 'schedule') found.push({ set, trigger });
-        }
-    }
-    return found;
+    return sets.flatMap(set => {
+        if (!set.scopeSessionId || (sessionId !== undefined && set.scopeSessionId !== sessionId)
+            || set.health !== 'available' || set.context?.repeatResult !== true) return [];
+        return set.triggers.flatMap(trigger => trigger.kind === 'schedule' ? [{ set, trigger }] : []);
+    });
 }
 
 export function readRepeatResultForm({ set, trigger }: RepeatResultSchedule): RepeatResultForm | null {
-    const saved = readWorkflowTriggerSetForm(set, trigger.id);
-    const source = readRepeatScheduleSource(set);
-    if (!saved || saved.kind === 'observationOnly' || saved.when.kind !== 'schedule' || !source) return null;
-    return { ...saved, project: source.project, when: saved.when,
-        then: { kind: 'sendPrompt', prompt: source.step.document.text, sourceDefinition: source.definition } };
+    const saved = readWorkflowTriggerSetForm(set, trigger.id, isCalendarPeriod);
+    if (!saved || saved.kind === 'observationOnly' || saved.when.kind !== 'schedule' || saved.then.kind === 'kept') return null;
+    const inOrigin = saved.then.kind === 'sendPrompt' && saved.then.runsIn === undefined;
+    return { ...saved, when: saved.when, then: saved.then, project: inOrigin ? null : set.project ?? null };
 }
 
 export function followRepeatResultSchedule(form: RepeatResultForm, when: RepeatResultForm['when']): RepeatResultForm {
+    if (form.then.kind !== 'sendPrompt') return { ...form, when };
     const source = form.then.sourceDefinition;
     const step = source && readPromptStep(source);
     if (!source || !step) return { ...form, when };
@@ -205,23 +216,33 @@ export function buildRepeatResultWrite(
         automationId: existing.set.automationId, triggerId: existing.trigger.id, expectedRevision: existing.set.revision,
     } : undefined;
     if (edit && !form.enabled) return { kind: 'update', request: { ...edit, patch: { enabled: false } } };
-    const target = buildRepeatResultTarget(form);
+    const target = buildRepeatResultTarget(form, sessionId);
     const trigger = buildTriggerDefinition({ when: form.when, enabled: form.enabled, sessionId });
-    if (target?.kind !== 'inline' || trigger?.kind !== 'schedule') return null;
-    const resetProject = form.project === null && existing !== undefined && readRepeatScheduleSource(existing.set)?.project != null;
+    if (!target || trigger?.kind !== 'schedule') return null;
+    const previousProject = existing?.set.project ?? undefined;
+    const resetProject = form.project === null && existing !== undefined
+        && readRepeatResultForm(existing)?.project != null;
     if (resetProject && originProject === undefined) return null;
-    const project = form.project ?? (resetProject ? originProject : undefined);
+    const nextProject = form.project ?? (resetProject ? originProject : undefined);
+    const project = nextProject === undefined || sameStrictJsonValue(nextProject, previousProject ?? originProject)
+        ? undefined : nextProject;
     const placement = project === undefined ? {} : { project };
-    const delivery = form.project === null ? {} : { onComplete: RETURN_TO_CHAT };
+    const onComplete = repeatDelivery(form, sessionId);
+    const executionTarget = buildTriggerExecutionTarget(form.then);
+    const inputs = form.then.kind === 'runWorkflow' ? form.then.inputs : undefined;
     if (edit) {
         const { enabled, ...definition } = trigger;
         const request = WorkflowTriggerUpdateRequestV1Schema.safeParse({
-            ...edit, patch: { enabled, target, trigger: definition, ...placement, ...(resetProject ? { onComplete: null } : delivery) },
+            ...edit, patch: { enabled, target, trigger: definition, ...placement, executionTarget,
+                inputs: inputs ?? {}, onComplete: onComplete ?? null },
         });
         return request.success ? { kind: 'update', request: request.data } : null;
     }
     const display = deriveAutomationDefinitionDisplayV1(presentReturnedResult(readReturnedArtifactReference(result.artifact)));
-    const request = WorkflowTriggerAddRequestV1Schema.safeParse({ lifetimeSession: { sessionId, ...delivery }, display, target, trigger, ...placement });
+    const request = WorkflowTriggerAddRequestV1Schema.safeParse({
+        lifetimeSession: { sessionId, ...(onComplete ? { onComplete } : {}) },
+        repeatResult: true, display, target, trigger, executionTarget, ...(inputs ? { inputs } : {}), ...placement,
+    });
     return request.success ? { kind: 'add', request: request.data } : null;
 }
 
@@ -243,11 +264,15 @@ export function readRepeatResultPeriod(selection: Readonly<{ at: number; timezon
 }
 
 export function buildRepeatResultRunRequest(form: RepeatResultForm, sessionId: string, period: RepeatResultPeriod): WorkflowRunNowRequest | null {
-    const source = buildRepeatResultTarget(form);
+    if (form.then.kind !== 'sendPrompt') return null;
+    const source = buildRepeatResultTarget(form, sessionId);
     if (source?.kind !== 'inline') return null;
+    const onComplete = repeatDelivery(form, sessionId);
     return {
         source, originSessionId: sessionId, refusal: 'inline',
-        ...(form.project === null ? {} : { project: form.project, onComplete: RETURN_TO_CHAT }),
+        ...(form.project === null ? {} : { project: form.project }),
+        ...(onComplete === undefined ? {} : { onComplete }),
+        ...(form.then.runsIn?.kind !== 'backgroundRun' ? {} : { executionTarget: { kind: 'detached_run' } }),
         ...(source.definition.inputs.some(isCalendarPeriod) ? { inputs: { [PERIOD_INPUT.name]: period } } : {}),
     };
 }

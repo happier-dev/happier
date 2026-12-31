@@ -122,7 +122,7 @@ import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../wor
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { KeptWorkflowSessionV1, KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
-import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
+import { deriveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
 
 function unavailable(code = 'content_unavailable', details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -325,6 +325,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
     ...(payload.workspace === undefined ? { placement: input.placement ?? 'action_invocation' } : {}),
     ...(placement?.kind === 'preset' ? { presetTarget: { homeId: placement.homeId, presetId: placement.presetId } } : {}),
     ...(placement?.kind === 'pool' ? { poolTarget: { homeId: placement.homeId, poolId: placement.poolId } } : {}),
+    ...(payload.selectedSessionId ? { selectedSessionId: payload.selectedSessionId } : {}),
     ...(payload.reportOnly ? { reportOnly: true as const } : {}),
     ...(payload.privateProvisionArm ? { privateProvisionArm: true as const } : {}),
     ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
@@ -1105,7 +1106,10 @@ if (trigger.kind === 'sessionLifecycle') {
         try { return key ? { id, keyDigest: digestScopedSessionKey(id, key) } : undefined; } finally { key?.fill(0); }
       };
       const session = kept.scopeSessionId ? await readSession(kept.scopeSessionId) ?? unavailable('workflow_conversation_unavailable') : undefined;
-      const namedIds = readNamedSessionIdsV1(content.inputs, [definitions, content.inputs]).filter(id => id !== session?.id);
+      const destinations = deriveWorkflowDestinationsV1({ definition: read.source.definition,
+        children: Object.fromEntries(Object.entries(workflowCopy.children).map(([ref, child]) => [ref, child.definition])),
+        inputs: content.inputs, originSessionId: kept.scopeSessionId ?? undefined });
+      const namedIds = destinations.targetSessionIds.filter(id => id !== session?.id);
       const namedSessions = (await Promise.all(namedIds.map(readSession))).filter(named => named !== undefined);
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, roles, sessionsElsewhere);

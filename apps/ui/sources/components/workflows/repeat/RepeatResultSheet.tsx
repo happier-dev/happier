@@ -129,7 +129,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId, form.project);
     const { sources, prompt } = useRepeatResultOrigin(row, readSession);
     // Words read after the window opened fill an empty field; they never replace what stands there.
-    React.useEffect(() => { if (prompt) setForm(current => current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
+    React.useEffect(() => { if (prompt) setForm(current => current.then.kind !== 'sendPrompt' || current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
     const [pending, setPending] = React.useState<'save' | 'off' | null>(null);
     const [status, setStatus] = React.useState<string | null>(null);
     const result = React.useMemo(() => describeRepeatResultCard(row, Date.now()), [row]);
@@ -179,8 +179,8 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
 
     const trial = useRepeatTrial({ row, sessionId, form, onProblem: setStatus,
         onOpen: (path) => { onClose(); router.push(path as never); } });
-    const missingPrompt = form.then.prompt.trim() === '';
-    return <RepeatResultView {...props} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
+    const missingPrompt = form.then.kind === 'sendPrompt' && form.then.prompt.trim() === '';
+    return <RepeatResultView {...props} serverId={row.serverId} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
         onChange={(next) => { setStatus(null); setForm(next); }}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
         trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} chatProject={chatProject} machineName={machineName} machineWaits={machineWaits}

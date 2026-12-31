@@ -2036,7 +2036,7 @@ describe('workflow library page anatomy', () => {
         if (!saved || saved.kind !== 'add' || 'observationOnly' in saved.request) {
             throw new Error('Expected the Repeat form to build an executable schedule');
         }
-        const { display, target, trigger } = saved.request;
+        const { display, target, trigger, executionTarget, repeatResult } = saved.request;
         if (!target || target.kind !== 'inline') throw new Error('Expected the Repeat schedule to have an inline workflow');
         const nextRunAt = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 7);
         const detail = AutomationDefinitionDetailSchema.parse({
@@ -2044,7 +2044,7 @@ describe('workflow library page anatomy', () => {
             targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
             assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
-                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget, repeatResult,
                     display, inlineDefinition: target.definition } } },
             triggers: [{ ...trigger, id: 'repeat-date', revision: 1, createdAt: 1, updatedAt: 1, nextRunAt,
                 triggerDefinitionEnvelope: null }],
@@ -2068,7 +2068,7 @@ describe('workflow library page anatomy', () => {
 
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         await vi.waitFor(() => expect(storage.getState().workflowTriggerSetsById[automationId]).toMatchObject({
-            scopeSessionId: sessionId, health: 'available', triggers: [{ nextRunAt }],
+            scopeSessionId: sessionId, health: 'available', context: { repeatResult: true }, triggers: [{ nextRunAt }],
         }));
         await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:schedule:${automationId}`)).not.toBeNull());
         expect(screen.getTextContent()).toContain('Shop report');

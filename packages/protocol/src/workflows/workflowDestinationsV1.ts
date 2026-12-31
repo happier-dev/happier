@@ -1,12 +1,12 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
-import type { WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
+import type { WorkflowActionFieldBindingV1, WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
 import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from './workflowV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
-import type { JsonValue } from '../json/strictJsonValue.js';
+import { isJsonObject, type JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { isWorkflowSessionListInputV1, readWorkflowInputSessionListV1 } from './workflowInputSessionV1.js';
 import { readNamedSessionIdsV1 } from './workflowNamedSessionIdsV1.js';
@@ -59,6 +59,35 @@ function actionInputNames(leaf: WorkflowLeafV1): Set<string> {
   return new Set(references.flatMap(reference => reference.kind === 'input' ? [reference.name] : []));
 }
 
+function readActionSessionValueIds(value: JsonValue): string[] {
+  const address = ActionSessionAddressV1Schema.safeParse(value);
+  if (address.success) return [address.data.sessionId];
+  if (typeof value === 'string' && value.length > 0) return [value];
+  if (Array.isArray(value)) return value.flatMap(readActionSessionValueIds);
+  if (isJsonObject(value) && typeof value.sessionId === 'string' && value.sessionId.length > 0) {
+    return [value.sessionId];
+  }
+  return [];
+}
+
+function readActionSessionBindingIds(binding: WorkflowActionFieldBindingV1, values: Readonly<Record<string, JsonValue>>): string[] {
+  if (binding.kind === 'input') {
+    const value = values[binding.name];
+    return readActionSessionValueIds(readWorkflowValuePathV1(value ?? null, binding.path ?? []) ?? null);
+  }
+  if (binding.kind === 'literal') return readActionSessionValueIds(binding.value);
+  if (binding.kind === 'list') return binding.items.flatMap(item => readActionSessionBindingIds(item, values));
+  if (binding.kind === 'object') return Object.values(binding.fields).flatMap(item => readActionSessionBindingIds(item, values));
+  return [];
+}
+
+function readActionSessionIds(leaf: WorkflowLeafV1, values: Readonly<Record<string, JsonValue>>): string[] {
+  if (leaf.kind !== 'action') return [];
+  return Object.entries(leaf.input)
+    .filter(([name]) => name === 'sessionId' || name === 'sessionIds')
+    .flatMap(([, binding]) => readActionSessionBindingIds(binding, values));
+}
+
 /** The materializer's existing per-leaf Session availability relation. */
 export function readWorkflowLeafTargetSessionIdsV1(selection: Pick<WorkflowStepExecutionSelection, 'conversation'>,
   originSessionId?: string): string[] {
@@ -87,6 +116,12 @@ export type WorkflowDestinationsV1 = z.infer<typeof WorkflowDestinationsV1Schema
 export function isReportOnlyWorkflowV1(destinations: WorkflowDestinationsV1): boolean {
   return !destinations.usesOriginSession && destinations.targetSessionIds.length === 0
     && destinations.unresolvedWorkflowRefs.length === 0;
+}
+
+/** A scheduled Session destination must stay bound to the exact Session the requester picked. */
+export function isExactSelectedSessionWorkflowV1(destinations: WorkflowDestinationsV1, sessionId: string): boolean {
+  return !destinations.usesOriginSession && destinations.unresolvedWorkflowRefs.length === 0
+    && destinations.targetSessionIds.length === 1 && destinations.targetSessionIds[0] === sessionId;
 }
 
 /** Loading uses the caller's authorized reader, not a second definition catalog. */
@@ -193,8 +228,13 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
         if (editableSession !== undefined) boundInput = sessionInput(editableSession);
         if (leaf.kind === 'action') {
           const names = actionInputNames(leaf);
-          const values = Object.fromEntries([...names].map(name => [name, effectiveInput(name).value]));
-          const namedTargets = readNamedSessionIdsV1(values, [leaf.input]);
+          const values: Record<string, JsonValue> = Object.fromEntries(
+            [...names].flatMap(name => {
+              const value = effectiveInput(name).value;
+              return value === undefined ? [] : [[name, value] as const];
+            }),
+          );
+          const namedTargets = readActionSessionIds(leaf, values);
           const sessionIds = [...(boundInput?.sessionIds ?? readWorkflowLeafTargetSessionIdsV1({ conversation },
             conversation?.kind === 'origin_session' ? input.originSessionId : undefined)), ...namedTargets];
           let usesOriginSession = boundInput?.usesOriginSession ?? false;

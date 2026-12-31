@@ -517,10 +517,11 @@ export function readTriggerThen(
     target: TriggerTargetV1,
     executionTarget?: Readonly<{ kind: string }>,
     inputs: Readonly<Record<string, JsonValue>> = {},
+    ownsPromptInput?: (input: WorkflowDefinitionV1['inputs'][number]) => boolean,
 ): TriggerThenValue {
     if (target.kind === 'workflow') return { kind: 'runWorkflow', ref: target.ref, inputs };
     // The compact prompt/Action forms cannot reconstruct declared inputs or their bindings.
-    if (target.definition.inputs.length > 0) return { kind: 'kept', target, inputs };
+    if (target.definition.inputs.some(input => !ownsPromptInput?.(input))) return { kind: 'kept', target, inputs };
     const blocks = target.definition.blocks;
     const only = blocks.length === 1 ? blocks[0] : undefined;
     if (only?.kind === 'step' && only.inputMode !== 'none') {
@@ -626,7 +627,9 @@ export function readTriggerWhen(
 }
 
 /** Reads either saved definition arm without inventing execution state for an Event enrollment. */
-export function readWorkflowTriggerSetForm(set: WorkflowTriggerSetV1, triggerId: string | null): TriggerFormValue | null {
+export function readWorkflowTriggerSetForm(set: WorkflowTriggerSetV1, triggerId: string | null,
+    ownsPromptInput?: Parameters<typeof readTriggerThen>[3],
+): TriggerFormValue | null {
     if (set.health !== 'available') return null;
     const trigger = set.triggers.find(candidate => candidate.id === triggerId);
     const when = trigger ? readTriggerWhen(trigger, set.observationOnly)
@@ -638,5 +641,5 @@ export function readWorkflowTriggerSetForm(set: WorkflowTriggerSetV1, triggerId:
         ? { kind: 'observationOnly', when: { ...when, observationOnly: { kind: 'observationOnly' } }, enabled }
         : null;
     return set.target ? { kind: 'execution', when,
-        then: readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs), enabled } : null;
+        then: readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs, ownsPromptInput), enabled } : null;
 }

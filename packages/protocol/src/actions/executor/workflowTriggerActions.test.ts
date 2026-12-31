@@ -2221,6 +2221,7 @@ function fixture(savedDefinition = definition) {
     openContext: async (row) => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v : null,
     sealContext: async ({ templateVersion, context, deploymentEnvironment }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
       v: 2, templateVersion, workflow: { t: 'plain', v: context }, triggerEvidence: null,
+      ...(context.selectedSessionId === undefined ? {} : { selectedSessionId: context.selectedSessionId }),
       ...(context.workspace === undefined ? { placement: 'action_invocation' } : {}),
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
     }),
@@ -5781,6 +5782,33 @@ describe('workflow trigger Automation composition', () => {
     expect(moved.set).toMatchObject({ automationId, project });
     expect(moved.set.context?.reportOnly).toBe(true);
     expect(f.rows.size).toBe(1);
+  });
+
+  it('saves a scheduled Repeat in the Project of the picked Session', async () => {
+    const f = fixture();
+    const executionSessionId = 'execution-session';
+    const selectedProject = { machineId: 'machine-two', directory: '/selected-workspace' };
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async (id) => ({
+        project: id === executionSessionId ? selectedProject : project,
+        nativeGoalOwner: false,
+      }),
+    });
+    const target = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: {
+        kind: 'existing_session', sessionId: executionSessionId, machineId: selectedProject.machineId,
+      } },
+    });
+    const lifetimeSession = { sessionId: 'origin-session', onComplete: { kind: 'originating_session' as const } };
+    const added = await actions.add({ lifetimeSession, project,
+      target: { kind: 'inline', definition: target }, trigger, repeatResult: true });
+
+    expect(added.set).toMatchObject({
+      scopeSessionId: lifetimeSession.sessionId,
+      project: selectedProject,
+      context: { onComplete: lifetimeSession.onComplete },
+    });
+    expect(added.set.context).not.toHaveProperty('reportOnly');
   });
 
   it('admits a Session Agent saving a fresh Workflow on another reachable computer without opening the origin there', async () => {

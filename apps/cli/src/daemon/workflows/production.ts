@@ -3314,6 +3314,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (repositoryWorkflow && restricted) return refuse('source', WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1);
       const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
       const scheduled = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule';
+      const selectedSessionId = scheduled ? claim.admittedSelectedSessionId : undefined;
+      if (scheduled && selectedSessionId !== storedDefinition.data.selectedSessionId) {
+        return refuse('source', 'workflow_conversation_unavailable');
+      }
       const checkoutRequiredMessage = 'This computer needs an unambiguous checkout of the Workflow’s Project. Open the Project on this computer and retry, or move the occurrence to another computer.';
       let storedWorkspace = storedDefinition.data.workspace;
       let repositoryWorkspaceRefs: Awaited<ReturnType<NonNullable<typeof params.resolveCurrentWorkspaceRefs>>> | undefined;
@@ -3338,8 +3342,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
       }
       let placementOrigin: WorkflowSessionConversation | undefined;
+      if (selectedSessionId !== undefined) {
+        if (restricted || !scopeSessionId || scopeSessionId === selectedSessionId || target.target.kind !== 'inline') {
+          return refuse('source', 'workflow_conversation_unavailable');
+        }
+        try {
+          placementOrigin = await params.execution.resolveExistingSessionConversation({
+            sessionId: selectedSessionId, machineId: params.machineId, ...(claim.signal ? { signal: claim.signal } : {}),
+          }) ?? undefined;
+        } catch {
+          claim.signal?.throwIfAborted();
+          return refuse('source', 'workflow_conversation_unavailable');
+        }
+        claim.signal?.throwIfAborted();
+        if (!placementOrigin) return refuse('source', 'workflow_conversation_unavailable');
+        storedWorkspace = { directory: placementOrigin.directory };
       // The Home assigns a workspace-less Account lifecycle claim to the asking Session's Machine.
-      if (!storedWorkspace && !restricted && !frozen.success && target.target.kind === 'workflow'
+      } else if (!storedWorkspace && !restricted && !frozen.success && target.target.kind === 'workflow'
         && !scopeSessionId && lifecycleCause) {
         const { evidence } = lifecycleCause;
         let session: WorkflowSessionConversation | null;
@@ -4030,6 +4049,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           automationSettings: storedDefinition.data.settings,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(storedDefinition.data.reportOnly ? { reportOnly: true as const } : {}),
+            ...(selectedSessionId === undefined ? {} : { selectedSessionId }),
             ...(eventOccurrence ? { eventOccurrence } : {}) },
           context: {
             ...(testSelection ? { testSelection } : {}),

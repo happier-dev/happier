@@ -87,7 +87,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { WorkflowRunSourceV1Schema, type WorkflowDefinitionCreateRequestV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { placeWorkflowPoolRunV1, resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
-import { collectWorkflowLeavesV1, isReportOnlyWorkflowV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
+import { collectWorkflowLeavesV1, isExactSelectedSessionWorkflowV1, isReportOnlyWorkflowV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
 import { assertWorkflowInputSessionsV1, resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from './types.js';
 import { admitActionAgentStartV1, isActionCallerOwnSessionV1, resolveActionAgentStartContextV1, withRequesterMachineReach } from './agentStartAdmission.js';
@@ -153,6 +153,7 @@ function readFixedDeploymentEnvironments(actionId: string, input: unknown): Fixe
 type AdmittedSessionWrite = Readonly<{
   sessionId: string; project: WorkflowProjectTargetV1; authority?: AgentStartContextV1;
   onComplete?: WorkflowTriggerContextV1['onComplete'];
+  selectedSession?: Readonly<{ id: string; project: WorkflowProjectTargetV1 }>;
 }>;
 /** Opens the Run's own Action step that asks for this write; null for every other caller. */
 type ReadRunActionStep = () => ReturnType<typeof readActionWorkflowInvocationContextV1>;
@@ -883,6 +884,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const resolved = await deps.resolveSession(sessionId, caller, { checkNativeGoalOwner: false });
     return { ...resolved, ...admission };
   };
+  const readPickedRepeatSession = async (
+    target: TriggerTargetV1, scope: AdmittedSessionWrite | undefined, reportRepeat: boolean, caller?: Caller,
+  ): Promise<AdmittedSessionWrite['selectedSession']> => {
+    if (!scope || !reportRepeat || target.kind !== 'inline') return undefined;
+    const conversation = target.definition.defaults.conversation;
+    if (conversation?.kind !== 'existing_session' || conversation.sessionId === scope.sessionId) return undefined;
+    if (!deps.resolveSession) refuse('target_unavailable');
+    const { project } = await deps.resolveSession(conversation.sessionId, caller, { checkNativeGoalOwner: false });
+    return { id: conversation.sessionId, project };
+  };
   const findRetained = (automationId: string, caller?: Caller) => {
     const admission = caller?.workflowTriggerMutationAdmission;
     const admitted = admission && 'row' in admission ? admission.row : undefined;
@@ -1285,7 +1296,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         roleOverrides: context.roleOverrides,
         context: { actionCaller: caller.actionCaller, source: { kind: 'inline' as const }, inputs: context.inputs ?? {}, machineId: reviewed.machineId,
           executionTarget: context.executionTarget, workspaceTarget: { project: { ...reviewedProject, checkoutRootPath: reviewed.directory }, ...(sessionPlacement ? { sessionPlacement } : {}) },
-          origin: { kind: 'direct' as const, ...(sessionId && !context.reportOnly ? { originSessionId: sessionId } : {}) }, authorization: { principal: { kind: 'host' as const } } },
+          origin: { kind: 'direct' as const, ...(sessionId && !context.reportOnly && !context.selectedSessionId ? { originSessionId: sessionId } : {}) }, authorization: { principal: { kind: 'host' as const } } },
       };
       // Birth has no origin id or first turn yet. The existing definition-authority
       // materializer validates concrete leaves without inventing future Run inputs.
@@ -1348,6 +1359,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const approvalProfileId = input.approvalProfileId === undefined && caller?.approvalProfileId === undefined
       ? undefined : resolveInheritedApprovalProfileIdV1(input.approvalProfileId, caller?.approvalProfileId);
     return parseWorkflowActionInput(AutomationStoredWorkflowDefinitionV2Schema, { ...(targetProject && { workspace }), executionTarget: input.executionTarget ?? { kind: 'session' },
+      ...(input.repeatResult === true ? { repeatResult: true } : {}),
       ...(input.display === undefined ? {} : { display: input.display }),
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
       ...(input.settings === undefined ? {} : { settings: input.settings }),
@@ -1696,10 +1708,18 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const prepared = await prepareTriggerProjection(value, scope?.sessionId, source, resolveSelectedWorkflow(placement, caller));
     if (!scope || readManagedMachineTriggerAction(value.target)) {
       delete value.context.reportOnly;
+      delete value.context.selectedSessionId;
       return prepared;
     }
 
     const destinations = prepared.fields.destinations;
+    const selectedSessionId = scope.selectedSession?.id ?? value.context.selectedSessionId;
+    if (selectedSessionId && onlySchedules && destinations && isExactSelectedSessionWorkflowV1(destinations, selectedSessionId)) {
+      value.context.selectedSessionId = selectedSessionId;
+      delete value.context.reportOnly;
+      return prepared;
+    }
+    delete value.context.selectedSessionId;
     const reportOnly = onlySchedules && destinations !== undefined && isReportOnlyWorkflowV1(destinations);
     if (!sameStrictJsonValue(placement, scope.project, { omitUndefinedObjectMembers: true })) {
       if (!placement || !reportOnly || placement.sessionPlacement?.kind === 'preset'
@@ -2668,7 +2688,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       readRunActionStep?: ReadRunActionStep;
       reviewedInput?: WorkflowTriggerAddRequestV1;
     }>) => {
-      const { scope, readRunActionStep, reviewedInput } = options ?? {};
+      const { scope: originScope, readRunActionStep, reviewedInput } = options ?? {};
+      let scope = originScope;
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
       const input = { ...parsed, trigger: AutomationTriggerDefinitionInputSchema.parse(parsed.trigger) };
@@ -2710,12 +2731,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const subjectProject = !scope && !input.lifetimeSession && !input.project
         ? readWorkflowTriggerSubjectProjectV1(input.trigger) : undefined;
-      const targetProject = input.project ? resolveWorkflowProjectTargetMachineV1(input.project) : subjectProject;
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
+      const selectedSession = await readPickedRepeatSession(target, scope,
+        input.repeatResult === true && input.trigger.kind === 'schedule', caller);
+      if (scope && selectedSession) scope = { ...scope, selectedSession };
+      const requestedProject = selectedSession?.project ?? input.project;
+      const targetProject = requestedProject ? resolveWorkflowProjectTargetMachineV1(requestedProject) : subjectProject;
       const sourcePlacement = !scope && !input.lifetimeSession && target.kind === 'workflow' && targetProject === undefined
         && isAccountSessionLifecycleTriggerV1(input.trigger) ? 'source_session' : undefined;
       const kindRefusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, input.trigger);
       if (kindRefusal) refuseInput(kindRefusal);
+      if (input.repeatResult && (!scope || input.trigger.kind !== 'schedule')) refuseInput('session_trigger_scope_required');
       if ((input.trigger.kind === 'prComment' || input.trigger.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
       const declaredEvents = await requireStrangerChoice(input.trigger);
       if (input.trigger.kind === 'runLifecycle') {
@@ -2757,7 +2783,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const attached = linked !== undefined && linked.previewRole === undefined;
         const placementDiffers = storedPlacement !== (targetProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
         const current = await opened(row, false, caller);
-        if (current.context.privateProvisionArm || current.context.startedByBroker
+        if (current.context.repeatResult !== context.repeatResult || current.context.privateProvisionArm || current.context.startedByBroker
           || current.context.privateGscSchedule || current.context.brokerGscSchedule) continue;
         // A set whose triggers are all gone holds no place: the next trigger brings its own.
         const placeIsFree = !linked && row.triggers.length === 0;
@@ -2894,7 +2920,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       retained?: AutomationDefinitionDetail;
       reviewedInput?: WorkflowTriggerUpdateRequestV1;
     }>) => {
-      const { scope, retained, reviewedInput } = options ?? {};
+      const { scope: originScope, retained, reviewedInput } = options ?? {};
+      let scope = originScope;
       admitArming(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller, scope);
       if (!scope && (input.patch.onComplete !== undefined
         || input.patch.trigger?.kind === 'prComment' || input.patch.trigger?.kind === 'ciFailed')) refuseInput('session_trigger_scope_required');
@@ -3179,11 +3206,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             machinePlace(conversation.machineId, current.context.workspace);
         }
       }
+      const pickedSession = nextTarget === undefined && (enabled !== true || nextProject === undefined)
+        ? undefined : await readPickedRepeatSession(target, scope, current.context.repeatResult === true, caller);
+      if (scope && pickedSession) scope = { ...scope, selectedSession: pickedSession };
       // Cloud Growth schedules retain no Machine assignment. A disable-only
       // update does not need a project; the Automation owner preserves its
       // sealed target and invalidates queued occurrences in the same write.
       // Hosted learning and Social scheduling retain their Home placement on edit.
-      const selectedProject = nextProject ?? (scope
+      const selectedProject = pickedSession?.project ?? (nextTarget === undefined && current.context.selectedSessionId
+        ? savedProject(row, current.context) : nextProject) ?? (scope
         ? savedProject(row, current.context) ?? scope.project
         : storedPlacement !== undefined || (row.assignments.length === 0
         && (enabled === false || cloudGrowth?.jobKind === 'workflow_template' || cloudGrowth?.jobKind === 'social_publish'))
@@ -3194,6 +3225,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const mergedContext = { ...previous, ...contextPatch, ...(targetProject && { workspace }),
         ...(approvalProfileChoice === undefined ? {} : { approvalProfileId: approvalProfileChoice, approvalProfileChosen: true }),
         ...inlineSteps(target, nextTarget ? caller : undefined, current.context) };
+      if (nextTarget !== undefined) delete mergedContext.selectedSessionId;
       if (mergedContext.onComplete === null) delete mergedContext.onComplete;
       const context = AutomationStoredWorkflowDefinitionV2Schema.parse(mergedContext);
       const projectChanged = nextProject !== undefined && (reviewedProject === undefined

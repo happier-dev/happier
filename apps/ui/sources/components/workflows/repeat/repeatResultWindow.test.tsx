@@ -83,6 +83,7 @@ const written = () => server.calls.filter(call => call.actionId !== 'workflow.tr
 
 function savedSet(enabled: boolean, target: unknown, name: string | null = null, scheduleExpr = '0 9 * * 1#1'): WorkflowTriggerSetV1 {
     return WorkflowTriggerSetV1Schema.parse({ automationId: 'repeat', scopeSessionId: SESSION, revision: 4, enabled, health: 'available', target,
+        context: { repeatResult: true, executionTarget: { kind: 'session' } },
         ...(name ? { display: { name, description: null } } : {}),
         triggers: [{ id: 'monthly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, kind: 'schedule', enabled,
             schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Berlin' }, nextRunAt: Date.parse('2099-04-06T07:00:00Z') }] });
@@ -109,6 +110,9 @@ beforeEach(async () => {
     serverId = await home.addHome({ name: 'Shop', serverUrl: `https://repeat-${crypto.randomUUID()}.test`, accountId: 'nora', currentAccount: true });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+    for (const path of ['/v2/sessions', '/v2/sessions/active', '/v2/sessions/archived']) {
+        home.answer(serverId, path, { body: { sessions: [], nextCursor: null, hasNext: false } });
+    }
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     setRuntimeFetch(home.request);
     const session = createSessionFixture({ id: SESSION, serverId, metadata: { path: '/shop', host: 'laptop', name: 'Marketing report' } });
@@ -127,9 +131,14 @@ beforeEach(async () => {
     server.readRunsOverHttp = false;
     server.answer = ({ actionId, input }) => {
         if (actionId === 'workflow.trigger.list') return { sets: saved };
-        if (actionId === 'workflow.trigger.add') saved = [savedSet(true, input.target)];
-        else if (actionId === 'workflow.trigger.update') saved = [savedSet((input.patch as { enabled?: boolean }).enabled !== false, saved[0]!.target)];
-        else throw new Error(`no answer for ${actionId}`);
+        if (actionId === 'workflow.trigger.add') {
+            saved = [WorkflowTriggerSetV1Schema.parse({ ...savedSet(true, input.target),
+                context: { repeatResult: input.repeatResult, executionTarget: input.executionTarget } })];
+        } else if (actionId === 'workflow.trigger.update') {
+            const previous = saved[0]!;
+            const enabled = (input.patch as { enabled?: boolean }).enabled !== false;
+            saved = [{ ...previous, enabled, triggers: previous.triggers.map(trigger => ({ ...trigger, enabled })) }];
+        } else throw new Error(`no answer for ${actionId}`);
         return { set: saved[0], triggerId: 'monthly' };
     };
 });
@@ -147,6 +156,7 @@ describe('One like this every month?', () => {
         expect(screen.findByTestId('repeat-result.deck:date-1')).toBeTruthy();
         await screen.pressByTestIdAsync('repeat-result.save');
         expect(written()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId: SESSION },
+            repeatResult: true,
             trigger: { kind: 'schedule', enabled: true, schedule: { scheduleExpr: '0 9 * * 1#1' } },
             target: { definition: { blocks: [{ document: { text: PROMPT } }] } } } }]);
         await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.done')).toBeTruthy());
@@ -165,6 +175,37 @@ describe('One like this every month?', () => {
         const screen = await openWindow();
         expect(screen.findByTestId('repeat-result.runs-on')).toBeTruthy();
         expect(screen.findByTestId('repeat-result.only-while') !== null).toBe(waits);
+    });
+
+    describe('Runs in', () => {
+        const pick = async (screen: Awaited<ReturnType<typeof renderScreen>>, field: string, id: string) => {
+            await screen.pressByTestIdAsync(`${field}.trigger`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${field}:${id}`)).toBeTruthy());
+            await screen.pressByTestIdAsync(`${field}:${id}`);
+        };
+        beforeEach(() => {
+            const held = getStorage().getState().sessions[SESSION]!;
+            getStorage().setState({ sessions: { [SESSION]: { ...held, metadata: { ...held.metadata!, machineId: 'laptop' } } } });
+            getStorage().getState().applyMachines([createAnsweredMachineFixture({ id: 'laptop', activeAt: Date.now() })],
+                true, { sourceServerId: serverId, sourceAccountId: 'nora' });
+            getStorage().getState().markMachineListSettled(serverId);
+        });
+
+        it('makes the next ones in this chat, or each in a new Session that still answers to it', async () => {
+            const screen = await openWindow();
+            await screen.pressByTestIdAsync('repeat-result-runs-in.trigger');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result-runs-in:newSession')).toBeTruthy());
+            expect(screen.findByTestId('repeat-result-runs-in:backgroundRun')).toBeTruthy();
+            expect(screen.findByTestId('repeat-result-runs-in-session')).toBeTruthy();
+            await screen.pressByTestIdAsync('repeat-result-runs-in:newSession');
+            expect(screen.findByTestId('repeat-result-runs-in-session')).toBeNull();
+            await pick(screen, 'repeat-result-runs-in', 'session');
+            expect(screen.findByTestId('repeat-result-runs-in-session')).toBeTruthy();
+            await pick(screen, 'repeat-result-runs-in', 'newSession');
+            await screen.pressByTestIdAsync('repeat-result.save');
+            expect(written()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId: SESSION, onComplete: { kind: 'originating_session' } },
+                target: { definition: { defaults: { conversation: { kind: 'fresh' } } } } } }]);
+        });
     });
 
     describe('Runs on', () => {
