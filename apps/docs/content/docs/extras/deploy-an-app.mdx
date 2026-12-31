@@ -350,8 +350,9 @@ the app shows it before running the deployment.
 
 For a repository-backed Project, open its **Deployments** tab and choose
 **Add environment**. Select the Machine, branch or ref, and Compose file path
-(`compose.yaml` is the initial path). Save and confirm creation, then review
-**Deploy**. The Project must first be saved as a Source; follow the page's prompt
+(`compose.yaml` is the initial path; if the repository has none, Happier uses its
+`compose.yml`, `docker-compose.yml` or `docker-compose.yaml`). Save and confirm
+creation, then review **Deploy**. The Project must first be saved as a Source; follow the page's prompt
 if it is not.
 
 For a repository Compose deployment, `scale` or `deploy.replicas` sets the
