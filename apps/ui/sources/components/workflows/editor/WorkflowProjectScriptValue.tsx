@@ -6,6 +6,7 @@ import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/works
 
 import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -13,7 +14,6 @@ import { projectScriptMenuItems } from '../suite/SuiteScriptField';
 import type { SuitePlace } from '../suite/suiteStartingStateSources';
 import { useSuiteRead } from '../suite/useSuiteRead';
 import { useSuiteStartingStateSources } from '../suite/useSuiteStartingStateSources';
-import { FieldSelect } from '../triggers/TriggerPopover';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { WorkflowLiteralInput } from './WorkflowStepDataEditor';
 
@@ -37,6 +37,8 @@ export function WorkflowProjectScriptValue(props: Readonly<{
     checkout: WorkflowActionFieldBindingV1 | undefined;
     composerScope: AuthoringComposerScope | undefined;
     onChange: (patch: Readonly<{ selection: JsonValue; workspace?: JsonValue }>) => void;
+    /** The words of the row this field stands in. */
+    label: string;
     testID: string;
 }>): React.ReactElement {
     const { value, checkout, onChange } = props;
@@ -59,7 +61,7 @@ export function WorkflowProjectScriptValue(props: Readonly<{
     const savedText = readProjectScriptName(value) ?? (typeof saved === 'string' ? saved : JSON.stringify(saved));
     const listed = scripts.value?.some(script => script.name === savedText) === true;
     return (
-        <FieldSelect testID={`${props.testID}-script`} title={t('common.choose')} search listsNames
+        <ValueFieldSelect testID={`${props.testID}-script`} label={props.label} fill placeholder={t('common.choose')} searchPlaceholder={t('common.search')}
             selectedId={savedText === '' ? null : `script:${savedText}`}
             invalid={!fromFile && scripts.value !== null && savedText !== '' && !listed}
             emptyLabel={scripts.value === null ? null : undefined}

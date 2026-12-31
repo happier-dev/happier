@@ -480,7 +480,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const literalField = (readsDefault: boolean) => {
                     if (choosesConnection) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId}
-                            picker={{ testID: `${fieldId}-connection`, onChange }} />
+                            picker={{ testID: `${fieldId}-connection`, label: row.label, onChange }} />
                     );
                     if (digestInput !== null) return (value: unknown) => (
                         <BoardDigestInputFields names={[digestInput]} input={{ ...literalInput, [row.key]: value }} editable={editable} frame="none"
@@ -488,11 +488,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     );
                     if (choosesSavedView) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDataViewValue artifactId={typeof value === 'string' && value !== '' ? value : null}
-                            picker={{ testID: `${fieldId}-literal`, access: 'readable', onChange }} />
+                            picker={{ testID: `${fieldId}-literal`, rowLabel: row.label, access: 'readable', onChange }} />
                     );
                     if (choosesScript) return (value: unknown) => (
                         <WorkflowProjectScriptValue value={value} checkout={block.input.workspace} composerScope={props.composerScope}
-                            onChange={patchLiterals} testID={fieldId} />
+                            label={row.label} onChange={patchLiterals} testID={fieldId} />
                     );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [

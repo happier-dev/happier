@@ -14,12 +14,12 @@ export function useWorkflowDataViewLifetime() {
 
 export function WorkflowDataViewValue({ artifactId, picker }: Readonly<{
     artifactId: string | null;
-    picker?: Readonly<{ testID: string; access?: 'readable' | 'owner'; onChange: (artifactId: string) => void }>;
+    picker?: Readonly<{ testID: string; rowLabel?: string; access?: 'readable' | 'owner'; onChange: (artifactId: string) => void }>;
 }>) {
     const lifetime = useWorkflowDataViewLifetime();
     const [title] = useArtifactTitleProjections(lifetime?.scope ?? null, artifactId === null ? [] : [artifactId]);
     const label = title ?? t('workflows.triggers.hosted.view');
-    return picker === undefined ? <>{label}</> : <HostedDataViewPicker testID={picker.testID} accountLifetime={lifetime}
+    return picker === undefined ? <>{label}</> : <HostedDataViewPicker testID={picker.testID} rowLabel={picker.rowLabel} accountLifetime={lifetime}
         access={picker.access} selected={artifactId === null ? null : { artifactId, title: label }}
         onChange={view => { if (lifetime?.isCurrent()) picker.onChange(view.artifactId); }} />;
 }
