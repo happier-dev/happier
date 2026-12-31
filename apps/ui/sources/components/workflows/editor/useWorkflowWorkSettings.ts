@@ -4,7 +4,7 @@ import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/levele
 import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { OFFERED_LEVELED_SETTING_IDS, OFFERED_WITHOUT_SESSION_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { OFFERED_LEVELED_SETTING_IDS, OFFERED_WITHOUT_SESSION_IDS, WORK_START_SETTING_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
 import { decideWorkSetting, type DecideWorkSetting, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { useFolderProjectSelection } from '@/hooks/projects/useWorkProjectTeam';
@@ -18,6 +18,9 @@ import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/do
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
+
+const isWorkStartSetting = (id: OfferedLeveledSettingId) => WORK_START_SETTING_IDS.some(settingId => settingId === id);
+const OFFERED_WITHOUT_WORK_START_IDS = OFFERED_LEVELED_SETTING_IDS.filter(id => !isWorkStartSetting(id));
 
 /**
  * What the places behind a workflow say for work in its folder, read once for the whole editor. Null while that isn't
@@ -76,13 +79,17 @@ export function useStepWorkSettings(input: Readonly<{
     const { conversation, profileId } = effective;
     const decide = React.useMemo((): DecideWorkSetting => {
         const step = { source: 'step', settings: own } as const;
-        // A step that goes on with another conversation takes over what that one started with.
-        if (conversation && conversation.kind !== 'fresh') return id => decideWorkSetting(id, { reading, nearer: [step], complete: false });
+        const continuing = conversation && conversation.kind !== 'fresh';
         const preset = readPreset(profileId, facts);
-        return id => decideWorkSetting(id, { reading, complete: preset.known,
-            nearer: [step, { source: 'workflow', settings: workflowSettings }, preset.layer] });
+        return id => {
+            if (continuing && !isWorkStartSetting(id)) return decideWorkSetting(id, { reading, nearer: [step], complete: false });
+            return decideWorkSetting(id, { reading, complete: preset.known,
+                nearer: [step, { source: 'workflow', settings: workflowSettings }, preset.layer] });
+        };
     }, [conversation, facts, own, profileId, reading, workflowSettings]);
-    return { ids: input.target === 'detached_run' ? OFFERED_WITHOUT_SESSION_IDS : OFFERED_LEVELED_SETTING_IDS, decide };
+    const ids = input.target === 'detached_run' ? OFFERED_WITHOUT_SESSION_IDS
+        : input.step.inputMode === 'none' ? OFFERED_WITHOUT_WORK_START_IDS : OFFERED_LEVELED_SETTING_IDS;
+    return { ids, decide };
 }
 
 /** The same for the workflow's own lines: what counts for its steps, and what would without its own choice. */

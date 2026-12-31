@@ -1,9 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { BotSetInputSchema, readSessionBotV1, SessionBotV1Schema, SessionBotV1StoredSchema, SessionIdentityAdditionsV1Schema,
+import { BotSetInputSchema, readSessionBotSettingsV1, readSessionBotV1, writeSessionBotSettingsV1, SessionBotV1Schema, SessionBotV1StoredSchema, SessionIdentityAdditionsV1Schema,
   SessionIdentityAdditionsV1StoredSchema } from './sessionBotV1.js';
 
 describe('session.bot.set', () => {
+  it('stores, reopens and resets each authored Bot choice through its settings action', () => {
+    const bot = { kind: 'bot' } as const;
+    const input = { sessionId: 'c' + 'a'.repeat(24), bot, expectedBot: bot };
+    const bigWork = BotSetInputSchema.parse({ ...input, settings: { coordinationBigWork: 'show_plan_first' } }).settings!;
+    const tasks = BotSetInputSchema.parse({ ...input, settings: { coordinationSaveAsTasks: 'always' } }).settings!;
+    const reset = BotSetInputSchema.parse({ ...input, settings: { coordinationBigWork: null } }).settings!;
+    const saved = writeSessionBotSettingsV1(writeSessionBotSettingsV1({ bot }, { settings: bigWork }), { settings: tasks });
+    const reopened = JSON.parse(JSON.stringify(saved));
+    expect(readSessionBotSettingsV1(reopened)).toEqual({ coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' });
+    expect(readSessionBotSettingsV1(writeSessionBotSettingsV1(reopened, { settings: reset }))).toEqual({ coordinationSaveAsTasks: 'always' });
+  });
+
   it('admits a pause and an explicit resume while preserving the original promotion input', () => {
     const input = { sessionId: 'c' + 'a'.repeat(24), bot: { kind: 'bot' } };
     const pausedAt = 1_800_000_000_000;

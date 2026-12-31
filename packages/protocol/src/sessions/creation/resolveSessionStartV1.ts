@@ -297,6 +297,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
     admittedSessionMessageCollect?: Parameters<typeof managed.complete>[0]['admittedSessionMessageCollect'];
     admittedStartSettingsApplied?: Parameters<typeof managed.complete>[0]['admittedStartSettingsApplied'];
+    readWorkStart?: boolean;
   }> = {}) => {
     const checkout = readSessionStartCheckoutChoiceV1({
       composer: composer.checkout, preset: preset?.checkout, row: row?.checkout,
@@ -363,6 +364,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       admittedQuietReport: facts.admittedQuietReport,
       admittedSessionMessageCollect: facts.admittedSessionMessageCollect,
       admittedStartSettingsApplied: facts.admittedStartSettingsApplied,
+      readWorkStart: facts.readWorkStart,
       nearerChoices: {
         request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
           composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),

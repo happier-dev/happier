@@ -1,3 +1,4 @@
+import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { BrowserRecordingOutcomeReasonV1Schema, BrowserWorkflowFilmActionChapterV1Schema } from '../browser/recording/v1.js';
@@ -708,6 +709,7 @@ export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject(
   imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
   /** Exact producer-rendered input, reused on replay. The admitting lifecycle records its offer. */
   renderedText: z.optional(z.string()),
+  workStartPreferencesV1: z.optional(WorkStartPreferencesV1Schema),
   turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
 export type WorkflowAuthoredInputV1 = z.infer<typeof WorkflowAuthoredInputV1Schema>;

@@ -1,4 +1,3 @@
-import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
@@ -45,7 +44,7 @@ import { readWaitingTurnFromQuestionReply } from '@/agent/permissions/sessionQue
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
-import { readPermissionModeAdmissionFromMetadataSnapshot } from './modeFromMetadata';
+import { readPermissionModeAdmissionFromMetadataSnapshot, readWorkStartPlanModeUpdatedAt } from './modeFromMetadata';
 import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
 import { isTypedByPerson, readModeForRefusedInputSentAgain, resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
@@ -322,13 +321,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.
     const workStartPreferencesV1 = receipt.success ? readWorkStartPreferencesV1(message.meta) : undefined;
-    const planMetadata = workStartPreferencesV1?.bigWork === 'show_plan_first' ? session.getMetadataSnapshot?.() : null;
-    // Leaving Plan after the last answer ended releases the plan, also when that came before this message.
     const workStartPlanModeUpdatedAt = workStartPreferencesV1?.bigWork === 'show_plan_first'
-      ? Math.min(
-        (planMetadata ? readAcpSessionModeIntentFromMetadata(planMetadata)?.updatedAt : undefined) ?? 0,
-        session.getLatestTurnObservedAtMs?.() ?? Infinity,
-      ) : undefined;
+      ? readWorkStartPlanModeUpdatedAt(session.getMetadataSnapshot?.(), session.getLatestTurnObservedAtMs?.()) : undefined;
     const admittedStructuredInput = readAdmittedHappierStructuredInputV1FromMeta(message.meta);
     const actionRequestAttributionV1 = message.actionRequestAttributionV1
       ? materializeActionRequestAttributionV1(message.actionRequestAttributionV1) : undefined;

@@ -24,6 +24,7 @@ export type HostContextOnlySourceInput = Readonly<{
       workflowInvocation: WorkflowInvocationIdentity;
       causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
       workDepth: number;
+      workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
       acknowledgeAccepted: () => void;
     }>
 );

@@ -8,6 +8,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
+import { readWorkStartPlanModeUpdatedAt } from '@/agent/runtime/permissions/modeFromMetadata';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type SessionModelRef, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -3200,7 +3201,12 @@ async function runHostedSessionRuntime(
         if (source.kind === 'workflow_step') {
           await workflowStepWithdrawal.offerWorkflowStepInput({ localInputId: localId });
           return {
-            message: { text: source.text, localId, ...startedBy, ...authority, hostContextOnly: {
+            message: { text: source.text, localId, ...startedBy, ...authority,
+              ...(source.workStartPreferencesV1 ? { workStartPreferencesV1: source.workStartPreferencesV1 } : {}),
+              ...(source.workStartPreferencesV1?.bigWork === 'show_plan_first' ? {
+                workStartPlanModeUpdatedAt: readWorkStartPlanModeUpdatedAt(target.getMetadataSnapshot(), target.getLatestTurnObservedAtMs()),
+              } : {}),
+              hostContextOnly: {
               ...source, withdrawal: workflowStepWithdrawal,
               isWorkflowStepDeliverable: async (input) => await readWorkflowInputPort()?.isWorkflowStepDeliverable(input) ?? false,
               commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE },

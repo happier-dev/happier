@@ -162,7 +162,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             : undefined;
         context.signal?.throwIfAborted();
         const complete = (admitted: Pick<NonNullable<typeof captured>, 'quietReport' | 'sessionMessageCollect' | 'startSettingsApplied'> | undefined,
-            modelSelection?: SessionModelSelection) => selected.complete({
+            modelSelection?: SessionModelSelection,
+            admittedInitialWorkStart?: Readonly<{ preferences?: NonNullable<AuthoringInput['initialInput']>['workStartPreferencesV1'] }>) => selected.complete({
             ...(input.fixCheckout ? {
                 projectCheckout: savedProjectCheckout === null ? null : readProjectLocalCheckoutChoiceV1(savedProjectCheckout),
                 accountCheckout: settings ? readAccountLocalCheckoutChoiceV1(settings.newSessionDefaultCheckoutModeV1) : null,
@@ -172,6 +173,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             admittedQuietReport: admitted?.quietReport,
             admittedSessionMessageCollect: admitted?.sessionMessageCollect,
             admittedStartSettingsApplied: admitted?.startSettingsApplied,
+            admittedInitialWorkStart,
             selectedTarget: target, accountTarget: target,
             member: { memberDefaults: defaultsContext.memberDefaults, memberApprovalProfileSource: defaultsContext.memberApprovalProfileSource },
         });
@@ -180,7 +182,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         // the Project or the Home goes first.
         if (selection.ok && !input.agentTarget && !documents?.parent && selection.fields.modelSelection === undefined) {
             const remembered = ports.readRememberedModelSelection?.(agentTarget, executionTarget.serverId);
-            if (remembered) selection = complete({ ...selection, startSettingsApplied: selection.startSettingsApplied ?? {} }, remembered);
+            if (remembered) selection = complete({ ...selection, startSettingsApplied: selection.startSettingsApplied ?? {} },
+                remembered, { preferences: selection.input.initialInput?.workStartPreferencesV1 });
         }
         if (!selection.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selection.refusal.code,
             error: selection.refusal.code, details: selection.refusal, effectAttempted: false });

@@ -27,6 +27,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -168,7 +169,9 @@ describe('submitSessionDraft', () => {
         { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
         { name: 'asleep with saved work choices', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'available' },
+        { name: 'asleep with choices kept from the start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'kept_from_start' },
         { name: 'asleep with an unobserved Project choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'project_unobserved' },
+        { name: 'asleep with a fixed unreadable Team choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'team_fixed_unreadable' },
         { name: 'asleep after Home choices were refused', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'home_refused' },
         { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
         { name: 'paused by its provider unnoticed, and only an own device can start it', wakeState: null, state: null, policy: 'online_only', route: 'wakes', startsHere: true },
@@ -218,9 +221,17 @@ describe('submitSessionDraft', () => {
         if (workChoices) homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
             results: [{ machineId: row.id, status: 'found', machine: row }],
         } });
+        const teamId = 'engineering';
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
-            metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },
+            ...(workChoices === 'team_fixed_unreadable' ? { access: {
+                ...createSessionAccessFixture('owner'), primaryTeamId: teamId,
+            } } : {}),
+            metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session',
+                ...(workChoices === 'kept_from_start' ? { work: { sessionStartSettingsV1: {
+                    coordinationBigWork: { value: 'start_right_away', source: 'request' },
+                    coordinationSaveAsTasks: { value: 'only_when_i_ask', source: 'preset' },
+                } } } : {}) },
         } });
         const pending = createSessionPendingHttpBoundary(sessionId);
         homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
@@ -244,6 +255,10 @@ describe('submitSessionDraft', () => {
             session, sessionId, serverId, text, localId: id, configuredMode: 'agent_queue',
             sessionInactiveResumePolicy: policy, resumeCapabilityOptions: {},
             ...(workChoices === 'project_unobserved' ? { workStartProjectDefaults: { scope: accountScope, context: null } } : {}),
+            ...(workChoices === 'team_fixed_unreadable' ? { workStartProjectDefaults: { scope: accountScope, context: {
+                primaryTeamId: teamId, teamName: 'Engineering',
+                teamDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
+            } } } : {}),
         });
         const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
         if (workChoices) {
@@ -255,6 +270,12 @@ describe('submitSessionDraft', () => {
         }
         if (workChoices === 'home_refused') {
             applyHomeSessionDefaultsFailure(accountScope, { kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' });
+        }
+        if (workChoices === 'team_fixed_unreadable') {
+            await expect(send(localId)).rejects.toMatchObject({ code: 'settings_repair_required' });
+            expect(pending.enqueued.size).toBe(0);
+            expect(started).toEqual([]);
+            return;
         }
         const result = await send(localId);
         if (route === 'action') {
@@ -269,15 +290,22 @@ describe('submitSessionDraft', () => {
             body: expect.objectContaining({ input: { ...ref, when: 'now', intent: 'start', expectedRevision: 3 } }) }] : []);
         if (workChoices === 'project_unobserved' || workChoices === 'home_refused') {
             const preferences = workChoices === 'project_unobserved' ? {
-                v: 1, unappliedBigWork: { status: 'unavailable', source: 'project' },
-                unappliedSaveAsTasks: { status: 'unavailable', source: 'project' },
+                v: 1, notices: [
+                    { id: 'coordinationBigWork', status: 'unavailable', source: 'project' },
+                    { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'project' },
+                ],
             } : {
-                v: 1, bigWork: 'show_plan_first', unappliedSaveAsTasks: { status: 'unavailable', source: 'home' },
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member', notices: [{ id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'home' }],
             };
             expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
             const pendingInput = pending.enqueued.get(localId);
             expect(pendingInput).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
             expect(pendingInput).toHaveProperty('content.v.meta.workStartPreferencesV1', preferences);
+        }
+        if (workChoices === 'kept_from_start') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'start_right_away', bigWorkSource: 'request', saveAsTasks: 'only_when_i_ask', saveAsTasksSource: 'preset',
+            });
         }
         if (workChoices === 'available') {
             retainAccountSettingsRawSnapshot(accountScope, 2, {});

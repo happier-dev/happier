@@ -234,6 +234,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
               const authored = WorkflowAuthoredInputV1Schema.parse(row.progress.input);
               if (authored.renderedText === undefined) throw new Error('workflow_delivery_input_not_frozen');
               steps.push({ localInputId, text: authored.renderedText,
+                ...(authored.workStartPreferencesV1 ? { workStartPreferencesV1: authored.workStartPreferencesV1 } : {}),
                 workDepth: accepted.workDepth, workflowInvocation: {
                   runId: run.id, invocationRecordId: row.index.id,
                   ...(authored.turnPurpose === undefined ? {} : { turnPurpose: authored.turnPurpose }),

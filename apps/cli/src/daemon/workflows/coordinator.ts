@@ -6495,7 +6495,8 @@ async function executeStepBlock(
       assertWorkflowAbortSignal(context);
       try {
         admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting', execution: correspondence,
-          input: { ...authoredInput, renderedText },
+          input: { ...authoredInput, renderedText,
+            ...(selectedExecution.workStartPreferencesV1 ? { workStartPreferencesV1: selectedExecution.workStartPreferencesV1 } : {}) },
           resultContract: step.result,
           ...(replyParent ? { discussionReplyTo: replyParent } : {}) });
         durableExecution = correspondence;

@@ -451,6 +451,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   workflow: SessionInputWorkflowV2;
   /** Accepted Workflow depth supplied by the host, not portable authored input. */
   workDepth?: number;
+  workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
   executionRunTarget?: Readonly<{
     runId: string;
     resultContract: ExecutionRunResultContractV1;
@@ -513,6 +514,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   const mentions = params.mentions ?? [];
   const attachments = params.attachments ?? [];
   const messageMeta = {
+    ...(params.workStartPreferencesV1 ? { workStartPreferencesV1: params.workStartPreferencesV1 } : {}),
     ...(displayText ? { displayText } : {}),
     ...(params.review ? { [SESSION_REVIEW_INPUT_META_KEY]: params.review } : {}),
     ...(mentions.length > 0 || attachments.length > 0

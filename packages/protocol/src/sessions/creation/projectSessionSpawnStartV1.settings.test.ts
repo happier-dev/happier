@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { readSessionBotSettingsV1 } from '../identity/sessionBotV1.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { readAiLaunchProfileRecords } from '../../profiles/read.js';
-import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { readLeveledSettingStartValueV1, resolveLeveledSettingV1 } from '../../teams/managedDefaults.js';
 import { SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
 import { prepareSessionSpawnStartV1, projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
@@ -89,6 +90,63 @@ describe('work settings at Session start', () => {
       ok: false, issue: { status: 'unavailable', source: 'team', failure },
     });
   });
+
+  it('admits a first input with the one-start work choices and their sources', () => {
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse({ agentTarget, executionTarget, directory,
+      initialInput: { text: 'Start this work' }, startSettings: { coordinationBigWork: 'show_plan_first' } });
+    const first = projectSessionSpawnStartV1(input, { routingFor, managed: {
+      memberDefaults: { settings: { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'only_when_i_ask' } },
+      projectDefaults: { settings: { coordinationSaveAsTasks: 'when_it_helps' } },
+      teamDefaults: { team: { fixedSettings: { coordinationSaveAsTasks: 'always' } }, groups: {} },
+    } });
+    expect(first).toMatchObject({ ok: true, input: { initialInput: { workStartPreferencesV1: {
+      v: 1, bigWork: 'show_plan_first', saveAsTasks: 'always', fixedSaveAsTasks: true,
+    } } }, startSettingsApplied: {
+      coordinationBigWork: { value: 'show_plan_first', source: 'request' },
+      coordinationSaveAsTasks: { value: 'always', source: 'team', fixed: true },
+    } });
+  });
+
+  it.each(['preset', 'bot'] as const)('uses the %s choice, holds the accepted input, and inherits after reset', source => {
+    const settings = { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } as const;
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'authored', name: 'Authored',
+      extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+      compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1, settings });
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse({ agentTarget, executionTarget, directory,
+      initialInput: { text: 'Start this work' }, ...(source === 'preset' ? { profileId: preset.id } : {}) });
+    const managed = {
+      memberDefaults: { settings: { coordinationSaveAsTasks: 'when_it_helps' as const } },
+      projectDefaults: { settings: { coordinationSaveAsTasks: 'always' as const } },
+      teamDefaults: { team: { fixedSettings: { coordinationBigWork: 'start_right_away' } }, groups: {} },
+    };
+    const start = () => ({
+      routingFor, managed, ...(source === 'preset' ? { documents: { preset } } : {
+        nearerSettings: [{ source, settings: readSessionBotSettingsV1({ bot: { kind: 'bot' }, work: { settings } }) }],
+      }),
+    });
+    const result = projectSessionSpawnStartV1(input, start());
+    if (!result.ok) throw new Error(JSON.stringify(result.refusal));
+    const accepted = result.input.initialInput?.workStartPreferencesV1;
+    expect(accepted).toMatchObject({ v: 1, bigWork: 'start_right_away', bigWorkSource: 'team', fixedBigWork: true,
+      saveAsTasks: 'only_when_i_ask', saveAsTasksSource: source });
+    const reopened = prepareSessionSpawnStartV1(input, { routingFor, managed: {} });
+    if (!reopened.ok) throw new Error(JSON.stringify(reopened.refusal));
+    expect(reopened.complete({ admittedInitialWorkStart: { preferences: JSON.parse(JSON.stringify(accepted)) },
+      admittedStartSettingsApplied: result.startSettingsApplied,
+    })).toMatchObject({ ok: true, input: { initialInput: { workStartPreferencesV1: accepted } } });
+    expect(projectSessionSpawnStartV1({ ...input, profileId: undefined }, { routingFor, managed })).toMatchObject({
+      ok: true, input: { initialInput: { workStartPreferencesV1: { saveAsTasks: 'always', saveAsTasksSource: 'project' } } },
+    });
+  });
+
+  it('does not accept a first input when its known Team lock is unreadable', () => {
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse({ agentTarget, executionTarget, directory,
+      initialInput: { text: 'Start this work' } });
+    expect(() => projectSessionSpawnStartV1(input, { routingFor, managed: {
+      teamName: 'Engineering', teamDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
+    } })).toThrow(expect.objectContaining({ errorCode: 'settings_repair_required', settingSource: 'team' }));
+  });
+
   it('runs with the one-start Collect choice and records the same value over the Account default', () => {
     const result = projectStart({ memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } } },
       { sessionMessageCollect: collectChoice });

@@ -626,7 +626,7 @@ describe('shared guest Send through the screen action caller', () => {
 });
 
 describe('useCreateNewSession (projection currentness admission)', () => {
-    it('sends the job preferences with a new Machine Session’s first message', async () => {
+    it('keeps the first message in the Machine Session start request', async () => {
         const text = 'Plan the migration before delegating';
         const hook = await mount(await readCurrentProjection(), {
             promptStore: createNewSessionPromptStore(text),
@@ -642,11 +642,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await startCreation(hook, {}); });
             expect(spawnRequests).toHaveLength(1);
-            expect(spawnRequests[0]?.initialInput).toMatchObject({
-                text, workStartPreferencesV1: {
-                    v: 1, bigWork: 'show_plan_first', saveAsTasks: 'only_when_i_ask', fixedSaveAsTasks: true,
-                },
-            });
+            expect(spawnRequests[0]?.initialInput).toMatchObject({ text });
         } finally { await hook.unmount(); }
     });
 

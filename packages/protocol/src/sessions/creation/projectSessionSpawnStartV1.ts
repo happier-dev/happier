@@ -12,6 +12,7 @@ import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
+import type { WorkStartPreferencesV1 } from '../workStartPreferencesV1.js';
 import { needsEnrolledSessionProjectFilesOpenV1 } from './sessionProjectFilesOpenV1.js';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 
@@ -140,15 +141,20 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     setupConnectedAccounts: readSessionStartSetupConnectedAccountsV1(input, facts.documents),
   });
   if (!prepared.ok) return prepared;
-  return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> = {}) => {
+  return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> & {
+    admittedInitialWorkStart?: Readonly<{ preferences?: WorkStartPreferencesV1 }>;
+  } = {}) => {
     const target = prepared.agentTarget ?? completion.selectedTarget?.target ?? completion.accountTarget?.target;
     const model = input.modelSelectionInput;
     const modelSelectionRef = model && target ? resolveSessionModelSelectionInputRefV1({
       agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: model.providerConnectionId ?? null, modelId: model.modelId,
     }) : undefined;
+    const { admittedInitialWorkStart } = completion;
+    const hasAdmittedInput = admittedInitialWorkStart !== undefined || completion.admittedStartSettingsApplied !== undefined;
     const decision = prepared.complete({ setupConnectedServiceFacts: facts.setupConnectedServiceFacts,
       projectCheckout: facts.documents?.projectCheckout, accountCheckout: facts.documents?.accountCheckout,
-      ...completion, ...(model && modelSelectionRef !== undefined
+      ...completion, readWorkStart: input.initialInput !== undefined && !hasAdmittedInput,
+      ...(model && modelSelectionRef !== undefined
       ? { modelSelection: modelSelectionRef ? { v: 1, ref: modelSelectionRef, updatedAt: model.updatedAt } : null }
       : {}) });
     if (!decision.ok) return decision;
@@ -168,8 +174,15 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       options: fields.configuration?.options ?? {},
       model: { value: null, updatedAtMs: model.updatedAt, selectionSource: 'explicit' as const },
     } : fields.configuration;
+    const { initialInput } = authored;
+    const { workStartPreferencesV1 } = decision.managed;
     const selected: SessionSpawnNewActionAuthoringInputV2 = {
       ...authored,
+      ...(initialInput ? { initialInput: { ...initialInput,
+        workStartPreferencesV1: hasAdmittedInput
+          ? admittedInitialWorkStart ? admittedInitialWorkStart.preferences : initialInput.workStartPreferencesV1
+          : workStartPreferencesV1,
+      } } : {}),
       agentTarget: fields.agentTarget,
       executionTarget: fields.sessionPlacement?.kind === 'machine' ? fields.sessionPlacement.target : input.executionTarget,
       modelSelection: fields.modelSelection ?? undefined,

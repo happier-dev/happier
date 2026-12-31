@@ -1575,6 +1575,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       workflow: { purpose: 'invocation', runId: params.runId, invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
         ...(params.stepOrdinal === undefined ? {} : { stepOrdinal: params.stepOrdinal }) },
       ...(inputDepth === undefined ? {} : { workDepth: inputDepth }),
+      ...(params.execution.workStartPreferencesV1 ? { workStartPreferencesV1: params.execution.workStartPreferencesV1 } : {}),
       text: reportInstruction ? `${text}\n\n${reportInstruction}` : text,
       ...(displayText === undefined ? {} : { displayText }),
       ...sidecars,

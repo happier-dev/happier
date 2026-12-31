@@ -1,4 +1,5 @@
 import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
+import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { HomeViewCheckBindingV1Schema, type HomeViewCheckBindingV1 } from '../dataViews/homeViewCheckV1.js';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
@@ -274,6 +275,7 @@ export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() =
   profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),
   startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
+  workStartPreferencesV1: z.optional(WorkStartPreferencesV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
 

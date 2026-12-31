@@ -1,10 +1,13 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { LEVELED_SETTINGS_V1 } from '../teams/leveledSettingsV1.js';
-import { LeveledSettingDecisionSourceV1Schema, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { LEVELED_SETTINGS_V1, type LeveledSettingValueV1 } from '../teams/leveledSettingsV1.js';
+import { createLeveledSettingStartErrorV1, LeveledSettingDecisionSourceV1Schema, readLeveledSettingStartValueV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { z } from '../zodRuntimePolicy.js';
 
-const UnappliedWorkStartChoiceV1Schema = lazyZodSchema(() => z.strictObject({
+export const WORK_START_SETTING_IDS = ['coordinationBigWork', 'coordinationSaveAsTasks'] as const;
+
+const WorkStartSettingNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.enum(WORK_START_SETTING_IDS),
   status: z.enum(['unavailable', 'repair_required']),
   source: LeveledSettingDecisionSourceV1Schema,
 }));
@@ -13,10 +16,11 @@ export const WorkStartPreferencesV1Schema = lazyZodSchema(() => z.readonly(z.str
   v: z.literal(1),
   bigWork: z.optional(LEVELED_SETTINGS_V1.coordinationBigWork.schema),
   saveAsTasks: z.optional(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema),
+  bigWorkSource: z.optional(LeveledSettingDecisionSourceV1Schema),
+  saveAsTasksSource: z.optional(LeveledSettingDecisionSourceV1Schema),
   fixedBigWork: z.optional(z.literal(true)),
   fixedSaveAsTasks: z.optional(z.literal(true)),
-  unappliedBigWork: z.optional(UnappliedWorkStartChoiceV1Schema),
-  unappliedSaveAsTasks: z.optional(UnappliedWorkStartChoiceV1Schema),
+  notices: z.optional(z.readonly(z.array(WorkStartSettingNoticeV1Schema))),
 })));
 
 export type WorkStartPreferencesV1 = z.infer<typeof WorkStartPreferencesV1Schema>;
@@ -27,24 +31,33 @@ export function resolveWorkStartPreferencesV1(input: Readonly<{
   nearer?: readonly LeveledSettingNearerLayerV1[];
 }>): WorkStartPreferencesV1 | undefined {
   const scope = { ...input.context, nearer: input.nearer };
-  const bigWork = resolveLeveledSettingV1({ ...scope, id: 'coordinationBigWork' });
-  const saveAsTasks = resolveLeveledSettingV1({ ...scope, id: 'coordinationSaveAsTasks' });
-  const chosenBigWork = bigWork.status === 'available' && bigWork.source !== 'default';
-  const chosenSaveAsTasks = saveAsTasks.status === 'available' && saveAsTasks.source !== 'default';
-  const unappliedBigWork = projectUnappliedChoice(bigWork);
-  const unappliedSaveAsTasks = projectUnappliedChoice(saveAsTasks);
-  if (!chosenBigWork && !chosenSaveAsTasks && !unappliedBigWork && !unappliedSaveAsTasks) return undefined;
-  return Object.freeze({
-    v: 1,
-    ...(chosenBigWork ? { bigWork: bigWork.value, ...(bigWork.lock ? { fixedBigWork: true as const } : {}) } : {}),
-    ...(chosenSaveAsTasks ? { saveAsTasks: saveAsTasks.value, ...(saveAsTasks.lock ? { fixedSaveAsTasks: true as const } : {}) } : {}),
-    ...(unappliedBigWork ? { unappliedBigWork } : {}),
-    ...(unappliedSaveAsTasks ? { unappliedSaveAsTasks } : {}),
+  return projectWorkStartPreferencesV1({
+    coordinationBigWork: resolveLeveledSettingV1({ ...scope, id: 'coordinationBigWork' }),
+    coordinationSaveAsTasks: resolveLeveledSettingV1({ ...scope, id: 'coordinationSaveAsTasks' }),
   });
 }
 
-function projectUnappliedChoice(decision: LeveledSettingDecisionV1<unknown>) {
-  return decision.status === 'available' ? undefined : { status: decision.status, source: decision.source };
+export type WorkStartSettingDecisionsV1 = {
+  readonly [Id in typeof WORK_START_SETTING_IDS[number]]: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>;
+};
+
+export function projectWorkStartPreferencesV1(decisions: WorkStartSettingDecisionsV1): WorkStartPreferencesV1 | undefined {
+  const { coordinationBigWork: bigWork, coordinationSaveAsTasks: saveAsTasks } = decisions;
+  const notices: z.infer<typeof WorkStartSettingNoticeV1Schema>[] = [];
+  for (const id of WORK_START_SETTING_IDS) {
+    const read = readLeveledSettingStartValueV1<unknown>(decisions[id], LEVELED_SETTINGS_V1[id].defaultValue);
+    if (!read.ok) throw createLeveledSettingStartErrorV1(read.issue, id);
+    if (read.issue) notices.push({ id, source: read.issue.source, status: read.issue.status });
+  }
+  const chosenBigWork = bigWork.status === 'available' && bigWork.source !== 'default';
+  const chosenSaveAsTasks = saveAsTasks.status === 'available' && saveAsTasks.source !== 'default';
+  if (!chosenBigWork && !chosenSaveAsTasks && !notices.length) return undefined;
+  return Object.freeze({
+    v: 1,
+    ...(chosenBigWork ? { bigWork: bigWork.value, bigWorkSource: bigWork.source, ...(bigWork.lock ? { fixedBigWork: true as const } : {}) } : {}),
+    ...(chosenSaveAsTasks ? { saveAsTasks: saveAsTasks.value, saveAsTasksSource: saveAsTasks.source, ...(saveAsTasks.lock ? { fixedSaveAsTasks: true as const } : {}) } : {}),
+    ...(notices.length ? { notices: Object.freeze(notices) } : {}),
+  });
 }
 
 export function readWorkStartPreferencesV1(meta: unknown): WorkStartPreferencesV1 | undefined {

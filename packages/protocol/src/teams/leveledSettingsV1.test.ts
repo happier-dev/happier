@@ -106,6 +106,16 @@ describe('a work setting on several levels', () => {
 });
 
 describe('the choices captured for one job', () => {
+  it.each(['team', 'policy'] as const)('refuses an unreadable fixed %s Big work choice', source => {
+    const settings = { coordinationBigWork: null };
+    expect(() => resolveWorkStartPreferencesV1({
+      context: source === 'team'
+        ? { teamName: 'Engineering', teamDefaults: { team: { fixedSettings: settings }, groups: {} } }
+        : { policyDefaults: { organization: 'Company', locked: true, values: { settings } } },
+      nearer: [{ source: 'preset', settings: { coordinationBigWork: 'start_right_away' } }],
+    })).toThrow('repair_required');
+  });
+
   it('uses the existing precedence and keeps the two choices independent', () => {
     const memberDefaults = { settings: projectStoredAccountLeveledSettingsV1({
       coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask',
@@ -117,21 +127,25 @@ describe('the choices captured for one job', () => {
     const context = { memberDefaults, teamDefaults, groupIds: ['release'] };
     expect(resolveWorkStartPreferencesV1({ context: {} })).toBeUndefined();
     expect(resolveWorkStartPreferencesV1({ context })).toEqual({
-      v: 1, bigWork: 'show_plan_first', saveAsTasks: 'only_when_i_ask',
+      v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member',
+      saveAsTasks: 'only_when_i_ask', saveAsTasksSource: 'member',
     });
     expect(resolveWorkStartPreferencesV1({
       context: { ...context, memberDefaults: null },
-    })).toEqual({ v: 1, bigWork: 'start_right_away', saveAsTasks: 'always' });
+    })).toEqual({
+      v: 1, bigWork: 'start_right_away', bigWorkSource: 'group', saveAsTasks: 'always', saveAsTasksSource: 'team',
+    });
     const projectDefaults = { settings: { coordinationBigWork: 'start_right_away' } };
     expect(resolveWorkStartPreferencesV1({ context: { ...context, projectDefaults } })).toEqual({
-      v: 1, bigWork: 'start_right_away', saveAsTasks: 'only_when_i_ask',
+      v: 1, bigWork: 'start_right_away', bigWorkSource: 'project',
+      saveAsTasks: 'only_when_i_ask', saveAsTasksSource: 'member',
     });
     expect(resolveWorkStartPreferencesV1({
       context: { ...context, projectDefaults, teamDefaults: {
         ...teamDefaults, team: { ...teamDefaults.team, fixedSettings: { coordinationSaveAsTasks: 'always' } },
       } },
       nearer: [{ source: 'request', settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } }],
-    })).toEqual({ v: 1, bigWork: 'show_plan_first', saveAsTasks: 'always', fixedSaveAsTasks: true });
+    })).toEqual({ v: 1, bigWork: 'show_plan_first', bigWorkSource: 'request', saveAsTasks: 'always', saveAsTasksSource: 'team', fixedSaveAsTasks: true });
   });
   it('carries unreadable work choices without substituting lower values and honors a readable company lock', () => {
     const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Project read refused' };
@@ -141,8 +155,10 @@ describe('the choices captured for one job', () => {
     };
     expect(resolveWorkStartPreferencesV1({ context })).toEqual({
       v: 1,
-      unappliedBigWork: { status: 'unavailable', source: 'project' },
-      unappliedSaveAsTasks: { status: 'unavailable', source: 'project' },
+      notices: [
+        { id: 'coordinationBigWork', status: 'unavailable', source: 'project' },
+        { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'project' },
+      ],
     });
     expect(resolveWorkStartPreferencesV1({ context: {
       ...context,
@@ -155,8 +171,9 @@ describe('the choices captured for one job', () => {
       },
     } })).toEqual({
       v: 1,
-      unappliedBigWork: { status: 'repair_required', source: 'project' },
+      notices: [{ id: 'coordinationBigWork', status: 'repair_required', source: 'project' }],
       saveAsTasks: 'only_when_i_ask',
+      saveAsTasksSource: 'policy',
       fixedSaveAsTasks: true,
     });
   });

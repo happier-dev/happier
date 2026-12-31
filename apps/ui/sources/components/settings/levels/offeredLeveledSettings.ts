@@ -1,3 +1,4 @@
+import { WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import type { LeveledSettingChoicesV1, LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
@@ -27,7 +28,7 @@ type OfferedLeveledSetting<Id extends LeveledSettingIdV1> = WorkSetting<Id> & Re
         sessionOnly?: true }>;
 }>;
 
-export type OfferedLeveledSettingId = 'coordinationHelperQuietReport' | 'sessionMessageCollect';
+export type OfferedLeveledSettingId = 'coordinationHelperQuietReport' | 'sessionMessageCollect' | typeof WORK_START_SETTING_IDS[number];
 
 /** The work settings a person can choose, with the same words on a settings page and on something authored. */
 export const OFFERED_LEVELED_SETTINGS: { readonly [Id in OfferedLeveledSettingId]: OfferedLeveledSetting<Id> } = {
@@ -41,31 +42,24 @@ export const OFFERED_LEVELED_SETTINGS: { readonly [Id in OfferedLeveledSettingId
         options: SESSION_MESSAGE_COLLECT_OPTIONS, words: sessionMessageCollectWords,
         work: { testID: 'collect-messages', title: 'leveledSettings.collect.short', mark: 'chats-circle', unset: 'leveledSettings.collect.unset', sessionOnly: true },
     },
-};
-export const OFFERED_LEVELED_SETTING_IDS: readonly OfferedLeveledSettingId[] = ['coordinationHelperQuietReport', 'sessionMessageCollect'];
-/** Those that have an effect on work without a Session. */
-export const OFFERED_WITHOUT_SESSION_IDS = OFFERED_LEVELED_SETTING_IDS.filter(id => !OFFERED_LEVELED_SETTINGS[id].work.sessionOnly);
-
-/**
- * How work starts. Happier reads these only where a person, a Project, a Team, a Group or the Home chose them. On
- * something authored (a Preset, a Bot, a Workflow) a choice would do nothing, so the list above leaves them out.
- */
-export const WORK_START_SETTING_IDS = ['coordinationBigWork', 'coordinationSaveAsTasks'] as const;
-
-export type WorkSettingId = OfferedLeveledSettingId | typeof WORK_START_SETTING_IDS[number];
-
-/** Every work setting that has a row on Me, a Project, a Team, a Group or the Home. */
-export const WORK_SETTINGS: { readonly [Id in WorkSettingId]: WorkSetting<Id> } = {
-    ...OFFERED_LEVELED_SETTINGS,
     coordinationBigWork: {
         title: 'leveledSettings.bigWork.title', description: 'leveledSettings.bigWork.description',
-        options: BIG_WORK_OPTIONS, words: bigWorkWords,
+        options: BIG_WORK_OPTIONS, words: bigWorkWords, group: 'works',
+        work: { testID: 'big-work', title: 'leveledSettings.bigWork.title', mark: 'chats-circle', unset: 'leveledSettings.work.unset', sessionOnly: true },
     },
     coordinationSaveAsTasks: {
         title: 'session.planOutput.saveWorkAsTasks', description: 'leveledSettings.saveAsTasks.description',
-        options: SAVE_AS_TASKS_OPTIONS, words: saveAsTasksWords,
+        options: SAVE_AS_TASKS_OPTIONS, words: saveAsTasksWords, group: 'works',
+        work: { testID: 'save-as-tasks', title: 'session.planOutput.saveWorkAsTasks', mark: 'chats-circle', unset: 'leveledSettings.work.unset', sessionOnly: true },
     },
 };
+
+export const OFFERED_LEVELED_SETTING_IDS: readonly OfferedLeveledSettingId[] =
+    ['coordinationHelperQuietReport', 'sessionMessageCollect', ...WORK_START_SETTING_IDS];
+export const OFFERED_WITHOUT_SESSION_IDS = OFFERED_LEVELED_SETTING_IDS.filter(id => !OFFERED_LEVELED_SETTINGS[id].work.sessionOnly);
+export { WORK_START_SETTING_IDS };
+export type WorkSettingId = OfferedLeveledSettingId;
+export const WORK_SETTINGS: { readonly [Id in WorkSettingId]: WorkSetting<Id> } = OFFERED_LEVELED_SETTINGS;
 
 /** Without this one choice. No map at all once nothing is left, so an untouched document stays as it was. */
 export function withoutLeveledSettingChoice(settings: LeveledSettingChoicesV1 | undefined, id: LeveledSettingIdV1): LeveledSettingChoicesV1 | undefined {

@@ -80,6 +80,72 @@ describe('accepted Workflow selection bindings', () => {
       .map(block => block.document?.attachments)).toEqual([[subjectAttachment], [subjectAttachment]]);
   });
 
+  it.each(['workflow', 'step', 'team', 'fixed-unreadable'] as const)('settles the authored work start before the step runs (%s)', async source => {
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { ...definition.defaults,
+      settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } },
+      blocks: [{ ...definition.blocks[0], ...(source === 'step' ? { execution: {
+        settings: { coordinationSaveAsTasks: 'always' },
+      } } : {}) }],
+    });
+    const result = await materialize({
+      definition: authored, effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'when_it_helps' } },
+        projectDefaults: { settings: { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always' } },
+        ...(source === 'team' || source === 'fixed-unreadable' ? { teamName: 'Engineering',
+          teamDefaults: { team: { fixedSettings: {
+            coordinationBigWork: source === 'team' ? 'start_right_away' : null,
+          } }, groups: {} } } : {}),
+      }) },
+    });
+    if (source === 'fixed-unreadable') {
+      expect(result).toMatchObject({ ok: false, error: {
+        blockId: 'work', settingSource: 'team', errorCode: 'settings_repair_required',
+      } });
+      return;
+    }
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const workStartPreferencesV1 = { v: 1, bigWork: source === 'team' ? 'start_right_away' : 'show_plan_first',
+      bigWorkSource: source === 'team' ? 'team' : 'workflow',
+      saveAsTasks: source === 'step' ? 'always' : 'only_when_i_ask',
+      saveAsTasksSource: source === 'step' ? 'step' : 'workflow',
+      ...(source === 'team' ? { fixedBigWork: true } : {}) };
+    const stored = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(result.snapshot)));
+    expect(stored.materializedLeaves[0]?.selection.workStartPreferencesV1).toEqual(workStartPreferencesV1);
+    const replay = await materialize({ replay: { snapshot: stored }, definition: authored,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => {
+        throw new Error('Replay opened current defaults');
+      } },
+    });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { workStartPreferencesV1 } }] } });
+  });
+
+  it('uses the Workflow choice on an attached Session and uses the Project after reset', async () => {
+    const address = { serverId: 'home', sessionId: 'origin' };
+    const defaults = { ...definition.defaults, conversation: { kind: 'input' as const, name: 'session' } };
+    const attached = {
+      ...definition, defaults,
+      inputs: [{ name: 'session', valueType: 'json', required: true, inputType: { hostType: 'session' } }],
+    };
+    const effects = {
+      resolveTargetAvailability: available,
+      resolveSessionTarget: async () => ({ address, machineId: 'machine' }),
+      readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { coordinationSaveAsTasks: 'only_when_i_ask' as const } },
+        projectDefaults: { settings: { coordinationSaveAsTasks: 'when_it_helps' as const } },
+      }),
+    };
+    const start = (authored: unknown) => materialize({ definition: WorkflowDefinitionV1Schema.parse(authored),
+      context: { ...context, inputs: { session: address }, origin: { kind: 'direct', originSessionId: address.sessionId } }, effects });
+    expect(await start({ ...attached, defaults: { ...defaults, settings: { coordinationSaveAsTasks: 'always' } } }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+        conversation: { kind: 'existing_session', sessionId: address.sessionId },
+        workStartPreferencesV1: { saveAsTasks: 'always', saveAsTasksSource: 'workflow' },
+      } }] } });
+    expect(await start(attached)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      workStartPreferencesV1: { saveAsTasks: 'when_it_helps', saveAsTasksSource: 'project' },
+    } }] } });
+  });
+
   it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-step', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
     const teamFailure = {
       ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',

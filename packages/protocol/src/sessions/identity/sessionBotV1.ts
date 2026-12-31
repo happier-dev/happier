@@ -46,6 +46,8 @@ export function readSessionBotSettingsV1(metadata: unknown): LeveledSettingChoic
 const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ [HELPER_QUIET_REPORT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema) }),
   z.strictObject({ [SESSION_MESSAGE_COLLECT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID].schema) }),
+  z.strictObject({ coordinationBigWork: z.nullable(LEVELED_SETTINGS_V1.coordinationBigWork.schema) }),
+  z.strictObject({ coordinationSaveAsTasks: z.nullable(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema) }),
 ]));
 export type SessionBotSettingsWriteV1 = Readonly<{
   settings: z.infer<typeof SessionBotSettingsChangeV1Schema>;

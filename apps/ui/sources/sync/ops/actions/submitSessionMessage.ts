@@ -1,4 +1,6 @@
-import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -146,7 +148,16 @@ function readAuthoredWorkStartPreferences(
     if (read.status === 'unavailable' && read.reason === 'invalid_scope') return undefined;
     const context = !projectContext && (project || options.session.projectKey)
         ? markManagedSessionDefaultsUnavailable(read.context, 'project') : read.context;
-    return resolveWorkStartPreferencesV1({ context });
+    const metadata = readSessionOwnerMetadataView(options.session);
+    const bot = readSessionBotSettingsV1(metadata);
+    const startSettings = readSessionOwnerMetadataStartSettings(metadata);
+    const startedWith = (source: 'request' | 'preset') => ({ source, settings: Object.fromEntries(WORK_START_SETTING_IDS.flatMap(id => {
+        const choice = startSettings?.[id];
+        return choice?.source === source ? [[id, choice.value]] : [];
+    })) });
+    return resolveWorkStartPreferencesV1({ context, nearer: [
+        startedWith('request'), { source: 'bot', settings: bot }, startedWith('preset'),
+    ] });
 }
 
 /** Keep the same authored input and intent through the saved Pending owner when Home did not take custody. */

@@ -362,7 +362,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       const started = own && prepareSessionSpawnStartV1(input, { ...startFacts, documents: withSessionStartOwnAccountsV1(documents, own.choices) });
       if (own && started?.ok) decision = started.complete({ ...completion, setupConnectedServiceFacts: own.facts,
         admittedQuietReport: decision.quietReport, admittedSessionMessageCollect: decision.sessionMessageCollect,
-        admittedStartSettingsApplied: decision.startSettingsApplied ?? {} });
+        admittedStartSettingsApplied: decision.startSettingsApplied ?? {},
+        admittedInitialWorkStart: { preferences: decision.input.initialInput?.workStartPreferencesV1 } });
     }
     if (!decision.ok) throw createActionExecuteFailureError({ ok: false, errorCode: decision.refusal.code,
       error: decision.refusal.code, details: decision.refusal, effectAttempted: false });

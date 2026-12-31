@@ -46,11 +46,24 @@ it('offers to collect messages from other sessions, starts at two minutes and ca
     expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: 2 } });
     expect(screen.getTextContent()).toContain('Collect messages from other sessions');
     expect(screen.getTextContent()).toContain('For 2 minutes');
-    // Everything is on the list now, so there is nothing left to add.
-    expect(screen.findByTestId('more-add')).toBeNull();
+    expect(screen.findByTestId('more-add')).toBeTruthy();
 
     await chooseDropdownMenuItem(screen, `more-${collectId}`, 'off');
     expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: null } });
+});
+
+it.each([
+    ['coordinationBigWork', 'show_plan_first'],
+    ['coordinationSaveAsTasks', 'always'],
+])('offers %s, reopens the saved choice, and resets it', async (id, value) => {
+    const { screen, saved } = await renderSettings(undefined);
+    await chooseDropdownMenuItem(screen, 'more-add', id);
+    await chooseDropdownMenuItem(screen, `more-${id}`, value);
+    expect(saved.current).toEqual({ [id]: value });
+    const reopened = await renderSettings(JSON.parse(JSON.stringify(saved.current)));
+    expect(reopened.screen.findByTestId(`more-${id}`)).toBeTruthy();
+    await reopened.screen.pressByTestIdAsync(`more-${id}.takeOut`);
+    expect(reopened.saved.current).toEqual({});
 });
 
 it('shows a number of minutes that isn’t in the list as it is', async () => {

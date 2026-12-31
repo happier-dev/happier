@@ -1,3 +1,4 @@
+import { projectWorkStartPreferencesV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionAutomationNoticesV1Schema, ActionExecuteFailureSchema, createActionExecuteFailureError,
   type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -410,6 +411,7 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       admittedQuietReport?: SessionBirthSettingDecisions['quietReport'];
       admittedSessionMessageCollect?: SessionBirthSettingAdmission['sessionMessageCollect'];
       admittedStartSettingsApplied?: SessionStartSettingsV1;
+      readWorkStart?: boolean;
     }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
       const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
@@ -430,8 +432,8 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
         ? resolveSessionBirthSettingsV1({
           ...completion.birthSettingsDefaults,
           nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })),
-        }, admitted, { record })
-        : decideSessionBirthSettingsV1(context, layers, admitted, { record });
+        }, admitted, { record, readWorkStart: completion.readWorkStart })
+        : decideSessionBirthSettingsV1(context, layers, admitted, { record, readWorkStart: completion.readWorkStart });
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement), ...birthSettings };
@@ -519,8 +521,8 @@ function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends
   const retainedLock = sessionStartSetting?.fixed && retained
     ? retained.source === 'policy' ? { organization: context.policyDefaults?.organization ?? '' } : teamLock
     : null;
-  const requirement = teamFailure ? { source: 'team' as const, value: { failure: teamFailure }, lock: retainedLock }
-    : teamNeedsRepair ? { source: 'team' as const, value: { ok: false as const }, lock: retainedLock }
+  const requirement = teamFailure ? { source: 'team' as const, value: { failure: teamFailure }, lock: fixed ? teamLock : retainedLock }
+    : teamNeedsRepair ? { source: 'team' as const, value: { ok: false as const }, lock: fixed ? teamLock : retainedLock }
       : fixed ? { source: 'team' as const, value: fixed, lock: teamLock }
         : retained && retainedLock ? { ...retained, lock: retainedLock } : undefined;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
@@ -557,6 +559,7 @@ export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: Le
 
 type SessionBirthSettingOptions = Readonly<{
   record?: Readonly<{ admitted?: SessionStartSettingsV1 }>;
+  readWorkStart?: boolean;
   /** Only the receiving Machine's own fixed policy can supersede an admission. */
   receiverPolicy?: ManagedSessionDefaultsContext['policyDefaults'];
 }>;
@@ -571,7 +574,11 @@ export function readLeveledSettingStartValueV1<Value>(decision: LeveledSettingDe
   return decision.lock ? { ok: false, issue: decision } : { ok: true, value: ordinaryValue, issue: decision };
 }
 
-export function createLeveledSettingStartErrorV1(issue: LeveledSettingStartIssueV1) {
+export function createLeveledSettingStartErrorV1(issue: LeveledSettingStartIssueV1, settingId?: LeveledSettingIdV1) {
+  if (settingId !== undefined) return Object.assign(createActionExecuteFailureError(issue.status === 'unavailable' ? issue.failure : {
+    ok: false, errorCode: 'settings_repair_required', error: 'settings_repair_required', effectAttempted: false,
+    details: { settingId, source: issue.source },
+  }), { settingSource: issue.source });
   return issue.status === 'unavailable' ? createActionExecuteFailureError(issue.failure)
     : Object.assign(new Error('repair_required'), { code: 'repair_required' });
 }
@@ -581,7 +588,7 @@ function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPla
   layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
   admitted?: Partial<SessionBirthSettingAdmission>,
   options?: SessionBirthSettingOptions,
-): SessionBirthSettingAdmission & Readonly<{ startSettingsApplied?: SessionStartSettingsV1 }> {
+) {
   const request = layers.find(layer => layer.source === 'request')?.defaults?.settings;
   const policy = options?.receiverPolicy;
   const decideBirthSetting = <Id extends typeof HELPER_QUIET_REPORT_SETTING_ID | typeof SESSION_MESSAGE_COLLECT_SETTING_ID>(
@@ -601,24 +608,32 @@ function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPla
   const quietReport = decideBirthSetting(HELPER_QUIET_REPORT_SETTING_ID, admitted?.quietReport);
   const sessionMessageCollect = admitted?.sessionMessageCollect === null ? null
     : decideBirthSetting(SESSION_MESSAGE_COLLECT_SETTING_ID, admitted?.sessionMessageCollect);
+  const workStart = options?.readWorkStart ? {
+    coordinationBigWork: decideLeveledSettingV1(input, layers, 'coordinationBigWork'),
+    coordinationSaveAsTasks: decideLeveledSettingV1(input, layers, 'coordinationSaveAsTasks'),
+  } : undefined;
+  const workStartPreferencesV1 = workStart && projectWorkStartPreferencesV1(workStart);
   const startSettingsApplied = options?.record && projectSessionStartSettingsV1(input, layers,
-    { quietReport, sessionMessageCollect }, options.record.admitted);
-  return { quietReport, sessionMessageCollect, ...(startSettingsApplied ? { startSettingsApplied } : {}) };
+    { quietReport, sessionMessageCollect }, options.record.admitted, workStart);
+  return { quietReport, sessionMessageCollect,
+    ...(startSettingsApplied ? { startSettingsApplied } : {}),
+    ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}) };
 }
 
 function projectSessionStartSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
-  birth: SessionBirthSettingAdmission, prepared?: SessionStartSettingsV1,
+  birth: SessionBirthSettingAdmission, prepared?: SessionStartSettingsV1, workStart?: WorkStartSettingDecisionsV1,
 ): SessionStartSettingsV1 | undefined {
   const values: SessionStartSettingsV1 = {};
   for (const id of LEVELED_SETTING_IDS_V1) {
-    if (prepared && id !== HELPER_QUIET_REPORT_SETTING_ID && id !== SESSION_MESSAGE_COLLECT_SETTING_ID) {
+    const workDecision = id === 'coordinationBigWork' || id === 'coordinationSaveAsTasks' ? workStart?.[id] : undefined;
+    if (prepared && !workDecision && id !== HELPER_QUIET_REPORT_SETTING_ID && id !== SESSION_MESSAGE_COLLECT_SETTING_ID) {
       const admitted = prepared[id];
       if (admitted && admitted.source !== 'default') values[id] = admitted;
       continue;
     }
-    const decision = id === HELPER_QUIET_REPORT_SETTING_ID ? birth.quietReport
-      : id === SESSION_MESSAGE_COLLECT_SETTING_ID ? birth.sessionMessageCollect : decideLeveledSettingV1(context, layers, id);
+    const decision = workDecision ?? (id === HELPER_QUIET_REPORT_SETTING_ID ? birth.quietReport
+      : id === SESSION_MESSAGE_COLLECT_SETTING_ID ? birth.sessionMessageCollect : decideLeveledSettingV1(context, layers, id));
     if (!decision || decision.source === 'default') continue;
     if (decision.status === 'available') {
       values[id] = { value: decision.value, source: decision.source, ...(decision.lock ? { fixed: true } : {}) };

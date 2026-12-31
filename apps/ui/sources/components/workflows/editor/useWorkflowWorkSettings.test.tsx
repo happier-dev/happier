@@ -115,7 +115,12 @@ it('offers a background step only what has an effect without a Session', async (
     await targets.unmount();
     const offered = await renderHook(() => (['session', 'detached_run'] as const).map(target =>
         useStepWorkSettings({ step: step(), workflowSettings: undefined, effective: {}, facts, target }).ids));
-    expect(offered.getCurrent()).toEqual([[id, collectId], [id]]);
+    expect(offered.getCurrent()).toEqual([[id, collectId, 'coordinationBigWork', 'coordinationSaveAsTasks'], [id]]);
+    const noInput = await renderHook(() => useStepWorkSettings({
+        step: { ...step(), inputMode: 'none' }, workflowSettings: undefined, effective: {}, facts, target: 'session',
+    }).ids);
+    expect(noInput.getCurrent()).toEqual([id, collectId]);
+    await noInput.unmount();
     await offered.unmount();
 });
 

@@ -1,5 +1,7 @@
 import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
+import { resolveWorkStartPreferencesV1 } from '../sessions/workStartPreferencesV1.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
 import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './stepActionsV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
@@ -244,6 +246,7 @@ type WorkflowBirthSettings = Readonly<{
   quietReport: SessionBirthSettings['quietReport'];
   sessionMessageCollect: SessionBirthSettings['sessionMessageCollect'] | null;
   startSettingsApplied?: WorkflowResolvedStepSelectionV1['startSettingsApplied'];
+  workStartPreferencesV1?: WorkflowResolvedStepSelectionV1['workStartPreferencesV1'];
 }>;
 type WorkflowBirthSettingsScope = Readonly<{ quietReport: boolean; sessionMessageCollect: boolean }>;
 
@@ -1559,19 +1562,43 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const chooseBirthSettingsForLaunch = async (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1,
         presetId: string | null | undefined = choice.profileId) => {
         const scope = pendingBirthSettings(choice, target);
-        if (!scope.quietReport && !scope.sessionMessageCollect) return { ok: true as const, selection: choice };
+        const startsSessionInput = !frozen && purpose === 'run' && leaf.kind === 'step'
+          && leaf.inputMode !== 'none' && target.kind === 'session';
+        if (!scope.quietReport && !scope.sessionMessageCollect && !startsSessionInput) return { ok: true as const, selection: choice };
         // A detached Run, a chosen participant or a launch without routing may
         // skip Session setup. It uses the same workspace and setting chooser.
-        const preset = presetId ? await readPreset(presetId) : undefined;
-        const birth = projectWorkflowBirthSettings(leaf.id, scope, resolveSessionBirthSettingsV1({
-          ...(input.keptBirthSettingsDefaults ?? await readManagedDefaults()),
-          nearer: [...await readNearerSettings(), { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings }],
-        }, {
-          quietReport: choice.helperQuietReport && ('status' in choice.helperQuietReport
-            ? choice.helperQuietReport : { status: 'available', ...choice.helperQuietReport }),
-          sessionMessageCollect: choice.sessionMessageCollect,
-        }, target.kind === 'session' ? { record: { admitted: choice.startSettingsApplied } } : undefined), target.kind === 'session');
-        return birth.ok ? { ok: true as const, selection: { ...choice, ...birth.selection } } : birth;
+        // An existing Session applied its Preset when it started, so its next message doesn't need the Preset.
+        const preset = presetId && !writesIntoExistingSession(choice) ? await readPreset(presetId) : undefined;
+        const context = input.keptBirthSettingsDefaults ?? await readManagedDefaults();
+        const nearer = [...await readNearerSettings(), { source: 'preset' as const, settings: preset && projectSessionStartPresetV1(preset)?.settings }];
+        let workStartPreferencesV1: WorkflowResolvedStepSelectionV1['workStartPreferencesV1'];
+        let settings: WorkflowBirthSettings | undefined;
+        try {
+          if (scope.quietReport || scope.sessionMessageCollect) {
+            settings = resolveSessionBirthSettingsV1({ ...context, nearer }, {
+              quietReport: choice.helperQuietReport && ('status' in choice.helperQuietReport
+                ? choice.helperQuietReport : { status: 'available', ...choice.helperQuietReport }),
+              sessionMessageCollect: choice.sessionMessageCollect,
+            }, target.kind === 'session'
+              ? { record: { admitted: choice.startSettingsApplied }, readWorkStart: startsSessionInput } : undefined);
+            workStartPreferencesV1 = settings.workStartPreferencesV1;
+          } else if (startsSessionInput) {
+            workStartPreferencesV1 = resolveWorkStartPreferencesV1({ context, nearer });
+          }
+        } catch (error) {
+          if (!(error instanceof Error) || !('settingSource' in error) || !('errorCode' in error)
+            || typeof error.errorCode !== 'string') throw error;
+          const source = LeveledSettingDecisionSourceV1Schema.parse(error.settingSource);
+          return unavailable(leaf.id, { code: 'target_unavailable', reason: 'selection_unavailable',
+            settingSource: source, errorCode: error.errorCode });
+        }
+        if (!settings) return { ok: true as const, selection: {
+          ...choice, ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+        } };
+        const birth = projectWorkflowBirthSettings(leaf.id, scope, settings, target.kind === 'session');
+        return birth.ok ? { ok: true as const, selection: { ...choice, ...birth.selection,
+          ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+        } } : birth;
       };
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
         ? replay.agentOverride : undefined;
@@ -1906,7 +1933,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             ...(frozen.selection.helperQuietReport ? { helperQuietReport: frozen.selection.helperQuietReport } : {}),
             ...(frozen.selection.profileRevision ? { profileRevision: frozen.selection.profileRevision } : {}),
             ...(frozen.selection.sessionMessageCollect ? { sessionMessageCollect: frozen.selection.sessionMessageCollect } : {}),
-            ...(frozen.selection.startSettingsApplied ? { startSettingsApplied: frozen.selection.startSettingsApplied } : {}) }
+            ...(frozen.selection.startSettingsApplied ? { startSettingsApplied: frozen.selection.startSettingsApplied } : {}),
+            ...(frozen.selection.workStartPreferencesV1 ? { workStartPreferencesV1: frozen.selection.workStartPreferencesV1 } : {}) }
           : structuredClone(frozen.selection), executionTarget: frozen.executionTarget, role: frozen.role }
           : boundEngines ? boundEngines.selections[0] ?? resolveWorkflowStepSelectionV1({ defaults: definition.defaults,
             step: leaf.execution, purpose: 'authoring' }) : await resolveSelection();
@@ -2352,7 +2380,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
       const { workspaceWrites: _workspaceWrites, helperQuietReport: _helperQuietReport,
-        sessionMessageCollect: _sessionMessageCollect, profileRevision: _profileRevision, startSettingsApplied: _startSettingsApplied, ...execution } = selection;
+        sessionMessageCollect: _sessionMessageCollect, profileRevision: _profileRevision, startSettingsApplied: _startSettingsApplied,
+        workStartPreferencesV1: _workStartPreferencesV1, ...execution } = selection;
       if (leaf.kind === 'action') {
         const { teamCredentialBindings: _bindings, ...actionSelection } = execution;
         if (sourceKey !== '$root' && (leaf.actionId === REVIEW_START_ACTION_ID_V1 || leaf.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1)
