@@ -1169,14 +1169,15 @@ export function createSep3415EventObserverManager(
 
           let receivedStreamActivity = false;
           function observing(): Promise<void> | undefined {
-            if (streamCursorHalt || receivedStreamActivity) return;
+            if (streamCursorHalt || receivedStreamActivity) return undefined;
             if (historyGapAt !== null) {
               receivedStreamActivity = true;
               return reportStreamHistoryGap();
             }
-            if (ended || pendingStreamWarning) return;
+            if (ended || pendingStreamWarning) return undefined;
             receivedStreamActivity = true;
             void reportStatus({ state: 'observing', cursor: lastCursor });
+            return undefined;
           }
 
           async function clearStreamWarning(admissionStatus?: AdmissionSourceStatus): Promise<void> {

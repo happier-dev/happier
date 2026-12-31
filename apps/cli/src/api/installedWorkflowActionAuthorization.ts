@@ -8,7 +8,7 @@ import { projectExternalActionIssuerFailure } from './externalActionIssuerRefusa
 import type { ActionExecutorContext, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { ExternalActionWorkflowSessionLeafV1Schema, type ExternalActionExecutionAuthorizationRequestV1, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
-import type { SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -101,7 +101,7 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
 
 type InstalledWorkflowSessionStartInput = Omit<InstalledWorkflowActionInput, 'actionId' | 'input' | 'target' | 'sessionLeaf'>
   & Readonly<{
-    input: SessionSpawnNewActionInputV2;
+    input: SessionSpawnNewActionAuthoringInputV2;
     target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
     /** The coordinator supplies the committed live invocation, separately from Action input. */
     sessionStartLeaf: WorkflowSessionStartLeaf;

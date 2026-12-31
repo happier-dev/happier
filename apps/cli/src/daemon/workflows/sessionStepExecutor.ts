@@ -32,6 +32,7 @@ import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSes
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SessionDirectoryIntentV1, SessionNonPathDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import {
@@ -465,7 +466,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       const input = {
         executionTarget: { serverId, machineId: workspace.machineId },
         directory: launch?.directory ?? authoredDirectory ?? { kind: 'path' as const, path: workspace.directory },
-        creationKey,
+        creationKey: SessionCreationKeyV1Schema.parse(creationKey),
         ...(selection.agentTarget ? { agentTarget: selection.agentTarget } : {}),
         ...(initialTitle && !sessionChoices.title ? { title: initialTitle } : {}),
       };

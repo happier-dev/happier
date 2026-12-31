@@ -49,6 +49,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
         }
         return session.data.sessionId;
       }
+      return undefined;
     };
     let address = request.retainedOperation;
     if (!address && !request.observationOnly) {

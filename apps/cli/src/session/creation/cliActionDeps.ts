@@ -10,6 +10,7 @@ import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport }
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -347,7 +348,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (context?.workflowSessionStartDirectory !== undefined && input.directory.kind === 'managed') {
         const identity = resolveSessionSpawnCreationIdentity(input, context, input.discussionParticipant);
         if (!identity) return cannotOpenRecordedTarget;
-        sessionCreationTag = identity.sessionCreationTag;
+        sessionCreationTag = SessionCreationTagV1Schema.parse(identity.sessionCreationTag);
       }
       const preparation = await prepareSessionSpawnTarget({
         executionTarget: input.executionTarget,

@@ -527,7 +527,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       return evidence;
     }
   } catch {
-    return execution.kind === 'detached_run' || execution.kind === 'action' && execution.awaitedRuns?.length ? runUnavailable : unavailable;
+    return execution?.kind === 'detached_run' || execution?.kind === 'action' && execution.awaitedRuns?.length ? runUnavailable : unavailable;
   }
 }
 

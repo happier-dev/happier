@@ -1391,6 +1391,12 @@ describe('workflow Run startup/reconnect recovery', () => {
               credentials, machineId, progress: leaf!.progress, serverIdentityId: homeIdentity,
               findStartupSession: findSession, getOperation, getRun: async () => { throw new Error('No detached Run was started'); },
             })).toMatchObject({ activity: 'not_active', canReattach: true });
+            // Home can be away while the Session is looked up: nothing is known then, and the read still answers.
+            expect(await observeWorkflowInvocationRecoveryEvidence({ runId, invocationRecordId: childId,
+              credentials, machineId, progress: { ...leaf!.progress, execution: undefined }, serverIdentityId: homeIdentity,
+              findStartupSession: async () => { throw new Error('Home is unreachable'); },
+              getRun: async () => { throw new Error('No detached Run was started'); },
+            })).toEqual({ activity: 'unknown', canReattach: false, canContinueConversation: false });
           }
           if (scenario === 'aggregate_publication_lost') {
             await expect(recover('startup', controller.signal)).rejects.toThrow('root_publication_transport_unavailable');
