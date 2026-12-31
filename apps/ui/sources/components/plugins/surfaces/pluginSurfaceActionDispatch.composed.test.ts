@@ -19095,6 +19095,8 @@ describe('an Action that the pressed plugin Action starts', () => {
     it.each([
         { from: 'the plugin page', savedAsk: false, asks: false },
         { from: 'a host control', savedAsk: false, asks: false },
+        { from: 'a confirmed host control', savedAsk: false, asks: false },
+        { from: 'a second Account Action after the plugin page press', savedAsk: false, asks: true },
         { from: 'the plugin page', savedAsk: true, asks: true },
         { from: 'the plugin page on another person\'s computer', savedAsk: false, asks: true },
         { from: 'an Agent', savedAsk: false, asks: true },
@@ -19117,8 +19119,16 @@ describe('an Action that the pressed plugin Action starts', () => {
                 [`${CALLER_PLUGIN_ID}/actions/start-entry`]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
         // As Triage declares both: the person's own press runs, everyone else is asked.
         const declared = { dangerLevel: 'writesLocal' as const, confirmationWhen: { presentUserUi: false } };
+        const throughSecondAction = from === 'a second Account Action after the plugin page press';
+        const child = { pluginId: 'acme.entry-followup', localId: 'follow-up' };
+        const second = throughSecondAction ? createClientActionActivation({ ...child, accountPlacement: true, invokingUi: true,
+            accountLifetime, surfaces: ['plugin'], accountHandler: async (_input, context) =>
+                context.services.actions.execute(start, {}) }) : null;
         const run = createClientActionActivation({ ...declared, accountPlacement: true, invokingUi: true, accountLifetime,
-            surfaces: ['ui', 'agent', 'plugin'], accountHandler: async (_input, context) => context.ui!.executeAction(start, {}) });
+            surfaces: ['ui', 'agent', 'plugin'], accountHandler: async (_input, context) =>
+                throughSecondAction ? context.services.actions.execute(child, {}) : context.ui!.executeAction(start, {}) });
+        const projection = second ? { ...run.projection, actionsById: { ...run.projection.actionsById, ...second.projection.actionsById } }
+            : run.projection;
         const machineAction = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(start), ...declared,
             scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'], confirmation: { title: 'Start a session on this entry?' } });
         const sent = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({
@@ -19130,23 +19140,24 @@ describe('an Action that the pressed plugin Action starts', () => {
         // A plugin's board source, for example, calls Actions while the App loads its tasks.
         const direct = from === 'the plugin itself';
         const machineId = CLIENT_ACTION_ORIGIN.materializationRef.machineId;
-        await run.composition.reconcile([run.activation]);
+        await run.composition.reconcile(second ? [run.activation, second.activation] : [run.activation]);
         try {
             expect(await dispatchPluginSurfaceAction({
                 action: direct ? start : { pluginId: run.action.pluginId, localId: run.action.id }, input: {}, clientAction: {},
-                pluginUiProjection: run.projection, actionAccountLifetime: accountLifetime,
+                pluginUiProjection: projection, actionAccountLifetime: accountLifetime,
                 invocationSurface: agent ? 'agent' : direct ? 'plugin' : 'ui',
                 ...(direct ? { originSurface: 'ui' as const, callerPluginId: CALLER_PLUGIN_ID, invocation: {
                     kind: 'clientPluginAction' as const, clientActionBinding: {
                         pluginId: CALLER_PLUGIN_ID, contributionLocalId: run.action.id, occurrenceId: run.action.occurrenceId! } } } : {}),
-                ...(from === 'the plugin page' ? { activeMountedUi: true as const, callerPageOrigin: { kind: 'account' as const } } : {}),
+                ...(from === 'the plugin page' || throughSecondAction ? { activeMountedUi: true as const, callerPageOrigin: { kind: 'account' as const } } : {}),
                 ...(from === 'the plugin page on another person\'s computer' ? { activeMountedUi: true as const } : {}),
-                ...(from.startsWith('the plugin page') ? { callerPluginId: CALLER_PLUGIN_ID,
+                ...(from.startsWith('the plugin page') || throughSecondAction ? { callerPluginId: CALLER_PLUGIN_ID,
                     callerContributionLocalId: 'inspector-app', callerBinding: mountedCallerBinding({ machineId }) } : {}),
                 resolveContributedAction: identity => identity.localId === start.localId
-                    ? machineAction : resolveExactClientAction(run.action)(identity),
+                    ? machineAction : createPluginUiProjectedActionResolver(projection.actionsById)(identity),
                 contributedAction: { machineId, serverId: accountLifetime.scope.serverId, accountLifetime, execute: sent },
                 hostAction: { execute: vi.fn(), context: { serverId: accountLifetime.scope.serverId,
+                    ...(from === 'a confirmed host control' ? { approvedActionReplay: { personDecision: true } } : {}),
                     ...(program ? { authority: 'account_automation', surface: agent ? 'agent' : 'ui' } : { authority: 'present_user', surface: 'ui' }) } },
                 // The run itself; only the start it makes is under test.
                 requestCurrentIntent: async request => {
@@ -19212,16 +19223,124 @@ it.each([{ pressed: true }, { pressed: false }])('records only a person’s moun
     } finally { await run.composition.unload(); }
 });
 
+it.each(['own page', 'saved Ask', 'Agent', 'Automation', 'another plugin page', 'foreign page', 'approval replay', 'resource',
+    'Board press', 'plugin without a press', 'Board plugin without a press'] as const)(
+    'records Task attribution through the real Triage Actions for %s',
+    async from => {
+        const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+        const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { activate } = await import('../../../../../../packages/plugins/triage/src/accountRuntime');
+        const { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/tasksProtocol');
+        const { TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/workItems/runtime');
+        const { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+        const home = rpcHomes.get('server-client-action')!;
+        const accountLifetime = clientAccountLifetime(home.id, home.accountId);
+        const scope = accountLifetime.scope;
+        const taskId = 'mounted-completion';
+        const key = `todo.${taskId}`;
+        const rows = new Map<string, { value: unknown; version: number }>([
+            [key, { value: createTodoItemV1({ id: taskId, title: 'Review the report' }, 1), version: 1 }],
+        ]);
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            internalTaskAction: args => executeInternalTaskAction({ ...args, scope, requireCurrent() {}, createId: () => 'unused', port: {
+                read: async id => rows.get(id) ?? { value: null, version: 0 },
+                list: async prefix => [...rows].filter(([id]) => id.startsWith(prefix)).map(([key, row]) => ({ key, ...row })),
+                mutate: async mutations => {
+                    const results = mutations.map(({ key, value, version }) => {
+                        rows.set(key, { value, version: version + 1 });
+                        return { key, version: version + 1 };
+                    });
+                    return { success: true, results };
+                },
+            } }),
+        }));
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate, accountLifetime });
+        onTestFinished(async () => { await installed.dispose(); clearPluginAccountAvailabilityProjection(); accountLifetime.retire(); });
+        const pluginId = from === 'another plugin page' ? CALLER_PLUGIN_ID : manifest.id;
+        const contributionLocalId = 'tasks';
+        const mounted = from === 'own page' || from === 'saved Ask' || from === 'another plugin page' || from === 'foreign page';
+        const board = from === 'Board press' || from === 'Board plugin without a press';
+        const plugin = from === 'plugin without a press' || from === 'Board plugin without a press';
+        const pressed = from === 'own page' || from === 'saved Ask' || from === 'Board press';
+        const localId = board ? TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 : TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1;
+        const identity = { pluginId: manifest.id, localId };
+        const resolveContributedAction = createPluginUiProjectedActionResolver(installed.projection.actionsById);
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: taskId } as const;
+        const pluginCaller = resolveContributedAction({ pluginId: manifest.id,
+            localId: TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 })!;
+        const replayCaller = { kind: 'session', sessionId: 'asking-agent-session' } as const;
+        const program = from === 'Agent' || from === 'Automation';
+        const invocationSurface = from === 'Agent' ? 'agent' : plugin || from === 'resource' ? 'plugin' : 'ui';
+        const actionsSettings = from === 'saved Ask' ? normalizeActionsSettingsV1({ v: 1, actions: {
+            [formatQualifiedPluginActionId({ pluginId: manifest.id, localId: 'internal/tasks/transition-v1' })]:
+                { approvalRequiredSurfaces: ['plugin'] },
+        } }) : undefined;
+        const asked = vi.fn();
+        nestedActionConfirmation.onShow = approve => { asked(rows.get(key)?.version); approve(); };
+        try {
+            const outcome = await dispatchPluginSurfaceAction({
+                action: identity,
+                input: board ? { serverId: scope.serverId, itemId: buildTriageEntryRouteSegmentV1(entryRef), transitionId: 'completed' }
+                    : { v: 1, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, transitionId: 'completed', entryRef },
+                clientAction: {}, pluginUiProjection: installed.projection, actionAccountLifetime: accountLifetime, invocationSurface,
+                ...(mounted ? { activeMountedUi: true as const,
+                    callerPageOrigin: from === 'foreign page' ? { kind: 'machine', machineId: 'foreign-computer' } : { kind: 'account' },
+                    callerPluginId: pluginId, callerContributionLocalId: contributionLocalId,
+                    callerBinding: mountedCallerBinding({ pluginId, contributionLocalId }) } : {}),
+                ...(plugin ? { originSurface: 'ui' as const, callerPluginId: manifest.id,
+                    invocation: { kind: 'clientPluginAction' as const, clientActionBinding: { pluginId: manifest.id,
+                        contributionLocalId: pluginCaller.id, occurrenceId: pluginCaller.occurrenceId!,
+                        sourceCustody: pluginCaller.hostAccountOrigin!.sourceCustody } } } : {}),
+                ...(from === 'resource' ? { originSurface: 'ui' as const, callerPluginId: CALLER_PLUGIN_ID, requiredReadOnly: true as const,
+                    resourceCaller: { pluginId: CALLER_PLUGIN_ID, serverId: scope.serverId, contributionLocalId: 'status-resource',
+                        occurrenceId: 'resource-occurrence', sourceCustody: TARGET_SOURCE_CUSTODY } } : {}),
+                resolveContributedAction,
+                hostAction: { execute: executor.execute, context: { serverId: scope.serverId, runtimeAccountId: scope.accountId,
+                    surface: invocationSurface, authority: program || plugin ? 'account_automation' : 'present_user', actionsSettings,
+                    ...(from === 'approval replay' ? { actionCaller: { kind: 'host' as const }, approvedActionReplay: {
+                        artifactId: 'approved-agent-request',
+                        personDecision: true as const,
+                        origin: { surface: 'agent' as const, authority: 'account_automation' as const,
+                            accountId: 'requester-account', caller: replayCaller },
+                    } } : {}) } },
+                requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
+            });
+            if (from === 'foreign page') {
+                expect(outcome).toMatchObject({ ok: false, details: { cause: 'page_from_other_computer' } });
+            } else if (from === 'resource') {
+                expect(outcome).toMatchObject({ ok: false, reason: 'plugin_action_read_only_required' });
+            } else {
+                expect(outcome).toMatchObject({ ok: true, result: { kind: 'applied' } });
+                const completed = rows.get(key)?.value;
+                expect(completed).toMatchObject({ state: 'completed', completedAt: expect.any(Number) });
+                if (pressed) expect(completed).toHaveProperty('completedBy', { kind: 'person', accountId: scope.accountId });
+                else if (from === 'approval replay') expect(completed).toHaveProperty('completedBy', replayCaller);
+                else expect(completed).not.toHaveProperty('completedBy');
+            }
+            if (from === 'foreign page' || from === 'resource') {
+                expect(rows.get(key)?.version).toBe(1);
+            }
+            if (from === 'saved Ask') {
+                expect(asked).toHaveBeenCalledExactlyOnceWith(1);
+            }
+        } finally { nestedActionConfirmation.onShow = null; }
+    });
+
 describe('a Workflow that a plugin Action starts from the App', () => {
     it.each([
         { from: 'the plugin page', startedBy: 'user' },
         { from: 'a host control', startedBy: 'user' },
+        { from: 'a confirmed host control', startedBy: 'user' },
         { from: 'the plugin page on another person\'s computer', startedBy: undefined },
         { from: 'the plugin page while it is not in front', startedBy: undefined },
         { from: 'an Agent', startedBy: undefined },
         { from: 'an Automation', startedBy: undefined },
     ] as const)('says that a person started it only after their press: $from', async ({ from, startedBy }) => {
         const accountLifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+        const { resolveWorkflowRunStartedByForActionCallerV1 } = await import(
+            '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
         const started: ActionExecutorContext[] = [];
         const run = createClientActionActivation({ accountPlacement: true, invokingUi: true, accountLifetime,
             surfaces: ['ui', 'agent', 'plugin'], accountHandler: async (_input, context) => context.services.actions.execute('workflow.run.start', {
@@ -19243,6 +19362,7 @@ describe('a Workflow that a plugin Action starts from the App', () => {
                     started.push(context!);
                     return { ok: true, result: null };
                 }, context: { serverId: accountLifetime.scope.serverId,
+                    ...(from === 'a confirmed host control' ? { approvedActionReplay: { personDecision: true } } : {}),
                     ...(program ? { authority: 'account_automation', surface: from === 'an Agent' ? 'agent' : 'ui' }
                         : { authority: 'present_user', surface: 'ui' }) } },
                 requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
@@ -19251,6 +19371,9 @@ describe('a Workflow that a plugin Action starts from the App', () => {
             // It stays the plugin's call; only who began it is added.
             expect(started[0]).toMatchObject({ surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: run.action.pluginId } });
             expect(started[0]!.actionCaller).toEqual(startedBy ? expect.objectContaining({ startedBy }) : expect.not.objectContaining({ startedBy: expect.anything() }));
+            if (from === 'a confirmed host control') {
+                expect(resolveWorkflowRunStartedByForActionCallerV1(started[0]!.actionCaller!)).toBe('user');
+            }
         } finally { await run.composition.unload(); }
     });
 });

@@ -12479,8 +12479,9 @@ questions. A typed `happier automation run` counts as the person too, except wit
 person's computer (`resolveEffectiveCredentialAuthority`). In a person's own Run a plugin Action's own question
 goes too. A person's press on a plugin's page, when the pressed Action starts the Run, and a plugin
 command they type count as their own start too: the call says `startedBy: 'user'`. A press in a page
-from another person's computer doesn't, nor does an Action the pressed one calls in turn. Limit: a
-plugin is trusted code, so one on the person's own page could say it without a press.
+from another person's computer doesn't, nor does an Action the pressed one calls in turn.
+A Task completed by an Action called in turn still credits the person who pressed the original control.
+Limit: a plugin is trusted code, so one on the person's own page could say it without a press.
 Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`), unless the
 person saved Allow for that publish Action: that is their yes for their own Workflow's step
 (`answeredBySavedAllow`). An explicit Ask first, an approval profile and person-only Actions hold in every Run.

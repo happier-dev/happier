@@ -437,7 +437,7 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     }>;
     [claimPressedSessionSend]?: ReturnType<typeof createConfirmedSessionSendClaimV1>;
     [ownMountedActionEffect]?: true;
-    [startedByPersonPress]?: true;
+    [startedByPersonPress]?: true | 'taskAttribution';
     /** Containing Action admission proof; routing custody only, never child execution context. */
     admittedParentSessionTargetsV1?: ActionResolvedSessionTargetsV1;
     /** Existing host Account admission, independent of a selected Machine. */
@@ -925,7 +925,7 @@ function clientActionExecuteAction(
                 action,
                 ...(input[claimPressedSessionSend]
                     ? { [claimPressedSessionSend]: input[claimPressedSessionSend] } : {}),
-                ...(input[startedByPersonPress] ? { [startedByPersonPress]: true as const } : {}),
+                [startedByPersonPress]: input[startedByPersonPress],
                 ...(actionInput === undefined ? {} : { input: actionInput }),
                 ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                 ...(hostAction === undefined ? {} : { hostAction }),
@@ -2220,6 +2220,9 @@ async function executeClientContributedAction(
                 }
                 const hostContext = { ...input.hostAction?.context, surface: invocationSurface, authority: invocationAuthority };
                 const ownUiPress = invocationSurface === 'ui' && isPresentUserHostInvocation(hostContext);
+                // Actions called in turn can credit this press only when completing a Task.
+                const childPersonPress = ownUiPress || pressedOnOwnPage ? true
+                    : input[startedByPersonPress] ? 'taskAttribution' : undefined;
                 // The mounted gate already accepted this exact decision: the press in the plugin's own active UI,
                 // or its dialog where the declaration or a saved Ask requires one.
                 // Ordinary nested Actions still run as plugin calls.
@@ -2328,7 +2331,7 @@ async function executeClientContributedAction(
                                 ? { actionFile: input.actionFile } : {}),
                             ...(claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             ...(activeOwnMountedUi ? { [ownMountedActionEffect]: true as const } : {}),
-                            ...(ownUiPress || pressedOnOwnPage ? { [startedByPersonPress]: true as const } : {}),
+                            [startedByPersonPress]: childPersonPress,
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                             ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedWriteApprovalIsCurrent || presentUserArtifactUpdate
@@ -2463,7 +2466,7 @@ async function executeClientContributedAction(
                 const clientCapability = accountCapability && input.readObservation ? undefined
                     : createClientActionUi({ ...input, hostAction: nestedHostAction,
                         [claimPressedSessionSend]: claimSend,
-                        [startedByPersonPress]: ownUiPress || pressedOnOwnPage ? true : undefined }, current, signal, accountUiContext);
+                        [startedByPersonPress]: childPersonPress }, current, signal, accountUiContext);
                 const releaseCapability = () => {
                     try { clientCapability?.dispose(); } finally {
                         if (accountCapability) {
@@ -3111,8 +3114,8 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
     clientCaller: Extract<NonNullable<DispatchPluginSurfaceActionInput['invocation']>, { kind: 'clientPluginAction' }>['clientActionBinding'] | null,
     actionId: ActionId, originSurface?: ReturnType<typeof readActionOriginSurface>,
     /** The mounted press is the provenance for a Workflow start or a Task transition. */
-    personBegan = input[startedByPersonPress] === true
-        && (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1)): ActionExecutorContext {
+    personBegan = (actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && input[startedByPersonPress] !== undefined)
+        || (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && input[startedByPersonPress] === true)): ActionExecutorContext {
     const declarationBinding = caller?.mountedBinding ?? clientCaller;
     const sourceCustody = input.callerSourceCustody ?? declarationBinding?.sourceCustody;
     const { sessionListAccess, resourceActionInvocation: _resourceActionInvocation,
