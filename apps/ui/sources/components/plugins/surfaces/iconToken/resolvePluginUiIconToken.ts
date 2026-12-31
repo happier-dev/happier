@@ -105,6 +105,7 @@ const PLUGIN_UI_ICON_TOKEN_TO_ICON_NAME: Readonly<Record<PluginUiIconTokenV1, Ic
     robot: 'robot',
     people: 'users',
     done: 'check-circle',
+    key: 'key',
 });
 
 /** Glyph rendered for a missing or non-canonical semantic icon token. */

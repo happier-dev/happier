@@ -115,6 +115,8 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   // Several people (sharing), and something done.
   'people',
   'done',
+  // A key or a saved secret.
+  'key',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));
