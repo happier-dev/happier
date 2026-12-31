@@ -750,6 +750,44 @@ function useSessionTriggers(sessionId: string) {
 }
 
 describe('UI Workflow Action front door', () => {
+    it.each(['failed_only', 'everything'] as const)('sends a machine-targeted %s retry as a signed Review Action', async tryItScope => {
+        const h = await createHarness('plain', { identity: true, credentialKind: 'account' });
+        try {
+            const target = { kind: 'machine' as const, machineId: 'machine-a' };
+            const input = { runId, continuedReviewId: 'ledger-review', tryItScope };
+            const nextRun = createWorkflowRunSummaryFixture({ id: crypto.randomUUID(), machineId: target.machineId });
+            const relay = {
+                serverUrl: h.home.serverUrl, serverIdentityId: h.account.serverIdentityId!, accountId,
+                machineId: target.machineId, installationId: 'review-retry-installation', tokenEpoch: 0,
+                requesterInvocation: 'optional' as const, failure: (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+            };
+            const retry = await createExternalActionAccountHttpBoundary({
+                ...relay, actionId: 'review.new_round',
+                execute: (received, context) => {
+                    expect(received).toEqual(input);
+                    expect(context.target).toEqual(target);
+                    return { admission: 'created', run: nextRun };
+                },
+            });
+            const bareStart = await createExternalActionAccountHttpBoundary({
+                ...relay, actionId: 'workflow.run.start',
+                execute: received => {
+                    expect(received).toMatchObject({ source: { replay: { runId, intent: 'another_round' } } });
+                    return tryItScope === 'failed_only'
+                        ? { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' }
+                        : { admission: 'created', run: createWorkflowRunSummaryFixture({ machineId: target.machineId }) };
+                },
+            });
+            const request = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const address = new URL(String(url));
+                return await retry.handle(address, init) ?? await bareStart.handle(address, init) ?? request(url, init);
+            });
+            const result = await h.executeDefault('review.new_round', input, { ...h.context, externalActionTarget: target });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: nextRun.id } } });
+        } finally { h.account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('opens a file of a %s Run with that Run\'s own mode and key, and refuses bytes it does not name', async mode => {
         const { createBinaryContentEncryption, hashBinaryContent, sealBinaryBytes } = await import('@/sync/encryption/binaryContent');
         const { readWorkflowRunFile } = await import('./readWorkflowRunFile');

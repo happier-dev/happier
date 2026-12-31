@@ -59,6 +59,13 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol/actions';
+import tweetnacl from 'tweetnacl';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { readAssistantTurnOutcomeAfterCurrentUserTurn, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
@@ -384,6 +391,7 @@ type Fixtures = {
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
   workflowRunAccess?: (runId: string) => 'owner' | 'view';
+  useWorkflowActionIngress?: true;
   accountId?: string;
   actionAutomations?: ActionExecutorDeps['actionAutomations'];
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
@@ -548,6 +556,18 @@ function harness(fixtures: Fixtures = {}) {
     }),
     storage: runStorage,
   });
+  const unexpectedDefinitionAccess = async (): Promise<never> => { throw new Error('Unexpected Workflow definition access'); };
+  const workflowActionIngress = fixtures.useWorkflowActionIngress && createWorkflowActionExecutor({
+    isWorkflowFeatureEnabled: () => true,
+    runs: runOwner,
+    definitions: createWorkflowDefinitionActions({
+      artifactStore: { list: unexpectedDefinitionAccess, read: unexpectedDefinitionAccess,
+        create: unexpectedDefinitionAccess, update: unexpectedDefinitionAccess, delete: unexpectedDefinitionAccess },
+      encodeListCursor: row => row.artifactId,
+      assertDefinitionWriteAllowed: unexpectedDefinitionAccess,
+    }),
+  });
+
   const events: string[] = [];
   const nativeRuns = new Map<string, NativeRun>();
   const launches: { sessionId: string | null | undefined; request: Record<string, unknown>;
@@ -850,7 +870,7 @@ function harness(fixtures: Fixtures = {}) {
       if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.cancel'
         || args.actionId === 'workflow.run.invocations.get'
         || args.actionId === 'workflow.run.invocations.list') {
-        return runOwner.execute(args);
+        return workflowActionIngress ? workflowActionIngress(args) : runOwner.execute(args);
       }
       if (fixtures.workflowAction) return fixtures.workflowAction(args);
       const { actionId, input } = args;
@@ -5187,6 +5207,92 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     await expect(h.runRetained(empty)).resolves.toMatchObject({ state: 'interrupted', reason: 'review_reviewer_retry_unavailable' });
     expect((await h.readReview(binding.reviewId))!.rounds).toEqual(after);
     expect(inputs).toHaveLength(6);
+  });
+
+  it.each(['failed_only', 'everything'] as const)('starts %s through the signed Review root after the only Try it step was blocked', async tryItScope => {
+    let sourceAccess: 'owner' | 'view' = 'owner';
+    let sessionNumber = 0;
+    const h = harness({
+      workflowRunAccess: () => sourceAccess,
+      useWorkflowActionIngress: true,
+      actionAutomations: createEmptyActionAutomationPort('account'),
+      freshSessionId: () => `tester-session-${++sessionNumber}`,
+      session: () => ({
+        reviewOutcome: 'complete', summary: 'Could not open Ledger', findings: [], questions: [], assumptions: [],
+        tryIt: { scenarios: [{ scenarioId: 'ledger', title: 'Ledger', steps: [{
+          stepId: 'open', title: 'Open Ledger', targetId: 'phone', verdict: 'could_not_do', requestIds: [],
+          reason: 'Browser was unavailable',
+        }] }], notCovered: [] },
+      }),
+    });
+    const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+    const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+      steps: [{ kind: 'try', instructions: 'Open Ledger', reviewers: [{ ...tester, targetIds: ['phone'] }],
+        tryIt: { app: { url: 'https://ledger.example.test', name: 'Ledger' },
+          targets: [{ targetId: 'phone', kind: 'browser', viewport: { width: 390, height: 844 } }] },
+      }],
+    }), { surface: 'ui', authority: 'present_user', callerPermissionMode: 'read-only', serverId: 'home',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!start.ok) throw new Error('Try it start declined');
+    const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+    const { reviewId } = ReviewRoundBindingV1Schema.parse(reviewRound);
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    const first = (await h.readReview(reviewId))?.rounds;
+    expect(first?.[0]?.reviewerOutcomes?.flatMap(outcome => outcome.tryIt?.steps ?? [])).toEqual([
+      expect.objectContaining({ stepId: 'open', verdict: 'could_not_do' }),
+    ]);
+
+    const handlers = new Map<string, RpcHandler>();
+    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      machineId: workspace.machineId, currentServerId: 'home',
+      resolveAccountId: async () => 'account', resolveInstallationId: () => 'installation-1',
+      receivingCustody: testAccountActionCustody,
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
+      // Home's signature/currentness check is the network boundary.
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+      executor: { execute: h.executeAction },
+    });
+    const target = { kind: 'machine' as const, machineId: workspace.machineId };
+    const receiveSigned = async (actionId: 'review.new_round' | 'workflow.run.start', requestId: string, input: unknown) => {
+      const dispatch = authorizedDispatch({
+        actionId,
+        envelope: { v: 1, target, requestId, input },
+        principal: { accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+        placement: { machineId: workspace.machineId, target },
+      });
+      const receive = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
+      const result = parseExternalActionDaemonDispatchResultV1(
+        await receive(dispatch, { authorization: ACTION_API_SERVER_ORIGIN }));
+      if (result?.kind !== 'response' || result.prepared.response.v !== 1) {
+        throw new Error(`The signed Action response was not a plain relay response: ${JSON.stringify(result)}`);
+      }
+      return result.prepared.response.execution;
+    };
+    const startAgain = (requestId: string) => receiveSigned('review.new_round', requestId,
+      { runId: run.id, continuedReviewId: reviewId, tryItScope });
+    if (tryItScope === 'failed_only') {
+      // The old App sent just this child. A valid requester and target do not supply the reviewed parent.
+      await expect(receiveSigned('workflow.run.start', 'standalone-failed-only', {
+        runId: globalThis.crypto.randomUUID(),
+        source: { kind: 'inline', definition: { blocks: ['replay'] },
+          replay: { runId: run.id, intent: 'another_round', tryItScope } },
+      })).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+      sourceAccess = 'view';
+      await expect(startAgain('viewer-retry')).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+      expect((await h.readReview(reviewId))?.rounds).toEqual(first);
+      sourceAccess = 'owner';
+    }
+    const retried = await startAgain('owner-retry');
+    expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!retried.ok) throw new Error('Try it retry declined');
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await expect(h.runRetained((retried.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect((await h.readReview(reviewId))?.rounds).toHaveLength(2);
   });
 
   it('finishes executable coverage while a required human verdict remains visible without a Workflow hold', async () => {

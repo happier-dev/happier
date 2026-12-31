@@ -1,7 +1,7 @@
 import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -20,6 +20,13 @@ export const readUiAdmittedActionId = (actionId: string, input: unknown) =>
     actionId === 'approval.request.create' && input !== null && typeof input === 'object'
         && 'actionId' in input && typeof input.actionId === 'string' ? input.actionId : actionId;
 
+/** Keep a Try it retry on the owning Machine so its Workflow starts under the admitted Review. */
+export function readUiTryItRetryMachineTarget(actionId: string, input: unknown, context?: ActionExecutorContext) {
+    return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && context?.surface === 'ui'
+        && isPresentUserHostInvocation(context) && readRecord(input).tryItScope !== undefined
+        && context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined;
+}
+
 /** The originating UI delegates these declarations to the receiving Machine. */
 export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown, context?: ActionExecutorContext): boolean {
     // The selected desktop lives on the Machine. Forward the whole mounted Action
@@ -31,7 +38,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     // the account executor's machine-access capability and reports a false
     // target_unavailable even when the daemon is online.
     if (actionId === 'approval.request.create') return false;
-    if (isWorkspaceSyncRelationshipWriteActionId(actionId)) return true;
+    if (isWorkspaceSyncRelationshipWriteActionId(actionId) || readUiTryItRetryMachineTarget(actionId, input, context)) return true;
     const parsed = ActionIdSchema.safeParse(readUiAdmittedActionId(actionId, input));
     if (!parsed.success) return false;
     if (projectExternalSessionCloudActionScopeV1(parsed.data, input) || readCrewRunRowSelectorV1(parsed.data, input)) return true;

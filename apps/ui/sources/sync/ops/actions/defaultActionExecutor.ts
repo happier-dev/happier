@@ -43,7 +43,7 @@ import { captureAppActionAutomationPresentation } from './actionAutomationSkipNo
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
 import { projectExternalSessionReadAfterAddressV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { confirmOwnUiRefusal, executeMachineActionAtDaemon, reissueConfirmedActionRequest, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
-  readCarriedReview, readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
+  readCarriedReview, readUiTryItRetryMachineTarget, readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
 import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -1699,7 +1699,8 @@ function deferActionPort<T>(create: () => T): () => T {
     const serviceRequest = readLocalServiceControlActionRequest(readAdmittedActionId(args.actionId, args.input), pluginInput);
     const presetMachineId = presetArchive && args.context.externalActionTarget?.kind === 'machine'
       ? args.context.externalActionTarget.machineId : undefined;
-    let requestedMachineId = presetMachineId ?? workspaceSourceMachineId ?? serviceRequest?.target.machineId ?? (demand?.target.kind === 'machine' ? demand.target.machineId : pluginInput !== null && typeof pluginInput === 'object'
+    const tryItRetryTarget = readUiTryItRetryMachineTarget(args.actionId, pluginInput, args.context);
+    let requestedMachineId = presetMachineId ?? workspaceSourceMachineId ?? serviceRequest?.target.machineId ?? tryItRetryTarget?.machineId ?? (demand?.target.kind === 'machine' ? demand.target.machineId : pluginInput !== null && typeof pluginInput === 'object'
       && 'machineId' in pluginInput && typeof pluginInput.machineId === 'string'
       ? pluginInput.machineId : undefined);
     if (args.actionId === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
