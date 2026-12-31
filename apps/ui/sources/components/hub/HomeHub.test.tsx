@@ -308,6 +308,7 @@ afterEach(async () => {
     widgets.hubRenders = 0;
     widgets.setupRenders = 0;
     widgets.setupNoSessionsYet = undefined;
+    widgets.setupMachineStopped = undefined;
     widgets.frameCommits = {};
     widgets.composerSuggestions = [];
     widgets.focused = true;
@@ -966,11 +967,23 @@ describe('HomeHub', () => {
         // Its background service hasn't run yet: only a command in its terminal ends the wait.
         settings.guidanceKind = 'start_daemon';
         beginHomeMachineArrival(arrival);
+        const layoutRead = createDeferred<void>();
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
         try {
-            const screen = await renderHome();
+            screen = await renderHome(async (input, init) => {
+                if (new URL(String(input)).pathname === `/v1/artifacts/${artifact.artifactId}`) await layoutRead.promise;
+                return artifact.request(input, init);
+            });
+            const home = screen;
+            expect(shownSections(home.getTextContent())).not.toContain('setup');
+            await act(async () => layoutRead.resolve());
+            await vi.waitFor(() => expect(shownSections(home.getTextContent())).toContain('setup'));
             expect(widgets.setupMachineStopped).toBe(true);
-            await act(async () => screen.tree.unmount());
-        } finally { settleHomeMachineArrival(arrival); }
+        } finally {
+            layoutRead.resolve();
+            try { await screen?.unmount(); }
+            finally { settleHomeMachineArrival(arrival); }
+        }
     });
 
     it('is ready for the arrival from Welcome with its own layout, whatever the Machines say later', async () => {
