@@ -24,7 +24,7 @@ import type { TriageListTaskFactsV1 } from '../list/sections.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageKindNameInSentenceV1, readTriageSourceDescriptorV1, resolveTriageSourceTaskOperationV1 } from './sourceSurface.js';
-import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from './taskWrite.js';
+import { useTriageTaskCommit, useTriageTaskWriteState } from './taskWrite.js';
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, readTriageTaskShareRefV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
@@ -41,7 +41,10 @@ import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.j
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
-import { createTriageTaskDraftForm, readTriageTaskDraftForm } from '../taskDraftHandoff.js';
+import {
+  createTriageTaskDraftForm, readTriageTaskDraftForm, TASK_TEST_FIELDS, TASK_TEXT_FIELDS, TASK_WRITTEN_FIELDS,
+  type TaskTextDraft, type TaskWrittenField, useTriageTaskTextDraft,
+} from '../taskDraftHandoff.js';
 import { TRIAGE_FOOT_ROOM_STYLE_V1 } from './body.js';
 import { isTaskVersionConflict, taskTransitionFieldsUnconfirmed, taskWriteNoticeMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
@@ -1053,13 +1056,6 @@ export function TriageCreateTaskFields(props: Readonly<{
   </Stack>;
 }
 
-/** The task's text edits in one deliberate Save; every other field is its own typed property. */
-const TASK_TEXT_FIELDS = ['title', 'body'] as const satisfies readonly TriageTaskFieldV1[];
-/** How a Task is tested is written on its own, under its notes. */
-const TASK_TEST_FIELDS = ['howTested'] as const satisfies readonly TriageTaskFieldV1[];
-const TASK_WRITTEN_FIELDS = [...TASK_TEXT_FIELDS, ...TASK_TEST_FIELDS] as const;
-type TaskWrittenField = (typeof TASK_WRITTEN_FIELDS)[number];
-
 /** How a job says a relation of one of its Tasks: its own words, and who has each related Task. */
 export type TriageTaskRelationInJobV1 = Readonly<{ emptyLabel: string; addLabel: string; whoHas: (entryKey: string) => React.ReactNode;
   /** Work on it has begun: what it waits for no longer changes. */
@@ -1134,7 +1130,7 @@ export const TriageTaskControlsPlacementContext = React.createContext<'header' |
 
 /** Isolated leaf editor for Title & Notes so keystrokes never re-render `TriageEditTaskScope`. */
 function TriageTaskTextEditor(props: Readonly<{
-  opened: TaskEditRead;
+  form: TaskTextDraft;
   address: Readonly<{ v: 1; entryRef: TriageEntryRefV1; sourceInstanceId: TriageSourceInstanceIdV1; lastKnownLocator: TriageEntryLocatorV1 }>;
   textFields: readonly TaskWrittenField[];
   canEdit: boolean;
@@ -1147,7 +1143,7 @@ function TriageTaskTextEditor(props: Readonly<{
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  const [editor, setEditor] = React.useState(() => ({ base: props.opened, draft: props.opened.fields }));
+  const editor = React.useSyncExternalStore(props.form.subscribe, props.form.getSnapshot, props.form.getSnapshot);
   const { base, draft } = editor;
   const [issues, setIssues] = React.useState<Record<string, string>>({});
   const changedText = (current: typeof editor, fields: typeof props.textFields = TASK_WRITTEN_FIELDS) => Object.fromEntries(fields
@@ -1161,7 +1157,7 @@ function TriageTaskTextEditor(props: Readonly<{
     void host.setUnsavedChanges(false).catch(() => undefined);
   }, [host]);
   const editText = (field: TaskWrittenField, value: string) => {
-    setEditor(previous => ({ ...previous, draft: { ...previous.draft, [field]: value } }));
+    props.form.update(previous => ({ ...previous, draft: { ...previous.draft, [field]: value } }));
     setIssues({});
   };
   const prepareSaveText = () => {
@@ -1184,7 +1180,7 @@ function TriageTaskTextEditor(props: Readonly<{
   const checkAgain = async () => {
     const { applied, rebase } = await props.write.checkAgain();
     if (applied || (!conflict && rebase !== null)) props.onClose();
-    else if (rebase !== null) setEditor(current => ({ base: rebase, draft: { ...rebase.fields, ...changedText(current) } }));
+    else if (rebase !== null) props.form.update(current => ({ base: rebase, draft: { ...rebase.fields, ...changedText(current) } }));
   };
   const currentValue = (field: TaskWrittenField) => {
     if (!conflict || props.write.rebase === null || pluginJsonValuesEqual(draft[field], base.fields[field])) return null;
@@ -1283,7 +1279,8 @@ export function TriageEditTaskScope(props: Readonly<{
   const [reopenRetry, setReopenRetry] = React.useState<Readonly<{
     offer: TriageTaskChangeRequestOfferV1; edition: string;
   }> | null>(null);
-  const [editingDraft, setEditingDraft] = React.useState<TaskEditRead & Readonly<{ writes: readonly TaskWrittenField[] }> | null>(null);
+  const textDraft = useTriageTaskTextDraft(context.mount, props.row.entryRef, selected?.sourceInstanceId);
+  const editingDraft = textDraft.form;
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
   const [saidAtBlockers, setSaidAtBlockers] = React.useState(false);
@@ -1464,7 +1461,7 @@ export function TriageEditTaskScope(props: Readonly<{
     if (disabled || !canEdit) return;
     const current = values;
     if (current === null) return;
-    setEditingDraft({ writes, fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
+    textDraft.open(writes, { fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
   };
   // The chip can show live readiness. Its menu writes the person’s explicit choice.
   const currentState = transitionRead?.state ?? snapshot.state;
@@ -1644,7 +1641,7 @@ export function TriageEditTaskScope(props: Readonly<{
     },
   };
   const editor = editingDraft === null ? null : <TriageTaskTextEditor
-    opened={editingDraft}
+    form={editingDraft}
     address={address}
     textFields={editingDraft.writes}
     canEdit={canEdit}
@@ -1653,7 +1650,7 @@ export function TriageEditTaskScope(props: Readonly<{
     write={write}
     sourceName={descriptor?.displayName}
     sourceUrl={selected.observation.locator.webUrl}
-    onClose={() => setEditingDraft(null)}
+    onClose={() => textDraft.close(editingDraft)}
   />;
   const editsTest = editingDraft?.writes === TASK_TEST_FIELDS;
   const form = editsTest ? null : editor;

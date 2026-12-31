@@ -45,6 +45,7 @@ import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentati
 import { HappierPageChromeProvider } from '../../../../plugin-ui/src/presentation/layout/pageChrome.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
+import * as triageProtocol from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import {
     buildTriageEntryRouteSegmentV1,
@@ -1120,6 +1121,7 @@ async function mountShell(
         archivedSessionId?: string;
         hostedDetail?: boolean;
         graphPageScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+        detailTab?: ReturnType<typeof createSurfaceContextFixture>['mount'];
         holdGraphDelete?: () => boolean | void;
         offerPrimaryWrite?: boolean;
         pullRequestFixWrite?: React.ReactElement;
@@ -1299,7 +1301,7 @@ async function mountShell(
                     ...(options.hostTarget.executionReady === undefined ? {} : { machineExecutionReady: options.hostTarget.executionReady }) }
                 : options.deferSourceDescriptor ? { ...admittedSurface, targetedContributions: {
                     ...admittedSurface.targetedContributions!, points: [],
-                } } : admittedSurface,
+                } } : options.detailTab === undefined ? admittedSurface : { ...admittedSurface, mount: options.detailTab },
             adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({
                 ...(options.taskGraph ? { actionBindings: { commit: controls.commit } } : {}),
                 ephemeralSharedScope: options.graphPageScope ?? harness.ephemeralSharedScope,
@@ -6104,6 +6106,114 @@ async function writeWhatIsMissing(page: Awaited<ReturnType<typeof openGraphPage>
     await fillWhatIsMissing();
     await pressGraphButton(page, button);
 }
+
+it.each(['save', 'version conflict'] as const)('keeps a Discussion Task editor across Details remounts until %s', async ending => {
+    const graph = await graphFixture();
+    const shared = createTriageEphemeralSharedScopeOriginFixture();
+    const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+    const editorRoot = () => document.querySelector(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"]`);
+    const title = () => editorRoot()?.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+    const notes = () => editorRoot()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+    const originalWidth = window.innerWidth;
+    const mount = async (id: string, width: number) => {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event('resize'));
+        const page = await mountShell({
+            taskGraph: graph, sharedTask: true, accountData: true, noScannedEntries: true,
+            localNavigation: true, hostedDetail: true,
+            detailTab: {
+                kind: 'destination', container: 'detailsTab',
+                destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: triageProtocol.TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
+                instanceKey: triageProtocol.buildTriageEntryRouteSegmentV1(graph.ref(id)),
+            },
+            graphPageScope: shared.forExecutionOrigin(`${id}:${width}`),
+            detailHost: { executeAction: async ({ action, input }) => {
+                if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+                return undefined; // Use the fixture's real source action and versioned Task writer.
+            } },
+        });
+        await vi.waitFor(async () => {
+            expect(editorRoot() ?? await page.queryByRole('button', { name: 'Edit title and notes' })).toBeTruthy();
+        });
+        return page;
+    };
+    const close = async (page: PluginUiTestkit) => {
+        mounted.splice(mounted.indexOf(page), 1);
+        await act(async () => { await page.dispose(); });
+        expect(editorRoot()).toBeNull();
+    };
+    const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+        const prototype = input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const typedTitle = 'Rename from the draft';
+    const typedNotes = 'Unsaved **notes**.  \n';
+    const writeDraft = async (page: PluginUiTestkit) => {
+        await pressGraphButton(page, 'Edit title and notes');
+        await act(async () => {
+            enter(title()!, typedTitle);
+            enter(notes()!, typedNotes);
+        });
+    };
+    const expectDraft = () => {
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+    };
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: 'Stored notes' };
+        let page = await mount('old', 1440);
+        await writeDraft(page);
+        expectDraft();
+        if (ending === 'version conflict') {
+            graph.rows.set('todo.old', { version: 2, value: { ...graph.readStored('old'), notes: 'A newer edit' } });
+        }
+        // The App changes the Details frame, disposing the surface while retaining the tab address.
+        for (const width of [390, 1440]) {
+            const previousEditor = editorRoot();
+            await close(page);
+            page = await mount('old', width);
+            expect(editorRoot()).not.toBe(previousEditor);
+            expectDraft();
+        }
+
+        await close(page);
+        const other = await mount('destination', 390);
+        expect(editorRoot()).toBeNull();
+        await pressGraphButton(other, 'Edit title and notes');
+        expect(title()?.value).toBe(graph.readStored('destination').title);
+        await pressGraphButton(other, 'Cancel');
+        await close(other);
+
+        page = await mount('old', 390);
+        expectDraft();
+        await pressGraphButton(page, 'Save changes');
+        expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+            .toEqual([{ fields: { title: typedTitle, body: typedNotes }, expectedVersion: 1 }]);
+        if (ending === 'version conflict') {
+            expect(graph.readStored('old').notes).toBe('A newer edit');
+            expectDraft();
+        } else {
+            expect(graph.readStored('old')).toMatchObject({ title: typedTitle, notes: typedNotes });
+            expect(editorRoot()).toBeNull();
+            await close(page);
+            page = await mount('old', 1440);
+            expect(editorRoot()).toBeNull();
+            await pressGraphButton(page, 'Edit title and notes');
+            await act(async () => { enter(notes()!, 'Discard these words'); });
+        }
+        await pressGraphButton(page, 'Cancel');
+        await close(page);
+        await mount('old', 1440);
+        expect(editorRoot()).toBeNull();
+        expect(edits).toHaveLength(1);
+    } finally {
+        window.innerWidth = originalWidth;
+        window.dispatchEvent(new Event('resize'));
+        shared.retire();
+        await graph.kit.dispose();
+    }
+});
 
 function startGraphTaskWithPi(graph: TaskGraphFixture, id: string) {
     const { parentId: _parent, ...task } = graph.readStored(id);
