@@ -19,10 +19,8 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: '轉為任務',
     made: '已從此步驟建立任務',
+    already: '此步驟已有任務',
     failed: '無法將此步驟轉為任務。未儲存任何內容。',
-    notLinked: '已從此步驟建立任務，但尚未關聯到此工作階段。',
-    linkUnsure: '已從此步驟建立任務，但可能尚未關聯到此工作階段。',
-    link: '關聯',
-    saveUnsure: '任務可能未儲存。重試前請先在「任務」中查看。',
+    saveUnsure: '無法確認儲存。請再次點選「轉為任務」。',
     undoUnsure: '任務可能仍然存在。請在「任務」中查看。',
 });

@@ -1,6 +1,7 @@
 import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
   isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
-  TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
+  buildTodoSessionLinkKeyV1, buildTodoSessionLinkValueV1, TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
 import { TodoReorderInputV1Schema, type ListReorderOutputV1 } from '../actions/listReorderAction.js';
@@ -276,7 +277,7 @@ export async function executeInternalTaskAction(args: InternalTaskActionArgs): P
   return executeTaskAction(args, true);
 }
 
-async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolean): Promise<InternalTaskActionOutput> {
+async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolean, stepCopy = 1): Promise<InternalTaskActionOutput> {
   let writing = false;
   try {
     args.requireCurrent();
@@ -637,7 +638,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const addressed = edit ?? transition ?? remove ?? read ?? share ?? unshare ?? grants ?? prepare;
     const scoped = edit ?? transition ?? remove ?? share ?? unshare ?? prepare;
     if (scoped?.scope && (scoped.scope.serverId !== args.scope.serverId || scoped.scope.accountId !== args.scope.accountId)) return { status: 'refused', reason: 'task_scope_mismatch' };
-    const taskId = addressed?.taskId ?? args.createId();
+    const sessionStep = create?.sessionStep;
+    // Agents number their steps by position, so a step is known by its words.
+    const taskId = addressed?.taskId ?? (sessionStep && create
+      ? `step-${computeCanonicalDomainSeparatedDigest('happier.task.session-step.v1', [sessionStep.sessionId, create.fields.title, String(stepCopy)])}`
+      : args.createId());
     if (taskId === 'index') return { status: 'refused', reason: 'invalid_task_id' };
     const key = `todo.${taskId}`;
     const ownerAccountId = addressed?.ownerAccountId ?? args.scope.accountId;
@@ -698,6 +703,23 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const todoFromRow = (row: Pick<AccountJsonKvRow, 'value'>) => {
       const parsed = TodoItemV1StoredSchema.safeParse(row.value);
       return parsed.success && parsed.data.id === taskId ? parsed.data : undefined;
+    };
+    const readSavedStepTask = async () => {
+      if (resources) {
+        try {
+          const saved = await resources.read({ ownerAccountId, taskId });
+          return { status: 'applied' as const, scope: args.scope, todo: projectResource(saved) };
+        } catch (error) {
+          if (!(error instanceof TaskResourceClientErrorV1)) throw error;
+          if (error.code === 'task_not_found') return null;
+          if (error.code !== 'task_resource_unsupported') throw error;
+        }
+      }
+      const row = await args.port.read(key);
+      args.requireCurrent();
+      const saved = todoFromRow(row);
+      if (saved) return { status: 'applied' as const, scope: args.scope, todo: projectOwned(saved, row.version) };
+      return row.value === null ? null : { status: 'refused' as const, reason: 'task_content_invalid' };
     };
     const replayFromRow = (row: Pick<AccountJsonKvRow, 'value' | 'version'>) => {
       if (!replay && !linkedFact && !completesTask && !takeReplay) return null;
@@ -999,8 +1021,19 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ...projectTodoReturnTimeV1(stored.settledClaim),
         ...(preview === undefined ? {} : { preview }) };
     }
-    // Only an exact committed replay is acknowledged after a CAS conflict.
-    const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now(), completedBy) : null;
+    // The address is derived from the step, so reopening preserves the person's edits and links.
+    if (sessionStep) {
+      const saved = await readSavedStepTask();
+      if (saved) return saved;
+    }
+    const now = Date.now();
+    const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, now, completedBy) : null;
+    if (created && sessionStep) {
+      const session = { ...args.scope, sessionId: sessionStep.sessionId };
+      created.linkedSessions = {
+        [buildTodoSessionLinkKeyV1(session)]: buildTodoSessionLinkValueV1(session, created.title, now),
+      };
+    }
     args.requireCurrent();
     // A new identifier uses the same absent-row CAS as plan adoption.
     // Create only reads its own fresh row to confirm a write without a receipt.
@@ -1045,11 +1078,16 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const readCommittedAfterWrite = async () => {
       if (!created && !takeReplay) return null;
       args.requireCurrent();
+      if (sessionStep) {
+        const saved = await readSavedStepTask().catch(() => null);
+        args.requireCurrent();
+        return saved;
+      }
       const committed = await args.port.read(key).catch(() => null);
       args.requireCurrent();
       if (!committed) return null;
       if (!created) return replayFromRow(committed);
-      // Every create mints its own id, so a row under it comes from this write.
+      // Ordinary creates mint their own id, so a row under it comes from this write.
       const saved = todoFromRow(committed);
       if (!saved) return null;
       const ownership = claimOwnership(saved);
@@ -1069,7 +1107,16 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     if ('status' in result) return result;
     if (!result.success) {
       if (canRescan && initialTake && result.errors.some(row => row.key === 'todo.index')) return executeTaskAction(args, false);
-      if (created && result.errors.some(row => row.key === key)) return { status: 'refused', reason: 'task_already_exists' };
+      const createdConflict = created && result.errors.find(row => row.key === key);
+      if (createdConflict) {
+        if (sessionStep) {
+          // Only the write sees a deleted Task. This press is a new one: a late lost write ends at the same conflict and can't restore it.
+          if (createdConflict.value === null) return executeTaskAction(args, canRescan, stepCopy + 1);
+          const saved = await readSavedStepTask();
+          if (saved) return saved;
+        }
+        return { status: 'refused', reason: 'task_already_exists' };
+      }
       const conflict = expectedVersion === undefined ? undefined : result.errors.find(row => row.key === key);
       return conflict ? (replayFromRow(conflict) ?? refuseStale(todoFromRow(conflict)))
         : { status: 'refused', reason: 'task_conflict' };

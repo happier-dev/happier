@@ -19,10 +19,8 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Trasforma in attività',
     made: 'Questo passaggio ora è un’attività',
+    already: 'Questo passaggio è già un’attività',
     failed: 'Impossibile trasformare questo passaggio in attività. Non è stato salvato nulla.',
-    notLinked: 'Questo passaggio ora è un’attività, ma non è collegata a questa sessione.',
-    linkUnsure: 'Questo passaggio ora è un’attività. Potrebbe non essere collegata a questa sessione.',
-    link: 'Collegala',
-    saveUnsure: 'L’attività potrebbe non essere stata salvata. Guarda in Attività prima di riprovare.',
+    saveUnsure: 'Salvataggio non confermato. Premi di nuovo «Trasforma in attività».',
     undoUnsure: 'L’attività potrebbe esserci ancora. Guarda in Attività.',
 });

@@ -55,7 +55,9 @@ const taskParent = z.union([z.string().check(z.minLength(1)), asProtocolZod(Tria
 const singleTaskCreate = lazyZodSchema(() => z.strictObject({
   fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), { parentId: z.optional(taskParent) }),
   claim: z.optional(asProtocolZod(TodoOutsideTakeClaimV1ProtocolSchema)),
-}).check(z.refine(input => (input.claim === undefined) === (input.fields.about === undefined))));
+  sessionStep: z.optional(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema) })),
+}).check(z.refine(input => (input.claim === undefined) === (input.fields.about === undefined)
+  && !(input.claim && input.sessionStep))));
 const planTaskWork = lazyZodSchema(() => z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('working'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema) }),
   z.strictObject({ state: z.literal('returned'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),

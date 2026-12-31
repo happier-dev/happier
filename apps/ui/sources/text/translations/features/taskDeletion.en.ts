@@ -19,10 +19,8 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Make it a task',
     made: 'Made a task from this step',
+    already: 'This step is already a task',
     failed: 'This step couldn’t be made a task. Nothing was saved.',
-    notLinked: 'Made a task from this step, but it isn’t linked to this Session.',
-    linkUnsure: 'Made a task from this step. It may not be linked to this Session.',
-    link: 'Link it',
-    saveUnsure: 'The task may not have been saved. Look in Tasks before you try again.',
+    saveUnsure: 'Save not confirmed. Press Make it a task again.',
     undoUnsure: 'The task may still be there. Look in Tasks.',
 });

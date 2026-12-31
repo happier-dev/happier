@@ -841,7 +841,10 @@ export type TodoSessionLinkJsonPortV1 = Readonly<{
 export function buildTodoSessionLinkKeyV1(session: ResolvedTodoSessionLinkInputV1['session']): string {
   return [session.serverId, session.accountId, session.sessionId].map(part => `${part.length}:${part}`).join('');
 }
-/** One semantic KV/CAS owner, shared by accepted creation and Action execution. Never marks Done. */
+export function buildTodoSessionLinkValueV1(session: ResolvedTodoSessionLinkInputV1['session'], title: string, linkedAt: number) {
+  return { title, linkedAt, session };
+}
+/** One semantic KV/CAS owner for updating links on existing Tasks. Never marks Done. */
 export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInputV1, port: TodoSessionLinkJsonPortV1,
   options: Readonly<{ requireCurrent: () => void; title?: string; publish?: (todo: TodoItemV1, version: number) => void }>): Promise<void> {
   const check = options.requireCurrent;
@@ -866,7 +869,7 @@ export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInput
       if (matches) { options.publish?.(todo, row.version); return; }
       const linkedSessions = { ...todo.linkedSessions };
       const now = Date.now();
-      if (linked) linkedSessions[key] = { title: options.title ?? todo.title, linkedAt: now, session: input.session };
+      if (linked) linkedSessions[key] = buildTodoSessionLinkValueV1(input.session, options.title ?? todo.title, now);
       else {
         if (qualifiedMatches) delete linkedSessions[key];
         if (bareMatches) delete linkedSessions[input.session.sessionId];

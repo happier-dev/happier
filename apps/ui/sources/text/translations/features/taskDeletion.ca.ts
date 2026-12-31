@@ -19,10 +19,8 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Converteix en tasca',
     made: 'Aquest pas ja és una tasca',
+    already: 'Ja hi ha una tasca d’aquest pas',
     failed: 'No s’ha pogut convertir aquest pas en tasca. No s’ha desat res.',
-    notLinked: 'Aquest pas ja és una tasca, però no està vinculada a aquesta sessió.',
-    linkUnsure: 'Aquest pas ja és una tasca. Potser no està vinculada a aquesta sessió.',
-    link: 'Vincula-la',
-    saveUnsure: 'Potser la tasca no s’ha desat. Mira-ho a Tasques abans de tornar-ho a provar.',
+    saveUnsure: 'No s’ha confirmat el desament. Torna a prémer «Converteix en tasca».',
     undoUnsure: 'Potser la tasca encara hi és. Mira-ho a Tasques.',
 });

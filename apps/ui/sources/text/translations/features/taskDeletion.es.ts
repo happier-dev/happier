@@ -19,10 +19,8 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Convertir en tarea',
     made: 'Este paso ya es una tarea',
+    already: 'Ya hay una tarea de este paso',
     failed: 'No se pudo convertir este paso en tarea. No se guardó nada.',
-    notLinked: 'Este paso ya es una tarea, pero no está vinculada a esta sesión.',
-    linkUnsure: 'Este paso ya es una tarea. Puede que no esté vinculada a esta sesión.',
-    link: 'Vincularla',
-    saveUnsure: 'Puede que la tarea no se haya guardado. Mira en Tareas antes de volver a intentarlo.',
+    saveUnsure: 'No se ha confirmado que se guardara. Pulsa de nuevo «Convertir en tarea».',
     undoUnsure: 'Puede que la tarea siga ahí. Mira en Tareas.',
 });
