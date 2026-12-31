@@ -1407,10 +1407,10 @@ describe('SessionModelPicker source browsing', () => {
     });
     await flushHookEffects();
 
-    expect(projectionRequests.at(-1)?.payload).toMatchObject({
-      sourceConnectionId: 'pc_gateway',
-      currentSelection: selected,
-    });
+    const scopedPayload = projectionRequests.at(-1)?.payload;
+    expect(scopedPayload).toMatchObject({ sourceConnectionId: 'pc_gateway' });
+    // The Agent's own model says nothing about this source, so choosing one never reads the source again.
+    expect(scopedPayload).not.toHaveProperty('currentSelection');
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     // The way here was the list it left: the browsed source does not say it is hidden from it.
     expect(screen.getTextContent()).not.toContain(t('agentInput.model.hiddenFromMainPicker'));

@@ -31,7 +31,8 @@ type ModelProjection = Extract<DaemonProviderModelProjectionResponseV1, { status
 type ModelProjectionSource = Readonly<{ connectionId: string }>
     | Readonly<{ connectedAccountTarget: NonNullable<ModelProjection['groups'][number]['connectedAccountTarget']> }>;
 export type ProviderModelProjectionObservation = Readonly<{
-    source: ModelProjectionSource;
+    /** `null` announces the accounts still being read; it carries no source's answer. */
+    source: ModelProjectionSource | null;
     projection: ModelProjection;
 }>;
 export type ProviderReadObservationOptions = Readonly<{
@@ -366,6 +367,10 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
                     || projection.groups.some(group => !sameStrictJsonValue(group.connectedAccountTarget, connectedAccountTarget))
                     || projection.refreshFailures?.some(failure => !sameStrictJsonValue(failure.error.connectedAccountTarget, connectedAccountTarget))) return;
                 onModelProjectionObserved({ source: { connectedAccountTarget }, projection });
+                return;
+            }
+            if (projection.pendingAccountSources) {
+                onModelProjectionObserved({ source: null, projection });
                 return;
             }
             const connectionId = projection.groups[0]?.connectionId ?? projection.hiddenSources?.[0]?.connectionId

@@ -125,6 +125,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'providerModelProjectionResolving'
         | 'providerModelProjectionError'
         | 'providerModelProjectionFailures'
+        | 'pendingProviderAccountSources'
         | 'providerCombinedProjection'
         | 'providerCombinedProjectionRequested'
         | 'retryProviderModelProjection'

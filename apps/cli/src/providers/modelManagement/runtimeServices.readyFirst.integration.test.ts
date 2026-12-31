@@ -210,11 +210,13 @@ it.each(cases)('shows a selectable %s model before its held peer settles', async
     if (scenario !== 'warm saved') expect(run.responses).toHaveLength(0);
     if (scenario === 'stale account') expect(run.readyRow()?.catalog.stale).toBe(true);
     const hasSlowAccount = scenario !== 'cold saved' && scenario !== 'warm saved';
+    await vi.waitFor(() => expect(run.current().shownData?.pendingAccountSources).toEqual(hasSlowAccount ? [slowTarget] : undefined));
     wait.resolve();
     await run.settled.promise;
     await vi.waitFor(() => {
       expect(run.current().status).toBe('success');
       expect(run.current().loading).toBe(false);
+      expect(run.current().shownData?.pendingAccountSources).toBeUndefined();
       const error = { code: 'provider_catalog_unavailable', connectedAccountTarget: slowTarget };
       if (scenario === 'saved and account') {
         expect(run.current().shownData?.combinedProjection?.managedSources).toMatchObject({ status: 'error', error });

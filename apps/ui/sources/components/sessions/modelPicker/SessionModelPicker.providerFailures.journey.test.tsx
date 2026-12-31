@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -253,5 +253,126 @@ it('keeps both typed section failures visible under the one host retry', async (
     await waitForHomeGovernance(() => {
         expect(screen.findByTestId('provider-error:provider_settings_invalid')).not.toBeNull();
         expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).not.toBeNull();
+    });
+});
+
+describe('a source whose list answers slowly', () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const purpose = { consumer: { pluginId: 'happier.provider.muse', localId: 'muse' }, purpose: 'model-inference' };
+    const account = (accountId: 'quick' | 'slow') => {
+        const target = { kind: 'account' as const, account: { service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId } };
+        const ref = { source: 'connected_account' as const, agentTargetKey, purpose, endpointTemplateId: 'connected-responses', modelId: `${accountId}-model` };
+        const group = createProviderModelProjectionGroupFixture({ connectionId: `connected-source:${accountId}`, connectedAccountTarget: target, rows: [{
+            ref, gatewaySlots: [{ purpose, target }], descriptor: { id: ref.modelId, name: `${accountId} model` },
+            sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
+            compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses',
+                evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } },
+                compatibilityFingerprint: `compatibility:v1:${accountId}`, confirmed: true },
+            endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
+        }] });
+        return { target, ref, group, option: 'model-picker-overlay-option:' + sessionModelSelectionKey(ref) };
+    };
+    const quick = account('quick');
+    const slow = account('slow');
+    const native = 'model-picker-overlay-option:' + sessionModelSelectionKey({ agentTargetKey, providerConnectionId: null, modelId: 'native' });
+    const pendingLine = 'model-picker-source-pending';
+    const answer = (groups: (typeof quick.group)[], extra: object = {}) => ({
+        ...createProviderModelProjectionFixture({ agentTargetKey, groups }),
+        combinedProjection: { savedConnections: { status: 'success' as const, groupCount: 0 }, managedSources: { status: 'success' as const } }, ...extra,
+    });
+    /** As New Session: a chosen account's model also binds that account. */
+    function Picker({ open = true }: { open?: boolean }) {
+        const [choice, setChoice] = React.useState<{ value: SessionModelPickerValue; bound: boolean }>({ value: null, bound: false });
+        const connectedServices = React.useMemo(() => ({ v: 2 as const, bindingsByServiceId: choice.bound ? {
+            'happier.agent.muse/muse-account': { source: 'connected' as const, selection: 'profile' as const, profileId: 'quick' } } : {} }), [choice.bound]);
+        const result = useProviderModelProjection({ enabled: true, open, serverId, machineId, agentTargetKey, mode: 'picker',
+            currentSelection: choice.value ?? undefined, connectedServices, includeSavedConnections: true });
+        return open ? <SessionModelPicker agentTargetKey={agentTargetKey} nativeModels={[{ value: 'native', label: 'Native model' }]}
+            providerGroups={result.shownData?.groups ?? []} providerProjectionAuthoritative={result.status === 'success'}
+            providerProjectionResolving={result.status === 'pending'} projectionFailures={result.refreshFailures}
+            pendingAccountSources={result.shownData?.pendingAccountSources}
+            combinedProjection={result.shownData?.combinedProjection} combinedProjectionRequested
+            includeProviderConnectedAccounts connectedServices={connectedServices} sourceBrowse={{ machineId, serverId }}
+            retryProjection={result.refresh} selected={choice.value}
+            onSelect={(value, binding) => setChoice({ value, bound: binding !== undefined })} /> : null;
+    }
+    const drawn = (screen: Awaited<ReturnType<typeof renderScreen>>) => collectRenderedTestIds(screen.tree.toJSON())
+        .filter(id => id.startsWith('model-picker-overlay-option:['));
+    const reads = () => rpc.state.requests.filter(read => read.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+
+    it('keeps its rows and asks nothing again when one of the Agent\'s own models is chosen', async () => {
+        const held = createDeferred<void>();
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
+            if (reads().length > 1) { await request.notifyContinuation(createProviderModelProjectionFixture({ agentTargetKey, groups: [quick.group] })); await held.promise; }
+            return answer([quick.group, slow.group]);
+        });
+        try {
+            const screen = await renderScreen(<Picker />);
+            await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option, slow.option]));
+            await screen.pressByTestIdAsync(native);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(native)?.props['aria-selected']
+                ?? screen.findByTestId(native)?.props.accessibilityState?.selected).toBe(true));
+            expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
+            expect(reads()).toHaveLength(1);
+        } finally { held.resolve(); }
+    });
+
+    it('keeps its rows while a chosen account is asked again, and beside the reason when that read then fails', async () => {
+        const quickAnswered = createDeferred<void>();
+        const held = createDeferred<void>();
+        const failed = { refreshFailures: [{ error: createProviderErrorV1('provider_endpoint_unreachable', { connectedAccountTarget: slow.target }) }] };
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
+            if (reads().length === 1) return answer([quick.group, slow.group]);
+            await request.notifyContinuation({ ...createProviderModelProjectionFixture({ agentTargetKey, groups: [] }), pendingAccountSources: [quick.target, slow.target] });
+            await request.notifyContinuation(createProviderModelProjectionFixture({ agentTargetKey, groups: [quick.group] }));
+            quickAnswered.resolve();
+            await held.promise;
+            return answer([quick.group], failed);
+        });
+        try {
+            const screen = await renderScreen(<Picker />);
+            await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option, slow.option]));
+            await screen.pressByTestIdAsync(quick.option);
+            await quickAnswered.promise;
+            await waitForHomeGovernance(() => expect(reads()).toHaveLength(2));
+            expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
+            // Its models are on screen, so nothing about it is still to come.
+            expect(screen.findByTestId(pendingLine)).toBeNull();
+            held.resolve();
+            const failure = 'provider-error:provider_endpoint_unreachable';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(failure)).not.toBeNull());
+            expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
+            await screen.update(<Picker open={false} />);
+            await screen.update(<Picker />);
+            await waitForHomeGovernance(() => expect(reads()).toHaveLength(3));
+            expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
+            expect(screen.findByTestId(failure)).not.toBeNull();
+        } finally { held.resolve(); }
+    });
+
+    it('drops an account the settled answer no longer names', async () => {
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, () => answer(reads().length === 1 ? [quick.group, slow.group] : [quick.group]));
+        const screen = await renderScreen(<Picker />);
+        await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option, slow.option]));
+        await screen.pressByTestIdAsync(quick.option);
+        await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option]));
+    });
+
+    it('says it is being read the first time, until it answers', async () => {
+        const held = createDeferred<void>();
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
+            await request.notifyContinuation({ ...createProviderModelProjectionFixture({ agentTargetKey, groups: [] }), pendingAccountSources: [quick.target, slow.target] });
+            await request.notifyContinuation(createProviderModelProjectionFixture({ agentTargetKey, groups: [quick.group] }));
+            await held.promise;
+            return answer([quick.group, slow.group]);
+        });
+        try {
+            const screen = await renderScreen(<Picker />);
+            await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option]));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(pendingLine)).not.toBeNull());
+            held.resolve();
+            await waitForHomeGovernance(() => expect(drawn(screen)).toEqual([native, quick.option, slow.option]));
+            expect(screen.findByTestId(pendingLine)).toBeNull();
+        } finally { held.resolve(); }
     });
 });

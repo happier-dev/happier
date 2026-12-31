@@ -4898,7 +4898,11 @@ Provider connections and the selected Agent's managed sources in one
 projection. Each section retains its typed result. Saved connections, Connected
 Accounts, and pools can publish their selectable rows while other sources
 are still loading. A source failure keeps its typed reason and leaves rows
-from healthy sources selectable. A saved catalog revision
+from healthy sources selectable. The Machine also names the accounts it is still
+reading (`pendingAccountSources`), and the picker says so until each answers.
+Rows already shown stay while their source is read again, and beside its reason
+when that read fails. Choosing one of the Agent's own models starts no new read.
+A saved catalog revision
 from the Machine satisfies the initial Home arrival only when the revisions
 match. The closed launcher reads the exact saved source required by its
 selected model. Use matching 0.3 App and daemon builds for the combined

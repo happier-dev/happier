@@ -1292,6 +1292,8 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
     hiddenSources: z.optional(z.array(DaemonProviderModelProjectionHiddenSourceV1Schema)),
     currentSelectionRecovery: z.optional(z.nullable(DaemonProviderCurrentSelectionRecoveryV1Schema)),
     refreshFailures: z.optional(z.array(DaemonProviderModelProjectionRefreshFailureV1Schema)),
+    /** Connected accounts a whole-picker read has begun and that have not answered yet. Only its own read update carries it. */
+    pendingAccountSources: z.optional(z.array(QualifiedConnectedAccountPurposeBindingTargetV1Schema)),
     /** Present only for the opt-in combined picker request; each side retains its typed outcome. */
     combinedProjection: z.optional(DaemonProviderCombinedModelProjectionV1Schema),
   }),

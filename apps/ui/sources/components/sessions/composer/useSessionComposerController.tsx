@@ -5076,6 +5076,7 @@ export function useSessionComposerController({
                         providerProjectionResolving={providerModelProjection.status === 'pending'}
                         projectionError={providersFeatureEnabled ? providerModelProjection.error : null}
                         projectionFailures={providersFeatureEnabled ? providerModelProjection.refreshFailures : []}
+                        pendingAccountSources={providersFeatureEnabled ? providerModelProjection.shownData?.pendingAccountSources : undefined}
                         retryProjection={providersFeatureEnabled ? providerModelProjection.refresh : null}
                         projectionApproval={providersFeatureEnabled ? providerModelProjection.pendingApproval : null}
                         combinedProjection={providersFeatureEnabled

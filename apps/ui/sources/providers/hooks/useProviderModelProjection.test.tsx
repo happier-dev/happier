@@ -35,7 +35,7 @@ import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/provid
 import { encodeBase64 } from '@/encryption/base64';
 import { observeProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { applyProviderCatalogSnapshot, getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 // Settle both simple confirmations and carried Action reviews at the native modal boundary.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -1191,6 +1191,19 @@ describe('useProviderModelProjection', () => {
         await first.unmount();
     });
 
+    it('takes shown rows away with the Account access they were read under', async () => {
+        describeProviderModels.mockResolvedValueOnce(projection(['pc_a']));
+        const scope = await account.restore({ waivedActions: ['providers.models.refresh'] });
+        serverId = scope.serverId;
+        const rendered = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,
+            agentTargetKey: 'agent:happier.agent.codex/codex' }));
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().shownData?.groups[0]?.connectionId).toBe('pc_a'));
+        describeProviderModels.mockReturnValue(createDeferred<unknown>().promise);
+        await act(async () => { applyProviderCatalogSnapshot(scope, { status: 'unavailable', reason: 'forbidden' }, true); });
+        await flushHookEffects();
+        expect(rendered.getCurrent().shownData).toBeNull();
+    });
+
     it('changes source browsing without changing the exact selected tuple or favorite identity', async () => {
         describeProviderModels.mockResolvedValue(projection(['pc_a']));
         const currentSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_a'), modelId: 'same' };
@@ -1658,9 +1671,10 @@ describe('useProviderModelProjection', () => {
         expect(rendered.getCurrent()).toMatchObject({ status: 'pending', data: null });
         expect(rendered.getCurrent().shownData?.groups[0]?.rows[0]?.descriptor.name).toBe('GLM');
 
-        // A model those rows do not have is not shown from them.
+        // A model those rows do not have leaves them on screen, and is still not answered by them.
         await rendered.rerender({ model: model('other'), bound: true });
-        expect(rendered.getCurrent().shownData).toBeNull();
+        expect(rendered.getCurrent()).toMatchObject({ status: 'pending', data: null });
+        expect(rendered.getCurrent().shownData?.groups[0]?.rows.map(row => row.descriptor.name)).toEqual(['GLM']);
 
         await rendered.rerender({ model: model('glm'), bound: true });
         await act(async () => { later.resolve({ ...answer, groups: [] }); });

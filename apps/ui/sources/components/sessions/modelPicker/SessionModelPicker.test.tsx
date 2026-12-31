@@ -352,8 +352,9 @@ describe('SessionModelPicker', () => {
         onSelectFavorite.mockClear();
         await favoriteScreen.update(favoritePicker([resource]));
         expect(favoriteScreen.findByTestId(`model-picker-overlay-option-selected-indicator:${teamKey}`)).toBeNull();
-        // In Favorites no heading names the account, so the row does, with its Team.
-        expect(favoriteScreen.getTextContent()).toContain(`${t('teams.credentials.source.providerConnection')} · Studio`);
+        // In Favorites no heading names the account, so the row does, with its Team. Its own name cannot be read
+        // here, so the shared provider's name stands for it.
+        expect(favoriteScreen.getTextContent()).toContain('CLIProxyAPI · Studio');
         await favoriteScreen.pressByTestIdAsync(`model-picker-overlay-option:${teamKey}`);
         expect(onSelectFavorite).toHaveBeenCalledWith(teamModel);
         await favoriteScreen.update(favoritePicker([]));

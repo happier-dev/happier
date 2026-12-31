@@ -6413,6 +6413,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             providerModelProjectionResolving: providerModelProjection.status === 'pending',
             providerModelProjectionError: providersFeatureEnabled ? providerModelProjection.error : null,
             providerModelProjectionFailures: providersFeatureEnabled ? providerModelProjection.refreshFailures : [],
+            pendingProviderAccountSources: providersFeatureEnabled ? providerModelProjection.shownData?.pendingAccountSources : undefined,
             retryProviderModelProjection: providersFeatureEnabled ? providerModelProjection.refresh : null,
             providerModelProjectionApproval: providersFeatureEnabled ? providerModelProjection.pendingApproval : null,
             providerCombinedProjection: providersFeatureEnabled ? providerModelProjection.shownData?.combinedProjection : undefined,

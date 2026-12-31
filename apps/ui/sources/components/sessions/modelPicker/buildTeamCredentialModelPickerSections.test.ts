@@ -4,7 +4,9 @@ import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protoco
 import { t } from '@/text';
 import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { resolveNewSessionTeamModelRequirement } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
-import { buildTeamCredentialModelPickerSections } from './buildTeamCredentialModelPickerSections';
+import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
+import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { buildTeamCredentialModelPickerSections, presentTeamCredentialPickerName } from './buildTeamCredentialModelPickerSections';
 
 describe('Team accounts in the model list', () => {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -112,8 +114,14 @@ describe('Team resource refusals without model projections', () => {
         const option = buildTeamCredentialModelPickerSections({
             ...input, teamCredentialResources: [unnamed], teamCredentialDisplayNames: {},
         })[0]?.options[0];
-        expect(option?.label).toBe(t('teams.credentials.source.connectedAccount'));
-        expect(option?.label).not.toBe(t('common.unavailable'));
+        const key = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...unnamed, id: 'key',
+            sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, definitionRevision: 1 } } });
+        const byHand = { ...key, id: 'by-hand', sourcePresentation: { kind: 'provider' as const, provider: null } };
+        const named = [unnamed, key, byHand].map(entry => presentTeamCredentialPickerName(entry, {}));
+        expect(option?.label).toBe(named[0]);
+        expect(named).toEqual([resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(),
+            { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, t), 'OpenRouter', t('teams.credentials.source.providerConnection')]);
+        expect(named).not.toContain(t('teams.credentials.source.connectedAccount'));
     });
 
     it('distinguishes unavailable resources with the same name and Team by who shared them', () => {

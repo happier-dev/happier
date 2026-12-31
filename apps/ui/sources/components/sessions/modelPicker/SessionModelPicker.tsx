@@ -10,7 +10,7 @@ import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
 
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountAgentCatalogConnectedServices, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -32,6 +32,7 @@ import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/cr
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
@@ -169,9 +170,11 @@ function splitCombinedProjectionGroups(
         savedGroups: groups.filter(group => !group.connectedAccountTarget),
         managedGroups: groups.filter(group => group.connectedAccountTarget),
     };
+    // Rows kept beside a failed saved half still lead the list.
     const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
-        : 0;
+        : groups.findIndex(group => group.connectedAccountTarget) === -1 ? groups.length
+            : groups.findIndex(group => group.connectedAccountTarget);
     return {
         savedGroups: groups.slice(0, savedGroupCount),
         managedGroups: groups.slice(savedGroupCount),
@@ -206,6 +209,8 @@ export type SessionModelPickerProps = Readonly<{
     /** Other typed failures from one combined read; each remains visible with the shared retry. */
     projectionErrors?: readonly ProviderErrorV1[];
     projectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
+    /** Accounts whose list is being read; each says so until its models are shown. */
+    pendingAccountSources?: readonly NonNullable<SessionModelProjectionGroup['connectedAccountTarget']>[];
     retryProjection?: (() => Promise<void> | void) | null;
     /** The model-list request waiting for its approval: the picker keeps the way to it in place. */
     projectionApproval?: ProviderPendingApproval | null;
@@ -745,7 +750,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             ? [entry.connectedAccountBinding.target] : []),
         ...(props.projectionFailures ?? []).flatMap(({ error }) => error.connectedAccountTarget
             ? [error.connectedAccountTarget] : []),
-    ], [props.favoriteEntries, props.projectionFailures]);
+        ...(props.pendingAccountSources ?? []),
+    ], [props.favoriteEntries, props.pendingAccountSources, props.projectionFailures]);
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
         props.providerGroups, props.sourceBrowse?.serverId ?? null, additionalAccountTargets,
     );
@@ -1387,6 +1393,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
         else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });
     }
+    // An account still being read stands with the other source facts, until its models or its reason do.
+    const pendingSourceTitles = props.scope ? [] : [...new Set((props.pendingAccountSources ?? [])
+        .filter(target => !props.providerGroups.some(group => sameStrictJsonValue(group.connectedAccountTarget, target))
+            && !discoveryFailures.some(({ error }) => sameStrictJsonValue(error.connectedAccountTarget, target)))
+        .flatMap(target => connectedAccountSlotTitle?.({ target }) ?? []))];
     // Team selection suppresses native discovery, so returning must not depend on native rows
     // or a host's Provider browsing support. Selecting native goes through the usual commit owner.
     const nativeSource = props.selectedTeamCredentialModel ? {
@@ -1404,8 +1415,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             {sourceFailureLines.map(line => <ProviderErrorItems key={line.key} error={line.error} serverId={props.sourceBrowse?.serverId}
                 size="line" retry={projectionLineRetry} />)}
         </> : undefined;
-    const footerContent = hasDiscoveryErrorLine || hiddenSourcesLine ? (
+    const footerContent = hasDiscoveryErrorLine || hiddenSourcesLine || pendingSourceTitles.length > 0 ? (
         <>
+            {pendingSourceTitles.length > 0 ? <PendingSourcesLine subject={pendingSourceTitles.join(', ')} /> : null}
             {sourceFailureLines.length > 0 && !emptyFailureContent ? (
                 <View style={styles.failureLines}>
                     {sourceFailureLines.map((line) => (
@@ -1521,6 +1533,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             onSelect={(ref) => { void commitSelection(ref); }}
         />
     );
+}
+
+function PendingSourcesLine({ subject }: Readonly<{ subject: string }>) {
+    const { theme } = useUnistyles();
+    return <View style={styles.failureLines}>
+        <NoticeLine testID="model-picker-source-pending" iconName="hourglass" iconColor={theme.colors.text.secondary}
+            subject={subject} title={t('common.loading')} />
+    </View>;
 }
 
 function SelectedTeamQuota({ serverId, resourceId }: Readonly<{ serverId: string; resourceId: string }>) {

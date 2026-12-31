@@ -63,6 +63,7 @@ export function VoiceAgentModelPicker(props: Readonly<{
     providerProjectionAuthoritative={projection.status === 'success'}
     projectionError={projection.error}
     projectionFailures={projection.refreshFailures}
+    pendingAccountSources={projection.shownData?.pendingAccountSources}
     projectionApproval={projection.pendingApproval}
     retryProjection={projection.refresh}
     currentSelectionRecovery={projection.data?.currentSelectionRecovery ?? null}

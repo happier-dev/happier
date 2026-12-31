@@ -182,11 +182,18 @@ export function releaseProviderModelProjectionSnapshot(scope: ServerAccountScope
 export function beginProviderModelProjectionRead(scope: ServerAccountScope, credentialKey: string, queryKey: string) {
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
     return (value: ModelProjection, source?: ProviderModelProjectionObservation['source']) => {
-        if (!source) {
+        if (source === undefined) {
             publish({ kind: 'projection', value });
             return;
         }
-        const previous = getProviderModelProjectionSnapshot(scope, credentialKey, queryKey)?.value;
+        const display = getProviderModelProjectionSnapshot(scope, credentialKey, queryKey);
+        const previous = display?.value;
+        if (source === null) {
+            // Accounts that already answered this query once are read again behind their settled rows.
+            if (display?.kind !== 'projection') publish({ kind: 'projection-observation', value: {
+                ...(previous ?? value), pendingAccountSources: value.pendingAccountSources } });
+            return;
+        }
         const combined = previous?.combinedProjection;
         const connectionId = 'connectionId' in source ? source.connectionId : undefined;
         const matchesSource = (id: string | null | undefined, target: ModelProjection['groups'][number]['connectedAccountTarget']) =>
@@ -208,6 +215,8 @@ export function beginProviderModelProjectionRead(scope: ServerAccountScope, cred
             ...(combined ? { combinedProjection: connectionId ? {
                 ...combined, savedConnections: { status: 'success', groupCount: groups.filter(group => !group.connectedAccountTarget).length },
             } : combined } : {}),
+            ...(previous?.pendingAccountSources ? { pendingAccountSources: previous.pendingAccountSources.filter(target =>
+                !matchesSource(undefined, target)) } : {}),
             hiddenSources: [...(previous?.hiddenSources ?? []).filter(hidden => hidden.connectionId !== connectionId),
                 ...(value.hiddenSources ?? [])],
             refreshFailures: [...(previous?.refreshFailures ?? []).filter(failure =>

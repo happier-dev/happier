@@ -141,6 +141,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: NewSessionWizardAgentProps['providerModelProjectionError'];
     providerModelProjectionFailures?: NewSessionWizardAgentProps['providerModelProjectionFailures'];
+    pendingProviderAccountSources?: NewSessionWizardAgentProps['pendingProviderAccountSources'];
     providerCombinedProjection?: NewSessionWizardAgentProps['providerCombinedProjection'];
     providerCombinedProjectionRequested?: NewSessionWizardAgentProps['providerCombinedProjectionRequested'];
     retryProviderModelProjection?: NewSessionWizardAgentProps['retryProviderModelProjection'];
@@ -488,6 +489,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             providerModelProjectionResolving: params.providerModelProjectionResolving,
             providerModelProjectionError: params.providerModelProjectionError,
             providerModelProjectionFailures: params.providerModelProjectionFailures,
+            pendingProviderAccountSources: params.pendingProviderAccountSources,
             providerCombinedProjection: params.providerCombinedProjection,
             providerCombinedProjectionRequested: params.providerCombinedProjectionRequested,
             retryProviderModelProjection: params.retryProviderModelProjection,
@@ -525,6 +527,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.providerModelProjectionResolving,
         params.providerModelProjectionError,
         params.providerModelProjectionFailures,
+        params.pendingProviderAccountSources,
         params.providerCombinedProjection,
         params.providerCombinedProjectionRequested,
         params.retryProviderModelProjection,

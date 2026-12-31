@@ -793,15 +793,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const sendReadUpdate = wholePicker && !accountContext && !foreignRequester && !request.application
         ? rpcContext?.sendProviderReadUpdate : undefined;
       // The response schema checks the pieces below, as it does for the terminal projection.
-      const publishSourceUpdate = ({ groups, hiddenSources, refreshFailures }: Readonly<{
+      const publishSourceUpdate = ({ groups, hiddenSources, refreshFailures, pendingAccountSources }: Readonly<{
         groups: readonly unknown[]; hiddenSources?: readonly unknown[]; refreshFailures?: readonly unknown[];
+        pendingAccountSources?: readonly unknown[];
       }>) => {
         if (!sendReadUpdate || operationLifetime.signal?.aborted
-            || !(groups.length || hiddenSources?.length || refreshFailures?.length)) return;
+            || !(groups.length || hiddenSources?.length || refreshFailures?.length || pendingAccountSources)) return;
         const update = DaemonProviderModelProjectionResponseV1Schema.parse({
           status: 'success', agentTargetKey: request.agentTargetKey, groups,
           ...(hiddenSources?.length ? { hiddenSources } : {}),
           ...(refreshFailures?.length ? { refreshFailures } : {}),
+          ...(pendingAccountSources ? { pendingAccountSources } : {}),
         });
         // The terminal projection remains authoritative if a continuation is lost.
         void sendReadUpdate(update).catch(() => {});
@@ -1019,6 +1021,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             return { groups: healthyGroups, refreshFailures, firstFailure };
           };
           const pending = new Map<Source, ReturnType<typeof settleSource>>();
+          const unanswered = new Set<Source['target']>();
+          // A separate update: a reader that does not know it keeps every source's own answer.
+          const announceUnanswered = () => publishSourceUpdate({ groups: [], pendingAccountSources: [...unanswered] });
           const startSources = (batch: readonly Source[]) => {
             const byTarget: Source[][] = [];
             for (const source of batch) {
@@ -1029,9 +1034,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
             // Publish one complete update per target, even when both Agent and Provider bindings name it.
             for (const targetSources of byTarget) {
-              void Promise.all(targetSources.map(source => pending.get(source)!))
-                .then(results => publishSourceUpdate(collectSources(results))).catch(() => {});
+              const { target } = targetSources[0]!;
+              unanswered.add(target);
+              void Promise.all(targetSources.map(source => pending.get(source)!)).then(results => {
+                unanswered.delete(target);
+                const answer = collectSources(results);
+                // Its own answer ends the wait; an account that offers this Agent nothing has none to send.
+                if (answer.groups.length || answer.refreshFailures.length) publishSourceUpdate(answer);
+                else announceUnanswered();
+              }).catch(() => {});
             }
+            if (byTarget.length) announceUnanswered();
           };
           if (observeSources) startSources(sources);
           const startDiscoveredSources = [...discoveriesByService.values()].map(async serviceDiscoveries => {

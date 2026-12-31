@@ -580,6 +580,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             providerProjectionResolving={providerProjection.status === 'pending'}
             projectionError={providersFeatureEnabled ? providerProjection.error : null}
                 projectionFailures={providersFeatureEnabled ? providerProjection.refreshFailures : []}
+                pendingAccountSources={providersFeatureEnabled ? providerProjection.shownData?.pendingAccountSources : undefined}
             retryProjection={providersFeatureEnabled ? providerProjection.refresh : null}
             projectionApproval={providersFeatureEnabled ? providerProjection.pendingApproval : null}
             combinedProjection={providersFeatureEnabled ? providerProjection.shownData?.combinedProjection : undefined}

@@ -218,6 +218,7 @@ export interface NewSessionWizardAgentProps {
     providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: ProviderErrorV1 | null;
     providerModelProjectionFailures?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionFailures'];
+    pendingProviderAccountSources?: React.ComponentProps<typeof NewSessionModelSelectionContent>['pendingAccountSources'];
     retryProviderModelProjection?: (() => Promise<void> | void) | null;
     providerModelProjectionApproval?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionApproval'];
     providerCombinedProjection?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjection'];
@@ -549,6 +550,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         providerModelProjectionResolving,
         providerModelProjectionError,
         providerModelProjectionFailures,
+        pendingProviderAccountSources,
         retryProviderModelProjection,
         providerModelProjectionApproval,
         providerCombinedProjection,
@@ -1212,6 +1214,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     providerProjectionResolving={providerModelProjectionResolving}
                                                     providerProjectionError={providerModelProjectionError}
                                                     providerProjectionFailures={providerModelProjectionFailures}
+                                                    pendingAccountSources={pendingProviderAccountSources}
                                                     retryProviderProjection={retryProviderModelProjection}
                                                     providerProjectionApproval={providerModelProjectionApproval}
                                                     combinedProjection={providerCombinedProjection}

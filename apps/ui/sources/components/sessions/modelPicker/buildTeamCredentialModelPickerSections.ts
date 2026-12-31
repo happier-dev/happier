@@ -6,13 +6,14 @@ import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCata
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { needsOwnStartTeamKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderModelCapabilityCompatibilityV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 
 import { t } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeSharedUnreadableKey, type SharedConnectionName } from '@/providers/connection/unreadableKey';
-import { resolveAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountProviderDeclaration, resolveAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { deliveryModeLabel as teamCredentialDeliveryLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { teamCredentialDeliveryLabel };
 import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
@@ -20,6 +21,8 @@ import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/team
 import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { formatLimitResetUtc, limitMetricLabel, resourceSharerLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
+import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { buildSessionModelPickerSections, SessionModelPickerOption, SessionModelPickerSection } from './buildSessionModelPickerSections';
@@ -136,14 +139,22 @@ export function createTeamCredentialModelEligibility(
 
 /**
  * A shared credential's name in a picker. Its label is private and may not be readable here; then it is named by
- * what it shares ("Connected account"), never by the word "Unavailable", which would read as its state.
+ * the service it is for ("OpenRouter"), so it is told apart from the next one, and by its kind when that is unknown.
+ * Never by the word "Unavailable", which would read as its state.
  */
 export function presentTeamCredentialPickerName(
     resource: Pick<TeamCredentialResourceCatalogEntryV1, 'id' | 'sourcePresentation'>,
     displayNames: Readonly<Record<string, string | null>> | undefined,
 ): string {
-    return displayNames?.[resource.id]?.trim()
-        || (resource.sourcePresentation ? sourceKindLabel(resource.sourcePresentation) : t('teams.credentials.title'));
+    const name = displayNames?.[resource.id]?.trim();
+    if (name) return name;
+    const source = resource.sourcePresentation;
+    if (source?.kind === 'connected_service') {
+        return resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), source.service, t);
+    }
+    const provider = source?.provider?.identity;
+    return (provider && readAccountProviderDeclaration(buildQualifiedPluginContributionKey(provider), { kind: 'account' })?.definition.name)
+        ?? (source ? sourceKindLabel(source) : t('teams.credentials.title'));
 }
 
 /**
