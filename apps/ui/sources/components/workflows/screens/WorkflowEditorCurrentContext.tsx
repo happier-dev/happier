@@ -14,6 +14,7 @@ const readDraftId = (draft: WorkflowEditorDraft) => draft.draftId;
 
 /** The last edit a Session's agent made in this draft. Its Undo and Redo are the editor's own history. */
 export type WorkflowEditorAgentEdit = Readonly<{
+    sourceGeneration: number;
     draftId: string;
     sessionId: string;
     state: CurrentUiContextAgentEdit['state'];

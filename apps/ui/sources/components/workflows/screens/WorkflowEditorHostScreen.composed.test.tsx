@@ -3634,10 +3634,13 @@ describe('WorkflowEditorHostScreen composition', () => {
         const boundary = await serveMountedDraftActionHome();
         const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { SideChatAgentEditStrip } = await import('@/components/sessions/sideChat/SideChatAgentEditStrip');
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
         function ReaderObserver() { reader = useOptionalCurrentUiContextReader(); return null; }
         const screen = await renderScreen(<><ReaderObserver /><WorkflowEditorHostScreen
-            source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} /></>, { wrapper: await createMountedCurrentUiContextWrapper() });
+            source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} key="original" />
+            <SideChatAgentEditStrip sessionId="session-agent" scope={boundary.scope} /></>, { wrapper: await createMountedCurrentUiContextWrapper() });
         const offered = () => reader!.readAgentEdit!(undefined, boundary.scope);
         const original = readBodyProps()!.draftStore.get()!;
         const blockId = original.blocks[0]!.id;
@@ -3667,7 +3670,30 @@ describe('WorkflowEditorHostScreen composition', () => {
         // A bar still showing it must not take the person's newer edit back.
         await act(async () => { expect(await first.undo()).toBe('stale'); });
         expect(readBodyProps()!.draftStore.get()!.name).toBe('My own name');
-        await screen.unmount();
+        await edit('An edit to undo before leaving', 'session-agent');
+        const originalStore = readBodyProps()!.draftStore;
+        try {
+            await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+            const notice = readPresentationNotice();
+            expect(notice?.action).toBeDefined();
+            const afterUndo = originalStore.get();
+            await screen.update(<><ReaderObserver /><WorkflowEditorHostScreen source={{ kind: 'new' }} key="next" /></>);
+            const nextStore = await vi.waitFor(() => {
+                const store = readBodyProps()!.draftStore;
+                expect(store.get()?.draftId).not.toBe(afterUndo?.draftId);
+                expect(store.get()).not.toBeNull();
+                return store;
+            });
+            const afterNavigation = nextStore.get();
+            await act(async () => { notice!.action!.run(); });
+            expect(originalStore.get()).toEqual(afterUndo);
+            expect(nextStore.get()).toEqual(afterNavigation);
+            expect(readPresentationNotice()).toMatchObject({ severity: 'warning' });
+            expect(readPresentationNotice()?.action).toBeUndefined();
+        } finally {
+            retirePresentationNotice('sideChat.agentEdit.undone');
+            await screen.unmount();
+        }
     });
 
     it.each([

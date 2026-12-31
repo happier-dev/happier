@@ -3104,7 +3104,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 const label = changesTriggers && !parsed.data.ops?.length
                     ? t('workflows.editor.history.triggers') : t('workflows.editor.history.agent');
                 const result = editMountedDraft(parsed.data, label);
-                if (result.status === 'applied' && caller?.actionCaller?.kind === 'session') setAgentEdit({ draftId: current.draft.draftId,
+                if (result.status === 'applied' && caller?.actionCaller?.kind === 'session') setAgentEdit({
+                    sourceGeneration: sourceGenerationRef.current, draftId: current.draft.draftId,
                     sessionId: caller.actionCaller.sessionId, state: 'applied', editRevision: history.getRevision(), revision: history.getRevision(),
                     changedBlockIds: result.changedBlockIds ?? [] });
                 return result;
@@ -3121,11 +3122,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return { status: history.getRevision() === revision ? 'unchanged' : 'applied', draftRevision: history.getRevision() };
         },
     };
-    const isLatestEdit = (edit: WorkflowEditorAgentEdit) => edit.draftId === snapshotRef.current?.draft.draftId
-        && edit.revision === history.getRevision();
+    const isLatestEdit = (edit: WorkflowEditorAgentEdit) => edit.sourceGeneration === sourceGenerationRef.current
+        && edit.draftId === snapshotRef.current?.draft.draftId && edit.revision === history.getRevision();
     const settleAgentEdit = useEventCallback(async (edit: WorkflowEditorAgentEdit, direction: 'undo' | 'redo') => {
         // The Side Chat's Redo still holds the offer from before its Undo, so the edit is compared, not its last revision.
-        if (agentEdit?.editRevision !== edit.editRevision || !isLatestEdit(agentEdit)) return 'stale' as const;
+        if (!mountedRef.current || !presented || !agentEdit || !isLatestEdit(agentEdit)
+            || agentEdit.sourceGeneration !== edit.sourceGeneration || agentEdit.draftId !== edit.draftId
+            || agentEdit.sessionId !== edit.sessionId || agentEdit.editRevision !== edit.editRevision) return 'stale' as const;
         if (agentEdit.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable' as const;
         const result = await mountedDraftActions.execute(
             direction === 'undo' ? WORKFLOW_AUTHORING_ACTION_ID.draftUndo : WORKFLOW_AUTHORING_ACTION_ID.draftRedo, {});
