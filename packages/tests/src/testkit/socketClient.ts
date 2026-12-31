@@ -270,6 +270,11 @@ export function createSessionScopedSocketCollector(
       clientType: 'session-scoped' as const,
       sessionId,
       ...(typeof machineId === 'string' ? { machineId } : {}),
+      ...(options?.declareCurrentAccountStoredContentCompatibility
+        ? buildAccountStoredContentCompatibilitySocketAuthV1(
+            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+          )
+        : {}),
     },
     transports: [...(options?.transports ?? ['websocket'])],
     timeout: options?.connectTimeoutMs,
