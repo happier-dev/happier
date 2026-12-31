@@ -174,11 +174,23 @@ it('compares the opened round, and shows each round its own comparison', async (
     const url = new URL(copied[0]!, 'https://app.test');
     expect(url.pathname).toBe(`/reviews/${reviewId}`);
     expect(url.searchParams.get('roundOrdinal')).toBe('1');
+    expect(url.searchParams.get('compare')).toBe('1');
     const step = readTryItStepRouteParam(url.searchParams.get('step') ?? undefined, reviewId)!;
     expect(step).toMatchObject({ roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename' });
     expect(screen.findHostByTestId(`review-try-it:step:${step.stepId}`)).not.toBeNull();
     await openRound(3);
     expect(big.isOpen()).toBe(false);
     expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+    // Whoever opens the link stands before the same comparison; the bare step still opens the player.
+    await screen.unmount();
+    for (const shows of [true, false]) {
+      const other = showBigView(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} roundOrdinal={1} step={url.searchParams.get('step')!} comparing={shows} />);
+      const opened = await fixture.render(other.page);
+      try {
+        await vi.waitFor(() => expect(opened.findHostByTestId(`review-try-it:step:${step.stepId}`)).not.toBeNull());
+        if (shows) await vi.waitFor(() => expect(opened.getTextContent()).toContain('localhost:5171'));
+        expect(other.isOpen()).toBe(shows);
+      } finally { await opened.unmount(); other.dispose(); }
+    }
   } finally { await screen.unmount(); big.dispose(); }
 });

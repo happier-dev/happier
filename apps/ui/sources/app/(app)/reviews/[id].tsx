@@ -7,12 +7,12 @@ import { readArtifactThreadRouteParam } from '@/components/artifacts/artifactVie
 
 /** A typed Review link opens the Review and its comments through the named Home. */
 export function ReviewDetailRoute(): React.ReactElement {
-    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string; roundOrdinal?: string; step?: string; oneByOne?: string;
+    const params = useLocalSearchParams<{ id: string; thread?: string; serverId?: string; roundOrdinal?: string; step?: string; compare?: string; oneByOne?: string;
         pluginId?: string; localId?: string; pluginPath?: string; view?: string }>();
     const requestedRound = typeof params.roundOrdinal === 'string' ? Number(params.roundOrdinal) : NaN;
     const roundOrdinal = Number.isSafeInteger(requestedRound) && requestedRound > 0 ? requestedRound : undefined;
     return <ReviewDetailHost roundOrdinal={roundOrdinal} key={params.serverId} reviewId={params.id} serverId={params.serverId}
-        focusThreadId={readArtifactThreadRouteParam(params.thread)} step={typeof params.step === 'string' ? params.step : undefined} oneByOne={params.oneByOne === '1'} pluginPageSelection={readPluginReviewPageSelection(params)} />;
+        focusThreadId={readArtifactThreadRouteParam(params.thread)} step={typeof params.step === 'string' ? params.step : undefined} comparing={params.compare === '1'} oneByOne={params.oneByOne === '1'} pluginPageSelection={readPluginReviewPageSelection(params)} />;
 }
 export { ReviewDetailRoute as WorkspaceRouteBody };
 export default function RouteEntry() { return <WorkspaceRouteEntry Body={ReviewDetailRoute} />; }

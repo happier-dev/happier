@@ -92,8 +92,10 @@ export type ReviewTryItReportProps = Readonly<{
   again?: TryItAgain | null;
   /** The same steps on the app before the change. Null while there is nobody signed in to read it. */
   compare?: TryItCompare | null;
-  /** The Review's address at a step of this round. */
-  linkTo?: (selection: TryItSelection) => string;
+  /** A link asks for the comparison: it opens on it, where the round has one. */
+  opensCompare?: boolean;
+  /** The Review's address at a step of this round, with its comparison when that is on screen. */
+  linkTo?: (selection: TryItSelection, compare: boolean) => string;
   /** Keeps everything the round tried, once nothing of it needs a decision. */
   onKeepAll?: () => void;
 }>;
@@ -159,6 +161,13 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const comparison = useTryItComparison({ compare, tester, lifetime: props.lifetime, active: props.isActive && comparing });
   const beforeAfter = useTryItBeforeAfter({ comparison, compare, lifetime: props.lifetime, active: props.isActive && comparing, step, moment, media });
   const openCompare = useEventCallback(() => { setCompareChosen(true); void big.open({ flies: false }); });
+  const asksForCompare = Boolean(props.opensCompare && props.isActive && comparison.link);
+  const answeredLink = React.useRef(false);
+  React.useEffect(() => {
+    if (!asksForCompare || answeredLink.current) return;
+    answeredLink.current = true;
+    openCompare();
+  }, [asksForCompare, openCompare]);
   const expand = useEventCallback(() => { setCompareChosen(false); void big.open(); });
   // Without a recording there is no player to go back to.
   const closeCompare = useEventCallback(() => { if (recording && !phone) setCompareChosen(false); else big.close(); });
@@ -322,7 +331,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     {card('page')}
     {big.state === 'closed' || phone ? null : <FillTryItBigView slot={big.actions}>
       {comparable ? compareButton('review-try-it:big:compare') : null}
-      {props.linkTo && props.lifetime ? <TryItCopyLink path={props.linkTo({ reviewerId: tester.rowId, address: tryItAddress(step) })} scope={props.lifetime.scope} /> : null}
+      {props.linkTo && props.lifetime ? <TryItCopyLink path={props.linkTo({ reviewerId: tester.rowId, address: tryItAddress(step) }, comparing)} scope={props.lifetime.scope} /> : null}
     </FillTryItBigView>}
     {big.state === 'closed' ? null : comparing ? <FillTryItBigView slot={big.slot}>
       <TryItCompareCard comparison={comparison} pictures={beforeAfter} step={step} expectationTitle={tryItExpectationTitle(expectation)} target={target} address={address} commit={code?.commit ?? null}

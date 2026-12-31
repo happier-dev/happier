@@ -578,6 +578,8 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   focusThreadId?: string;
   /** The step a tester tried to open the QA tab at, as the address carries it. */
   step?: string;
+  /** The address asks for that step before and after the change. */
+  comparing?: boolean;
   /** The address asks for the undecided findings one at a time instead of the page. */
   oneByOne?: boolean;
   onDeleted?: () => void;
@@ -682,7 +684,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     showTab(next);
     if (next === 'changes' || next === 'walkthrough') setChangesView(next === 'changes' ? 'files' : 'walkthrough');
     // The address names a step only while it is shown, so a reload stays here and the same step can be opened again.
-    if (next !== 'qa' && step) router.setParams({ step: undefined });
+    if (next !== 'qa' && step) router.setParams({ step: undefined, compare: undefined });
   }, [router, showTab, step]);
   const scope = detail.scope;
   const noticeServerIds = React.useMemo(() => {
@@ -1239,7 +1241,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const tryItRounds = React.useMemo(() => record && round ? { current: round.ordinal, earlier: record.rounds.filter(item => item.ordinal < round.ordinal).map(item => ({
     ordinal: item.ordinal, finishedAt: item.finishedAt ?? null, commit: item.reviewedHead ? formatCodeCommitShortOid(item.reviewedHead) : null, outcomes: item.reviewerOutcomes ?? [] })) } : undefined, [record, round]);
   const { compare: tryItCompare, approval: compareApprovalId } = useReviewCompare({ lifetime: binding, reviewId: record?.reviewId ?? null, round: round ?? null, canEdit });
-  const linkToTryItStep = React.useMemo(() => scope && round ? ({ address, reviewerId }: TryItSelection) => reviewViewRoute(artifact.id, { roundOrdinal: round.ordinal,
+  const linkToTryItStep = React.useMemo(() => scope && round ? ({ address, reviewerId }: TryItSelection, compare: boolean) => reviewViewRoute(artifact.id, { roundOrdinal: round.ordinal, compare,
     // This device's own id for a Home means nothing on another one.
     serverId: resolvePortableServerIdentityForRoutingId(scope.serverId) ?? undefined,
     step: writeTryItStepRouteParam({ reviewId: artifact.id, roundOrdinal: round.ordinal, reviewerId, ...address }) }) : undefined, [artifact.id, round, scope]);
@@ -1886,7 +1888,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
-          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} linkTo={linkToTryItStep}
+          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
       </React.Suspense> : null}
