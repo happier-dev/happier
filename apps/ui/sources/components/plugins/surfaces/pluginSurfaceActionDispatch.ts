@@ -6,7 +6,6 @@ import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactL
 import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isDiscussionPostActionIdV1, isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
@@ -2950,7 +2949,7 @@ async function executeHostAction(
         context = { ...context, mountedHostedUiEffect: true };
         // Design's hosted composer issues the native reply from its own page. Its
         // reply policy keeps calls that explicitly address a Session on the approval path.
-        if (pressedOnOwnPage && caller?.pluginId === DESIGN_PLUGIN_ID && isDiscussionReplyActionIdV1(actionId)
+        if (pressedOnOwnPage && caller?.pluginId === DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.pluginId && isDiscussionReplyActionIdV1(actionId)
             && (mountedDirect === true || mountedDirect(input.input))) {
             context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
@@ -2968,7 +2967,7 @@ async function executeHostAction(
             [admittedAccountActionRequester]: lifetime.scope,
             externalActionTarget: undefined, bypassApprovals: false };
     }
-    if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)
+    if (caller?.pluginId === DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.pluginId && isCloudDesignPreviewOwnerActionIdV1(actionId)
         && isPluginActionInputRecord(input.input) && input.input.cloudDestination !== undefined
         && isDirectActiveMountedUi(input, binding.context)) {
         const lifetime = input.actionAccountLifetime;

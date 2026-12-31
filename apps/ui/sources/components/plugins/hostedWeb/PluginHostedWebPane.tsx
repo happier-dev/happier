@@ -28,7 +28,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { COPIED_STOCK_MEDIA_V1, KLIPY_GIF_IMAGE_ORIGINS_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -718,7 +718,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const browserArtifactActivationPending = hasBrowserArtifactSource && !artifactFrameEnabled;
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled
         ? browserArtifactHandle.bundle : undefined;
-    const designImageOrigins = browserArtifactDocument && props.surfaceContext.pluginId === DESIGN_PLUGIN_ID
+    const designImageOrigins = browserArtifactDocument && props.surfaceContext.pluginId === DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId
         ? resolveDesignImageOrigins(props.accountLifetime?.scope.serverId) : undefined;
     const frameDocument = inlineDocument ?? browserArtifactDocument;
     React.useLayoutEffect(() => {

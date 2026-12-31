@@ -37,7 +37,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -3561,7 +3561,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     });
     const configurationTarget = resolvedSurfaceTarget.resolved && resolvedSurfaceTarget.target.kind === 'machine'
         ? resolvedSurfaceTarget.target : null;
-    const hostsDesignExpressions = mountedPluginId === DESIGN_PLUGIN_ID && renderer.kind === 'hostedWeb'
+    const hostsDesignExpressions = mountedPluginId === DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId && renderer.kind === 'hostedWeb'
         && props.binding?.openableContent === undefined;
     const { context: expressionMedia, mediaSourcesRevision } = useExpressionMediaSourceContext(hostsDesignExpressions, accountLifetime);
     const postedGifMediaRevision = React.useMemo(() => hostsDesignExpressions
