@@ -5521,7 +5521,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['saved', 'conflicted'] as const)('reviews the current stored Compose after a %s edit on a serving fleet', async scenario => {
+  it.each(['saved', 'conflicted', 'after release settlement'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -5549,7 +5549,7 @@ describe('Project deployments page', () => {
     const staleRead = createDeferred<void>();
     const refresh = createDeferred<void>();
     const { controller } = controllerFor({ detail, receipt: serving, readEnvironment: async () => {
-      if (pendingRead) {
+      if (pendingRead && current.environment.revision > detail.environment.revision) {
         staleRead.resolve();
         await pendingRead;
       }
@@ -5565,7 +5565,7 @@ describe('Project deployments page', () => {
       id: member.machineId, installationId: member.installationId, activeAt: Date.now(),
     })));
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
-      select: () => ({ body: { ok: true, environment: current.environment, targetLinks: [link] } }),
+      select: () => ({ body: { ok: true, environment: current.environment, targetLinks: current.targetLinks.map(row => row.targetLink) } }),
     });
     const updates: Array<{ revision: number; document: string }> = [];
     await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
@@ -5585,7 +5585,7 @@ describe('Project deployments page', () => {
       execute: raw => {
         const input = DeploymentActionInputSchemasV1['deployments.deploy'].parse(raw);
         expect(input.targetLinkId).toBe(link.id);
-        reviewed.push({ revision: current.environment.revision, document: current.content.definition.document, linkRevision: link.revision });
+        reviewed.push({ revision: current.environment.revision, document: current.content.definition.document, linkRevision: current.targetLinks[0]!.targetLink.revision });
       },
       failure: () => ({ errorCode: 'approval_request_created', error: 'approval_request_created',
         details: { kind: 'approval_request_created', artifactId: 'compose-review', actionId: 'deployments.deploy' } }),
@@ -5600,7 +5600,14 @@ describe('Project deployments page', () => {
       await selectEnvironmentTab(screen, 'settings');
       await waitForContent(screen, 'project-deployments.definition.document');
       await act(async () => screen.findByTestId('project-deployments.definition.document')!.props.onChangeText(compose(2)));
-      if (scenario === 'saved') {
+      if (scenario === 'after release settlement') {
+        // The preceding release settles while the editor holds its draft.
+        // Its runtime revisions move without changing the saved Compose.
+        current = { ...current, environment: { ...current.environment, revision: current.environment.revision + 1 },
+          targetLinks: [{ ...row, targetLink: { ...link, revision: link.revision + 1, activeDeploymentId: 'serving-r2' } }] };
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      } else if (scenario === 'saved') {
         pendingRead = refresh.promise;
         await screen.pressByTestIdAsync('project-deployments.definition.save');
         await staleRead.promise;
@@ -5614,12 +5621,15 @@ describe('Project deployments page', () => {
         await waitForContent(screen, reviewAgain);
         await screen.pressByTestIdAsync(reviewAgain);
       }
+      const settledRevision = detail.environment.revision + (scenario === 'after release settlement' ? 1 : 0);
       await waitForHomeGovernance(() => {
-        expect(updates, screen.getTextContent()).toEqual([{ revision: detail.environment.revision, document: compose(2) }]);
+        expect(updates, screen.getTextContent()).toEqual(
+          scenario === 'conflicted' ? [] : [{ revision: settledRevision, document: compose(2) }]);
         expect(requested, screen.getTextContent()).toHaveBeenCalledExactlyOnceWith('compose-review');
       });
-      expect(reviewed).toEqual([{ revision: detail.environment.revision + 1,
-        document: compose(scenario === 'saved' ? 2 : 3), linkRevision: link.revision }]);
+      expect(reviewed).toEqual([{ revision: settledRevision + 1,
+        document: compose(scenario === 'conflicted' ? 3 : 2),
+        linkRevision: link.revision + (scenario === 'after release settlement' ? 1 : 0) }]);
     } finally { refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 

@@ -66,7 +66,7 @@ import { DeploymentPrivateServiceExports } from './DeploymentPrivateServiceExpor
 import { DeploymentFleetIngress } from './DeploymentFleetIngress';
 import { DeploymentVaultPhraseRow } from './DeploymentVaultPhraseRow';
 import { MoveDefinitionToRepository } from './MoveDefinitionToRepository';
-import { StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
+import { saveStoredDefinitionDocument, StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
 import {
   DeploymentBackupControls,
   readCurrentDeploymentBackupInput,
@@ -210,6 +210,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       previewAvailability?: ReturnType<typeof deploymentPreviewAvailability>;
       previewBindings?: React.ComponentProps<typeof DeploymentPreviewVariables>['draft'];
       definitionDocument: StoredDefinitionDocument;
+      readEnvironmentForSave?: () => Promise<DeploymentEnvironmentReadDetailV1>;
       review?: DeploymentReviewHandle;
       /** Opens a Machine's Services page (health checks); absent where no Home is known. */
       onOpenMachineServices?: ((machineId: string) => void) | null;
@@ -231,7 +232,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     // Keyed by the section, so a second link to another section while Settings is open reveals that one too.
     const sectionReveal = useSettingReveal(props.focusSection ?? null, REVEAL_DELAY_MS);
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
-    const { detail, machineName } = props;
+    const { detail, machineName, readEnvironmentForSave } = props;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
     const previewRuntime = readDeploymentPreviewSettingsRuntime(detail,
       detail.content?.previewTemplate?.runtimeTargetLinkId);
@@ -259,6 +260,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const section = (id: DeploymentEnvironmentSettingsSectionV1) =>
       `project-deployments.environment.settings.${id}`;
     const definition = detail.content?.definition;
+    const saveDefinition = editing && readEnvironmentForSave && definition?.kind === 'stored'
+      ? () => saveStoredDefinitionDocument(editing.actions, readEnvironmentForSave, definition, props.definitionDocument.document)
+      : null;
     const folderWorkspaceId = editing && definition?.kind === 'folder' ? definition.workspaceId : null;
     const folderSourcePresented = folderWorkspaceId !== null && props.demand.mounted && props.demand.visible;
     useAccountInventoryDemand(['projectRows'], folderSourcePresented, props.lifetime);
@@ -322,8 +326,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         {changeOutcome(null)}
         {/* The kept order (dEnvSettings KEEP): the stored definition and Move to repository, then where it runs. */}
         {/* The stored Compose editor, then Move to repository (pfc-redesign r4 dSettings KEEP items 2-3, owner-approved 11-13). */}
-        {detail.content.definition.kind === 'stored' ? <StoredDefinitionEditor environment={detail.environment}
-          definition={detail.content.definition} document={props.definitionDocument} editing={editing} change={change} /> : null}
+        {definition?.kind === 'stored' ? <StoredDefinitionEditor
+          definition={definition} document={props.definitionDocument} save={saveDefinition} change={change} /> : null}
         {editing ? <MoveDefinitionToRepository detail={detail}
           lifetime={props.lifetime ?? null} move={editing.actions.moveToRepository ?? null} review={editing.review}
           onChanged={editing.onChanged} machineName={machineName} /> : null}

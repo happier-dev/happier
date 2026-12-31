@@ -1041,6 +1041,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       }
       return snapshot.value;
     };
+    const refreshEnvironmentForSave = () => readEnvironmentForDeploy(true);
     // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
     const pressOnOverview = (buildInput: (requestKey: string, current: DeploymentEnvironmentReadDetailV1) =>
       Parameters<NonNullable<typeof deployAction>>[0], request?: NonNullable<Parameters<typeof press>[1]>['request']) => {
@@ -1056,7 +1057,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             if (environmentEditing && definition?.kind === 'stored') {
               const draft = definitionDocument.readDraft(definition);
               if (draft !== null) {
-                const update = await saveStoredDefinitionDocument(environmentEditing.actions, current.environment, definition, draft);
+                const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, definition, draft);
                 if (!update.ok) return update;
                 current = await readEnvironmentForDeploy(true);
               }
@@ -2485,6 +2486,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               previewAvailability={previewAvailability}
               previewBindings={previewBindings}
               definitionDocument={definitionDocument}
+              readEnvironmentForSave={refreshEnvironmentForSave}
               pagesBuildSettings={pagesBuildSettings}
               phone={props.phone}
               controller={props.controller}
