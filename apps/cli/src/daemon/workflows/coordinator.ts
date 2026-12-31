@@ -495,7 +495,7 @@ export type WorkflowActionExecutor = Readonly<{
     authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
     source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string; frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
-    workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
+    workDepth: number; originSessionId?: string; visibleTeamId?: string | null; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationId?: string;
     automationCause?: AutomationRunCause;

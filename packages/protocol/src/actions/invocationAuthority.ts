@@ -55,6 +55,17 @@ export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecuto
   return binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.projectSessionDefaultsAdmission?.primaryTeamId == null;
 }
 
+/** A scheduled or manually run Account-private Automation without a Session origin. */
+export function isOriginlessAccountAutomationWorkflowInvocationV1(ctx: ActionExecutorContext): boolean {
+  const caller = ctx.actionCaller;
+  if (ctx.surface !== 'agent' || ctx.authority !== 'account_automation' || ctx.defaultSessionId != null
+    || caller?.kind !== 'workflowRun' || caller.visibleTeamId !== null || caller.authorization.principal.kind !== 'host') return false;
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  if (binding?.sessionActionOrigin || binding?.sessionActionSource) return false;
+  const cause = caller.automation?.cause;
+  return cause?.kind === 'manual' || cause?.kind === 'trigger' && cause.triggerKind === 'schedule';
+}
+
 /** Nested Plugin Actions retain the original host-stamped initiating caller. */
 export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller']): ActionExecutorContext['actionCaller'];
 export function readInitiatingActionCallerV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']):

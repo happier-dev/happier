@@ -6,6 +6,7 @@ import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automatio
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
+import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED, workflowWaitDateSettlementReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
@@ -4778,6 +4779,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             result: { ok: false as const, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false } }
             : await params.execution.action!.executor.prepare(actionId, input, context, options));
     };
+    const actionVisibleTeamId = readAdmittedWorkflowRunVisibleTeamIdV1(encryption.runCrypto.mode, accepted, initial.keyCensus);
     const action = params.execution.action && { ...params.execution.action,
       ...(params.execution.enrolledRunAdmission?.pressed || (sessionStartup && params.execution.credentials.heldWorkflowRun) ? {
         executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
@@ -4799,7 +4801,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         } : {}),
       } satisfies Partial<WorkflowActionExecutor> : {}),
       buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) =>
-        await params.execution.action!.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }) };
+        await params.execution.action!.buildContext({ ...execution, visibleTeamId: actionVisibleTeamId,
+          ...(automationId === undefined ? {} : { automationId }) }) };
     let paidWorkSettlementFailure: Error | undefined;
     const settlementSignal = claim.storageSignal;
     // Stop ends the Action's work signal while the worker still owns settlement.

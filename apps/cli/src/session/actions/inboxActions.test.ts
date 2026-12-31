@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  createActionExecutor,
   encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import {
@@ -15,12 +16,23 @@ import {
   artifactKindListResponse,
   artifactReadResponse,
 } from '@/testkit/http/artifactHome';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { AxiosRequestConfig } from 'axios';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/automationRunCause';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 
 import { createCliInboxReadAction } from './inboxActions';
 
 // The Home HTTP transport is the only substituted boundary; the real store, codec and selection run beneath it.
-const { mockGet, mockPost } = vi.hoisted(() => ({
+const { mockGet, mockPost, currentnessHome } = vi.hoisted(() => ({
+  currentnessHome: vi.fn(),
   mockGet: vi.fn(),
   mockPost: vi.fn(),
 }));
@@ -33,6 +45,10 @@ vi.mock('axios', async (importOriginal) => {
       post: mockPost,
     }),
   };
+});
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), currentnessHome);
 });
 vi.mock('@/configuration', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/configuration')>();
@@ -191,10 +207,25 @@ async function readInboxOver(rows: readonly Row[]) {
   return { inbox, census };
 }
 
+const automationRunId = '99999999-9999-4999-8999-999999999999';
+const workflowAuthorization = { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } as const;
+
+function decisionWorkflowContext(
+  visibleTeamId = readAdmittedWorkflowRunVisibleTeamIdV1('plain', {}, { visibleTeamId: null }),
+  automationCause: AutomationRunCause = { kind: 'manual', invokedAt: 1 },
+) {
+  const workflow = buildWorkflowActionContext({
+    runId: automationRunId, automationId: 'morning-brief', automationCause,
+    visibleTeamId, authorization: workflowAuthorization,
+  });
+  return { ...workflow, defaultSessionId: null, serverId: 'home', runtimeAccountId: 'owner' } as const;
+}
+
 describe('createCliInboxReadAction inbox.get read cost', () => {
   beforeEach(() => {
     mockGet.mockReset();
     mockPost.mockReset();
+    currentnessHome.mockReset();
     resetServerFeaturesClientForTests();
   });
 
@@ -222,6 +253,141 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
     await expect(read({ ...request, context: { surface: 'cli', expectedAccountId: 'owner' } }))
       .resolves.toEqual({ status: 'automation_attention', runs: [run], nextCursor: null });
     expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it.each([2, 20])('reads %s chosen leads and omits the answer to a shared older secret question', async (count) => {
+    const ids = ['project-a-lead', 'project-b-bot', ...Array.from({ length: count - 2 }, (_, index) => `lead-${index}`)];
+    const credentials = { token: 'requester-token', encryption: null };
+    const store = createAccountArtifactStore({ credentials });
+    const read = createCliInboxReadAction({ store, credentials, accountId: 'owner', serverId: 'home' });
+    const legacyQuestion = {
+      tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 11, completedAt: 12,
+      arguments: { questions: [
+        { question: 'Choose a release', options: [{ label: 'Ship the stable release', description: '' }] },
+        { question: 'Passphrase', options: [], isSecret: true },
+      ] },
+      answers: { 'Choose a release': 'Ship the stable release', Passphrase: 'private-passphrase' },
+      answeredBy: { kind: 'person', accountId: 'actual-responder' },
+    };
+    const publicApproval = { tool: 'Bash', status: 'denied', createdAt: 10, completedAt: 15 };
+    currentnessHome.mockImplementation((_url: string, config?: AxiosRequestConfig) => {
+      expect(config?.headers?.Authorization).toBe('Bearer requester-token');
+      return { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+    });
+    const sessions = ids.map(sessionId => {
+      const shared = sessionId === 'project-b-bot';
+      const agentState = sessionId === 'project-a-lead' ? {
+        requests: { waiting: { tool: 'Bash', arguments: {}, createdAt: 17 } },
+        completedRequests: {
+          answered: legacyQuestion,
+          confirmed: { tool: 'Bash', status: 'approved', completedAt: 13,
+            permissionDecisionActorV1: { kind: 'accountUser', accountId: 'native-reviewer', relationship: 'sharedApprover' } },
+        },
+      } : null;
+      return createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain',
+        share: shared ? { accessLevel: 'view', canApprovePermissions: false } : null,
+        ...(shared ? { metadataLayoutVersion: 1 } : {}),
+        metadata: JSON.stringify(shared ? { ...projectSessionSharedMetadataV1({ metadata: {},
+          agentState: { completedRequests: { 'public-approval': publicApproval, 'shared-older-question': legacyQuestion } } }),
+          ownerMetadata: { completedRequests: { 'private-approval': legacyQuestion } } } : {}),
+        projectKey: shared ? 'project-b' : 'project-a',
+        agentState: agentState && JSON.stringify(agentState), agentStateVersion: 1,
+      });
+    });
+    const requestedIds = [...ids, 'private-other-account'];
+    const readResponse = createSessionReadBatchResponseFixture({
+      request: { sessionIds: requestedIds, includeTurns: true, accessProjectionVersion: 1 }, sessions,
+      turns: new Map(ids.map(sessionId => [sessionId, { status: 200, body: { v: 1, sessionId, updatedAt: 17, turns: [] } }])),
+      failures: new Map([['private-other-account', { status: 404, body: { error: 'not_found' } }]]),
+    });
+    mockPost.mockImplementation(async (rawUrl: string, input: { sessionIds: string[] }, config) => {
+      expect(new URL(rawUrl).pathname).toBe('/v2/sessions/read-batch');
+      expect(input.sessionIds).toEqual(requestedIds);
+      expect(config.headers.Authorization).toBe('Bearer requester-token');
+      return { status: 200, data: readResponse };
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), appShellAction: read,
+      clientActionExecute: async () => { throw new Error('Inbox must work without the App'); },
+    });
+    const input = { projection: 'decisions', sources: requestedIds };
+    const context = count === 2 ? decisionWorkflowContext() : {
+      ...decisionWorkflowContext(readAdmittedWorkflowRunVisibleTeamIdV1('e2ee', {}, { visibleTeamId: null }),
+        AutomationRunCauseSchema.parse({
+          kind: 'trigger', triggerKind: 'schedule', triggerId: 'daily-schedule', triggerRevision: 1,
+          occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 },
+        })),
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'verified-by-receiving-host', binding: {
+          actionId: 'workflow.run.start', requestId: 'start-automation', accountId: 'owner', custodianAccountId: 'owner',
+          authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
+          machineId: 'machine', installationId: 'installation', target: { kind: 'machine', machineId: 'machine' },
+          requestEnvelopeDigest: 'a'.repeat(43),
+        },
+      }),
+    };
+    const outcome = await executor.execute('inbox.get', input, context);
+    expect(outcome).toMatchObject({ ok: true, result: { status: 'decisions', sources: [
+      { sessionId: 'project-a-lead', status: 'read', rows: [
+        { sessionId: 'project-a-lead', requestId: 'waiting', at: 17, status: 'pending', kind: 'approval' },
+        { sessionId: 'project-a-lead', requestId: 'confirmed', at: 13, status: 'approved', kind: 'approval',
+          answeredBy: { kind: 'accountUser', accountId: 'native-reviewer', relationship: 'sharedApprover' } },
+        { sessionId: 'project-a-lead', requestId: 'answered', at: 12, status: 'approved', kind: 'question', answer: 'Ship the stable release', answeredBy: { kind: 'person', accountId: 'actual-responder' } },
+      ] },
+      { sessionId: 'project-b-bot', status: 'partial', reason: 'shared_projection', rows: [
+        { sessionId: 'project-b-bot', requestId: 'public-approval', at: 15, status: 'denied' },
+        { sessionId: 'project-b-bot', requestId: 'shared-older-question', at: 12, status: 'approved', kind: 'question' },
+      ] },
+      ...ids.slice(2).map(sessionId => ({ sessionId, status: 'read', rows: [] })),
+      { sessionId: 'private-other-account', status: 'unavailable', reason: 'not_found', rows: [] },
+    ] } });
+    if (!outcome.ok) throw new Error('Inbox decisions failed');
+    const shared = AppShellActionOutputSchemas['inbox.get'].parse(outcome.result);
+    expect(shared.status).toBe('decisions');
+    if (shared.status === 'decisions') {
+      expect(shared.sources.find(source => source.sessionId === 'project-b-bot')?.rows.map(row => row.answer)).toEqual([
+        undefined, undefined,
+      ]);
+    }
+    expect(JSON.stringify(outcome)).not.toContain('private-passphrase');
+    expect(JSON.stringify(outcome)).not.toContain('private-approval');
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(currentnessHome).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { caller: 'a Session agent', context: () => ({ ...decisionWorkflowContext(), defaultSessionId: 'project-a-lead',
+      actionCaller: { kind: 'session' as const, sessionId: 'project-a-lead', starterDepth: 0, turnDepth: 0 } }),
+      code: 'forbidden' },
+    { caller: 'a Workflow of another Account', context: () => ({ ...decisionWorkflowContext(),
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+        requestRef: 'team-message', requester: { serverId: 'home', accountId: 'other-person' },
+        persona: { serverId: 'home', sessionId: 'another-bot' }, origin: null,
+      }) }), code: 'permission_denied' },
+    { caller: 'a Team Automation', context: () => decisionWorkflowContext('team-1'), code: 'forbidden' },
+    { caller: 'an encrypted Team Automation without the Team in its sealed content',
+      context: () => decisionWorkflowContext(readAdmittedWorkflowRunVisibleTeamIdV1('e2ee', {}, { visibleTeamId: 'team-1' })),
+      code: 'forbidden' },
+    { caller: 'an encrypted Team Automation with the Team in its sealed content only',
+      context: () => decisionWorkflowContext(readAdmittedWorkflowRunVisibleTeamIdV1('e2ee', { visibleTeamId: 'team-1' }, { visibleTeamId: null })),
+      code: 'forbidden' },
+    { caller: 'a Session-bound Account Automation', context: () => ({ ...decisionWorkflowContext(), defaultSessionId: 'project-a-lead' }),
+      code: 'forbidden' },
+    { caller: 'an ad hoc Workflow', context: () => ({ ...decisionWorkflowContext(), ...buildWorkflowActionContext({
+      runId: automationRunId, authorization: workflowAuthorization, visibleTeamId: null,
+    }) }), code: 'forbidden' },
+  ])('refuses $caller before reading the requested Sessions', async ({ context, code }) => {
+    const credentials = { token: 'requester-token', encryption: null };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      appShellAction: createCliInboxReadAction({ store: createAccountArtifactStore({ credentials }), credentials,
+        accountId: 'owner', serverId: 'home' }),
+      clientActionExecute: async () => { throw new Error('Inbox must work without the App'); },
+    });
+    const input = { projection: 'decisions', sources: ['project-a-lead', 'project-b-bot'] };
+    await expect(executor.execute('inbox.get', input, context())).resolves.toMatchObject({ ok: false, errorCode: code });
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(currentnessHome).not.toHaveBeenCalled();
   });
 
   it("reads notice headers and bodies in proportion to notices, not to the Account's other Artifacts", async () => {

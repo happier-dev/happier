@@ -134,6 +134,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 if (actionId === 'inbox.get') {
                     const read = AppShellActionInputSchemas['inbox.get'].parse(input);
                     if ('projection' in read) {
+                        if (read.projection === 'decisions') return { status: 'unavailable' };
                         const { listAutomationDefinitionRuns } = await import('@/sync/api/automations/apiAutomationRuns');
                         const page = await listAutomationDefinitionRuns({ attention: 'required', cursor: read.cursor,
                             signal: context.signal, credentials: account.credentials, requestContext: account });

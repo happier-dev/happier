@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 
-import { readCompletedQuestionAnswer } from '@/activity/history/projectDecisionHistory';
+import { readCompletedQuestionAnswer } from '@happier-dev/session-core/pending';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { useWorkStops } from '@/components/sessions/work/workStops';
 import { isRecord } from '@/components/tools/renderers/workflow/askUserQuestionContent';

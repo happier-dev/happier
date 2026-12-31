@@ -11,6 +11,7 @@ import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type HeldWorkflowRunV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
@@ -256,6 +257,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   const admission: WorkflowActionAdmission = {
     run: params.run,
     accepted: params.accepted,
+    visibleTeamId: localCaller?.kind === 'workflowRun' ? localCaller.visibleTeamId : undefined,
     logicalInvocationId: parsed.logicalInvocationId,
     attempt: parsed.attempt,
     openInvocation: params.openInvocation,
@@ -289,6 +291,7 @@ export type WorkflowActionAdmissionReaderParams = Readonly<{
 export type WorkflowActionAdmission = Readonly<{
   run: WorkflowRunSummaryV1;
   accepted: WorkflowAcceptedSnapshotV1;
+  visibleTeamId?: string | null;
   logicalInvocationId: string;
   attempt: string;
   openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
@@ -469,6 +472,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     const readFinishedSteps = async () => (await readCompletedInvocations())
       .map(({ index, progress }) => ({ runId: index.runId, lifecycle: index.lifecycle, execution: progress.execution }));
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
+      visibleTeamId: readAdmittedWorkflowRunVisibleTeamIdV1(key.encryption.runCrypto.mode, opened.content, census.data),
       openInvocation, readInvocation, readActionInvocation, browserPreparationRows, readFinishedSteps };
   };
 }

@@ -552,6 +552,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   runId: string;
   /** Automation identity and occurrence cause from the accepted Run, when it has Automation provenance. */
   automation?: Readonly<Pick<ActionAutomationRunCaller, 'automationId' | 'cause'>>;
+  /** Admitted Run audience from the host. Null is Account-private; absent means the audience was not carried. */
+  visibleTeamId?: string | null;
   /** Saved definition identity frozen by Run admission; absent for unsaved sources. */
   workflowId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;

@@ -26,3 +26,13 @@ export function resolveWorkflowRunVisibleTeamV1(
   }
   return { ok: true, visibleTeamId };
 }
+
+/** An Action can treat a Run as private only when Home and any sealed Team agree it is private. */
+export function readAdmittedWorkflowRunVisibleTeamIdV1(
+  mode: 'plain' | 'e2ee',
+  sealed: Readonly<{ visibleTeamId?: string | null }>,
+  census: Readonly<{ visibleTeamId: string | null }>,
+): string | null {
+  if (census.visibleTeamId !== null) return census.visibleTeamId;
+  return mode === 'e2ee' ? sealed.visibleTeamId ?? null : null;
+}

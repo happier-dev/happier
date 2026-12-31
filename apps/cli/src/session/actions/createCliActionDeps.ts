@@ -2531,6 +2531,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         read: (artifactId, options) => withProjectHome(() => roleArtifactStore.read(artifactId, options)),
         update: request => withProjectHome(() => roleArtifactStore.update(request)) },
       accountId: homeAccountId, serverId: todoHomeServerId,
+      credentials: homeCredentials, serverHttpBaseUrl: todoHomeBaseUrl,
       readAutomationAttention: query => withProjectHome(async () => {
         const { listAutomationAttentionRuns } = await import('@/api/automations');
         return listAutomationAttentionRuns({ ...query, token: homeCredentials.token });

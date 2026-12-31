@@ -70,6 +70,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
   origin?: WorkflowAcceptedOriginV1;
+  visibleTeamId?: string | null;
   automationId?: string;
   automationCause?: AutomationRunCause;
   sessionStartup?: true;
@@ -151,6 +152,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
     actionCaller: {
       kind: 'workflowRun' as const,
       runId: execution.runId,
+      ...(execution.visibleTeamId !== undefined ? { visibleTeamId: execution.visibleTeamId } : {}),
       ...(automationId !== undefined && execution.automationCause ? {
         automation: { automationId, cause: execution.automationCause },
       } : {}),
@@ -284,6 +286,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,
+    visibleTeamId: admission.visibleTeamId,
     ...(admission.run.origin.kind === 'automation' && admission.run.origin.cause
       ? { automationId: admission.run.origin.automationId, automationCause: admission.run.origin.cause } : {}),
     ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
@@ -351,6 +354,7 @@ export function createWorkflowActionContextResolver(
   workspace: WorkflowProjectTargetV1;
   workDepth: number;
   originSessionId?: string;
+  visibleTeamId?: string | null;
   origin?: WorkflowAcceptedOriginV1;
   automationId?: string;
   automationCause?: AutomationRunCause;

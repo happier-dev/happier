@@ -3,9 +3,8 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
-import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import { isRecord, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, readCompletedQuestionAnswer, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import type { AgentState } from '@happier-dev/session-core/state';
-import { describeRecordedAnswers, isRecord, normalizeAskUserQuestionInput, readAskUserQuestionResult } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -16,22 +15,6 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import type { DecisionHistoryRow, DecisionHistorySession, DecisionHistoryWorkflowReview, WorkflowDecisionHistoryRow } from './decisionHistoryTypes';
 
 type Completion = NonNullable<AgentState['completedRequests']>[string];
-
-/** What was answered to a completed question, in the choices' own words; nothing that was typed as a secret. */
-export function readCompletedQuestionAnswer(completion: Completion, isQuestion = true) {
-    const legacyResult = readAskUserQuestionResult(completion.result);
-    const questionInput = isQuestion ? normalizeAskUserQuestionInput(completion.arguments) : null;
-    const secretKeys = new Set(questionInput?.questions.filter(question => question.isSecret).map(question => question.answerKey));
-    // Older records can still hold what was typed as a secret; it goes no further than here.
-    const withoutSecrets = <T,>(record: T): T => (secretKeys.size === 0 || !isRecord(record) ? record
-        : Object.fromEntries(Object.entries(record).filter(([key]) => !secretKeys.has(key))) as T);
-    const values = withoutSecrets(readAskUserQuestionResult(completion.structuredAnswersV1 ?? completion.answers ?? legacyResult?.answers));
-    const details = withoutSecrets(completion.answerDetails ?? legacyResult?.answerDetails);
-    const recordedQuestions = questionInput?.questions.filter(question =>
-        (values && Object.hasOwn(values, question.answerKey)) || (isRecord(details) && Object.hasOwn(details, question.answerKey)));
-    const described = recordedQuestions?.length ? describeRecordedAnswers(recordedQuestions, { answers: values ?? {}, answerDetails: details }) : null;
-    return { questionInput, values, details, described };
-}
 
 function projectWorkflowReview(work: DecisionHistoryWorkflowReview): WorkflowDecisionHistoryRow {
     const { review, lifetime, workflowName, projectId, projectName } = work;

@@ -7003,7 +7003,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (routed) return routed;
       }
       if (actionId === 'inbox.get') {
-        const accountId = readNoticeInboxAccountIdV1(ctx);
+        const decisions = readRecord(admittedInput).projection === 'decisions';
+        const refusal = decisions ? readAccountChangeRefusalV1(ctx) : null;
+        if (refusal) return refusal;
+        const accountId = readNoticeInboxAccountIdV1(ctx, decisions ? 'decisions' : undefined);
         if (!accountId) return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
         ctx = { ...ctx, expectedAccountId: accountId };
       }

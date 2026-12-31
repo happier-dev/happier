@@ -87,7 +87,7 @@ import { readMemoryActionOutcome, type MemoryActionOutcome } from '@/sync/ops/pr
 import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { TellLeadNote } from './TellLeadNote';
-import { readCompletedQuestionAnswer } from '@/activity/history/projectDecisionHistory';
+import { readCompletedQuestionAnswer } from '@happier-dev/session-core/pending';
 import type { QuestionCorrectionTarget } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
