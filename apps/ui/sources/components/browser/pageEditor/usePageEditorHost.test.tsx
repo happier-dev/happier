@@ -18,7 +18,8 @@ import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/depl
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { preparePageEditorPage } from '@/sync/domains/browser/pageEdits/publication';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
 import { useLayoutEffect, type PropsWithChildren } from 'react';
 import { act } from 'react-test-renderer';
@@ -37,6 +38,7 @@ import { readCountedPagePart, usePageEditorHost, type PageEditorHostInput } from
 const transport = vi.hoisted(() => ({
     listEnvironments: vi.fn<DeploymentReadTransportV1['listEnvironments']>(),
     readEnvironment: vi.fn<DeploymentReadTransportV1['readEnvironment']>(),
+    readReceipt: vi.fn<DeploymentReadTransportV1['readReceipt']>(),
     listDomains: vi.fn<NonNullable<DeploymentReadTransportV1['listDomains']>>(),
     execute: vi.fn(),
 }));
@@ -534,6 +536,35 @@ it('distinguishes an unchecked page address from a Home permission refusal', asy
             transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [configured], nextCursor: null } });
             expect(await publish()).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
             expect(transport.execute).not.toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+
+            const deployment = createDeploymentReceiptHeaderV1({ environmentId: request.environmentId });
+            const consumer = { pluginId: 'happier.deploy.vercel', localId: 'deploy' };
+            const detail = createDeploymentEnvironmentDetailV1({
+                environment: createDeploymentEnvironmentHeaderV1({ id: request.environmentId, projectSourceId: request.projectSourceId }),
+                targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({
+                    environmentId: request.environmentId, source: { kind: 'plugin', contribution: consumer },
+                    targetKind: 'vercel', machines: [], members: [], activeDeploymentId: deployment.id,
+                }) }],
+            });
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [], nextCursor: null } });
+            transport.readEnvironment.mockResolvedValueOnce({ ok: true, value: detail });
+            transport.readReceipt.mockResolvedValueOnce({ ok: true, value: {
+                deployment,
+                content: {
+                    sourceIntent: { kind: 'repository', projectSourceId: request.projectSourceId, sourceRevision: 1, sha: 'a'.repeat(40) },
+                    sourceMethod: 'gitIntegration', machines: [], images: [], machineResults: [], steps: [], platform: {
+                        targetLinkRevision: 1,
+                        credentialPrincipal: { kind: 'account', accountId: 'requester', purpose: { consumer, purpose: 'action-account' },
+                            target: { kind: 'account', account: { service: { ...consumer, localId: 'account' }, accountId: 'provider' } } },
+                        providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+                        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                        observation: { v: 1, state: 'succeeded', observedAtMs: 2000, builtInUrls: ['https://site.test'] },
+                    },
+                },
+            } });
+            expect(await publish()).toEqual({ kind: 'refused', failure: denied });
+            expect(transport.execute).toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+            transport.execute.mockClear();
 
             transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [
                 { ...configured, domain: { ...domain, state: 'active' } },

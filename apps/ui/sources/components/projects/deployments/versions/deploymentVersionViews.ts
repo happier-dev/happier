@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionOriginBindingV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
@@ -59,7 +59,7 @@ export type DeploymentVersionAudienceChange = Readonly<{ steps?: DeploymentVersi
 
 export type DeploymentVersionActions = Readonly<{
     save(input: Readonly<{ environmentId: string; expectedRevision: number | null; draft: DeploymentVersionDraft;
-        allowedOrigins?: readonly string[]; originDomains?: readonly Readonly<{ origin: string; domainId: string }>[] }>): Promise<DeploymentVersionEffectResult>;
+        allowedOrigins?: readonly string[]; originDomains?: readonly DeploymentVersionOriginBindingV1[] }>): Promise<DeploymentVersionEffectResult>;
     /** Private words only; nothing visitors get changes. */
     saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
     start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;

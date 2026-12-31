@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { projectDeploymentReceiptUrlFactsV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -111,6 +112,9 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         try {
             let cursor: string | undefined;
             let incomplete = false;
+            const unchecked = () => incomplete ? failed('deployment_content_unavailable')
+                : { ok: false as const, reason: 'addressNotChecked' as const };
+            const origin = pages[0]!.origin;
             do {
                 const domains = await transport.listDomains(scope, environmentId, { cursor }, { signal: controller.signal });
                 if (!domains.ok) return { ...failed(domains.failure.code), ...domains.failure };
@@ -118,14 +122,26 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
                 const domain = domains.value.items.find(({ domain, content }) => {
                     if (domain.state !== 'active' || domain.deletedAtMs != null) return false;
                     const address = readDeploymentDomainServingUrlV1(content);
-                    return address !== null && new URL(address).origin === pages[0]!.origin;
+                    return address !== null && new URL(address).origin === origin;
                 });
                 if (domain) {
                     return ok(preparePageEditorServing({ ...input, pages, current, domainId: domain.domain.id }));
                 }
                 cursor = domains.value.nextCursor ?? undefined;
             } while (cursor !== undefined);
-            return incomplete ? failed('deployment_content_unavailable') : { ok: false, reason: 'addressNotChecked' };
+            if (!origin.startsWith('https://')) return unchecked();
+            const options = { signal: controller.signal };
+            const detail = await transport.readEnvironment(scope, environmentId, options);
+            if (!detail.ok) return detail.failure.code === 'not_found' ? unchecked() : { ...failed(detail.failure.code), ...detail.failure };
+            const target = selectDeploymentRuntimeTargetLinkV1(detail.value);
+            if (detail.value.environment.purpose !== 'standard' || target?.source.kind !== 'plugin'
+                || target.targetKind === 'ownServer' || !target.activeDeploymentId) return unchecked();
+            const receipt = await transport.readReceipt(scope, environmentId, target.activeDeploymentId, options);
+            if (!receipt.ok) return receipt.failure.code === 'not_found' ? unchecked() : { ...failed(receipt.failure.code), ...receipt.failure };
+            const { deployment, content } = receipt.value;
+            return deployment.state === 'succeeded' && content
+                && projectDeploymentReceiptUrlFactsV1(content).builtInUrls?.some(url => new URL(url).origin === origin)
+                ? ok(preparePageEditorServing({ ...input, pages, current, deploymentId: deployment.id })) : unchecked();
         } finally {
             retirement.dispose();
         }

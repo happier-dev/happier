@@ -7,7 +7,7 @@ import type { Prisma } from '@prisma/client';
 import type { FlagVersionComparisonInput, FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { isDeepStrictEqual } from 'node:util';
 import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+    ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1,
     DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encodePlainArtifactStoredContent,
     decideDeploymentVersionV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema, sameStrictJsonValue,
@@ -59,7 +59,7 @@ import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnv
     type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { DeploymentWriteEffect, prepareDeploymentPagePublication, storeDeploymentPageFiles } from './deploymentPagePublication';
-import { readDeploymentDomainAnalyticsOrigins, type readDeploymentVersionPublications } from './deploymentReadService';
+import { deploymentAnalyticsOriginBindingKey, isPublicDeploymentBuiltInUrl, readDeploymentDomainAnalyticsOrigins, type readDeploymentVersionPublications } from './deploymentReadService';
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
@@ -102,7 +102,7 @@ async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAd
         errorCode: 'deployment_access_denied' as const,
         details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } });
     const requested = new Set(input.serving?.allowedOrigins);
-    const supplied = new Map(input.originDomains?.map(binding => [binding.origin, binding.domainId]));
+    const supplied = new Map(input.originDomains?.map(binding => [binding.origin, binding]));
     const retained = new Set(retainedOrigins);
     const added = [...requested].filter(origin => !retained.has(origin));
     if (supplied.size !== (input.originDomains?.length ?? 0) ||
@@ -110,19 +110,22 @@ async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAd
         return originUnverified();
     }
     if (added.length === 0) return null;
-    const { origins, encryptedDomains } = await readDeploymentDomainAnalyticsOrigins(tx, [input.environmentId], 'id');
+    const { origins, encryptedDomains, encryptedDeployments } = await readDeploymentDomainAnalyticsOrigins(tx, [input.environmentId], 'id');
     const opaque = [];
-    const usedOpaqueDomains = new Set<string>();
+    const usedOpaqueBindings = new Set<string>();
     for (const origin of added) {
-        const domainId = supplied.get(origin);
-        if (!domainId) return originUnverified();
-        if (origins.get(domainId)?.has(origin)) continue;
-        const reference = encryptedDomains.get(domainId)?.[0];
-        if (!reference || usedOpaqueDomains.has(domainId) || !origin.startsWith('https://')) {
-            return originUnverified();
-        }
-        usedOpaqueDomains.add(domainId);
-        opaque.push({ reference, expectedStoredKind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, access: 'read' as const });
+        const binding = supplied.get(origin);
+        if (!binding) return originUnverified();
+        const key = 'deploymentId' in binding ? deploymentAnalyticsOriginBindingKey('deployment', binding.deploymentId)
+            : deploymentAnalyticsOriginBindingKey('domain', binding.domainId);
+        if (origins.get(key)?.has(origin)) continue;
+        const builtIn = 'deploymentId' in binding;
+        const reference = builtIn ? encryptedDeployments.get(key) : encryptedDomains.get(key)?.[0];
+        if (!reference || usedOpaqueBindings.has(key) || !origin.startsWith('https://')
+            || (builtIn && !isPublicDeploymentBuiltInUrl(new URL(origin)))) return originUnverified();
+        usedOpaqueBindings.add(key);
+        opaque.push({ reference, expectedStoredKind: builtIn ? DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
+            : DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, access: 'read' as const });
     }
     if (!opaque.length) return null;
     const failures = await admitDeploymentStoredContentsInTx(tx, actor, owner, opaque);

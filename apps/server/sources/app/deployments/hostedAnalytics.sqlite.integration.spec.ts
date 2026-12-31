@@ -9,7 +9,7 @@ import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
@@ -28,9 +28,11 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { db } from '@/storage/db';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
 import { projectDeploymentVersionReadRow } from '../../../../ui/sources/components/projects/deployments/versions/deploymentVersionReadRow';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
@@ -91,12 +93,12 @@ const env = {
     }], teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] } }),
 };
 
-async function fixture(verified = true, existingOwnerId?: string) {
+async function fixture(verified = true, existingOwnerId?: string, audience: Parameters<typeof createProjectSourceInTx>[2]['audience'] = []) {
     const owner = existingOwnerId
         ? await db.account.findUniqueOrThrow({ where: { id: existingOwnerId } })
         : await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
     const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
-        serverId, requestKey: randomUUID(), name: 'Hosted analytics', audience: [],
+        serverId, requestKey: randomUUID(), name: 'Hosted analytics', audience,
     }));
     if (!source.ok) throw new Error(source.error);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
@@ -178,7 +180,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let onAnalyticsRead: ((signal: AbortSignal, request: URL) => Promise<Response>) | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' } });
     });
     beforeEach(() => {
         harness.resetEnv(env);
@@ -2621,6 +2624,117 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
         allowedOrigins: [origin],
     };
+
+    it.each(['plain', 'e2ee'] as const)('publishes and counts a built-in provider address in a %s Environment', async mode => {
+        await start();
+        await registerDeploymentRoutes(app);
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: mode, plan: 'pro',
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: reader.id, toUserId: owner.id, status: 'friend' } });
+        const readerToken = await createAccountTokenForTests(reader.id, { kind: 'account', authority: 'present_user' });
+        const f = await fixture(false, owner.id, [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }]);
+        const other = await fixture(false, owner.id);
+        const builtIn = 'https://storefront.vercel.app';
+        const preview = 'https://storefront-pr-42.vercel.app';
+        const consumer = { pluginId: 'happier.deploy.vercel', localId: 'deploy' };
+        const content = {
+            sourceIntent: { kind: 'repository', projectSourceId: f.sourceId, sourceRevision: 1, sha: 'a'.repeat(40) },
+            sourceMethod: 'gitIntegration',
+            machines: [], images: [], machineResults: [], steps: [], platform: {
+                targetLinkRevision: 1,
+                credentialPrincipal: { kind: 'account', accountId: owner.id, purpose: { consumer, purpose: 'action-account' },
+                    target: { kind: 'account', account: { service: { ...consumer, localId: 'account' }, accountId: 'provider' } } },
+                providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                observation: { v: 1, state: 'succeeded', observedAtMs: 2000, builtInUrls: [builtIn], urls: [preview] },
+            },
+        };
+        async function release(target: Fixture, ownServer = false) {
+            const dataKey = tweetnacl.randomBytes(32);
+            const receipt = DeploymentContentV1Schema.parse({ ...content, platform: { ...content.platform, observation: {
+                ...content.platform.observation, builtInUrls: [target === f ? builtIn : 'https://other.vercel.app'],
+            } } });
+            const ref = mode === 'plain'
+                ? await inTx(tx => createHostedDeploymentStoredContentInTx(tx, owner.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt, 'Release'))
+                : { contentArtifactId: (await db.artifact.create({ data: {
+                    id: randomUUID(), accountId: owner.id, kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+                    headerVersion: 1, bodyVersion: 1,
+                    header: await sealSessionDataKeyBundleV0({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release' }, dataKey),
+                    body: await sealSessionDataKeyBundleV0({ body: JSON.stringify(receipt) }, dataKey),
+                    dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                        recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+                } })).id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const link = await db.deploymentTargetLink.create({ data: {
+                environmentId: target.environmentId, role: 'runtime', state: 'deployed',
+                ...(ownServer ? { sourceKind: 'host', targetKind: 'ownServer', hostTargetId: 'own-server' } :
+                    { sourceKind: 'plugin', targetKind: 'vercel', pluginId: consumer.pluginId, contributionLocalId: consumer.localId }),
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            const deployment = await db.deployment.create({ data: { ...ref, environmentId: target.environmentId, targetLinkId: link.id,
+                state: 'succeeded', operation: 'deploy', requestKey: randomUUID(), actionOperationId: randomUUID(), settledAt: new Date() } });
+            await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: deployment.id } });
+            await db.deploymentEnvironment.update({ where: { id: target.environmentId }, data: { runtimeTargetLinkId: link.id } });
+            return deployment;
+        }
+        const active = await release(f);
+        const foreign = await release(other);
+        const save = (key: string, deploymentId: string, from = builtIn, token = f.token, expectedRevision: number | null = null) =>
+            app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/versions/save`,
+                headers: { authorization: `Bearer ${token}` }, payload: { serverId, environmentId: f.environmentId, key, expectedRevision,
+                    serving: { ...browserServing, allowedOrigins: [from] }, originDomains: [{ origin: from, deploymentId }] } });
+        const refuseOrigin = async (result: Awaited<ReturnType<typeof save>>) => {
+            expect.soft(result.statusCode, result.body).toBe(403);
+            expect.soft(result.json()).toMatchObject({ details: { reason: 'deployment_version_origin_unverified' } });
+        };
+
+        expect.soft((await save('reader', active.id, builtIn, readerToken)).statusCode).toBe(403);
+        await refuseOrigin(await save('foreign', foreign.id));
+        if (mode === 'plain') {
+            await refuseOrigin(await save('preview', active.id, preview));
+            expect.soft((await ingest(f, { origin: preview })).statusCode).toBe(403);
+        } else {
+            for (const address of ['https://service.tailnet.ts.net', 'https://localhost', 'https://127.0.0.1']) {
+                await refuseOrigin(await save('private', active.id, address));
+            }
+            const second = 'https://second.vercel.app';
+            await refuseOrigin(await app.inject({
+                method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/versions/save`,
+                headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, environmentId: f.environmentId,
+                    key: 'two-origins', expectedRevision: null, serving: { ...browserServing, allowedOrigins: [builtIn, second] },
+                    originDomains: [builtIn, second].map(from => ({ origin: from, deploymentId: active.id })) },
+            }));
+        }
+        if (mode === 'plain') {
+            const preflight = () => app.inject({ method: 'OPTIONS', url: `${endpoint}?key=${f.key}`,
+                headers: { origin: builtIn, 'access-control-request-method': 'POST' } });
+            expect.soft((await preflight()).statusCode).toBe(204);
+            const service = createHostedAnalyticsService(process.env);
+            const warm = await captureSqlTelemetry(() => service.preflightHostedAnalytics({ key: f.key, origin: builtIn }));
+            expect.soft(warm.result.status).toBe(204);
+            expect.soft(warm.summary?.ormCount).toBe(2);
+        } else {
+            expect.soft((await ingest(f, { origin: builtIn })).statusCode).toBe(403);
+        }
+        const saved = await save('built-in', active.id);
+        expect.soft(saved.statusCode, saved.body).toBe(200);
+        if (saved.statusCode === 200) expect(DeploymentVersionWriteResultV1Schema.parse(saved.json()).revision).toBe(1);
+        const counted = await ingest(f, { origin: builtIn });
+        expect.soft(counted.statusCode, counted.body).toBe(200);
+        expect.soft(counted.json()).toMatchObject({ accepted: 1 });
+        expect.soft(writes).toEqual([[expect.objectContaining({ name: 'purchase', partition: hostedAnalyticsPartition(f.sourceId, f.environmentId) })]]);
+        expect.soft((await ingest(f, { origin: 'https://unrelated.example.test' })).statusCode).toBe(403);
+        expect.soft((await ingest(other, { origin: builtIn })).statusCode).toBe(403);
+
+        const ownServer = await release(f, true);
+        await refuseOrigin(await save('superseded', active.id));
+        await refuseOrigin(await save('own-server', ownServer.id));
+        if (saved.statusCode === 200) {
+            const retained = await save('built-in', active.id, builtIn, f.token, 1);
+            expect(retained.statusCode, retained.body).toBe(200);
+        }
+    });
 
     it('admits browser events from a published origin only in its encrypted Environment', async () => {
         await start();

@@ -1,3 +1,6 @@
+import { isIP } from 'node:net';
+import { classifyHomeHttpHostname } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
@@ -46,6 +49,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
+import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { platformTargetSupportsRole, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
@@ -59,7 +63,7 @@ import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protoc
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readOwnedHostedDeploymentEntryMaterialsInTx, readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentReceiptArtifactV1, readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema, VERSION_DRAFT_SOURCE_PROJECTION_V1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -257,17 +261,17 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
         nextCursor: rows.length > limit && lastScanned ? sealDeploymentReadCursor(actorAccountId, input, lastScanned.id) : null };
 }
 
-const PLAIN_DOMAIN_ORIGIN_CACHE_MAX_ENTRIES = 4_096;
-const plainDomainOriginCache = new Map<string, string | null>();
+const PLAIN_ORIGIN_CACHE_MAX_ENTRIES = 4_096;
+const plainOriginCache = new Map<string, readonly string[]>();
 
-function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
-    if (plainDomainOriginCache.has(cacheKey)) {
-        plainDomainOriginCache.delete(cacheKey);
-    } else if (plainDomainOriginCache.size >= PLAIN_DOMAIN_ORIGIN_CACHE_MAX_ENTRIES) {
-        const oldest = plainDomainOriginCache.keys().next().value;
-        if (oldest !== undefined) plainDomainOriginCache.delete(oldest);
+function rememberPlainOrigins(cacheKey: string, origins: readonly string[]) {
+    if (plainOriginCache.has(cacheKey)) {
+        plainOriginCache.delete(cacheKey);
+    } else if (plainOriginCache.size >= PLAIN_ORIGIN_CACHE_MAX_ENTRIES) {
+        const oldest = plainOriginCache.keys().next().value;
+        if (oldest !== undefined) plainOriginCache.delete(oldest);
     }
-    plainDomainOriginCache.set(cacheKey, origin);
+    plainOriginCache.set(cacheKey, origins);
 }
 
 export async function readDeploymentVersionPublications(tx: Pick<Tx, 'deploymentVersion'>, environmentId: string, origin: string | undefined) {
@@ -281,78 +285,139 @@ export async function readDeploymentVersionPublications(tx: Pick<Tx, 'deployment
     });
 }
 
-/** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */
+export function deploymentAnalyticsOriginBindingKey(kind: 'domain' | 'deployment', id: string): string {
+    return `${kind}:${id}`;
+}
+
+export function isPublicDeploymentBuiltInUrl(url: URL): boolean {
+    const hostname = normalizeHostnameForLoopbackCheck(url.hostname);
+    return url.protocol === 'https:' && hostname !== 'ts.net' && !isIP(hostname)
+        && classifyHomeHttpHostname(hostname) === null;
+}
+
+type AnalyticsOriginRow = ReturnType<typeof deploymentContentReference<string>> & {
+    id: string;
+    environmentId: string;
+    kind: 'domain' | 'deployment';
+    capturedPlacements: string | null;
+    headerVersion: number | bigint;
+    bodyVersion: number | bigint;
+    encryptionMode: string;
+};
+
+function readAnalyticsOriginRows(tx: Tx, ids: readonly string[]) {
+    const { sql, identifier: q, mysql, dialect } = storageSql();
+    const capturedPlacements = dialect === 'sqlite' ? sql.sql`json(r.${q('capturedPlacements')})`
+        : sql.sql`CAST(r.${q('capturedPlacements')} AS ${sql.raw(mysql ? 'CHAR' : 'TEXT')})`;
+    const envIds = sql.join([...ids]);
+    const columns = sql.sql`r.${q('id')}, r.${q('environmentId')}, r.${q('contentArtifactId')},
+        r.${q('contentHeaderVersion')}, r.${q('contentBodyVersion')},
+        a.${q('headerVersion')}, a.${q('bodyVersion')}, ac.${q('encryptionMode')}`;
+    const artifactJoin = sql.sql`
+        JOIN ${q('Artifact')} a ON a.${q('id')} = r.${q('contentArtifactId')} AND a.${q('deletedAt')} IS NULL
+        JOIN ${q('Account')} ac ON ac.${q('id')} = a.${q('accountId')}`;
+    // Both branches share one metadata query. Warm admission never selects receipt bodies.
+    return tx.$queryRaw<AnalyticsOriginRow[]>(sql.sql`
+        SELECT ${columns}, 'domain' AS kind, ${capturedPlacements} AS ${q('capturedPlacements')}
+        FROM ${q('DeploymentDomain')} r
+        ${artifactJoin}
+        WHERE r.${q('environmentId')} IN (${envIds}) AND r.${q('state')} = ${DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE}
+            AND r.${q('deletedAt')} IS NULL AND a.${q('kind')} = ${DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1}
+        UNION ALL
+        SELECT ${columns}, 'deployment' AS kind, NULL AS ${q('capturedPlacements')}
+        FROM ${q('DeploymentEnvironment')} e
+        JOIN ${q('DeploymentTargetLink')} l ON l.${q('id')} = e.${q('runtimeTargetLinkId')}
+            AND l.${q('environmentId')} = e.${q('id')} AND l.${q('role')} = 'runtime'
+            AND l.${q('sourceKind')} = 'plugin' AND l.${q('targetKind')} <> 'ownServer'
+            AND l.${q('state')} NOT IN ('none', 'detached') AND l.${q('deletedAt')} IS NULL AND l.${q('detachedAt')} IS NULL
+        JOIN ${q('Deployment')} r ON r.${q('id')} = l.${q('activeDeploymentId')}
+            AND r.${q('environmentId')} = e.${q('id')} AND r.${q('targetLinkId')} = l.${q('id')}
+            AND r.${q('state')} = 'succeeded'
+        ${artifactJoin}
+        WHERE e.${q('id')} IN (${envIds}) AND e.${q('purpose')} = 'standard'
+            AND e.${q('deletedAt')} IS NULL AND a.${q('kind')} = ${DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1}
+    `);
+}
+
+/** Reads verified Plain origins and opaque E2EE references for active Environments. */
 export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[], groupBy: 'environmentId' | 'id' = 'environmentId') {
     const origins = new Map<string, Set<string>>();
     const encryptedDomains = new Map<string, ReturnType<typeof deploymentContentReference<string>>[]>();
-    const addOrigins = (environmentId: string, values: readonly string[]) => {
-        const environmentOrigins = origins.get(environmentId) ?? new Set<string>();
-        values.forEach(origin => environmentOrigins.add(origin));
-        origins.set(environmentId, environmentOrigins);
+    const encryptedDeployments = new Map<string, ReturnType<typeof deploymentContentReference<string>>>();
+    const addOrigins = (key: string, values: readonly string[]) => {
+        if (!values.length) return;
+        const matching = origins.get(key) ?? new Set<string>();
+        values.forEach(origin => matching.add(origin));
+        origins.set(key, matching);
     };
-    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
-        const active = await tx.deploymentDomain.findMany({
-            where: { environmentId: { in: [...ids] }, state: DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deletedAt: null,
-                contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
-            select: { id: true, environmentId: true, capturedPlacements: true,
-                contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
-                contentArtifact: { select: { id: true, headerVersion: true, bodyVersion: true,
-                    account: { select: { encryptionMode: true } } } } },
-        });
-        const uncachedPlainDomains: Array<{ domain: typeof active[number] & { contentArtifactId: string }; artifactId: string; cacheKey: string }> = [];
-        for (const domain of active) {
-            const artifact = domain.contentArtifact;
-            if (!artifact || !hasDeploymentArtifactContentV1(domain)) continue;
-            if (artifact.account?.encryptionMode === 'plain') {
-                const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
-                if (legacy.length) {
-                    addOrigins(domain[groupBy], legacy);
-                } else {
-                    if (domain.contentHeaderVersion !== artifact.headerVersion
-                        || domain.contentBodyVersion !== artifact.bodyVersion) continue;
-                    const cacheKey = `${artifact.id}:${artifact.headerVersion}:${artifact.bodyVersion}`;
-                    if (plainDomainOriginCache.has(cacheKey)) {
-                        const cached = plainDomainOriginCache.get(cacheKey);
-                        if (cached) addOrigins(domain[groupBy], [cached]);
-                    } else {
-                        uncachedPlainDomains.push({ domain, artifactId: artifact.id, cacheKey });
-                    }
+    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 2, fixedBindings: 3 })) {
+        const active = await readAnalyticsOriginRows(tx, ids);
+        const uncached = new Map<string, Array<{ row: AnalyticsOriginRow; key: string; cacheKey: string }>>();
+        for (const raw of active) {
+            const row = { ...raw, contentHeaderVersion: Number(raw.contentHeaderVersion), contentBodyVersion: Number(raw.contentBodyVersion) };
+            const key = groupBy === 'id' ? deploymentAnalyticsOriginBindingKey(row.kind, row.id) : row.environmentId;
+            const captures = { capturedPlacements: row.capturedPlacements === null ? null : JSON.parse(row.capturedPlacements) };
+            if (row.encryptionMode === 'e2ee') {
+                if (row.kind === 'deployment') {
+                    // An encrypted provider receipt with an empty built-in list is accepted by design.
+                    if (groupBy === 'id') encryptedDeployments.set(key, deploymentContentReference(row));
+                } else if (hasDeploymentDomainVerifiedPublicHttps(captures)) {
+                    const refs = encryptedDomains.get(key) ?? [];
+                    refs.push(deploymentContentReference(row));
+                    encryptedDomains.set(key, refs);
                 }
-            } else if (artifact.account?.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
-                const refs = encryptedDomains.get(domain[groupBy]) ?? [];
-                refs.push(deploymentContentReference(domain));
-                encryptedDomains.set(domain[groupBy], refs);
+                continue;
+            }
+            if (row.encryptionMode !== 'plain') continue;
+            const legacy = row.kind === 'domain' ? readLegacyPlainDeploymentDomainOrigins(captures) : [];
+            if (legacy.length) {
+                addOrigins(key, legacy);
+                continue;
+            }
+            if (row.contentHeaderVersion !== Number(row.headerVersion) || row.contentBodyVersion !== Number(row.bodyVersion)) continue;
+            const cacheKey = `${row.kind}:${row.contentArtifactId}:${row.contentHeaderVersion}:${row.contentBodyVersion}`;
+            const cached = plainOriginCache.get(cacheKey);
+            if (cached) addOrigins(key, cached);
+            else {
+                const consumers = uncached.get(row.contentArtifactId) ?? [];
+                consumers.push({ row, key, cacheKey });
+                uncached.set(row.contentArtifactId, consumers);
             }
         }
-        if (uncachedPlainDomains.length > 0) {
-            const artifactIds = [...new Set(uncachedPlainDomains.map(item => item.artifactId))];
+        for (const artifactChunk of portableQueryChunks({ values: [...uncached.keys()], bindingsPerValue: 1 })) {
             const artifacts = await tx.artifact.findMany({
-                where: { id: { in: artifactIds } },
+                where: { id: { in: [...artifactChunk] } },
                 select: { id: true, accountId: true, header: true, headerVersion: true,
                     body: true, bodyVersion: true, dataEncryptionKey: true },
             });
-            const artifactsById = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-            for (const { domain, artifactId, cacheKey } of uncachedPlainDomains) {
-                const artifact = artifactsById.get(artifactId);
-                if (!artifact || artifact.accountId === null || artifact.headerVersion !== domain.contentHeaderVersion
-                    || artifact.bodyVersion !== domain.contentBodyVersion) continue;
+            for (const artifact of artifacts) {
+                if (artifact.accountId === null) continue;
                 const mode = 'plain' as const;
                 const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
                 const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
                 const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
-                if (!header || !body) {
-                    rememberPlainDomainOrigin(cacheKey, null);
-                    continue;
+                const opened = header && body ? { ...artifact, header, body, encryptionMode: mode } : undefined;
+                for (const { row, key, cacheKey } of uncached.get(artifact.id) ?? []) {
+                    if (artifact.headerVersion !== row.contentHeaderVersion || artifact.bodyVersion !== row.contentBodyVersion) continue;
+                    const values = opened ? readPlainAnalyticsOrigins(opened, row) : [];
+                    rememberPlainOrigins(cacheKey, values);
+                    addOrigins(key, values);
                 }
-                const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
-                const host = opened.ok && opened.content ? readDeploymentDomainAddressV1(opened.content) : null;
-                const origin = host ? `https://${host}` : null;
-                rememberPlainDomainOrigin(cacheKey, origin);
-                if (origin) addOrigins(domain[groupBy], [origin]);
             }
         }
     }
-    return { origins, encryptedDomains };
+    return { origins, encryptedDomains, encryptedDeployments };
+}
+
+function readPlainAnalyticsOrigins(artifact: Parameters<typeof projectPlainDeploymentStoredContent>[0], row: AnalyticsOriginRow): string[] {
+    if (row.kind === 'domain') {
+        const opened = projectPlainDeploymentStoredContent(artifact, row, readDeploymentDomainArtifactV1);
+        const host = opened.ok && opened.content ? readDeploymentDomainAddressV1(opened.content) : null;
+        return host ? [`https://${host}`] : [];
+    }
+    const opened = projectPlainDeploymentStoredContent(artifact, row, readDeploymentReceiptArtifactV1);
+    const urls = opened.ok ? opened.content?.platform?.observation.builtInUrls ?? [] : [];
+    return urls.map(value => new URL(value)).filter(isPublicDeploymentBuiltInUrl).map(url => url.origin);
 }
 
 /** The route has authenticated this collector installation. Domain custody comes from its exact retained records. */

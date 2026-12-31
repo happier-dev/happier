@@ -118,9 +118,8 @@ export function preparePageEditorServing(input: AudienceSelection & {
     pages: NonNullable<ReturnType<typeof preparePageEditorPages>>;
     versionId: PageEditorVersionId;
     current: Publication | null;
-    domainId: string;
-}) {
-    const { pages, versionId, current, domainId } = input;
+} & ({ domainId: string } | { deploymentId: string })) {
+    const { pages, versionId, current } = input;
     const { origin } = pages[0]!;
     const proposed = {
         originalVersionId: today.id,
@@ -132,6 +131,6 @@ export function preparePageEditorServing(input: AudienceSelection & {
             allowedOrigins: [origin], rules: publicationRules(current, proposed, versionId, input),
         },
         pageFiles: pages.flatMap(page => page.pageFiles),
-        originDomains: [{ origin, domainId }],
+        originDomains: ['deploymentId' in input ? { origin, deploymentId: input.deploymentId } : { origin, domainId: input.domainId }],
     };
 }

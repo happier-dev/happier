@@ -242,11 +242,16 @@ const pageEditorActionDraft = pageEditorDraft.extend({
     })),
 });
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };
+const deploymentVersionOriginBinding = z.union([
+    z.strictObject({ origin, domainId: identifier }),
+    z.strictObject({ origin, deploymentId: identifier.describe('The active provider deployment reporting this built-in address.') }),
+]);
+export type DeploymentVersionOriginBindingV1 = z.infer<typeof deploymentVersionOriginBinding>;
 export type DeploymentVersionSaveInputV1 = z.infer<typeof DeploymentVersionSaveInputV1Schema>;
 export const DeploymentVersionSaveActionInputV1Schema = z.object({
     ...writeFields, expectedRevision: revision.nullable(), serving: DeploymentVersionPublicationV1Schema.optional(),
     content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.extend({ pageEditor: pageEditorActionDraft.optional() }).optional(),
-    originDomains: z.array(z.object({ origin, domainId: identifier }).strict()).optional(),
+    originDomains: z.array(deploymentVersionOriginBinding).optional(),
     keepOnPurpose: z.boolean().optional(),
     pageFiles: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict().refine(value => !value.content || !value.draft, 'Use either a draft or an Artifact revision')

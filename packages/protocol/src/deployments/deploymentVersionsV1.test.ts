@@ -1,5 +1,17 @@
 import { expect, it } from 'vitest';
-import { decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, resolveDeploymentVersionTestFallbackV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+import { DeploymentVersionSaveActionInputV1Schema, DeploymentVersionSaveInputV1Schema, decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, resolveDeploymentVersionTestFallbackV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+
+it('accepts one exact Domain or deployment reference per origin in the Action and Home request', () => {
+    const input = { serverId: 'home', environmentId: 'environment', key: 'page', expectedRevision: null, keepOnPurpose: true };
+    const origin = 'https://shop.vercel.app';
+    for (const schema of [DeploymentVersionSaveActionInputV1Schema, DeploymentVersionSaveInputV1Schema]) {
+        for (const reference of [{ domainId: 'domain' }, { deploymentId: 'release' }]) {
+            const originDomains = [{ origin, ...reference }];
+            expect(schema.parse({ ...input, originDomains }).originDomains).toEqual(originDomains);
+        }
+        expect(schema.safeParse({ ...input, originDomains: [{ origin, domainId: 'domain', deploymentId: 'release' }] }).success).toBe(false);
+    }
+});
 
 it('keeps admitted visitors until the result date, then serves the original if no version was kept', () => {
     const serving: DeploymentVersionServingV1 = {
