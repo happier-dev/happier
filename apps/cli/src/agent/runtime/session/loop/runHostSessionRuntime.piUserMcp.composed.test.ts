@@ -734,12 +734,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         chatModelId: 'snapshot-native-review', commitModelId: 'snapshot-native-review', bootstrapMode: 'none',
         retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', intentInput: {},
       });
-      // Start acknowledges the created Run, including initialization failures;
-      // its public state, not promise rejection, owns the execution outcome.
-      const started = await pending;
-      boundaryPhase = 'child_started';
-      expect(started).toMatchObject({ runId: expect.any(String) });
       if (kind === 'voice-child-owner' || renewable) {
+        const started = await pending;
+        boundaryPhase = 'child_started';
+        expect(started).toMatchObject({ runId: expect.any(String) });
         expect(bridge.getPublic(started.runId)).toMatchObject({ intent: 'voice_agent', status: 'running' });
         const opened: unknown[] = readFileSync(join(workingDirectory, 'native-opens.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
         expect(opened).toMatchObject([{ agentId: 'parent', modelId: 'snapshot-native-review' }]);
@@ -761,9 +759,12 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
             .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         }
       } else {
-        expect(bridge.getPublic(started.runId)).toMatchObject({
-          intent: 'voice_agent', status: 'failed', error: { code: 'agent_isolation_unavailable' },
-        });
+        const refusal = { code: 'agent_isolation_unavailable' };
+        await expect(pending).rejects.toMatchObject(refusal);
+        boundaryPhase = 'child_start_refused';
+        expect(bridge.listPublic()).toMatchObject([{
+          runId: expect.any(String), intent: 'voice_agent', status: 'failed', error: refusal,
+        }]);
         expect(existsSync(join(workingDirectory, 'native-opens.jsonl'))).toBe(false);
       }
       expect(machineReads).toBe(1);
