@@ -149,8 +149,8 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                 onDone: async () => {
                     if (goal && !await goal.save()) return;
                     const next = withoutEmptyRows(draft);
-                    setDraft(null);
-                    if (!samePlan(next, model.content)) return model.onEdit?.(next);
+                    // A version that didn't get there stays open, with the person's words.
+                    if (samePlan(next, model.content) || await model.onEdit?.(next) !== false) setDraft(null);
                 },
             } : null}
             onHide={closable ? () => setShown(false) : undefined}

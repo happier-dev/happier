@@ -52,6 +52,8 @@ const { resolvePermissionToolCallLocations } = await import('@/utils/sessions/pe
 const { ExitPlanToolView } = await import('./ExitPlanToolView');
 const { renderToolPermissionFooter } = await import('@/components/tools/shell/permissions/renderToolPermissionFooter');
 const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
+const { prepareUserTextMessageBody, readableMessageText } = await import('@/components/sessions/transcript/userMessageDisplayText');
+const { HappyError } = await import('@/utils/errors/errors');
 const { PermissionPromptCard } = await import('@/components/tools/shell/permissions/PermissionPromptCard');
 // The card loads its body on demand; load it here so the first render already draws the plan.
 await import('@/components/tools/shell/views/ToolInlineBody');
@@ -214,7 +216,7 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { graph?: unknown; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
     const serverIdentityId = 'srv_native_plan_tasks';
     const acrossHomes = Boolean(options.runTasks || options.receiveReferences);
@@ -269,7 +271,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
     }));
 
     const respondToPermission = vi.fn<SessionTranscriptActions['respondToPermission']>(async () => {});
-    const input = { plan: 'Prepare the project, then verify the result.', checks: [{ name: 'Review complete', measure: 'All checks green' }], ...(options.graph === undefined ? {} : { tasks: options.graph }), ...(options.milestones ? { milestones: options.milestones } : {}), ...(options.watchOut ? { watchOut: options.watchOut } : {}) };
+    const input = { plan: 'Prepare the project, then verify the result.', checks: [{ name: 'Review complete', measure: 'All checks green' }], ...(options.graph === undefined ? {} : { tasks: options.graph }), ...(options.milestones ? { milestones: options.milestones } : {}), ...(options.watchOut ? { watchOut: options.watchOut } : {}), ...options.hostFacts };
     const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1, turnId: 'original-turn',
         ...(options.revisesPlanRequestId ? { revisesPlanRequestId: options.revisesPlanRequestId } : {}),
         ...(options.offered ? { kind: 'permission' as const, nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
@@ -851,12 +853,13 @@ it('does not say that a declined plan starts while the answer is on its way', as
 it.each([
     { name: 'a started plan', status: 'approved', result: undefined, shown: 'session.planOutput.youStarted' },
     { name: 'a changed plan', status: 'denied', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
+    { name: 'a plan somebody else changed', status: 'denied', result: { error: 'The person changed your plan.' }, reason: 'The person changed your plan.', shown: 'session.planOutput.changed' },
     { name: 'a plan changed earlier', status: 'denied', result: JSON.stringify({ plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
     { name: 'a declined plan', status: 'denied', result: 'Permission denied', shown: 'approvals.status.rejected' },
     // Seen live 12-30: after a restarted computer the plan could no longer be read.
     { name: 'a plan nobody answered in time', status: 'canceled', result: undefined, shown: 'session.planOutput.closed' },
-] as const)('folds $name to one line that says what became of it, and opens it again', async ({ status, result, shown }) => {
-    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', input: { plan: 'Check phones' }, result, permission: { id: 'native-plan-request', status } });
+] as const)('folds $name to one line that says what became of it, and opens it again', async ({ status, result, shown, ...row }) => {
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', input: { plan: 'Check phones' }, result, permission: { id: 'native-plan-request', status, ...('reason' in row ? { reason: row.reason } : {}) } });
     const source = createTestSessionTranscriptSource();
     const screen = await renderWithSessionTranscriptSource(<ModalProvider>
         <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
@@ -994,6 +997,53 @@ it.each(['decline', 'edit'] as const)('lets a teammate %s the projected offer', 
         nativeChoice: expect.objectContaining({ requirementId: 'plan-offer', choiceId: 'deny',
             ...(answer === 'edit' ? { feedback: expect.stringContaining('Verify it twice') } : {}) }),
     }));
+});
+
+it('offers a teammate no change where only the owner may ask for one, and leaves Start and decline', async () => {
+    const { screen } = await renderPlan({ graph: tasks, colleague: true, offered: true, hostFacts: { changes: 'session_owner' } });
+    expect(screen.findByTestId('plan-card-start')).toBeTruthy();
+    expect(screen.findByTestId('plan-card-decline')).toBeTruthy();
+    expect(screen.findByTestId('plan-card-edit')).toBeNull();
+    expect(screen.findByTestId('exit-plan-request-changes')).toBeNull();
+});
+
+it.each([{ colleague: false }, { colleague: true }])('says what to do when only the beginning of a plan is here (teammate: $colleague)', async ({ colleague }) => {
+    const { screen } = await renderPlan({ colleague, offered: true,
+        hostFacts: { changes: 'session_owner', incomplete: { fullPlanLocation: 'agent_session_plan_file' } } });
+    const words = screen.getTextContent();
+    expect(words).toContain('session.planOutput.beginningOnly');
+    expect(words.includes('session.planOutput.beginningOnlyAsk')).toBe(!colleague);
+    // Sending the beginning back as the whole changed plan would lose the rest.
+    expect(screen.findByTestId('plan-card-edit')).toBeNull();
+    expect(screen.findByTestId('plan-card-decline')).toBeTruthy();
+});
+
+it('keeps the edited plan open with the person’s words when the change didn’t arrive', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true, hostFacts: { changes: 'session_owner' } });
+    respondToPermission.mockRejectedValueOnce(new HappyError('permission_response_invalid', false, { code: 'permission_response_invalid' }));
+    await screen.pressByTestIdAsync('plan-card-edit');
+    await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task-verify', 'Verify it twice'); });
+    await screen.pressByTestIdAsync('plan-card-edit-done');
+    expect(screen.findByTestId('plan-card-edit-step-task-verify')?.props.value).toBe('Verify it twice');
+    await screen.pressByTestIdAsync('plan-card-edit-cancel');
+    expect(collectHostText(screen.tree).join(' ')).not.toContain('permission_response_invalid');
+
+    await screen.pressByTestIdAsync('plan-card-edit');
+    await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task-verify', 'Verify it twice'); });
+    await screen.pressByTestIdAsync('plan-card-edit-done');
+    const words = respondToPermission.mock.calls.at(-1)?.[0].nativeChoice?.feedback ?? '';
+    // What the host tells the card is no part of the plan.
+    expect(JSON.parse(words.slice(words.indexOf('{')))).not.toHaveProperty('changes');
+});
+
+it.each([true, false])('shows a changed plan sent as a message in the person’s words (keeps references: %s)', preserveInlineReferences => {
+    const text = changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too', tasks: [{ id: 'a', title: 'Borrow a tablet', details: 'The old one' }] });
+    const shown = 'session.planOutput.changedInChat\n\nCheck tablets too\n\n1. Borrow a tablet: The old one';
+    const message = { kind: 'user-text' as const, id: 'change', localId: 'change', createdAt: 1, text };
+    expect(prepareUserTextMessageBody(message, { preserveInlineReferences }).text).toBe(shown);
+    expect(readableMessageText(text)).toBe(shown);
+    // Words that only begin like it are somebody's own.
+    expect(readableMessageText('The person changed your plan. Use tablets.')).toBe('The person changed your plan. Use tablets.');
 });
 
 it('does not let a reader answer the projected offer', async () => {

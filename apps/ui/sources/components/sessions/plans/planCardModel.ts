@@ -70,7 +70,7 @@ export type PlanCardModel = Readonly<{
     onStart?: () => void | Promise<void>;
     /** Present when there are Tasks to save. */
     onSave?: () => void;
-    /** Offers the person's version to the source. Absent when the source can't take an edited plan. */
-    onEdit?: (content: PlanCardContent) => void | Promise<void>;
+    /** Offers the person's version to the source, and says false when it didn't get there. Absent when the source can't take an edited plan. */
+    onEdit?: (content: PlanCardContent) => Promise<boolean>;
     onDecline?: () => void | Promise<void>;
 }>;

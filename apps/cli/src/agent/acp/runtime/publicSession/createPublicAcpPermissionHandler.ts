@@ -275,11 +275,13 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
                 },
               ],
             };
+            const { enqueuePlanRevision } = params;
             const input = {
               plan: review.plan,
               ...(review.incomplete ? { incomplete: review.incomplete } : {}),
+              // A change goes in as the owner's message, so the card offers it to nobody else.
+              ...(enqueuePlanRevision ? { changes: 'session_owner' as const } : {}),
             };
-            const { enqueuePlanRevision } = params;
             let revisionAccepted = false;
             const result = await handleToolCall(toolCallId, 'ExitPlanMode', input, {
               ...context, nativePlanReview: true, nativeChoices, signal,

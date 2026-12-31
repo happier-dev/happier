@@ -8,6 +8,8 @@ import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1
 export * from './nativeChoicesV1.js';
 
 export const DECLINED_PLAN_OPENING = 'The person decided against this plan.';
+/** Opens the person's changed plan. Alone, it tells the other readers that the plan was changed, without the words. */
+export const CHANGED_PLAN_OPENING = 'The person changed your plan.';
 
 /** A denied plan with feedback is a revision unless the answer explicitly ends the plan. */
 export function isNativePlanRevisionFeedback(words?: string | null): boolean {

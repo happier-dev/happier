@@ -166,6 +166,35 @@ describe('AgentStateRequestStore', () => {
         } finally { store.dispose(); }
     });
 
+    it.each([
+        { toolName: 'ExitPlanMode', feedback: 'Change the order.', reason: 'The person changed your plan.' },
+        { toolName: 'ExitPlanMode', feedback: 'The person decided against this plan. Stop here.', reason: undefined },
+        { toolName: 'edit', feedback: 'Change the order.', reason: undefined },
+    ])('tells the other readers that a plan was changed, never the words of an answer ($toolName, $feedback)', async ({ toolName, feedback, reason }) => {
+            const records: ACPMessageData[] = [];
+            const session = Object.assign(new FakeSession(), {
+                enqueueAgentMessageCommitted: async (_agentId: string, data: ACPMessageData) => {
+                    records.push(data);
+                    return { persisted: true, delivered: true };
+                },
+            });
+            const store = new AgentStateRequestStore({ session, logPrefix: '[Shared answers]' });
+            const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'offer', source: 'acp', choices: [
+                { id: 'decline', label: 'Decline', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
+            ] };
+            try {
+                await store.publishRequestAndWait({ toolName, toolInput: {}, nativeChoices, requestId: 'first', createdAt: 1 });
+                await store.completeRequest({ requestId: 'first', status: 'denied', decision: 'denied', extraCompletedFields: {
+                    nativeChoice: { requirementId: 'offer', choiceId: 'decline', feedback },
+                } });
+                expect(records).toHaveLength(2);
+                expect(records[1]).toMatchObject({ permission: { nativeChoice: { requirementId: 'offer', choiceId: 'decline' } } });
+                expect(JSON.stringify(records)).not.toContain(feedback);
+                expect(records[1] && 'permission' in records[1] ? records[1].permission : null).toEqual(reason
+                    ? expect.objectContaining({ reason }) : expect.not.objectContaining({ reason: expect.anything() }));
+            } finally { store.dispose(); }
+        });
+
     it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
         const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
         const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];

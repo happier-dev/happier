@@ -1,6 +1,4 @@
-import { DECLINED_PLAN_OPENING, isNativePlanRevisionFeedback } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { CHANGED_PLAN_OPENING, DECLINED_PLAN_OPENING, isNativePlanRevisionFeedback } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -9,14 +7,13 @@ import { normalizeToolNameForView } from '@/components/tools/normalization/polic
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { isChangedPlan } from './changedPlanText';
 
 export function readPlanChangeOwnerOnly(error: unknown): HappyError | undefined {
     return error instanceof HappyError && error.code === 'permission_response_invalid'
         && error.failureCause?.phase === 'rpc.handler.permission.native_choice'
         && error.failureCause.errorCode === 'policy_denied_field' ? error : undefined;
 }
-
-const CHANGED_PLAN_OPENING = 'The person changed your plan.';
 
 /**
  * What the Agent reads when the person changed its plan: the plan's own fields after plain words. Providers mark every
@@ -37,13 +34,6 @@ export function declinedPlanAnswer(): string {
 /** Whether an answer's words were written for the Agent. The call's own row already says what the person answered. */
 export function isPlanAnswerForAgent(answer: string): boolean {
     return answer.startsWith(DECLINED_PLAN_OPENING) || isChangedPlan(answer);
-}
-
-/** Whether an answer is the person's changed plan. Earlier answers are the plan's fields without words. */
-function isChangedPlan(answer: unknown): boolean {
-    const fields = typeof answer === 'string' && answer.startsWith(CHANGED_PLAN_OPENING) ? answer.slice(answer.indexOf('{')) : answer;
-    const { plan } = readRecord(maybeParseJson(fields));
-    return typeof plan === 'string' && plan.trim().length > 0;
 }
 
 /** Select the foreground plan from the Session's unanswered permissions. */

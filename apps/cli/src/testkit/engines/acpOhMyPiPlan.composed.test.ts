@@ -185,6 +185,7 @@ it('refuses a teammate’s revision before settling the offer and still lets the
       void reply.catch(() => undefined);
       await review(session, plan);
       const [id, ask] = Object.entries(session.pendingAsks)[0]!;
+      expect(ask.arguments).toMatchObject({ changes: 'session_owner' });
       const teammate = 'shared-plan-reviewer';
       expect(teammate).not.toBe(session.readSessionClient().ownAccountId);
       await expect(respond(session, {

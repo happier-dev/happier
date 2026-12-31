@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isNativeError } from 'node:util/types';
@@ -51,10 +52,11 @@ async function readMatchingPlan(
   const verified = await resolveOhMyPiSessionFile({ ...locator, sessionFilePath: found.filePath });
   if (!verified.ok) return;
 
-  // OMP's persistent local:// root is a sibling of the Session journal. Its
-  // Windows long-path fallback uses a native temp directory the host doesn't know.
-  const local = join(verified.filePath.slice(0, -'.jsonl'.length), 'local');
-  if (process.platform === 'win32' && local.length >= 180) return;
+  // OMP's persistent local:// root is a sibling of the Session journal. On Windows OMP 19.8.15 keeps a root of
+  // 180 characters or more in the temp directory instead (its internal-urls/local-root.ts).
+  const beside = join(verified.filePath.slice(0, -'.jsonl'.length), 'local');
+  const local = process.platform === 'win32' && beside.length >= 180
+    ? join(tmpdir(), 'omp-local', session.providerSessionId.replace(/[^a-zA-Z0-9_.-]/g, '_')) : beside;
   if (!(await lstat(local)).isDirectory()) return;
   const root = await realpath(local);
 

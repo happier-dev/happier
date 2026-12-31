@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { projectOhMyPiElicitationPlanReview } from './planReview.js';
 
@@ -61,6 +61,36 @@ it.each(['unique', 'identical', 'ambiguous', 'missing', 'retained'] as const)(
     }
   },
 );
+
+it.each(['stored', 'other plan', 'missing'] as const)('finds only this plan in the temp directory when the Windows path is too long for Oh My Pi (%s)', async kind => {
+  const root = await mkdtemp(join(tmpdir(), 'omp-plan-review-'));
+  try {
+    const agentDir = join(root, 'a'.repeat(150));
+    const session = join(agentDir, 'sessions', '--workspace--', `2026-12-30T16-08-54-810Z_${providerSessionId}`);
+    await mkdir(join(agentDir, 'sessions', '--workspace--'), { recursive: true });
+    await writeFile(`${session}.jsonl`, [
+      { type: 'session', version: 3, id: providerSessionId, cwd: '/workspace' },
+      { type: 'mode_change', mode: 'plan', data: { planFilePath: 'local://PLAN.md' } },
+    ].map(value => JSON.stringify(value)).join('\n') + '\n');
+    vi.stubEnv('TMPDIR', root);
+    vi.stubEnv('TEMP', root);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    if (kind !== 'missing') {
+      const local = join(root, 'omp-local', providerSessionId);
+      await mkdir(local, { recursive: true });
+      await writeFile(join(local, 'probe-plan.md'), kind === 'stored' ? full : full.replace('Step 3', 'Another step'));
+    }
+    const result = await projectOhMyPiElicitationPlanReview({
+      ...form(preview), session: { providerSessionId, source: { kind: 'ohMyPiAgentDir', agentDir } },
+    });
+    expect(result?.plan).toBe(kind === 'stored' ? full : preview);
+    expect(result?.incomplete).toEqual(kind === 'stored' ? undefined : { fullPlanLocation: 'agent_session_plan_file' });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it.each(['local', 'external'] as const)('keeps the preview when the slug links to a different matching %s plan', async location => {
   const agentDir = await mkdtemp(join(tmpdir(), 'omp-plan-review-'));

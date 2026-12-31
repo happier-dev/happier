@@ -484,7 +484,8 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             currentPermission?.turnId !== completed.turnId ||
                             currentPermission?.source !== completed.source ||
                             (typeof completed.kind === 'string' && currentPermission?.kind !== completed.kind) ||
-                            currentPermission?.reason !== completed.reason ||
+                            // A reason only the transcript row carries stays; comparing it would change this row on every pass.
+                            (completed.reason && currentPermission?.reason !== completed.reason) ||
                             currentPermission?.canceledCause !== completed.canceledCause ||
                             currentPermission?.mode !== completed.mode ||
                             !equalOptionalStringArrays(currentPermission?.allowedTools, completedAllowedTools) ||

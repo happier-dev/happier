@@ -19,6 +19,7 @@ import {
 import { readApprovalResultReceiptText } from './references/approvalResultInput';
 import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import { readInvestigationText } from '@/components/inbox/investigation/investigationText';
+import { readChangedPlanWords } from '@/components/sessions/plans/changedPlanText';
 
 export type UserTextMessageDisplayOptions = Readonly<{
     /** Selection callers already know whether an attachment row replaced the legacy suffix. */
@@ -109,7 +110,7 @@ export function prepareUserTextMessageBody(
     else if (options.hasAttachmentBlockToStrip ?? readTranscriptAttachmentsMeta(message.meta) !== null) {
         text = stripLegacyAttachmentsBlock(message.text);
     } else text = message.text;
-    if (text !== null && !options.preserveInlineReferences) {
+    if (text !== null && (!options.preserveInlineReferences || readChangedPlanWords(text) !== null)) {
         text = readableMessageText(text, message.meta);
     }
     return { text, isVoiceAgentTurn };
@@ -121,6 +122,8 @@ export function readableMessageText(text: string, meta?: unknown): string {
     if (hostOnboarding !== null) return hostOnboarding;
     const investigation = readInvestigationText(text);
     if (investigation !== null) return investigation;
+    const changedPlan = readChangedPlanWords(text);
+    if (changedPlan !== null) return `${t('session.planOutput.changedInChat')}\n\n${changedPlan}`;
     if (meta == null) return projectInlineReferenceLabelsV1(text);
     return readableMessageTextWithReferences(text, resolveMessageStructuredReferences({ text, meta }).inline);
 }

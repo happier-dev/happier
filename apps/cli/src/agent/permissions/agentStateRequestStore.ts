@@ -3,7 +3,7 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
-import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { CHANGED_PLAN_OPENING, isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { SessionAnswerConsentOutcomeV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { AgentState } from '@/api/types';
@@ -2297,7 +2297,10 @@ export class AgentStateRequestStore {
         if (!publishDetached && !session?.enqueueAgentMessageCommitted) return;
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         const completed = 'status' in request ? request : undefined;
-        const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
+        const planChanged = completed?.status === 'denied' && isNativePlanExit(tool) && isNativePlanRevisionFeedback(completed.nativeChoice?.feedback);
+        const reason = completed?.status !== 'denied' ? undefined
+            // The others read that the plan was changed. The person's words stay in the private answer.
+            : planChanged ? CHANGED_PLAN_OPENING : readWorkspaceWriteRefusalReasonV1(completed.reason);
         const raisedQuestion = source === SESSION_NEEDS_YOU_REQUEST_SOURCE;
         const boundQuestion = !raisedQuestion && !nativeChoices && toolCallId === requestId && isStoredQuestion(request);
         // Only a tool call in the main transcript's turn can carry a shared question offer.

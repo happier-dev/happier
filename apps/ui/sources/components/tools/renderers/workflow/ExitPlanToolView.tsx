@@ -37,6 +37,11 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useSessionSelector } from '@/sync/store/hooks';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useMountedPermissionDecision } from '@/components/sessions/composer/sessionPermissionComposer';
 
 function resolvePlan(tool: ToolViewProps['tool']) {
@@ -172,6 +177,10 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         };
     }, [nativeChoices, tool.input, tool.name, nativeChoiceAvailability]);
     const takesFeedback = offered === null || offered.decline?.allowsFeedback === true;
+    const { incomplete, changes: changesFrom } = readRecord(tool.input);
+    const ownsSession = useSessionSelector(source.sessionId, source.serverId, session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+    // Where a change goes to the Agent as a message, only the Session's owner can ask for one.
+    const takesChanges = takesFeedback && (changesFrom !== 'session_owner' || ownsSession);
     const sleepingComputer = source.useSleepingComputer?.(Boolean(canInteract) && executionRun === undefined) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
@@ -315,20 +324,20 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         setChangeRequestText('');
     }, [isApproving, isRejecting]);
 
-    const sendRevision = React.useCallback(async (reason: string) => {
-        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || (offered && !offered.decline?.allowsFeedback)) return;
+    const sendRevision = React.useCallback(async (reason: string): Promise<boolean> => {
+        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest() || !takesChanges) return false;
         const permissionId = approval.occurrence.id;
 
         const trimmed = reason.trim();
         if (!trimmed) {
             Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesEmpty'));
-            return;
+            return false;
         }
 
         setIsRejecting(true);
         try {
-            if (!actions) return;
-            await approval.decline(async () => {
+            if (!actions) return false;
+            return await approval.decline(async () => {
                 const outcome = await actions.respondToPermission({
                     id: permissionId, ...buildOfferedPlanRevisionAnswer(offered?.decline, trimmed), ...(turnId ? { turnId } : {}),
                     ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
@@ -346,10 +355,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 console.error('Failed to request plan changes:', error);
                 Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesFailed'));
             }
+            return false;
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval, offered]);
+    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval, offered, takesChanges]);
 
     const content: PlanCardContent = {
         text: plan,
@@ -359,7 +369,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         watchOut,
     };
     const edit = (next: PlanCardContent) => {
-        const original = readRecord(tool.input);
+        const { changes: _hostFact, ...original } = readRecord(tool.input);
         const originalTasks = new Map((tasks ?? []).map(task => [`task-${task.id}`, task]));
         const originalChecks = new Map(checks.map((check, index) => [`check-${index}`, check]));
         const nextTasks = next.steps.map(step => {
@@ -381,6 +391,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const attempt = approval?.state;
     const taskSave = approval?.taskSave ?? null;
     const overtaken = attempt?.status === 'overtaken';
+    const notSentWords = attempt?.status === 'not_sent' ? getErrorMessage(attempt.error) : '';
     const showAnswer = isResponded || tool.state === 'completed';
     const keptAnswer = waitingAnswer ?? unsentAnswer;
     // Without the offered answers a choice's id doesn't say which one it was.
@@ -402,7 +413,9 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         : attempt?.status === 'started' ? { kind: 'started' }
         : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending', starts: !isRejecting }
         : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
-        : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: getErrorMessage(attempt.error) }
+        : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: readPlanChangeOwnerOnly(attempt.error) ? t('tools.exitPlanMode.planChangeOwnerOnly')
+            // Without a sentence of its own, the refusal is only a code.
+            : notSentWords === readActionErrorCodeV1(attempt.error) ? t('common.requestFailed') : notSentWords }
         : canInteract ? { kind: 'waiting' }
         : { kind: 'readOnly', reason: answersHere && isRunning && !canApprovePermissions ? disabledMessage : undefined };
     const hasDecision = Boolean(canInteract) && !isRequestingChanges;
@@ -415,7 +428,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
             onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
-            onEdit: hasDecision && takesFeedback ? edit : undefined,
+            // A plan that isn't here whole can't be sent back as the whole changed plan.
+            onEdit: hasDecision && takesChanges && incomplete === undefined ? edit : undefined,
             onSave: hasDecision && taskSave && canSavePlanTasks(taskSave.state) ? () => {
                 if (hasLivePlanRequest()) void taskSave.save();
             } : undefined,
@@ -426,6 +440,10 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>
+            {hasDecision && incomplete !== undefined ? <HappierBodyEdgeContext.Provider value>
+                <SurfaceStateCard testID="exit-plan.beginning-only" kind="empty" size="line" iconName="warning-circle" accessibilitySemantics="status"
+                    title={takesChanges ? `${t('session.planOutput.beginningOnly')} ${t('session.planOutput.beginningOnlyAsk')}` : t('session.planOutput.beginningOnly')} />
+            </HappierBodyEdgeContext.Provider> : null}
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && keptAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
                 loading={keptAnswer === 'loading'}
@@ -449,7 +467,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 </View>
             ) : hasDecision ? (
                 <View>
-                    {!mountedComposer && takesFeedback ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
+                    {!mountedComposer && takesChanges ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
                         title={t('tools.exitPlanMode.requestChanges')} onPress={handleRequestChanges} disabled={busy} /> : null}
                     {offered ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
                         title={t('tools.exitPlanMode.approve')} trailing={<Text>⌄</Text>}
